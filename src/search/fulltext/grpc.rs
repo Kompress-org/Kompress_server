@@ -9,7 +9,10 @@
 // merely on their contents.
 
 use std::collections::HashMap;
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use common::proto::komp_ac::search::{
     SearchCountResponse, SearchRequest, SearchResponse, searcher_server::Searcher,
@@ -81,40 +84,59 @@ async fn expose_option_aliases(
                 resolved.table_definition_id,
             )
             .await?;
-            let visibility = selected_modules.load_column_visibility(
-                db_pool, resolved.table_definition_id, &resolved.table_name,
-            ).await?;
+            let visibility = selected_modules
+                .load_column_visibility(db_pool, resolved.table_definition_id, &resolved.table_name)
+                .await?;
             visibility_by_table.insert(hit.table_name.clone(), visibility);
             aliases_by_table.insert(hit.table_name.clone(), aliases);
-            let bindings = crate::capabilities::registry().load_value_bindings(
-                db_pool, resolved.table_definition_id,
-            ).await?;
+            let bindings = crate::capabilities::registry()
+                .load_value_bindings(db_pool, resolved.table_definition_id)
+                .await?;
             let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
-                db_pool, resolved.table_definition_id, &[],
-            ).await.map_err(crate::error::internal)?;
-            let names = mappings.iter().map(|mapping| (mapping.physical_name.clone(), mapping.display_name.clone())).collect();
-            let projections = selected_modules.public_projections(db_pool, &crate::capabilities::PublicProjectionContext {
-                profile_name, table_name: &resolved.table_name, physical_to_display: &names,
-            }).await?;
+                db_pool,
+                resolved.table_definition_id,
+                &[],
+            )
+            .await
+            .map_err(crate::error::internal)?;
+            let names = mappings
+                .iter()
+                .map(|mapping| (mapping.physical_name.clone(), mapping.display_name.clone()))
+                .collect();
+            let projections = selected_modules
+                .public_projections(
+                    db_pool,
+                    &crate::capabilities::PublicProjectionContext {
+                        profile_name,
+                        table_name: &resolved.table_name,
+                        physical_to_display: &names,
+                    },
+                )
+                .await?;
             projections_by_table.insert(hit.table_name.clone(), projections);
             bindings_by_table.insert(hit.table_name.clone(), bindings);
         }
         let Some(aliases) = aliases_by_table.get(&hit.table_name) else {
             continue;
         };
-        let mut content = serde_json::from_str::<serde_json::Value>(&hit.content_json)
-            .map_err(|error| crate::error::internal(format!("Invalid indexed row data: {error}")))?;
+        let mut content =
+            serde_json::from_str::<serde_json::Value>(&hit.content_json).map_err(|error| {
+                crate::error::internal(format!("Invalid indexed row data: {error}"))
+            })?;
         if let Some(projections) = projections_by_table.get(&hit.table_name) {
             projections.apply(hit.id, &mut content)?;
             hit.row_display_columns = projections.row_display_columns(&hit.row_display_columns);
-            hit.row_display_values.resize(hit.row_display_columns.len(), String::new());
+            hit.row_display_values
+                .resize(hit.row_display_columns.len(), String::new());
         }
         let Some(object) = content.as_object_mut() else {
             return Err(crate::error::internal("Indexed row data is not an object"));
         };
         crate::catalog::shared::option_aliases::expose_json_output_aliases(object, aliases);
         if let Some(bindings) = bindings_by_table.get(&hit.table_name) {
-            let fallback = bindings.expose_search_output(db_pool, profile_name, object).await?;
+            let fallback = bindings
+                .expose_search_output(db_pool, profile_name, object)
+                .await?;
             for display_column in &mut hit.row_display_columns {
                 *display_column = bindings.expose_name(display_column).to_string();
             }
@@ -127,7 +149,8 @@ async fn expose_option_aliases(
         }
         if let Some(visibility) = visibility_by_table.get(&hit.table_name) {
             object.retain(|name, _| visibility.is_visible(name));
-            visibility.retain_display_values(&mut hit.row_display_columns, &mut hit.row_display_values);
+            visibility
+                .retain_display_values(&mut hit.row_display_columns, &mut hit.row_display_values);
         }
         for (index, column) in hit.row_display_columns.iter().enumerate() {
             let public_value = match object.get(column) {
@@ -200,13 +223,21 @@ impl Searcher for AuthorizedSearchService {
             if !request.get_ref().free_query.is_empty() || !request.get_ref().must.is_empty() {
                 self.require_ready()?;
             }
-            let mut response = self.inner.search(request).await.map_err(|error| crate::error::from_error(&error))?;
+            let mut response = self
+                .inner
+                .search(request)
+                .await
+                .map_err(|error| crate::error::from_error(&error))?;
             expose_option_aliases(&self.db_pool, &profile_name, response.get_mut()).await?;
             return Ok(response);
         }
 
         self.require_ready()?;
-        let mut response = self.inner.search(request).await.map_err(|error| crate::error::from_error(&error))?;
+        let mut response = self
+            .inner
+            .search(request)
+            .await
+            .map_err(|error| crate::error::from_error(&error))?;
 
         let mut decisions: HashMap<String, bool> = HashMap::new();
         let mut visible = Vec::with_capacity(response.get_ref().hits.len());
@@ -238,38 +269,76 @@ impl Searcher for AuthorizedSearchService {
         &self,
         request: Request<SearchRequest>,
     ) -> Result<Response<common::proto::komp_ac::tables_data::GetTableDataResponse>, Status> {
-        use common::proto::komp_ac::tables_data::{GetTableDataRequest, RowNavigation, RowNavigationMode};
+        use common::proto::komp_ac::tables_data::{
+            GetTableDataRequest, RowNavigation, RowNavigationMode,
+        };
 
         let (metadata, extensions, mut query) = request.into_parts();
-        let table_name = query.table_name.clone().filter(|name| !name.is_empty())
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-8795c38f7dd4"))?;
+        let table_name = query
+            .table_name
+            .clone()
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| {
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-8795c38f7dd4")
+            })?;
         if query.version_scope != 0 {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1e288026a718"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-1e288026a718",
+            ));
         }
         if query.free_query.trim().is_empty() && query.must.is_empty() {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3ee4e6e9c227"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-3ee4e6e9c227",
+            ));
         }
         let position = u64::from(query.offset.unwrap_or(0)) + 1;
         query.limit = Some(1);
         let mut count_query = query.clone();
         count_query.offset = None;
         count_query.limit = None;
-        let hits = self.search(Request::from_parts(metadata.clone(), extensions.clone(), query.clone())).await?;
-        let hit = hits.into_inner().hits.into_iter().next()
+        let hits = self
+            .search(Request::from_parts(
+                metadata.clone(),
+                extensions.clone(),
+                query.clone(),
+            ))
+            .await?;
+        let hit = hits
+            .into_inner()
+            .hits
+            .into_iter()
+            .next()
             .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-adcf3b67c2db"))?;
-        let total = self.count(Request::from_parts(metadata.clone(), extensions.clone(), count_query))
-            .await?.into_inner().count;
+        let total = self
+            .count(Request::from_parts(
+                metadata.clone(),
+                extensions.clone(),
+                count_query,
+            ))
+            .await?
+            .into_inner()
+            .count;
         if position > total {
-            return Err(crate::i18n::status(tonic::Code::NotFound, "server-adcf3b67c2db"));
+            return Err(crate::i18n::status(
+                tonic::Code::NotFound,
+                "server-adcf3b67c2db",
+            ));
         }
         let mut response = crate::tables_data::grpc::read_authorized_table_data(
             &self.db_pool,
-            Request::from_parts(metadata, extensions, GetTableDataRequest {
-                profile_name: query.profile_name,
-                table_name,
-                id: hit.id,
-            }),
-        ).await?;
+            Request::from_parts(
+                metadata,
+                extensions,
+                GetTableDataRequest {
+                    profile_name: query.profile_name,
+                    table_name,
+                    id: hit.id,
+                },
+            ),
+        )
+        .await?;
         response.get_mut().navigation = Some(RowNavigation {
             mode: RowNavigationMode::Position as i32,
             current: position,
@@ -282,12 +351,17 @@ impl Searcher for AuthorizedSearchService {
         &self,
         request: Request<common::proto::komp_ac::search::BatchCountRequest>,
     ) -> Result<Response<common::proto::komp_ac::search::BatchCountResponse>, Status> {
-        use common::proto::komp_ac::search::{BatchCountResponse, BatchCountResult, batch_count_result::Outcome};
-        use futures::{stream, StreamExt};
+        use common::proto::komp_ac::search::{
+            BatchCountResponse, BatchCountResult, batch_count_result::Outcome,
+        };
+        use futures::{StreamExt, stream};
 
         rbac::role_of(&self.db_pool, &request).await?;
         if request.get_ref().requests.len() > 64 {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-87fdfbfcfa12"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-87fdfbfcfa12",
+            ));
         }
         let (metadata, extensions, batch) = request.into_parts();
         let results = stream::iter(batch.requests.into_iter().map(|query| {
@@ -297,11 +371,14 @@ impl Searcher for AuthorizedSearchService {
                     Ok(response) => Outcome::Count(response.into_inner().count),
                     Err(error) => Outcome::Error(error.to_string()),
                 };
-                BatchCountResult { outcome: Some(outcome) }
+                BatchCountResult {
+                    outcome: Some(outcome),
+                }
             }
         }))
         .buffered(8)
-        .collect().await;
+        .collect()
+        .await;
         Ok(Response::new(BatchCountResponse { results }))
     }
 
@@ -323,6 +400,9 @@ impl Searcher for AuthorizedSearchService {
         .await?;
         resolve_option_alias_constraints(&self.db_pool, request.get_mut()).await?;
         self.require_ready()?;
-        self.inner.count(request).await.map_err(|error| crate::error::from_error(&error))
+        self.inner
+            .count(request)
+            .await
+            .map_err(|error| crate::error::from_error(&error))
     }
 }

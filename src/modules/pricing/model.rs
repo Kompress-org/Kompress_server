@@ -44,7 +44,10 @@ pub(super) struct RecordIdentity {
 impl RecordIdentity {
     pub(super) fn new(table_id: i64, row_id: i64) -> Result<Self, Status> {
         if table_id <= 0 || row_id <= 0 {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-983d00c28337"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-983d00c28337",
+            ));
         }
         Ok(Self { table_id, row_id })
     }
@@ -59,7 +62,10 @@ pub(super) struct Validity {
 impl Validity {
     pub(super) fn validate(self) -> Result<(), Status> {
         if matches!((self.from, self.until), (Some(from), Some(until)) if from > until) {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c0971983f155"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-c0971983f155",
+            ));
         }
         Ok(())
     }
@@ -136,7 +142,10 @@ impl PricingInput {
             RecordIdentity::new(customer.table_id, customer.row_id)?;
         }
         if self.quantity <= Decimal::ZERO {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ca232aa8bb8c"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-ca232aa8bb8c",
+            ));
         }
         Ok(())
     }

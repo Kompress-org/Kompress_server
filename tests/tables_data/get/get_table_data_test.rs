@@ -74,7 +74,9 @@ async fn table_definition(
             profile_name: schema_name.clone(),
             table_name: table_name.clone(),
             columns: vec![
-                TableColumnDefinition { linked_value: None, required: false,
+                TableColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
                     rounding: 0,
@@ -82,7 +84,9 @@ async fn table_definition(
                     field_type: "text".into(),
                     currency: String::new(),
                 },
-                TableColumnDefinition { linked_value: None, required: false,
+                TableColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
                     rounding: 0,
@@ -90,7 +94,9 @@ async fn table_definition(
                     field_type: "int".into(),
                     currency: String::new(),
                 },
-                TableColumnDefinition { linked_value: None, required: false,
+                TableColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
                     rounding: 0,
@@ -98,7 +104,9 @@ async fn table_definition(
                     field_type: "text".into(),
                     currency: String::new(),
                 },
-                TableColumnDefinition { linked_value: None, required: false,
+                TableColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
                     rounding: 0,
@@ -300,7 +308,9 @@ async fn cleanup_test_data(pool: &DatabaseContext, schema_name: &str, table_name
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_get_table_data_success(#[future] regular_record: (DatabaseContext, String, String, i64)) {
+async fn test_get_table_data_success(
+    #[future] regular_record: (DatabaseContext, String, String, i64),
+) {
     let (pool, schema_name, table_name, id) = regular_record.await;
 
     let request = GetTableDataRequest {
@@ -353,7 +363,9 @@ async fn test_get_optional_fields_null(
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_get_nonexistent_id(#[future] table_definition: (DatabaseContext, String, String, i64)) {
+async fn test_get_nonexistent_id(
+    #[future] table_definition: (DatabaseContext, String, String, i64),
+) {
     let (pool, schema_name, table_name, _) = table_definition.await;
 
     let request = GetTableDataRequest {
@@ -411,7 +423,9 @@ async fn test_get_database_error(#[future] closed_pool: DatabaseContext) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_get_special_characters(#[future] table_definition: (DatabaseContext, String, String, i64)) {
+async fn test_get_special_characters(
+    #[future] table_definition: (DatabaseContext, String, String, i64),
+) {
     let (pool, schema_name, table_name, _) = table_definition.await;
 
     let qualified_table = format!("\"{}\".\"{}\"", schema_name, table_name);
@@ -452,7 +466,9 @@ async fn test_get_special_characters(#[future] table_definition: (DatabaseContex
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_get_max_length_fields(#[future] table_definition: (DatabaseContext, String, String, i64)) {
+async fn test_get_max_length_fields(
+    #[future] table_definition: (DatabaseContext, String, String, i64),
+) {
     let (pool, schema_name, table_name, _) = table_definition.await;
 
     let long_name = "a".repeat(255);

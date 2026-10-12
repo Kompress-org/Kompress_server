@@ -8,21 +8,25 @@ use uuid::Uuid;
 
 use crate::currency_conversion::CurrencyConversionOptions;
 
-use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::column_types::stored_money::read_optional_money;
+use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 
-use crate::modules::accounting::accounts::tracking::{load_account_full_paths, resolve_account_tracking_relation};
-use crate::modules::accounting::definition::validate_accounting_columns;
 use super::journal::{
     MAX_JOURNAL_NAME_LENGTH, journal_mutation_error, prepare_journal_amount,
     refresh_journal_totals, reserve_journal_line_id,
 };
-use crate::modules::accounting::periods::lifecycle::{resolve_accounting_period, ensure_journal_period_mutable};
+use super::{AccountPath, PostingLine, PostingPlan, ValidatedPosting};
+use crate::modules::accounting::accounts::tracking::{
+    load_account_full_paths, resolve_account_tracking_relation,
+};
+use crate::modules::accounting::cash_rounding::{self, SourceComponent};
+use crate::modules::accounting::definition::validate_accounting_columns;
+use crate::modules::accounting::periods::lifecycle::{
+    ensure_journal_period_mutable, resolve_accounting_period,
+};
 use crate::modules::accounting::relations::{
     accounting_currency, journal_lines_definition_id, resolve_accounting_relations_for_schema_id,
 };
-use super::{AccountPath, PostingLine, PostingPlan, ValidatedPosting};
-use crate::modules::accounting::cash_rounding::{self, SourceComponent};
 use common::search::JOURNAL_TABLE_NAME;
 
 #[derive(sqlx::FromRow)]
@@ -46,8 +50,19 @@ pub async fn post_after_insert(
     conversion_options: Option<CurrencyConversionOptions>,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<Option<i64>, Status> {
-    post_source(tx, schema_id, table_definition_id, table_name, qualified_table, source_record_id,
-        source_row_revision, conversion_options, selected_by_user_id, None).await
+    post_source(
+        tx,
+        schema_id,
+        table_definition_id,
+        table_name,
+        qualified_table,
+        source_record_id,
+        source_row_revision,
+        conversion_options,
+        selected_by_user_id,
+        None,
+    )
+    .await
 }
 
 async fn post_source(
@@ -86,7 +101,10 @@ async fn post_source(
 
     let Some(definition) = definition else {
         if conversion_options.is_some() {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-30a56175b207"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-30a56175b207",
+            ));
         }
         return Ok(None);
     };
@@ -97,9 +115,15 @@ async fn post_source(
         &definition.debit_physical_column,
         &definition.credit_physical_column,
     )
-    .map_err(|error| crate::error::internal(format!("Invalid table accounting definition: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Invalid table accounting definition: {error}"))
+    })?;
     let currency = definition.debit_currency.as_deref().ok_or_else(|| {
-        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-06891ffa2bfb", &[("v0", format!("{}", table_name))])
+        crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-06891ffa2bfb",
+            &[("v0", format!("{}", table_name))],
+        )
     })?;
     let relations = resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
     let (journal_name, tax_point_date, account_id, posting) = load_source_posting(
@@ -122,7 +146,15 @@ async fn post_source(
     )
     .await?;
 
-    let rounding = cash_rounding::prepare(tx, schema_id, table_definition_id, source_record_id, account_id, &posting).await?;
+    let rounding = cash_rounding::prepare(
+        tx,
+        schema_id,
+        table_definition_id,
+        source_record_id,
+        account_id,
+        &posting,
+    )
+    .await?;
     persist_posting(
         tx,
         &relations,
@@ -141,12 +173,33 @@ async fn post_source(
     .await?;
     if let Some(rounding) = rounding {
         for (account, posting, component) in [
-            (account_id, rounding.settlement, SourceComponent::RoundingSettlement),
-            (rounding.result_account, rounding.result, SourceComponent::RoundingResult),
+            (
+                account_id,
+                rounding.settlement,
+                SourceComponent::RoundingSettlement,
+            ),
+            (
+                rounding.result_account,
+                rounding.result,
+                SourceComponent::RoundingResult,
+            ),
         ] {
-            persist_posting(tx, &relations, journal_id, table_definition_id, source_record_id,
-                source_row_revision, account, &accounting_currency, tax_point_date, &posting,
-                component, None, selected_by_user_id).await?;
+            persist_posting(
+                tx,
+                &relations,
+                journal_id,
+                table_definition_id,
+                source_record_id,
+                source_row_revision,
+                account,
+                &accounting_currency,
+                tax_point_date,
+                &posting,
+                component,
+                None,
+                selected_by_user_id,
+            )
+            .await?;
         }
     }
     Ok(Some(journal_id))
@@ -179,7 +232,10 @@ pub async fn repost_after_update(
     })?;
     if !accounting_enabled {
         if conversion_options.is_some() {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-30a56175b207"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-30a56175b207",
+            ));
         }
         return Ok(None);
     }
@@ -261,17 +317,26 @@ async fn load_source_posting(
         .map_err(|error| {
             crate::error::internal(format!("Failed to load accounting source row: {error}"))
         })?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-d9d3478376df"))?;
+        .ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-d9d3478376df")
+        })?;
 
     let journal_name = row
         .try_get::<Option<String>, _>("journal_name")
         .map_err(|error| crate::error::internal(format!("Failed to read journal name: {error}")))?
         .unwrap_or_default();
     if journal_name.is_empty() || journal_name != journal_name.trim() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0bbc41a123e2"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-0bbc41a123e2",
+        ));
     }
     if journal_name.chars().count() > MAX_JOURNAL_NAME_LENGTH {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-90a8559794f5", &[("v0", format!("{}", MAX_JOURNAL_NAME_LENGTH))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-90a8559794f5",
+            &[("v0", format!("{}", MAX_JOURNAL_NAME_LENGTH))],
+        ));
     }
     let tax_point_date = row
         .try_get::<Option<jiff_sqlx::Date>, _>("tax_point_date")
@@ -282,7 +347,9 @@ async fn load_source_posting(
     // the posting plan carries the same segments a gRPC caller would have sent.
     let account_id = row
         .try_get::<Option<i64>, _>("account_id")
-        .map_err(|error| crate::error::internal(format!("Failed to read accounting account: {error}")))?
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to read accounting account: {error}"))
+        })?
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-a1fda2dbe788"))?;
     let account_denomination_currency = row
         .try_get::<Option<String>, _>("account_denomination_currency")
@@ -293,7 +360,15 @@ async fn load_source_posting(
         })?
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-a1fda2dbe788"))?;
     if account_denomination_currency != currency {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-4b4d82dcb8c8", &[("v0", format!("{}", account_id)), ("v1", format!("{}", account_denomination_currency)), ("v2", format!("{}", currency))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-4b4d82dcb8c8",
+            &[
+                ("v0", format!("{}", account_id)),
+                ("v1", format!("{}", account_denomination_currency)),
+                ("v2", format!("{}", currency)),
+            ],
+        ));
     }
     let account = resolve_posted_account(tx, profile_name, account_id).await?;
     let debit = read_optional_money(&row, "debit", currency)?;
@@ -306,21 +381,19 @@ async fn load_source_posting(
     let credit = credit.filter(|amount| !amount.is_zero());
 
     let line = match (debit, credit) {
-        (Some(amount), None) => PostingLine::debit(
-            account.clone(),
-            amount,
-            String::new(),
-        ),
-        (None, Some(amount)) => PostingLine::credit(
-            account,
-            amount,
-            String::new(),
-        ),
+        (Some(amount), None) => PostingLine::debit(account.clone(), amount, String::new()),
+        (None, Some(amount)) => PostingLine::credit(account, amount, String::new()),
         (Some(_), Some(_)) => {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-62466f135f5d"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-62466f135f5d",
+            ));
         }
         (None, None) => {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-db2f412644e3"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-db2f412644e3",
+            ));
         }
     }
     .map_err(Status::invalid_argument)?;
@@ -355,7 +428,9 @@ async fn resolve_mutable_journal(
     .bind(period_id)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to create accounting journal: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to create accounting journal: {error}"))
+    })?;
     if let Some(journal_id) = inserted_id {
         ensure_journal_period_mutable(tx, relations, journal_id).await?;
         return Ok(journal_id);
@@ -380,13 +455,25 @@ async fn resolve_mutable_journal(
         .try_get::<bool, _>("closed")
         .map_err(|error| crate::error::internal(format!("Failed to read journal state: {error}")))?
     {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-61a81038d31b", &[("v0", format!("{}", journal_name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-61a81038d31b",
+            &[("v0", format!("{}", journal_name))],
+        ));
     }
-    let stored_currency: String = journal
-        .try_get("currency")
-        .map_err(|error| crate::error::internal(format!("Failed to read journal currency: {error}")))?;
+    let stored_currency: String = journal.try_get("currency").map_err(|error| {
+        crate::error::internal(format!("Failed to read journal currency: {error}"))
+    })?;
     if stored_currency != accounting_currency {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-5332dc03fd8e", &[("v0", format!("{}", journal_name)), ("v1", format!("{}", stored_currency)), ("v2", format!("{}", accounting_currency))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-5332dc03fd8e",
+            &[
+                ("v0", format!("{}", journal_name)),
+                ("v1", format!("{}", stored_currency)),
+                ("v2", format!("{}", accounting_currency)),
+            ],
+        ));
     }
     let stored_period_id = ensure_journal_period_mutable(tx, relations, journal_id).await?;
     if stored_period_id != period_id {
@@ -394,15 +481,32 @@ async fn resolve_mutable_journal(
             "SELECT EXISTS (SELECT 1 FROM {} WHERE journal_entry_id = $1 AND deleted = FALSE)",
             relations.journal_lines()
         )))
-        .bind(journal_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        .bind(journal_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
         if has_lines {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-700ae0aa16d3", &[("v0", format!("{}", journal_name)), ("v1", format!("{}", stored_period_id)), ("v2", format!("{}", tax_point_date)), ("v3", format!("{}", period_id))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-700ae0aa16d3",
+                &[
+                    ("v0", format!("{}", journal_name)),
+                    ("v1", format!("{}", stored_period_id)),
+                    ("v2", format!("{}", tax_point_date)),
+                    ("v3", format!("{}", period_id)),
+                ],
+            ));
         }
         sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE {} SET accounting_period_id = $2 WHERE id = $1 AND schema_id = $3", relations.general_ledger_storage()
+            "UPDATE {} SET accounting_period_id = $2 WHERE id = $1 AND schema_id = $3",
+            relations.general_ledger_storage()
         )))
-        .bind(journal_id).bind(period_id).bind(relations.schema_id())
-        .execute(&mut **tx).await.map_err(crate::error::internal)?;
+        .bind(journal_id)
+        .bind(period_id)
+        .bind(relations.schema_id())
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
     }
     Ok(journal_id)
 }
@@ -479,7 +583,12 @@ async fn persist_posting(
     .await
     .map_err(|error| journal_mutation_error("create accounting journal line", error))?;
     refresh_journal_totals(tx, relations, journal_id).await?;
-    crate::modules::accounting::accounts::tracking::record_inserted_journal_lines(tx, relations, &[line_id]).await?;
+    crate::modules::accounting::accounts::tracking::record_inserted_journal_lines(
+        tx,
+        relations,
+        &[line_id],
+    )
+    .await?;
     enqueue_search_index_job(
         tx,
         relations.profile_name(),

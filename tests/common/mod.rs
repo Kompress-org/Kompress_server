@@ -179,18 +179,30 @@ pub async fn setup_isolated_db() -> DatabaseContext {
 
 pub async fn close_isolated_db_and_wait(pool: &DatabaseContext) {
     let database_name: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(pool).await.expect("Read the isolated test database name");
+        .fetch_one(pool)
+        .await
+        .expect("Read the isolated test database name");
     assert!(database_name.starts_with(&format!("komp_ac_test_{}_", std::process::id())));
     pool.close().await;
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         let mut connection = get_root_connection().await;
         loop {
-            let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)")
-                .bind(&database_name).fetch_one(&mut connection).await.expect("Check isolated database cleanup");
-            if !exists { break; }
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)")
+                    .bind(&database_name)
+                    .fetch_one(&mut connection)
+                    .await
+                    .expect("Check isolated database cleanup");
+            if !exists {
+                break;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
-    }).await.unwrap_or_else(|_| panic!("Cleanup did not finish for isolated test database {database_name}"));
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!("Cleanup did not finish for isolated test database {database_name}")
+    });
 }
 
 pub async fn setup_isolated_db_with_max_connections(max_connections: u32) -> DatabaseContext {
@@ -255,7 +267,9 @@ pub async fn setup_isolated_db_with_max_connections(max_connections: u32) -> Dat
             .expect("Migrations failed in isolated database");
 
         create_test_profile(&pool).await;
-    }).catch_unwind().await;
+    })
+    .catch_unwind()
+    .await;
     if let Err(panic) = initialized {
         close_isolated_db_and_wait(&pool).await;
         std::panic::resume_unwind(panic);
@@ -275,7 +289,8 @@ pub async fn test_profile_name(pool: &DatabaseContext) -> String {
 pub async fn create_test_profile(pool: &DatabaseContext) -> String {
     let profile_name = unique_profile_name();
     server::db::migrate_modules(pool.pool(), &["accounting".into(), "exchange_rates".into()])
-        .await.expect("Failed to migrate isolated test modules");
+        .await
+        .expect("Failed to migrate isolated test modules");
     let mut transaction = pool
         .begin()
         .await
@@ -317,7 +332,8 @@ pub async fn create_test_profile(pool: &DatabaseContext) -> String {
     .await
     .expect("Failed to provision isolated test quantity ledger");
     server::modules::exchange_rates::provision_profile(&mut transaction, schema_id, &profile_name)
-        .await.expect("Failed to provision isolated exchange-rate module");
+        .await
+        .expect("Failed to provision isolated exchange-rate module");
     sqlx::query(
         r#"INSERT INTO profile_enabled_rate_sources (schema_id, source_id) VALUES ($1, 'ecb')"#,
     )
@@ -438,7 +454,9 @@ pub async fn enable_profile_modules(pool: &DatabaseContext, profile_name: &str, 
     use server::auth::error::AuthError;
     use server::table_definition::grpc::TableDefinitionService;
 
-    let mut transaction = pool.begin().await
+    let mut transaction = pool
+        .begin()
+        .await
         .expect("test profile fixture transaction must start");
     let schema_id = sqlx::query_scalar::<_, i64>(
         "INSERT INTO schemas (name, accounting_currency) VALUES ($1, 'EUR') ON CONFLICT (name) DO NOTHING RETURNING id",
@@ -462,12 +480,14 @@ pub async fn enable_profile_modules(pool: &DatabaseContext, profile_name: &str, 
     )
     .await
     .expect("test profile must have its managed quantity ledger");
-    transaction.commit().await
+    transaction
+        .commit()
+        .await
         .expect("test profile fixture must commit");
 
     match rbac::init_rbac(pool).await {
-        Ok(()) => {},
-        Err(AuthError::ConfigError(message)) if message == "RBAC already initialized" => {},
+        Ok(()) => {}
+        Err(AuthError::ConfigError(message)) if message == "RBAC already initialized" => {}
         Err(error) => panic!("module fixture RBAC initialization failed: {error}"),
     }
     let service = TableDefinitionService::new(pool.clone());
@@ -483,14 +503,17 @@ pub async fn enable_profile_modules(pool: &DatabaseContext, profile_name: &str, 
         .into_inner();
     let mut enabled_modules = configuration.selected_modules;
     for module in modules {
-        if !enabled_modules.iter().any(|selected| selected.as_str() == *module) {
+        if !enabled_modules
+            .iter()
+            .any(|selected| selected.as_str() == *module)
+        {
             enabled_modules.push((*module).to_string());
         }
     }
     service
         .set_module_configuration(superadmin_request(SetModuleConfigurationRequest {
-                data_access_updates: Vec::new(),
-                accounting_currency: String::new(),
+            data_access_updates: Vec::new(),
+            accounting_currency: String::new(),
             scope,
             enabled_modules,
         }))
@@ -504,22 +527,35 @@ pub async fn configure_accounting_dates_fixture(
     period_start: &str,
     period_end: &str,
 ) {
-    use common::proto::komp_ac::accounting::{AccountingPeriodType, ConfigureAccountingPeriodRequest};
+    use common::proto::komp_ac::accounting::{
+        AccountingPeriodType, ConfigureAccountingPeriodRequest,
+    };
 
-    server::modules::accounting::configure_accounting_period(pool, ConfigureAccountingPeriodRequest {
-        profile_name: profile_name.to_string(),
-        period_start: period_start.to_string(),
-        period_end: period_end.to_string(),
-        period_type: AccountingPeriodType::Partial.into(),
-        previous_period_id: None,
-    }).await.expect("test profile accounting dates must configure");
+    server::modules::accounting::configure_accounting_period(
+        pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.to_string(),
+            period_start: period_start.to_string(),
+            period_end: period_end.to_string(),
+            period_type: AccountingPeriodType::Partial.into(),
+            previous_period_id: None,
+        },
+    )
+    .await
+    .expect("test profile accounting dates must configure");
 }
 
 pub async fn configure_rate_sources_fixture(pool: &DatabaseContext, profile_name: &str) {
     for currency in ["CZK", "USD"] {
         server::modules::exchange_rates::application::settings::add_currency_source(
-            pool, profile_name, currency, "ecb", true,
-        ).await.expect("test profile default currency source must configure");
+            pool,
+            profile_name,
+            currency,
+            "ecb",
+            true,
+        )
+        .await
+        .expect("test profile default currency source must configure");
     }
 }
 
@@ -647,12 +683,16 @@ pub async fn create_account_fixture(
 
     let mut data = HashMap::from([(
         "account".to_string(),
-        Value { kind: Some(Kind::StringValue(request.account.clone())) },
+        Value {
+            kind: Some(Kind::StringValue(request.account.clone())),
+        },
     )]);
     if denomination_currency != profile_currency {
         data.insert(
             "Account currency".to_string(),
-            Value { kind: Some(Kind::StringValue(denomination_currency.clone())) },
+            Value {
+                kind: Some(Kind::StringValue(denomination_currency.clone())),
+            },
         );
     }
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
@@ -730,32 +770,67 @@ pub async fn close_balance_only_fixture(
         let class: Option<(String, String)> = sqlx::query_as("SELECT physical_name, display_name FROM table_definition_columns WHERE table_definition_id = $1 AND LOWER(field_type) = 'account_statement_class'")
             .bind(table_id).fetch_optional(pool).await.map_err(server::error::internal)?;
         if class.is_none() {
-            server::table_definition::add_table_columns(pool, AddTableColumnsRequest {
-                profile_name: profile.clone(), table_name: table.clone(),
-                columns: vec![ColumnDefinition { name: "Closing fixture class".into(), field_type: "account_statement_class".into(), ..Default::default() }],
-                ..Default::default()
-            }).await?;
+            server::table_definition::add_table_columns(
+                pool,
+                AddTableColumnsRequest {
+                    profile_name: profile.clone(),
+                    table_name: table.clone(),
+                    columns: vec![ColumnDefinition {
+                        name: "Closing fixture class".into(),
+                        field_type: "account_statement_class".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            )
+            .await?;
         }
         let (physical, alias): (String, String) = sqlx::query_as("SELECT physical_name, display_name FROM table_definition_columns WHERE table_definition_id = $1 AND LOWER(field_type) = 'account_statement_class'")
             .bind(table_id).fetch_one(pool).await.map_err(server::error::internal)?;
-        sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {}.{} SET {} = 'A' WHERE NOT deleted AND ({} IS NULL OR {} = '')", quote(&profile), quote(&table), quote(&physical), quote(&physical), quote(&physical))))
-            .execute(pool).await.map_err(server::error::internal)?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {}.{} SET {} = 'A' WHERE NOT deleted AND ({} IS NULL OR {} = '')",
+            quote(&profile),
+            quote(&table),
+            quote(&physical),
+            quote(&physical),
+            quote(&physical)
+        )))
+        .execute(pool)
+        .await
+        .map_err(server::error::internal)?;
         let configured: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM profit_loss_transfer_rules WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND NOT deleted)")
             .bind(&profile)
             .fetch_one(pool).await.map_err(server::error::internal)?;
         if !configured {
-            let text = |value: &str| Value { kind: Some(Kind::StringValue(value.into())) };
+            let text = |value: &str| Value {
+                kind: Some(Kind::StringValue(value.into())),
+            };
             let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
-            server::tables_data::post_table_data(pool, PostTableDataRequest {
-                profile_name: profile.clone(), table_name: table,
-                data: HashMap::from([(account_alias, text("closing-fixture-result")), (alias, text("P"))]),
-            }, &indexer).await?;
+            server::tables_data::post_table_data(
+                pool,
+                PostTableDataRequest {
+                    profile_name: profile.clone(),
+                    table_name: table,
+                    data: HashMap::from([
+                        (account_alias, text("closing-fixture-result")),
+                        (alias, text("P")),
+                    ]),
+                },
+                &indexer,
+            )
+            .await?;
             let result: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'closing-fixture-result'")
                 .bind(&profile).fetch_one(pool).await.map_err(server::error::internal)?;
-            server::tables_data::post_table_data(pool, PostTableDataRequest {
-                profile_name: profile, table_name: "profit_loss_transfer_rules".into(),
-                data: HashMap::from([("result_account".into(), text(&result.to_string()))]),
-            }, &indexer).await?;
+            server::tables_data::post_table_data(
+                pool,
+                PostTableDataRequest {
+                    profile_name: profile,
+                    table_name: "profit_loss_transfer_rules".into(),
+                    data: HashMap::from([("result_account".into(), text(&result.to_string()))]),
+                },
+                &indexer,
+            )
+            .await?;
         }
     }
     server::modules::accounting::close_accounting_period(pool, request, actor).await

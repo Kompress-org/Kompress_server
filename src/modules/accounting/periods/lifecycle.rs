@@ -1,6 +1,7 @@
 //! Accounting-period lifecycle and snapshots.
 
 use super::PeriodStatus;
+use crate::column_types::stored_money::read_money;
 use common::proto::komp_ac::accounting::{
     AccountingPeriod, AccountingPeriodStatus, AccountingPeriodType, ApproveProfileRequest,
     CloseAccountingPeriodRequest, ConfigureAccountingPeriodRequest, GetAccountingPeriodRequest,
@@ -10,7 +11,6 @@ use common::proto::komp_ac::accounting::{
 };
 use jiff::{ToSpan, civil::Date};
 use jiff_sqlx::ToSqlx;
-use crate::column_types::stored_money::read_money;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
@@ -44,12 +44,17 @@ pub async fn configure_accounting_period(
     .await
     .map_err(period_row_error)?;
     if existing.len() > 1 {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-973e39821f8f"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-973e39821f8f",
+        ));
     }
     let existing_id = existing.first().map(|period| period.0);
     if let Some((id, start, end, previous, kind, status)) = existing.first() {
-        if start.to_jiff() == period_start && end.to_jiff() == period_end
-            && *previous == request.previous_period_id && kind == period_type_code(period_type)
+        if start.to_jiff() == period_start
+            && end.to_jiff() == period_end
+            && *previous == request.previous_period_id
+            && kind == period_type_code(period_type)
         {
             tx.commit().await.map_err(period_row_error)?;
             return load_period(db_pool, *id).await;
@@ -60,16 +65,25 @@ pub async fn configure_accounting_period(
         )
         .bind(id).fetch_one(&mut *tx).await.map_err(period_row_error)?;
         let has_journals = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM {})", relations.general_ledger()
+            "SELECT EXISTS (SELECT 1 FROM {})",
+            relations.general_ledger()
         )))
-        .fetch_one(&mut *tx).await.map_err(period_row_error)?;
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(period_row_error)?;
         if *status != PeriodStatus::Open || has_dependents || has_journals {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-886d3f0afe50"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-886d3f0afe50",
+            ));
         }
     }
     if let Some(previous_period_id) = request.previous_period_id {
         if previous_period_id <= 0 {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-933bbef64984"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-933bbef64984",
+            ));
         }
         let previous = sqlx::query_as::<_, (i64, jiff_sqlx::Date, bool)>(
             "SELECT schema_id, period_end,
@@ -80,13 +94,22 @@ pub async fn configure_accounting_period(
         .fetch_optional(&mut *tx).await.map_err(period_row_error)?
         .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-a1e565d20050", &[("v0", format!("{}", previous_period_id))]))?;
         if previous.0 == relations.schema_id() {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-3e577a934dd3"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-3e577a934dd3",
+            ));
         }
         if previous.2 {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-0f99ee665655"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-0f99ee665655",
+            ));
         }
         if previous.1.to_jiff().tomorrow().ok() != Some(period_start) {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-d3480974b67b"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-d3480974b67b",
+            ));
         }
     }
     // Existing first-profile opening activity is retained. Other out-of-range
@@ -95,10 +118,17 @@ pub async fn configure_accounting_period(
         "SELECT EXISTS (SELECT 1 FROM {} WHERE period_end > $2 OR ($3 AND period_start < $1))",
         relations.general_ledger()
     )))
-    .bind(period_start.to_sqlx()).bind(period_end.to_sqlx()).bind(request.previous_period_id.is_some())
-    .fetch_one(&mut *tx).await.map_err(period_row_error)?;
+    .bind(period_start.to_sqlx())
+    .bind(period_end.to_sqlx())
+    .bind(request.previous_period_id.is_some())
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(period_row_error)?;
     if outside {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-19aeaa402818"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-19aeaa402818",
+        ));
     }
     if let Some(id) = existing_id {
         sqlx::query("UPDATE accounting_periods SET period_start = $2, period_end = $3, previous_period_id = $4, period_type = $5, updated_at = CURRENT_TIMESTAMP WHERE id = $1")
@@ -181,12 +211,21 @@ pub(super) async fn close_period_in_transaction(
     .map_err(|error| crate::error::internal(format!("Failed to load accounting period: {error}")))?
     .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-c29b65925082", &[("v0", format!("{}", request.period_id))]))?;
 
-    let financial_year_id: Option<i64> = period.try_get("financial_year_id").map_err(period_row_error)?;
+    let financial_year_id: Option<i64> = period
+        .try_get("financial_year_id")
+        .map_err(period_row_error)?;
     if let Some(year_id) = financial_year_id {
-        let annual_status: PeriodStatus = sqlx::query_scalar("SELECT status FROM accounting_periods WHERE id = $1")
-            .bind(year_id).fetch_one(&mut **tx).await.map_err(period_row_error)?;
+        let annual_status: PeriodStatus =
+            sqlx::query_scalar("SELECT status FROM accounting_periods WHERE id = $1")
+                .bind(year_id)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(period_row_error)?;
         if annual_status != PeriodStatus::Open {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-daf4179722dd"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-daf4179722dd",
+            ));
         }
     }
     let status: PeriodStatus = period.try_get("status").map_err(period_row_error)?;
@@ -216,15 +255,29 @@ pub(super) async fn close_period_in_transaction(
         .bind(previous_period_id)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to load previous period: {error}")))?
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to load previous period: {error}"))
+        })?
         .ok_or_else(|| {
-            crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-a1e565d20050", &[("v0", format!("{}", previous_period_id))])
+            crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-a1e565d20050",
+                &[("v0", format!("{}", previous_period_id))],
+            )
         })?;
         if previous.1 == PeriodStatus::Open {
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-0c110e1d83cf", &[("v0", format!("{}", previous_period_id))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-0c110e1d83cf",
+                &[("v0", format!("{}", previous_period_id))],
+            ));
         }
         if previous.0.to_jiff().tomorrow().ok() != Some(period_start) {
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-482efad74231", &[("v0", format!("{}", previous_period_id))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-482efad74231",
+                &[("v0", format!("{}", previous_period_id))],
+            ));
         }
     }
     let relations = resolve_accounting_relations_for_schema(tx, schema_id).await?;
@@ -235,10 +288,17 @@ pub(super) async fn close_period_in_transaction(
             "SELECT EXISTS (SELECT 1 FROM {} WHERE period_end > $2 OR ($3 AND period_start < $1))",
             relations.general_ledger()
         )))
-        .bind(period_start.to_sqlx()).bind(period_end.to_sqlx()).bind(previous_period_id.is_some())
-        .fetch_one(&mut **tx).await.map_err(period_row_error)?;
+        .bind(period_start.to_sqlx())
+        .bind(period_end.to_sqlx())
+        .bind(previous_period_id.is_some())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(period_row_error)?;
         if outside {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-fa1e9ce80d82"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-fa1e9ce80d82",
+            ));
         }
     }
 
@@ -254,7 +314,14 @@ pub(super) async fn close_period_in_transaction(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to inspect open journals: {error}")))?;
     if open_journals > 0 {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-b257abadaac4", &[("v0", format!("{}", request.period_id)), ("v1", format!("{}", open_journals))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-b257abadaac4",
+            &[
+                ("v0", format!("{}", request.period_id)),
+                ("v1", format!("{}", open_journals)),
+            ],
+        ));
     }
 
     sqlx::query(
@@ -285,20 +352,49 @@ pub(super) async fn close_period_in_transaction(
     }
     if mode == CloseMode::Requested {
         let valuations = super::revaluation::calculate(
-            tx, &relations, request.period_id, period_start, period_end,
-            previous_period_id, &accounting_currency, Some(closed_by_user_id),
-        ).await?;
-        let preview = serde_json::to_string(&valuations).map_err(|error| crate::error::internal(error.to_string()))?;
-        if (!valuations.is_empty() || !request.revaluation_preview.is_empty()) && request.revaluation_preview != preview {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-eb2997928e2a"));
+            tx,
+            &relations,
+            request.period_id,
+            period_start,
+            period_end,
+            previous_period_id,
+            &accounting_currency,
+            Some(closed_by_user_id),
+        )
+        .await?;
+        let preview = serde_json::to_string(&valuations)
+            .map_err(|error| crate::error::internal(error.to_string()))?;
+        if (!valuations.is_empty() || !request.revaluation_preview.is_empty())
+            && request.revaluation_preview != preview
+        {
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-eb2997928e2a",
+            ));
         }
         super::revaluation::post_close(
-            tx, &relations, request.period_id, period_end, &accounting_currency,
-            closed_by_user_id, &valuations,
-        ).await?;
+            tx,
+            &relations,
+            request.period_id,
+            period_end,
+            &accounting_currency,
+            closed_by_user_id,
+            &valuations,
+        )
+        .await?;
     }
     if financial_year_id.is_none() {
-        super::profit_loss::post_close(tx, &relations, request.period_id, period_start, period_end, previous_period_id, &accounting_currency, closed_by_user_id).await?;
+        super::profit_loss::post_close(
+            tx,
+            &relations,
+            request.period_id,
+            period_start,
+            period_end,
+            previous_period_id,
+            &accounting_currency,
+            closed_by_user_id,
+        )
+        .await?;
         super::closing::close_remaining(tx, request.period_id, closed_by_user_id).await?;
     }
 
@@ -327,9 +423,12 @@ pub(super) async fn close_period_in_transaction(
     .bind(closed_by_user_id)
     .execute(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to close accounting period: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to close accounting period: {error}"))
+    })?;
     if financial_year_id.is_none() {
-        super::balance_carry_forward::store_carry_forward_after_close(tx, request.period_id).await?;
+        super::balance_carry_forward::store_carry_forward_after_close(tx, request.period_id)
+            .await?;
     }
 
     Ok(())
@@ -360,7 +459,13 @@ pub async fn reopen_accounting_period(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load accounting period: {error}")))?
-    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-c29b65925082", &[("v0", format!("{}", request.period_id))]))?;
+    .ok_or_else(|| {
+        crate::i18n::status_args(
+            tonic::Code::NotFound,
+            "server-template-c29b65925082",
+            &[("v0", format!("{}", request.period_id))],
+        )
+    })?;
 
     if period.0 == PeriodStatus::Open {
         tx.commit().await.map_err(|error| {
@@ -391,7 +496,14 @@ pub async fn reopen_accounting_period(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to inspect later periods: {error}")))?;
     if let Some((later_period_id, later_status)) = later_non_open {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-9d87801251dd", &[("v0", format!("{}", later_period_id)), ("v1", format!("{}", later_status))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-9d87801251dd",
+            &[
+                ("v0", format!("{}", later_period_id)),
+                ("v1", format!("{}", later_status)),
+            ],
+        ));
     }
 
     sqlx::query(
@@ -401,7 +513,9 @@ pub async fn reopen_accounting_period(
     .bind(request.period_id)
     .execute(&mut *tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to invalidate period balances: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to invalidate period balances: {error}"))
+    })?;
     sqlx::query(
         r#"DELETE FROM accounting_period_denomination_balances
            WHERE period_id = $1"#,
@@ -426,15 +540,30 @@ pub async fn reopen_accounting_period(
     .bind(request.period_id)
     .execute(&mut *tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to reopen accounting period: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to reopen accounting period: {error}"))
+    })?;
     let relations = resolve_accounting_relations_for_schema(&mut tx, schema_id).await?;
-    super::profit_loss::reverse_on_reopen(&mut tx, &relations, request.period_id, reopened_by_user_id).await?;
-    super::revaluation::reverse_on_reopen(&mut tx, &relations, request.period_id, reopened_by_user_id).await?;
+    super::profit_loss::reverse_on_reopen(
+        &mut tx,
+        &relations,
+        request.period_id,
+        reopened_by_user_id,
+    )
+    .await?;
+    super::revaluation::reverse_on_reopen(
+        &mut tx,
+        &relations,
+        request.period_id,
+        reopened_by_user_id,
+    )
+    .await?;
     super::closing::reopen_children(&mut tx, request.period_id, reopened_by_user_id).await?;
-    super::balance_carry_forward::clear_carry_forward_after_reopen(&mut tx, request.period_id).await?;
-    tx.commit()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to commit period reopen: {error}")))?;
+    super::balance_carry_forward::clear_carry_forward_after_reopen(&mut tx, request.period_id)
+        .await?;
+    tx.commit().await.map_err(|error| {
+        crate::error::internal(format!("Failed to commit period reopen: {error}"))
+    })?;
     load_period(db_pool, request.period_id).await
 }
 
@@ -474,12 +603,25 @@ pub async fn approve_profile(
     .bind(relations.schema_id())
     .fetch_all(&mut *tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to inspect profile periods: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to inspect profile periods: {error}"))
+    })?;
     if periods.is_empty() {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-5d2707bebcf9", &[("v0", format!("{}", request.profile_name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-5d2707bebcf9",
+            &[("v0", format!("{}", request.profile_name))],
+        ));
     }
-    if let Some((open_period_id, _)) = periods.iter().find(|(_, status)| *status != PeriodStatus::Closed) {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-c28c39450d1b", &[("v0", format!("{}", open_period_id))]));
+    if let Some((open_period_id, _)) = periods
+        .iter()
+        .find(|(_, status)| *status != PeriodStatus::Closed)
+    {
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-c28c39450d1b",
+            &[("v0", format!("{}", open_period_id))],
+        ));
     }
 
     sqlx::query(
@@ -492,9 +634,9 @@ pub async fn approve_profile(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to approve profile: {error}")))?;
 
-    tx.commit()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to commit profile approval: {error}")))?;
+    tx.commit().await.map_err(|error| {
+        crate::error::internal(format!("Failed to commit profile approval: {error}"))
+    })?;
     profile_approval(db_pool, &request.profile_name).await
 }
 
@@ -507,14 +649,13 @@ pub async fn get_profile_approval(
 
 async fn profile_approval(db_pool: &PgPool, profile_name: &str) -> Result<ProfileApproval, Status> {
     let relations = resolve_accounting_relations(db_pool, profile_name).await?;
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to read profile approval: {error}")))?;
+    let mut tx = db_pool.begin().await.map_err(|error| {
+        crate::error::internal(format!("Failed to read profile approval: {error}"))
+    })?;
     let approval = load_profile_approval(&mut tx, relations.schema_id()).await?;
-    tx.commit()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to read profile approval: {error}")))?;
+    tx.commit().await.map_err(|error| {
+        crate::error::internal(format!("Failed to read profile approval: {error}"))
+    })?;
     Ok(match approval {
         None => ProfileApproval {
             profile_name: profile_name.to_string(),
@@ -554,7 +695,11 @@ pub(crate) async fn ensure_profile_unapproved(
     attempted_action: &str,
 ) -> Result<(), Status> {
     if load_profile_approval(tx, schema_id).await?.is_some() {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-final-3448a8f8ba54", &[("label0", format!("{}", attempted_action))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-final-3448a8f8ba54",
+            &[("label0", format!("{}", attempted_action))],
+        ));
     }
     Ok(())
 }
@@ -591,7 +736,9 @@ pub async fn list_accounting_periods(
     .bind(relations.schema_id())
     .fetch_all(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to list accounting periods: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to list accounting periods: {error}"))
+    })?;
 
     let periods = rows
         .into_iter()
@@ -614,12 +761,22 @@ pub async fn list_period_balances(
     .bind(request.period_id)
     .fetch_optional(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to inspect accounting period: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to inspect accounting period: {error}"))
+    })?;
     let Some((status, denomination_balances_frozen)) = period_snapshot_state else {
-        return Err(crate::i18n::status_args(tonic::Code::NotFound, "server-template-c29b65925082", &[("v0", format!("{}", request.period_id))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::NotFound,
+            "server-template-c29b65925082",
+            &[("v0", format!("{}", request.period_id))],
+        ));
     };
     if status == PeriodStatus::Closed && !denomination_balances_frozen {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-072f0c21c706", &[("v0", format!("{}", request.period_id))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-072f0c21c706",
+            &[("v0", format!("{}", request.period_id))],
+        ));
     }
 
     let rows = sqlx::query(
@@ -669,7 +826,9 @@ pub async fn list_period_balances(
     })?;
     let mut denomination_balances = Vec::with_capacity(denomination_rows.len());
     for row in denomination_rows {
-        let currency: String = row.try_get("denomination_currency").map_err(period_row_error)?;
+        let currency: String = row
+            .try_get("denomination_currency")
+            .map_err(period_row_error)?;
         denomination_balances.push(PeriodDenominationBalance {
             period_id: row.try_get("period_id").map_err(period_row_error)?,
             account: AccountPath::from_segments(
@@ -689,7 +848,9 @@ pub async fn list_period_balances(
         denomination_balances,
         revaluation_preview: if request.preview_revaluation || status == PeriodStatus::Closed {
             super::revaluation::preview(db_pool, request.period_id).await?
-        } else { String::new() },
+        } else {
+            String::new()
+        },
     })
 }
 
@@ -701,18 +862,36 @@ pub(crate) async fn ensure_accounting_date_mutable(
     ensure_profile_date_mutable(tx, schema_id, accounting_date).await
 }
 
-fn validate_profile_date(date: Date, start: Date, end: Date, status: PeriodStatus) -> Result<(), Status> {
+fn validate_profile_date(
+    date: Date,
+    start: Date,
+    end: Date,
+    status: PeriodStatus,
+) -> Result<(), Status> {
     if status != PeriodStatus::Open {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9161f3b6c27b"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-9161f3b6c27b",
+        ));
     }
     if date < start || date > end {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-fae2b55d1631", &[("v0", format!("{}", date)), ("v1", format!("{}", start)), ("v2", format!("{}", end))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-fae2b55d1631",
+            &[
+                ("v0", format!("{}", date)),
+                ("v1", format!("{}", start)),
+                ("v2", format!("{}", end)),
+            ],
+        ));
     }
     Ok(())
 }
 
 async fn ensure_profile_date_mutable(
-    tx: &mut Transaction<'_, Postgres>, schema_id: i64, date: Date,
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    date: Date,
 ) -> Result<(), Status> {
     lock_schema_periods_shared(tx, schema_id).await?;
     ensure_profile_unapproved(tx, schema_id, "changed").await?;
@@ -735,20 +914,28 @@ async fn ensure_profile_date_mutable(
     )
     .bind(schema_id).bind(date.to_sqlx()).fetch_optional(&mut **tx).await.map_err(period_row_error)?;
     if let Some(id) = closed {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-043da8d44a28", &[("v0", format!("{}", date)), ("v1", format!("{}", id))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-043da8d44a28",
+            &[("v0", format!("{}", date)), ("v1", format!("{}", id))],
+        ));
     }
     Ok(())
 }
 
 pub(crate) async fn resolve_accounting_period(
-    tx: &mut Transaction<'_, Postgres>, schema_id: i64, date: Date,
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    date: Date,
 ) -> Result<i64, Status> {
     ensure_accounting_date_mutable(tx, schema_id, date).await?;
     lookup_accounting_period(tx, schema_id, date).await
 }
 
 pub(super) async fn lookup_accounting_period(
-    tx: &mut Transaction<'_, Postgres>, schema_id: i64, date: Date,
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    date: Date,
 ) -> Result<i64, Status> {
     sqlx::query_scalar::<_, i64>(
         "SELECT id FROM accounting_periods
@@ -769,15 +956,31 @@ pub(crate) async fn ensure_journal_period_mutable(
     super::profit_loss::ensure_not_generated(tx, relations.schema_id(), journal_id).await?;
     lock_schema_periods_shared(tx, relations.schema_id()).await?;
     ensure_profile_unapproved(tx, relations.schema_id(), "changed").await?;
-    let (period_id, start, end, status) = sqlx::query_as::<_, (i64, jiff_sqlx::Date, jiff_sqlx::Date, PeriodStatus)>(sqlx::AssertSqlSafe(format!(
+    let (period_id, start, end, status) = sqlx::query_as::<
+        _,
+        (i64, jiff_sqlx::Date, jiff_sqlx::Date, PeriodStatus),
+    >(sqlx::AssertSqlSafe(format!(
         "SELECT period.id, period.period_start, period.period_end, period.status
          FROM {} journal JOIN accounting_periods period ON period.id = journal.accounting_period_id
-         WHERE journal.id = $1", relations.general_ledger()
+         WHERE journal.id = $1",
+        relations.general_ledger()
     )))
-    .bind(journal_id).fetch_optional(&mut **tx).await.map_err(period_row_error)?
-    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-afc9a7b5fb7e", &[("v0", format!("{}", journal_id))]))?;
+    .bind(journal_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(period_row_error)?
+    .ok_or_else(|| {
+        crate::i18n::status_args(
+            tonic::Code::NotFound,
+            "server-template-afc9a7b5fb7e",
+            &[("v0", format!("{}", journal_id))],
+        )
+    })?;
     if status != PeriodStatus::Open {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-bba6fefbd246"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-bba6fefbd246",
+        ));
     }
     ensure_accounting_date_mutable(tx, relations.schema_id(), start.to_jiff()).await?;
     ensure_accounting_date_mutable(tx, relations.schema_id(), end.to_jiff()).await?;
@@ -786,7 +989,10 @@ pub(crate) async fn ensure_journal_period_mutable(
 
 pub(super) fn resolve_period_type(period_type: i32) -> Result<AccountingPeriodType, Status> {
     match AccountingPeriodType::try_from(period_type) {
-        Ok(AccountingPeriodType::Unspecified) | Err(_) => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d7452a4d17a0")),
+        Ok(AccountingPeriodType::Unspecified) | Err(_) => Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-d7452a4d17a0",
+        )),
         Ok(known) => Ok(known),
     }
 }
@@ -812,18 +1018,24 @@ pub(super) fn period_span_end(
     if period_type == AccountingPeriodType::Partial {
         let period_end = parse_accounting_date(requested_end, "period_end")?;
         if period_end < period_start {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b58f0fc783d8"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-b58f0fc783d8",
+            ));
         }
         return Ok(period_end);
     }
 
     if !requested_end.trim().is_empty() {
-        return Err(Status::invalid_argument(
-            crate::i18n::text("server-final-2c34a3b95e91"),
-        ));
+        return Err(Status::invalid_argument(crate::i18n::text(
+            "server-final-2c34a3b95e91",
+        )));
     }
     if period_start.day() != 1 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6bcf5d7c655f"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-6bcf5d7c655f",
+        ));
     }
     let months: i64 = match period_type {
         AccountingPeriodType::Year => 12,
@@ -838,10 +1050,18 @@ pub(super) fn period_span_end(
 pub(crate) fn parse_accounting_date(value: &str, field_name: &str) -> Result<Date, Status> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-7c872a4713ab", &[("v0", format!("{}", field_name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-7c872a4713ab",
+            &[("v0", format!("{}", field_name))],
+        ));
     }
     crate::column_types::temporal::parse_civil_date(trimmed, "Date").map_err(|_| {
-        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-0d1d6bd1cb99", &[("v0", format!("{}", field_name))])
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-0d1d6bd1cb99",
+            &[("v0", format!("{}", field_name))],
+        )
     })
 }
 
@@ -853,7 +1073,10 @@ fn validate_period_id(period_id: i64) -> Result<(), Status> {
     if period_id > 0 {
         Ok(())
     } else {
-        Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ad97f158d62c"))
+        Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-ad97f158d62c",
+        ))
     }
 }
 
@@ -865,8 +1088,16 @@ async fn period_schema_id(
         .bind(period_id)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to locate accounting period: {error}")))?
-        .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-c29b65925082", &[("v0", format!("{}", period_id))]))
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to locate accounting period: {error}"))
+        })?
+        .ok_or_else(|| {
+            crate::i18n::status_args(
+                tonic::Code::NotFound,
+                "server-template-c29b65925082",
+                &[("v0", format!("{}", period_id))],
+            )
+        })
 }
 
 pub(crate) async fn lock_schema_periods_shared(
@@ -893,7 +1124,9 @@ pub(crate) async fn lock_schema_periods_exclusive(
         .bind(lock_name)
         .execute(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to coordinate period state: {error}")))?;
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to coordinate period state: {error}"))
+        })?;
     Ok(())
 }
 
@@ -919,7 +1152,13 @@ pub(crate) async fn load_period<'e>(
     .fetch_optional(executor)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load accounting period: {error}")))?
-    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-c29b65925082", &[("v0", format!("{}", period_id))]))?;
+    .ok_or_else(|| {
+        crate::i18n::status_args(
+            tonic::Code::NotFound,
+            "server-template-c29b65925082",
+            &[("v0", format!("{}", period_id))],
+        )
+    })?;
     period_from_row(row)
 }
 
@@ -964,7 +1203,9 @@ pub(crate) fn parse_stored_period_type(value: &str) -> Result<AccountingPeriodTy
         "month" => Ok(AccountingPeriodType::Month),
         "year" => Ok(AccountingPeriodType::Year),
         "partial" => Ok(AccountingPeriodType::Partial),
-        _ => Err(crate::error::internal(format!("Unknown accounting period type '{value}'"))),
+        _ => Err(crate::error::internal(format!(
+            "Unknown accounting period type '{value}'"
+        ))),
     }
 }
 
@@ -976,8 +1217,16 @@ async fn resolve_accounting_relations_for_schema(
         .bind(schema_id)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to resolve period profile: {error}")))?
-        .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-fdffe6820d23", &[("v0", format!("{}", schema_id))]))?;
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to resolve period profile: {error}"))
+        })?
+        .ok_or_else(|| {
+            crate::i18n::status_args(
+                tonic::Code::NotFound,
+                "server-template-fdffe6820d23",
+                &[("v0", format!("{}", schema_id))],
+            )
+        })?;
     resolve_accounting_relations_in_transaction(tx, &profile_name).await
 }
 
@@ -992,7 +1241,8 @@ fn configure_period_error(error: sqlx::Error) -> Status {
         error
             .as_database_error()
             .and_then(|database_error| database_error.constraint()),
-        Some("accounting_periods_one_root_per_scope") | Some("accounting_periods_one_successor_per_scope")
+        Some("accounting_periods_one_root_per_scope")
+            | Some("accounting_periods_one_successor_per_scope")
     ) {
         crate::i18n::status(tonic::Code::FailedPrecondition, "server-b777237aba12")
     } else if error
@@ -1007,7 +1257,10 @@ fn configure_period_error(error: sqlx::Error) -> Status {
 }
 
 fn money_text(row: &sqlx::postgres::PgRow, column: &str, currency: &str) -> Result<String, Status> {
-    Ok(read_money(row, column, currency)?.amount().normalize().to_string())
+    Ok(read_money(row, column, currency)?
+        .amount()
+        .normalize()
+        .to_string())
 }
 
 fn period_row_error(error: sqlx::Error) -> Status {
@@ -1026,7 +1279,12 @@ mod tests {
             assert!(validate_profile_date(day, start, end, PeriodStatus::Open).is_ok());
         }
         for day in [date(2000, 12, 31), date(2001, 2, 1), date(2001, 5, 20)] {
-            assert_eq!(validate_profile_date(day, start, end, PeriodStatus::Open).unwrap_err().code(), tonic::Code::InvalidArgument);
+            assert_eq!(
+                validate_profile_date(day, start, end, PeriodStatus::Open)
+                    .unwrap_err()
+                    .code(),
+                tonic::Code::InvalidArgument
+            );
         }
         assert!(resolve_create_accounting_date("").is_err());
         assert!(resolve_create_accounting_date("   ").is_err());
@@ -1037,7 +1295,12 @@ mod tests {
         let start = date(2001, 1, 1);
         let end = date(2001, 1, 31);
         for day in [date(2000, 12, 31), start, date(2001, 5, 20)] {
-            assert_eq!(validate_profile_date(day, start, end, PeriodStatus::Closed).unwrap_err().code(), tonic::Code::FailedPrecondition);
+            assert_eq!(
+                validate_profile_date(day, start, end, PeriodStatus::Closed)
+                    .unwrap_err()
+                    .code(),
+                tonic::Code::FailedPrecondition
+            );
         }
     }
 
@@ -1052,7 +1315,10 @@ mod tests {
             .bind(first).fetch_one(&pool).await.unwrap();
         let error = sqlx::query("INSERT INTO accounting_periods (schema_id, period_start, period_end, period_type, previous_period_id) VALUES ($1, '2001-02-01', '2001-02-28', 'month', $2)")
             .bind(first).bind(january).execute(&pool).await.unwrap_err();
-        assert_eq!(error.as_database_error().unwrap().constraint(), Some("accounting_periods_one_financial_year_per_profile"));
+        assert_eq!(
+            error.as_database_error().unwrap().constraint(),
+            Some("accounting_periods_one_financial_year_per_profile")
+        );
         sqlx::query("INSERT INTO accounting_periods (schema_id, period_start, period_end, period_type, previous_period_id) VALUES ($1, '2001-02-01', '2001-02-28', 'month', $2)")
             .bind(second).bind(january).execute(&pool).await.unwrap();
         let open: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounting_periods WHERE schema_id IN ($1, $2) AND status = 'open'")
@@ -1062,7 +1328,6 @@ mod tests {
             .bind(first).bind(january).fetch_one(&pool).await.unwrap();
         sqlx::query("INSERT INTO accounting_periods (schema_id, financial_year_id, period_start, period_end, period_type, previous_period_id) VALUES ($1, $2, '2001-01-16', '2001-01-31', 'partial', $3)")
             .bind(first).bind(january).bind(internal).execute(&pool).await.unwrap();
-
     }
 
     #[test]

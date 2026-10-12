@@ -7,7 +7,6 @@
 //! nothing like its real column name, so an alias standing in for either would
 //! fail rather than pass by coincidence.
 
-use server::db::DatabaseContext;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
@@ -17,6 +16,7 @@ use common::proto::komp_ac::tables_data::{
 };
 use prost_types::Value;
 use prost_types::value::Kind;
+use server::db::DatabaseContext;
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
 use server::table_script::post_table_script;
@@ -44,7 +44,9 @@ fn text_value(value: &str) -> Value {
 }
 
 fn text_column(name: &str) -> ColumnDefinition {
-    ColumnDefinition { linked_value: None, required: false,
+    ColumnDefinition {
+        linked_value: None,
+        required: false,
         quantity_ledger: false,
         boolean_ledger: 0,
         name: name.to_string(),
@@ -61,7 +63,9 @@ fn indexer_channel() -> mpsc::Sender<IndexCommand> {
 }
 
 fn int_column(name: &str) -> ColumnDefinition {
-    ColumnDefinition { linked_value: None, required: false,
+    ColumnDefinition {
+        linked_value: None,
+        required: false,
         quantity_ledger: false,
         boolean_ledger: 0,
         name: name.to_string(),
@@ -129,7 +133,9 @@ async fn invoice_and_lines(pool: &DatabaseContext) {
             profile_name: PROFILE.to_string(),
             table_name: "line".to_string(),
             columns: vec![
-                ColumnDefinition { linked_value: None, required: false,
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     name: "patri_k".into(),
                     field_type: "link(invoice)".into(),
                     rounding: 0,
@@ -183,7 +189,12 @@ async fn add_line_named(
     .unwrap();
 }
 
-async fn add_line(pool: &DatabaseContext, indexer_tx: &mpsc::Sender<IndexCommand>, invoice: i64, amount: f64) {
+async fn add_line(
+    pool: &DatabaseContext,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    invoice: i64,
+    amount: f64,
+) {
     add_line_named(pool, indexer_tx, "patri_k", invoice, amount).await;
 }
 
@@ -202,7 +213,9 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
                 data: HashMap::from([("total".to_string(), text_value(""))]),
             },
             &indexer_tx,
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
         add_line(&pool, &indexer_tx, invoice.inserted_id, amount).await;
         invoices.push(invoice.inserted_id);
     }
@@ -225,10 +238,18 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
             ],
             ..Default::default()
         },
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
     for (target, script) in [
-        ("total", r#"(steel_related_aggregate "sum" "line" "amount" "invoice")"#),
-        ("own_total", r#"(steel_related_aggregate "sum" "report" "amount" "report")"#),
+        (
+            "total",
+            r#"(steel_related_aggregate "sum" "line" "amount" "invoice")"#,
+        ),
+        (
+            "own_total",
+            r#"(steel_related_aggregate "sum" "report" "amount" "report")"#,
+        ),
     ] {
         post_table_script(
             &pool,
@@ -238,7 +259,9 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
                 script: script.to_string(),
                 description: String::new(),
             },
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
     }
     let report = post_table_data(
         &pool,
@@ -246,15 +269,24 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
             profile_name: PROFILE.to_string(),
             table_name: "report".to_string(),
             data: HashMap::from([
-                ("selected_invoice".to_string(), number_value(invoices[0] as f64)),
+                (
+                    "selected_invoice".to_string(),
+                    number_value(invoices[0] as f64),
+                ),
                 ("amount".to_string(), number_value(5.0)),
                 ("total".to_string(), text_value("10")),
                 ("own_total".to_string(), text_value("5")),
             ]),
         },
         &indexer_tx,
-    ).await.unwrap();
-    for (old, new) in [("selected_invoice", "customer.invoice"), ("amount", "SUM🙂"), ("own_total", "own_sum")] {
+    )
+    .await
+    .unwrap();
+    for (old, new) in [
+        ("selected_invoice", "customer.invoice"),
+        ("amount", "SUM🙂"),
+        ("own_total", "own_sum"),
+    ] {
         crate::common::set_single_column_alias(
             &pool,
             crate::common::SingleColumnAliasChange {
@@ -263,7 +295,9 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
                 old_column_name: old.to_string(),
                 new_column_name: new.to_string(),
             },
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
     }
     let mut revision = report.row_revision;
     let hydrated = server::table_script::hydrate_script_dependencies(
@@ -279,30 +313,84 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
                 ("own_sum".to_string(), "5".to_string()),
             ]),
         },
-    ).await.unwrap();
-    assert_eq!(hydrated.aggregates.iter().find(|value| value.target_table == "line").unwrap().value, "32");
-    assert_eq!(hydrated.aggregates.iter().find(|value| value.target_table == "report").unwrap().value, "7");
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        hydrated
+            .aggregates
+            .iter()
+            .find(|value| value.target_table == "line")
+            .unwrap()
+            .value,
+        "32"
+    );
+    assert_eq!(
+        hydrated
+            .aggregates
+            .iter()
+            .find(|value| value.target_table == "report")
+            .unwrap()
+            .value,
+        "7"
+    );
     for (data, expected_total, expected_own_total, succeeds) in [
-        (HashMap::from([
-            ("customer.invoice".to_string(), number_value(invoices[1] as f64)),
-            ("total".to_string(), text_value("10")),
-        ]), "10", "5", false),
-        (HashMap::from([
-            ("customer.invoice".to_string(), number_value(invoices[1] as f64)),
-            ("total".to_string(), text_value("32")),
-        ]), "32", "5", true),
-        (HashMap::from([
-            ("sum".to_string(), number_value(7.0)),
-            ("own_sum".to_string(), text_value("5")),
-        ]), "32", "5", false),
-        (HashMap::from([
-            ("sum".to_string(), number_value(7.0)),
-            ("own_sum".to_string(), text_value("7")),
-        ]), "32", "7", true),
-        (HashMap::from([
-            ("customer.invoice".to_string(), Value { kind: Some(Kind::NullValue(0)) }),
-            ("total".to_string(), text_value("")),
-        ]), "", "7", true),
+        (
+            HashMap::from([
+                (
+                    "customer.invoice".to_string(),
+                    number_value(invoices[1] as f64),
+                ),
+                ("total".to_string(), text_value("10")),
+            ]),
+            "10",
+            "5",
+            false,
+        ),
+        (
+            HashMap::from([
+                (
+                    "customer.invoice".to_string(),
+                    number_value(invoices[1] as f64),
+                ),
+                ("total".to_string(), text_value("32")),
+            ]),
+            "32",
+            "5",
+            true,
+        ),
+        (
+            HashMap::from([
+                ("sum".to_string(), number_value(7.0)),
+                ("own_sum".to_string(), text_value("5")),
+            ]),
+            "32",
+            "5",
+            false,
+        ),
+        (
+            HashMap::from([
+                ("sum".to_string(), number_value(7.0)),
+                ("own_sum".to_string(), text_value("7")),
+            ]),
+            "32",
+            "7",
+            true,
+        ),
+        (
+            HashMap::from([
+                (
+                    "customer.invoice".to_string(),
+                    Value {
+                        kind: Some(Kind::NullValue(0)),
+                    },
+                ),
+                ("total".to_string(), text_value("")),
+            ]),
+            "",
+            "7",
+            true,
+        ),
     ] {
         let result = put_table_data_confirmed_for_timezone(
             &pool,
@@ -317,9 +405,12 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
             "UTC",
             None,
             vec![PROFILE.to_string()],
-        ).await;
+        )
+        .await;
         if succeeds {
-            revision = result.expect("pending aggregate must validate").row_revision;
+            revision = result
+                .expect("pending aggregate must validate")
+                .row_revision;
         } else {
             assert!(result.unwrap_err().message().contains("Script calculated"));
         }
@@ -330,7 +421,9 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
                 table_name: "report".to_string(),
                 id: report.inserted_id,
             },
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
         assert_eq!(stored.data.get("total").unwrap(), expected_total);
         assert_eq!(stored.data.get("own_sum").unwrap(), expected_own_total);
     }
@@ -441,7 +534,6 @@ async fn renaming_the_travelled_link_leaves_the_aggregate_working(pool: sqlx::Pg
     );
 }
 
-
 /// The point of the alias: an admin renames a column on a table full of data,
 /// and every script that reads it carries on without being touched.
 #[sqlx::test]
@@ -468,10 +560,7 @@ async fn a_column_is_renamed_while_the_table_holds_data(pool: sqlx::PgPool) {
 
     // Both of the names the script uses: the column it sums, and the link it
     // travels to reach it.
-    for (table, old, new) in [
-        ("line", "amount", "suma"),
-        ("line", "patri_k", "faktura"),
-    ] {
+    for (table, old, new) in [("line", "amount", "suma"), ("line", "patri_k", "faktura")] {
         set_single_column_alias(
             &pool,
             SingleColumnAliasChange {
@@ -483,7 +572,10 @@ async fn a_column_is_renamed_while_the_table_holds_data(pool: sqlx::PgPool) {
         )
         .await
         .unwrap_or_else(|error| {
-            panic!("renaming '{}' should not be refused over held data: {}", old, error)
+            panic!(
+                "renaming '{}' should not be refused over held data: {}",
+                old, error
+            )
         });
     }
 

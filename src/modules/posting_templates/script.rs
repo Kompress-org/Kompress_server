@@ -54,7 +54,10 @@ impl AmountScript {
         crate::steel::sandbox::safety::validate_script_is_read_only(source)
             .map_err(|error| script_error(&error))?;
         let (rewritten, names) = rewrite_inputs(source).map_err(|error| script_error(&error))?;
-        let inputs = names.iter().map(|name| InputKey::parse(name)).collect::<Result<_, _>>()?;
+        let inputs = names
+            .iter()
+            .map(|name| InputKey::parse(name))
+            .collect::<Result<_, _>>()?;
         let executable = crate::steel::decimal_transform::transform(&rewritten)
             .map_err(|error| script_error(&error))?;
         Ok(Self { executable, inputs })
@@ -66,21 +69,35 @@ impl AmountScript {
 
     /// Runs the script and returns its last value as money in `currency`,
     /// rounded half-up to the currency's minor unit like every ledger amount.
-    pub(super) async fn evaluate(&self, inputs: &ScriptInputs, currency: &str) -> Result<IsoMoney, Status> {
-        let context = SteelContext::new(inputs.clone(), HashMap::new(), HashSet::new(), Some(currency.to_string()))
-            .with_money_rounding(MoneyRounding::HalfUp);
+    pub(super) async fn evaluate(
+        &self,
+        inputs: &ScriptInputs,
+        currency: &str,
+    ) -> Result<IsoMoney, Status> {
+        let context = SteelContext::new(
+            inputs.clone(),
+            HashMap::new(),
+            HashSet::new(),
+            Some(currency.to_string()),
+        )
+        .with_money_rounding(MoneyRounding::HalfUp);
         let (values, effects) = crate::steel::execution::execute_script_with_reused_engine(
-            self.executable.clone(), "STRINGS", context,
+            self.executable.clone(),
+            "STRINGS",
+            context,
         )
         .await
         .map_err(|error| script_error(&error.to_string()))?
         .into_strings_and_ledger_effects();
         if !effects.is_empty() {
-            return Err(crate::i18n::status(Code::InvalidArgument, "server-972100101be0"));
+            return Err(crate::i18n::status(
+                Code::InvalidArgument,
+                "server-972100101be0",
+            ));
         }
-        let amount = values.last().ok_or_else(|| {
-            crate::i18n::status(Code::InvalidArgument, "server-ec65697ba18e")
-        })?;
+        let amount = values
+            .last()
+            .ok_or_else(|| crate::i18n::status(Code::InvalidArgument, "server-ec65697ba18e"))?;
         parse_decimal_exact(amount)
             .and_then(|amount| money_from_decimal(amount, currency))
             .map_err(|error| script_error(&error))
@@ -88,19 +105,29 @@ impl AmountScript {
 }
 
 fn script_error(detail: &str) -> Status {
-    crate::i18n::status_args(Code::InvalidArgument, "server-template-14a4a2e35857", &[("detail0", detail.to_string())])
+    crate::i18n::status_args(
+        Code::InvalidArgument,
+        "server-template-14a4a2e35857",
+        &[("detail0", detail.to_string())],
+    )
 }
 
 /// Replaces each `$key` identifier with a read of that input and returns the
 /// referenced keys. Quoted data and string literals are left untouched.
 fn rewrite_inputs(script: &str) -> Result<(String, BTreeSet<String>), String> {
     let expressions = Parser::parse(script).map_err(|error| error.to_string())?;
-    let mut rewriter = InputRewriter { edits: Vec::new(), inputs: BTreeSet::new(), forbidden: None };
+    let mut rewriter = InputRewriter {
+        edits: Vec::new(),
+        inputs: BTreeSet::new(),
+        forbidden: None,
+    };
     for expression in &expressions {
         rewriter.visit(expression);
     }
     if let Some(name) = rewriter.forbidden {
-        return Err(format!("'{name}' cannot be used in a posting template amount"));
+        return Err(format!(
+            "'{name}' cannot be used in a posting template amount"
+        ));
     }
     rewriter.edits.sort_by_key(|(start, _, _)| *start);
     let mut output = String::with_capacity(script.len());
@@ -128,7 +155,9 @@ impl<'a> VisitorMutUnitRef<'a> for InputRewriter {
     }
 
     fn visit_atom(&mut self, atom: &'a Atom) {
-        let TokenType::Identifier(name) = &atom.syn.ty else { return };
+        let TokenType::Identifier(name) = &atom.syn.ty else {
+            return;
+        };
         let name = name.resolve();
         if let Some(input) = name.strip_prefix('$') {
             // Every referenced name is returned, and the caller rejects any
@@ -136,7 +165,11 @@ impl<'a> VisitorMutUnitRef<'a> for InputRewriter {
             // escaping, are spliced into the script.
             if InputKey::parse(input).is_ok() {
                 let replacement = format!("(steel_get_column \"{INPUT_TABLE}\" \"{input}\")");
-                self.edits.push((atom.syn.span.start as usize, atom.syn.span.end as usize, replacement));
+                self.edits.push((
+                    atom.syn.span.start as usize,
+                    atom.syn.span.end as usize,
+                    replacement,
+                ));
             }
             self.inputs.insert(input.to_string());
         } else if FORBIDDEN.contains(&name) && self.forbidden.is_none() {

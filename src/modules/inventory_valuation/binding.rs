@@ -40,7 +40,11 @@ pub(super) struct Column {
 impl Column {
     fn require(&self, allowed: &[ColumnKind]) -> Result<(), Status> {
         if !allowed.contains(&self.kind) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-6f10bab34efe", &[("v0", format!("{}", self.id))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-6f10bab34efe",
+                &[("v0", format!("{}", self.id))],
+            ));
         }
         Ok(())
     }
@@ -62,14 +66,23 @@ impl UnitConversion {
                 || unit.chars().count() > 32
                 || unit.chars().any(char::is_control)
             {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-90c2d846f42b"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-90c2d846f42b",
+                ));
             }
         }
         if self.numerator <= Decimal::ZERO || self.denominator <= Decimal::ZERO {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4b1e5e3c8799"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-4b1e5e3c8799",
+            ));
         }
         if self.base == self.input && self.numerator != self.denominator {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e2e51c426d0d"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-e2e51c426d0d",
+            ));
         }
         Ok(())
     }
@@ -77,7 +90,10 @@ impl UnitConversion {
     pub fn convert(&self, quantity: Decimal) -> Result<Decimal, Status> {
         self.validate()?;
         if quantity < Decimal::ZERO {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-36235a5b1946"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-36235a5b1946",
+            ));
         }
         exact_decimal(&(rational(quantity) * rational(self.numerator) / rational(self.denominator)))
             .map_err(Status::out_of_range)
@@ -140,15 +156,26 @@ impl Binding {
         tables.extend(header_table_id);
         tables.sort_unstable();
         tables.dedup();
-        let available: Vec<i64> = sqlx::query_scalar("SELECT id FROM table_definitions WHERE id = ANY($1) AND deleted = FALSE ORDER BY id")
-            .bind(&tables).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+        let available: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM table_definitions WHERE id = ANY($1) AND deleted = FALSE ORDER BY id",
+        )
+        .bind(&tables)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(crate::error::internal)?;
         if available != tables {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1e033ac50a27"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-1e033ac50a27",
+            ));
         }
         for table_id in &tables {
             let source = table_source::load(&mut *connection, *table_id).await?;
             if source.schema_id != schema_id {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-956f2a908584"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-956f2a908584",
+                ));
             }
         }
         let rows = sqlx::query(
@@ -184,7 +211,10 @@ impl Binding {
             let field_type: String = row.try_get("field_type").map_err(crate::error::internal)?;
             let declared_link = crate::table_definition::models::link_target(&field_type).is_some();
             if declared_link != target_table_id.is_some() {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1c69d6c1f668"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-1c69d6c1f668",
+                ));
             }
             let kind = if target_table_id.is_some() {
                 ColumnKind::Link
@@ -198,7 +228,11 @@ impl Binding {
                     "instant" => ColumnKind::Instant,
                     "boolean" => ColumnKind::Boolean,
                     _ => {
-                        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-83d36ace0536", &[("v0", format!("{}", id))]));
+                        return Err(crate::i18n::status_args(
+                            tonic::Code::InvalidArgument,
+                            "server-template-83d36ace0536",
+                            &[("v0", format!("{}", id))],
+                        ));
                     }
                 }
             };
@@ -279,14 +313,17 @@ impl Binding {
             .values()
             .filter(|column| column.kind == ColumnKind::Link)
         {
-            let target = column
-                .target_table_id
-                .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-594feb546cdd"))?;
+            let target = column.target_table_id.ok_or_else(|| {
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-594feb546cdd")
+            })?;
             let linked = table_source::load(&mut *connection, target).await?;
             if linked.schema_id != schema_id
                 && !(column.id == binding.item.id && linked.schema == GLOBAL_SCHEMA_NAME)
             {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1c94169ef249"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-1c94169ef249",
+                ));
             }
         }
         Ok(binding)
@@ -295,7 +332,10 @@ impl Binding {
     pub fn validate(&self) -> Result<(), Status> {
         self.units.validate()?;
         if self.source_table_id <= 0 || self.schema_id <= 0 || self.id <= 0 {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-da1e3b8137df"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-da1e3b8137df",
+            ));
         }
         self.item.require(&[ColumnKind::Link])?;
         self.quantity
@@ -308,7 +348,10 @@ impl Binding {
             .chain(self.original.iter())
         {
             if column.table_id != self.source_table_id {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-44dde2d6746b"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-44dde2d6746b",
+                ));
             }
         }
         match (self.header_table_id, &self.header_link) {
@@ -318,7 +361,10 @@ impl Binding {
                     && link.table_id == self.source_table_id
                     && link.target_table_id == Some(header) => {}
             _ => {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b754b93df8f7"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-b754b93df8f7",
+                ));
             }
         }
         for column in self
@@ -337,31 +383,56 @@ impl Binding {
             .map_err(Status::invalid_argument)?;
         }
         if self.effect.requires_amount() && self.amount.is_none() {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e5e63f6b10c8"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-e5e63f6b10c8",
+            ));
         }
         if self.effect.requires_original() && self.original.is_none() {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6b0ee9240879"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-6b0ee9240879",
+            ));
         }
-        match (&self.provisional, &self.estimate_reason, &self.estimate_date) {
+        match (
+            &self.provisional,
+            &self.estimate_reason,
+            &self.estimate_date,
+        ) {
             (None, None, None) => {}
-            (Some(flag), Some(reason), Some(date)) if matches!(self.effect, BindingEffect::Opening | BindingEffect::Receipt) => {
+            (Some(flag), Some(reason), Some(date))
+                if matches!(self.effect, BindingEffect::Opening | BindingEffect::Receipt) =>
+            {
                 flag.require(&[ColumnKind::Boolean])?;
                 reason.require(&[ColumnKind::Text])?;
                 date.require(&[ColumnKind::Date])?;
             }
-            _ => return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e96ee0335b42")),
+            _ => {
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-e96ee0335b42",
+                ));
+            }
         }
-        if let Some(date) = &self.accounting_date { date.require(&[ColumnKind::Date])?; }
+        if let Some(date) = &self.accounting_date {
+            date.require(&[ColumnKind::Date])?;
+        }
         if matches!(
             self.effect,
             BindingEffect::Transfer | BindingEffect::Dispatch
         ) && (self.location.is_none() || self.destination.is_none())
         {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2b6e3de9db72"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-2b6e3de9db72",
+            ));
         }
         if let (Some(from), Some(to)) = (&self.location, &self.destination) {
             if from.id == to.id || from.target_table_id != to.target_table_id {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ee92953e9fba"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-ee92953e9fba",
+                ));
             }
         }
         match (self.trigger, &self.posting) {
@@ -369,11 +440,17 @@ impl Binding {
             (PostingTrigger::BooleanTransition, Some(column)) => {
                 column.require(&[ColumnKind::Boolean])?;
                 if column.table_id != self.header_table_id.unwrap_or(self.source_table_id) {
-                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-06b5f971b9e6"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-06b5f971b9e6",
+                    ));
                 }
             }
             _ => {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-cec1c9dfe007"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-cec1c9dfe007",
+                ));
             }
         }
         match (self.ownership, &self.owned) {
@@ -382,7 +459,10 @@ impl Binding {
                 column.require(&[ColumnKind::Boolean])?
             }
             _ => {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-671d70405259"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-671d70405259",
+                ));
             }
         }
         let roles = [&self.item, &self.quantity, &self.date]
@@ -394,8 +474,11 @@ impl Binding {
             .chain(self.original.iter())
             .chain(self.posting.iter())
             .chain(self.owned.iter());
-        let roles = roles.chain(self.provisional.iter()).chain(self.estimate_reason.iter())
-            .chain(self.estimate_date.iter()).chain(self.accounting_date.iter());
+        let roles = roles
+            .chain(self.provisional.iter())
+            .chain(self.estimate_reason.iter())
+            .chain(self.estimate_date.iter())
+            .chain(self.accounting_date.iter());
         let mut ids = BTreeSet::new();
         for column in roles {
             if column.id <= 0
@@ -405,10 +488,16 @@ impl Binding {
                 || (column.kind == ColumnKind::Link
                     && column.target_table_id.is_none_or(|id| id <= 0))
             {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c14ef00544a4"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-c14ef00544a4",
+                ));
             }
             if !ids.insert(column.id) {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b97b2eb9308c"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-b97b2eb9308c",
+                ));
             }
         }
         Ok(())

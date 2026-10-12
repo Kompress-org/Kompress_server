@@ -13,22 +13,39 @@ pub(crate) struct PostingOptions(pub crate::currency_conversion::CurrencyConvers
 pub(crate) struct PostingOutput(Option<i64>);
 pub(crate) struct AccountDefinitionPath(String);
 
-pub(super) fn posting_reference(record_id: i64) -> common::proto::komp_ac::common::ModuleRecordReference {
+pub(super) fn posting_reference(
+    record_id: i64,
+) -> common::proto::komp_ac::common::ModuleRecordReference {
     common::proto::komp_ac::common::ModuleRecordReference {
-        module_id: "accounting".into(), table_name: super::GENERAL_LEDGER_TABLE_NAME.into(), record_id,
+        module_id: "accounting".into(),
+        table_name: super::GENERAL_LEDGER_TABLE_NAME.into(),
+        record_id,
     }
 }
 
 impl AccountingCapability {
-    pub(crate) fn row_options(&self, selection: &crate::currency_conversion::CurrencyConversionOptions) -> (PostingOptions, Vec<u8>) {
-        (PostingOptions(selection.clone()), prost::Message::encode_to_vec(selection))
+    pub(crate) fn row_options(
+        &self,
+        selection: &crate::currency_conversion::CurrencyConversionOptions,
+    ) -> (PostingOptions, Vec<u8>) {
+        (
+            PostingOptions(selection.clone()),
+            prost::Message::encode_to_vec(selection),
+        )
     }
 }
 
 impl Capability for AccountingCapability {
-    fn supports_inventory_accounting(&self) -> bool { true }
+    fn supports_inventory_accounting(&self) -> bool {
+        true
+    }
 
-    async fn uses_inventory_binding(&self, connection: &mut PgConnection, schema_id: i64, binding_id: i64) -> Result<bool, Status> {
+    async fn uses_inventory_binding(
+        &self,
+        connection: &mut PgConnection,
+        schema_id: i64,
+        binding_id: i64,
+    ) -> Result<bool, Status> {
         super::inventory::uses_binding(connection, schema_id, binding_id).await
     }
 
@@ -36,11 +53,19 @@ impl Capability for AccountingCapability {
         super::inventory::authorize_read(role, profile)
     }
 
-    async fn inventory_accounting_currency(&self, tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<String, Status> {
+    async fn inventory_accounting_currency(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        schema_id: i64,
+    ) -> Result<String, Status> {
         super::inventory::profile_currency(tx, schema_id).await
     }
 
-    async fn inventory_accounting_revisions(&self, tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<Vec<(i64, i64, bool)>, Status> {
+    async fn inventory_accounting_revisions(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        schema_id: i64,
+    ) -> Result<Vec<(i64, i64, bool)>, Status> {
         super::inventory::posting_revisions(tx, schema_id).await
     }
     type DefinitionState = super::table_definition::AccountingDefinition;
@@ -61,7 +86,11 @@ impl Capability for AccountingCapability {
     }
 
     fn exposed_data(&self) -> &'static [crate::capabilities::contracts::DataExport] {
-        &[super::data_exports::PERIOD_BALANCES, super::data_exports::REPORT_ACCOUNT_METADATA, super::data_exports::REPORT_CLOSING_ACTIVITY]
+        &[
+            super::data_exports::PERIOD_BALANCES,
+            super::data_exports::REPORT_ACCOUNT_METADATA,
+            super::data_exports::REPORT_CLOSING_ACTIVITY,
+        ]
     }
 
     fn tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> {
@@ -76,15 +105,24 @@ impl Capability for AccountingCapability {
         Some(super::blueprint::AccountingBlueprint)
     }
 
-    fn column_roles(&self) -> &'static [crate::capabilities::contracts::ColumnRole] { super::column_roles::ROLES }
+    fn column_roles(&self) -> &'static [crate::capabilities::contracts::ColumnRole] {
+        super::column_roles::ROLES
+    }
 
     fn allows_system_column_alias(&self, canonical_alias: &str) -> bool {
         canonical_alias == common::system_column::ACCOUNT_API_COLUMN
     }
 
-    async fn resolve_column_role(&self, tx: &mut Transaction<'_, Postgres>, table_definition_id: i64, role: crate::capabilities::contracts::ModuleColumnRole) -> Result<String, Status> {
+    async fn resolve_column_role(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table_definition_id: i64,
+        role: crate::capabilities::contracts::ModuleColumnRole,
+    ) -> Result<String, Status> {
         match role {
-            crate::capabilities::contracts::ModuleColumnRole::Accounting(role) => super::column_roles::resolve(tx, table_definition_id, role).await,
+            crate::capabilities::contracts::ModuleColumnRole::Accounting(role) => {
+                super::column_roles::resolve(tx, table_definition_id, role).await
+            }
         }
     }
 
@@ -126,8 +164,12 @@ impl Capability for AccountingCapability {
         context: &crate::capabilities::contracts::PublicProjectionContext<'_>,
     ) -> Result<Vec<Self::PublicProjection>, Status> {
         let projection = super::public_projection::AccountPathProjection::load(
-            pool, context.profile_name, context.table_name, context.physical_to_display,
-        ).await?;
+            pool,
+            context.profile_name,
+            context.table_name,
+            context.physical_to_display,
+        )
+        .await?;
         Ok(vec![projection])
     }
 
@@ -156,37 +198,67 @@ impl Capability for AccountingCapability {
         match field_type.to_ascii_lowercase().as_str() {
             "inventory_account_ref" => return Some("BIGINT"),
             "inventory_accounting_effect" | "inventory_recognition_trigger" => return Some("TEXT"),
-            carry_forward if super::periods::balance_carry_forward::carry_forward_enum_values(carry_forward).is_some() => return Some("TEXT"),
+            carry_forward
+                if super::periods::balance_carry_forward::carry_forward_enum_values(
+                    carry_forward,
+                )
+                .is_some() =>
+            {
+                return Some("TEXT");
+            }
             _ => {}
         }
         super::schema::storage_type(field_type)
     }
 
     fn validation_type(&self, field_type: &str) -> Option<&'static str> {
-        field_type.eq_ignore_ascii_case(super::schema::ACCOUNT_FIELD_TYPE).then_some("TEXT")
+        field_type
+            .eq_ignore_ascii_case(super::schema::ACCOUNT_FIELD_TYPE)
+            .then_some("TEXT")
     }
 
-    fn intrinsic_options(&self, field_type: &str) -> Option<crate::capabilities::contracts::IntrinsicOptions> {
+    fn intrinsic_options(
+        &self,
+        field_type: &str,
+    ) -> Option<crate::capabilities::contracts::IntrinsicOptions> {
         let inventory_values = match field_type.to_ascii_lowercase().as_str() {
             "accounting_payment_method" => Some(super::cash_rounding::PaymentMethod::VALUES),
-            "inventory_accounting_effect" => Some(crate::modules::inventory_valuation::integration::EffectKind::VALUES),
-            "inventory_recognition_trigger" => Some(crate::modules::inventory_valuation::integration::RecognitionTrigger::VALUES),
-            carry_forward => super::periods::balance_carry_forward::carry_forward_enum_values(carry_forward),
+            "inventory_accounting_effect" => {
+                Some(crate::modules::inventory_valuation::integration::EffectKind::VALUES)
+            }
+            "inventory_recognition_trigger" => {
+                Some(crate::modules::inventory_valuation::integration::RecognitionTrigger::VALUES)
+            }
+            carry_forward => {
+                super::periods::balance_carry_forward::carry_forward_enum_values(carry_forward)
+            }
         };
         if let Some(values) = inventory_values {
-            return Some(crate::capabilities::contracts::IntrinsicOptions { values, case_insensitive: false });
+            return Some(crate::capabilities::contracts::IntrinsicOptions {
+                values,
+                case_insensitive: false,
+            });
         }
-        let values = if field_type.eq_ignore_ascii_case(super::schema::ACCOUNT_BALANCE_SIDE_FIELD_TYPE) {
+        let values = if field_type
+            .eq_ignore_ascii_case(super::schema::ACCOUNT_BALANCE_SIDE_FIELD_TYPE)
+        {
             super::account_values::ACCOUNT_BALANCE_SIDES.as_slice()
-        } else if field_type.eq_ignore_ascii_case(super::schema::ACCOUNT_STATEMENT_CLASS_FIELD_TYPE) {
+        } else if field_type.eq_ignore_ascii_case(super::schema::ACCOUNT_STATEMENT_CLASS_FIELD_TYPE)
+        {
             super::account_values::STATEMENT_CLASSES.as_slice()
         } else {
             return None;
         };
-        Some(crate::capabilities::contracts::IntrinsicOptions { values, case_insensitive: true })
+        Some(crate::capabilities::contracts::IntrinsicOptions {
+            values,
+            case_insensitive: true,
+        })
     }
 
-    fn validate_declarations(&self, columns: &[common::proto::komp_ac::table_definition::ColumnDefinition]) -> Result<(), Status> {
+    fn validate_declarations(
+        &self,
+        columns: &[common::proto::komp_ac::table_definition::ColumnDefinition],
+    ) -> Result<(), Status> {
         super::schema::validate_declarations(columns)
     }
 
@@ -198,9 +270,14 @@ impl Capability for AccountingCapability {
         super::schema::expand_column(column, context)
     }
 
-    fn uses_definition(&self, request: &common::proto::komp_ac::table_definition::PostTableDefinitionRequest) -> bool {
+    fn uses_definition(
+        &self,
+        request: &common::proto::komp_ac::table_definition::PostTableDefinitionRequest,
+    ) -> bool {
         request.columns.iter().any(|column| {
-            self.column_types().iter().any(|spec| spec.describes(&column.field_type))
+            self.column_types()
+                .iter()
+                .any(|spec| spec.describes(&column.field_type))
         })
     }
 
@@ -212,7 +289,11 @@ impl Capability for AccountingCapability {
         super::table_definition::prepare_definition(request, global).map(Some)
     }
 
-    fn definition_column_names(&self, state: Option<&Self::DefinitionState>, names: &mut std::collections::HashSet<String>) {
+    fn definition_column_names(
+        &self,
+        state: Option<&Self::DefinitionState>,
+        names: &mut std::collections::HashSet<String>,
+    ) {
         super::table_definition::definition_column_names(state, names);
     }
 
@@ -229,16 +310,30 @@ impl Capability for AccountingCapability {
     }
 
     fn row_write_tables(&self) -> &'static [&'static str] {
-        &[super::transfer_policy::TABLE, super::transfer_policy::LEGACY_TABLE, super::periods::profit_loss::CLOSING_ACCOUNTS, super::inventory_tables::ACCOUNTING_RULES, super::GENERAL_LEDGER_TABLE_NAME, super::JOURNAL_LINES_TABLE_NAME,
-          super::LEDGER_ACCOUNTS_TABLE_NAME, super::periods::revaluation_setup::TABLE, super::periods::profit_loss_setup::TABLE,
-          super::periods::balance_carry_forward::CARRY_FORWARD_TRANSFERS, super::periods::balance_carry_forward::CARRY_FORWARD_LINES, super::periods::balance_carry_forward::CARRY_FORWARD_CONDITIONS]
+        &[
+            super::transfer_policy::TABLE,
+            super::transfer_policy::LEGACY_TABLE,
+            super::periods::profit_loss::CLOSING_ACCOUNTS,
+            super::inventory_tables::ACCOUNTING_RULES,
+            super::GENERAL_LEDGER_TABLE_NAME,
+            super::JOURNAL_LINES_TABLE_NAME,
+            super::LEDGER_ACCOUNTS_TABLE_NAME,
+            super::periods::revaluation_setup::TABLE,
+            super::periods::profit_loss_setup::TABLE,
+            super::periods::balance_carry_forward::CARRY_FORWARD_TRANSFERS,
+            super::periods::balance_carry_forward::CARRY_FORWARD_LINES,
+            super::periods::balance_carry_forward::CARRY_FORWARD_CONDITIONS,
+        ]
     }
 
     fn system_tables(&self) -> &'static [crate::capabilities::contracts::SystemTablePolicy] {
         super::metadata::SYSTEM_TABLES
     }
 
-    fn column_presentation(&self, context: &crate::capabilities::contracts::ColumnPresentationContext<'_>) -> crate::capabilities::contracts::ColumnPresentation {
+    fn column_presentation(
+        &self,
+        context: &crate::capabilities::contracts::ColumnPresentationContext<'_>,
+    ) -> crate::capabilities::contracts::ColumnPresentation {
         super::metadata::column_presentation(context)
     }
 
@@ -246,7 +341,14 @@ impl Capability for AccountingCapability {
         &self,
         pool: &PgPool,
         table_definition_ids: &[i64],
-    ) -> Result<Vec<(i64, String, crate::table_definition::models::ColumnSemantics)>, Status> {
+    ) -> Result<
+        Vec<(
+            i64,
+            String,
+            crate::table_definition::models::ColumnSemantics,
+        )>,
+        Status,
+    > {
         super::metadata::column_metadata(pool, table_definition_ids).await
     }
 
@@ -287,15 +389,27 @@ impl Capability for AccountingCapability {
         super::profile::copy(tx, phase, context).await
     }
 
-    async fn bootstrap(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::contracts::ModuleContext<'_>) -> Result<(), Status> {
+    async fn bootstrap(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: crate::capabilities::contracts::ModuleContext<'_>,
+    ) -> Result<(), Status> {
         super::profile::activate(tx, context).await
     }
 
-    async fn activate(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::contracts::ModuleContext<'_>) -> Result<(), Status> {
+    async fn activate(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: crate::capabilities::contracts::ModuleContext<'_>,
+    ) -> Result<(), Status> {
         super::profile::activate(tx, context).await
     }
 
-    async fn validate_deactivation(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::contracts::ModuleContext<'_>) -> Result<(), Status> {
+    async fn validate_deactivation(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: crate::capabilities::contracts::ModuleContext<'_>,
+    ) -> Result<(), Status> {
         super::inventory::validate_deactivation(&mut **tx, context.schema_id).await?;
         super::profile::validate_deactivation(tx, context.schema_id).await
     }
@@ -314,19 +428,32 @@ impl Capability for AccountingCapability {
         pool: &PgPool,
         input: &mut RowInput<'_, Self::RowOptions>,
     ) -> Result<(), Status> {
-        if input.table.table_name == super::transfer_policy::TABLE && input.mutation == RowMutation::Insert {
+        if input.table.table_name == super::transfer_policy::TABLE
+            && input.mutation == RowMutation::Insert
+        {
             super::transfer_policy::fill_defaults(input.data)?;
         }
-        if super::periods::balance_carry_forward::CARRY_FORWARD_TABLES.contains(&input.table.table_name) {
-            super::periods::balance_carry_forward::carry_forward_row_input(pool, input.table.table_name, input.table.schema_id, input.mutation, input.data).await?;
+        if super::periods::balance_carry_forward::CARRY_FORWARD_TABLES
+            .contains(&input.table.table_name)
+        {
+            super::periods::balance_carry_forward::carry_forward_row_input(
+                pool,
+                input.table.table_name,
+                input.table.schema_id,
+                input.mutation,
+                input.data,
+            )
+            .await?;
         }
         if input.mutation == RowMutation::Update {
             if let Some(column) =
-                super::account_column_physical_name(pool, input.table.table_definition_id)
-                    .await?
+                super::account_column_physical_name(pool, input.table.table_definition_id).await?
                 && input.data.contains_key(&column)
             {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-53d40c80e81e"));
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-53d40c80e81e",
+                ));
             }
         }
         let logical_types = input
@@ -335,10 +462,7 @@ impl Capability for AccountingCapability {
             .map(|column| (column.name.clone(), column.field_type.clone()))
             .collect();
         if input.mutation == RowMutation::Insert {
-            super::account_values::apply_account_balance_side_defaults(
-                input.data,
-                &logical_types,
-            );
+            super::account_values::apply_account_balance_side_defaults(input.data, &logical_types);
         }
         super::account_values::validate_account_group_values(input.data, &logical_types)?;
         let binding = crate::modules::accounting::value_binding::load_account_binding(
@@ -364,8 +488,11 @@ impl Capability for AccountingCapability {
         input: &mut RowInput<'_, Self::RowOptions>,
     ) -> Result<Option<Self::WriteState>, Status> {
         if input.table.table_name == super::inventory_tables::ACCOUNTING_RULES {
-            crate::capabilities::for_schema_on(&mut **tx, input.table.schema_id).await?.require_modules(&["inventory_valuation"])?;
-            crate::modules::inventory_valuation::integration::lock(tx, input.table.schema_id).await?;
+            crate::capabilities::for_schema_on(&mut **tx, input.table.schema_id)
+                .await?
+                .require_modules(&["inventory_valuation"])?;
+            crate::modules::inventory_valuation::integration::lock(tx, input.table.schema_id)
+                .await?;
         }
         super::periods::profit_loss::guard_mutation(tx, input.table.table_definition_id).await?;
         if input.mutation == RowMutation::Insert {
@@ -383,29 +510,58 @@ impl Capability for AccountingCapability {
         Ok(None)
     }
 
-    fn storage_error(&self, error: &sqlx::Error, state: Option<&Self::WriteState>) -> Option<Status> {
+    fn storage_error(
+        &self,
+        error: &sqlx::Error,
+        state: Option<&Self::WriteState>,
+    ) -> Option<Status> {
         let error = error.as_database_error()?;
         if error.code().as_deref() == Some("23505") {
             match error.constraint() {
-                Some("accounting_cash_rounding_accounts_profile") => return Some(Status::already_exists("This profile already has cash rounding accounts")),
-                Some("accounting_cash_rounding_rules_table") => return Some(Status::already_exists("This table already has a cash rounding rule")),
+                Some("accounting_cash_rounding_accounts_profile") => {
+                    return Some(Status::already_exists(
+                        "This profile already has cash rounding accounts",
+                    ));
+                }
+                Some("accounting_cash_rounding_rules_table") => {
+                    return Some(Status::already_exists(
+                        "This table already has a cash rounding rule",
+                    ));
+                }
                 _ => {}
             }
         }
-        if error.code().as_deref() == Some("23505") && error.constraint() == Some("accounting_closing_accounts_unique") {
-            return Some(Status::already_exists("This account is already selected for closing"));
+        if error.code().as_deref() == Some("23505")
+            && error.constraint() == Some("accounting_closing_accounts_unique")
+        {
+            return Some(Status::already_exists(
+                "This account is already selected for closing",
+            ));
         }
-        if error.code().as_deref() == Some("23505") && error.constraint() == Some("accounting_transfer_settings_singleton") {
-            return Some(Status::already_exists("This profile already has an accounting transfer policy"));
+        if error.code().as_deref() == Some("23505")
+            && error.constraint() == Some("accounting_transfer_settings_singleton")
+        {
+            return Some(Status::already_exists(
+                "This profile already has an accounting transfer policy",
+            ));
         }
-        if error.code().as_deref() == Some("23505") && error.constraint() == Some("profit_loss_transfer_rule_singleton") {
-            return Some(crate::i18n::status(tonic::Code::AlreadyExists, "server-d359cbb0ece6"));
+        if error.code().as_deref() == Some("23505")
+            && error.constraint() == Some("profit_loss_transfer_rule_singleton")
+        {
+            return Some(crate::i18n::status(
+                tonic::Code::AlreadyExists,
+                "server-d359cbb0ece6",
+            ));
         }
         if error.code().as_deref() == Some("23505")
             && error.constraint() == Some("account_catalog_account_unique")
         {
             return state.map(|path| {
-                crate::i18n::status_args(tonic::Code::AlreadyExists, "server-template-fd6936dcb9fa", &[("v0", format!("{}", path.0))])
+                crate::i18n::status_args(
+                    tonic::Code::AlreadyExists,
+                    "server-template-fd6936dcb9fa",
+                    &[("v0", format!("{}", path.0))],
+                )
             });
         }
         None
@@ -418,12 +574,17 @@ impl Capability for AccountingCapability {
         context: &RowContext<'_, Self::RowOptions>,
     ) -> Result<Option<Self::WriteOutput>, Status> {
         let table = context.table;
-        if matches!(table.table_name, super::cash_rounding::ACCOUNTS | super::cash_rounding::RULES) {
+        if matches!(
+            table.table_name,
+            super::cash_rounding::ACCOUNTS | super::cash_rounding::RULES
+        ) {
             super::cash_rounding::row(tx, phase, context).await?;
             return Ok(None);
         }
         if table.table_name == super::transfer_policy::LEGACY_TABLE {
-            return Err(Status::failed_precondition("The old transfer policy is read-only; use Settings > Accounting"));
+            return Err(Status::failed_precondition(
+                "The old transfer policy is read-only; use Settings > Accounting",
+            ));
         }
         if super::periods::balance_carry_forward::CARRY_FORWARD_TABLES.contains(&table.table_name) {
             super::periods::balance_carry_forward::carry_forward_row(tx, phase, context).await?;
@@ -476,16 +637,19 @@ impl Capability for AccountingCapability {
                     .await?;
             }
             (RowPhase::AfterWrite, mutation) => {
-                super::periods::profit_loss::validate_configuration(tx, table.profile_name, table.table_definition_id).await?;
+                super::periods::profit_loss::validate_configuration(
+                    tx,
+                    table.profile_name,
+                    table.table_definition_id,
+                )
+                .await?;
                 super::periods::revaluation::validate_catalogue(
                     tx,
                     table.profile_name,
                     table.table_definition_id,
                 )
                 .await?;
-                let selection = context
-                    .options
-                    .map(|options| options.0.clone());
+                let selection = context.options.map(|options| options.0.clone());
                 let journal_id = if mutation == RowMutation::Insert {
                     super::post_after_insert(
                         tx,
@@ -521,8 +685,12 @@ impl Capability for AccountingCapability {
 
     fn decorate_response(&self, output: &Self::WriteOutput, response: &mut RowResponse<'_>) {
         match response {
-            RowResponse::Insert(response) => response.module_records.extend(output.0.map(posting_reference)),
-            RowResponse::Update(response) => response.module_records.extend(output.0.map(posting_reference)),
+            RowResponse::Insert(response) => response
+                .module_records
+                .extend(output.0.map(posting_reference)),
+            RowResponse::Update(response) => response
+                .module_records
+                .extend(output.0.map(posting_reference)),
         }
     }
 }
@@ -536,7 +704,10 @@ mod tests {
     #[test]
     fn posting_results_are_exposed_by_the_domain_for_both_write_paths() {
         let registry = crate::capabilities::registry();
-        let mut output = vec![crate::capabilities::ModuleWriteOutput::Accounting(AccountingCapability, PostingOutput(Some(42)))];
+        let mut output = vec![crate::capabilities::ModuleWriteOutput::Accounting(
+            AccountingCapability,
+            PostingOutput(Some(42)),
+        )];
         let mut inserted = PostTableDataResponse::default();
         let mut updated = PutTableDataResponse::default();
         registry.decorate_response(&output, &mut RowResponse::Insert(&mut inserted));
@@ -550,7 +721,10 @@ mod tests {
         assert_eq!(inserted.module_records, vec![posting_reference(42)]);
         assert_eq!(updated.module_records, vec![posting_reference(42)]);
 
-        output.push(crate::capabilities::ModuleWriteOutput::Accounting(AccountingCapability, PostingOutput(None)));
+        output.push(crate::capabilities::ModuleWriteOutput::Accounting(
+            AccountingCapability,
+            PostingOutput(None),
+        ));
         registry.decorate_response(&output, &mut RowResponse::Insert(&mut inserted));
         registry.decorate_response(&output, &mut RowResponse::Update(&mut updated));
         assert_eq!(inserted.module_records, vec![posting_reference(42)]);

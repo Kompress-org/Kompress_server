@@ -43,12 +43,29 @@ impl BankReconciliationService {
 
 #[tonic::async_trait]
 impl BankReconciliation for BankReconciliationService {
-    async fn review_account(&self, request: Request<api::ReviewAccountRequest>) -> Result<Response<api::AccountReview>, Status> {
+    async fn review_account(
+        &self,
+        request: Request<api::ReviewAccountRequest>,
+    ) -> Result<Response<api::AccountReview>, Status> {
         let profile = &request.get_ref().profile_name;
-        let (role, actor) = self.authorize(&request, profile, "bank_reconciliation_runs", action::INSERT).await?;
+        let (role, actor) = self
+            .authorize(
+                &request,
+                profile,
+                "bank_reconciliation_runs",
+                action::INSERT,
+            )
+            .await?;
         self.authorize_review(&role, profile).await?;
         if request.get_ref().mode == api::ReviewMode::ResolveCertain as i32 {
-            rbac::authorize_table_for_role(&self.db_pool, &role, profile, "bank_matches", action::INSERT).await?;
+            rbac::authorize_table_for_role(
+                &self.db_pool,
+                &role,
+                profile,
+                "bank_matches",
+                action::INSERT,
+            )
+            .await?;
         }
         let input = request.into_inner();
         let (mut tx, schema) = self.begin(&input.profile_name).await?;
@@ -57,9 +74,14 @@ impl BankReconciliation for BankReconciliationService {
         Ok(Response::new(result))
     }
 
-    async fn resolve_transaction(&self, request: Request<api::ResolveTransactionRequest>) -> Result<Response<api::TransactionResolution>, Status> {
+    async fn resolve_transaction(
+        &self,
+        request: Request<api::ResolveTransactionRequest>,
+    ) -> Result<Response<api::TransactionResolution>, Status> {
         let profile = &request.get_ref().profile_name;
-        let (role, actor) = self.authorize(&request, profile, "bank_matches", action::INSERT).await?;
+        let (role, actor) = self
+            .authorize(&request, profile, "bank_matches", action::INSERT)
+            .await?;
         self.authorize_review(&role, profile).await?;
         let input = request.into_inner();
         let (mut tx, schema) = self.begin(&input.profile_name).await?;
@@ -140,10 +162,23 @@ impl BankReconciliation for BankReconciliationService {
             .iter()
             .map(|bytes| storage::decode(bytes))
             .collect::<Result<_, _>>()?;
-        result.support = [api::Bank::Vub, api::Bank::Slsp, api::Bank::Tatra, api::Bank::Csob, api::Bank::Unicredit, api::Bank::Fio, api::Bank::Prima].into_iter().map(|bank| api::BankSupport {
-            bank: bank as i32, format: api::ImportFormat::Camt053 as i32, state: api::SupportState::Unverified as i32,
+        result.support = [
+            api::Bank::Vub,
+            api::Bank::Slsp,
+            api::Bank::Tatra,
+            api::Bank::Csob,
+            api::Bank::Unicredit,
+            api::Bank::Fio,
+            api::Bank::Prima,
+        ]
+        .into_iter()
+        .map(|bank| api::BankSupport {
+            bank: bank as i32,
+            format: api::ImportFormat::Camt053 as i32,
+            state: api::SupportState::Unverified as i32,
             description: crate::i18n::text("server-ec4f1a2a4f1b").into(),
-        }).collect();
+        })
+        .collect();
         tx.commit().await.map_err(crate::error::internal)?;
         Ok(Response::new(result))
     }
@@ -157,9 +192,9 @@ impl BankReconciliation for BankReconciliationService {
         let actor = rbac::claims(&request)?.sub;
         let input = request.into_inner();
         let (mut tx, schema) = self.begin(&input.profile_name).await?;
-        let binding = input
-            .binding
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-a2821cd70cb9"))?;
+        let binding = input.binding.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-a2821cd70cb9")
+        })?;
         let binding = bindings::save(&mut tx, schema, &role, actor, binding).await?;
         tx.commit().await.map_err(crate::error::internal)?;
         Ok(Response::new(binding))
@@ -259,7 +294,11 @@ impl BankReconciliation for BankReconciliationService {
                     actor: row.try_get("actor").map_err(crate::error::internal)?,
                     action: row.try_get("action").map_err(crate::error::internal)?,
                     reason: row.try_get("reason").map_err(crate::error::internal)?,
-                    created_at: row.try_get::<jiff_sqlx::Timestamp, _>("created_at").map_err(crate::error::internal)?.to_jiff().to_string(),
+                    created_at: row
+                        .try_get::<jiff_sqlx::Timestamp, _>("created_at")
+                        .map_err(crate::error::internal)?
+                        .to_jiff()
+                        .to_string(),
                     match_id: row
                         .try_get::<Option<i64>, _>("match_id")
                         .map_err(crate::error::internal)?

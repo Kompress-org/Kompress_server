@@ -31,9 +31,24 @@ pub async fn change_password(
         .map_err(super::password_error)?;
     // Keep this device signed in while revoking the user's other sessions.
     let mut transaction = pool.begin().await.map_err(database_error)?;
-    sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE").bind(user.id).execute(&mut *transaction).await.map_err(database_error)?;
-    crate::auth::security_policy::verify_password_on(&mut transaction, actor, &payload.current_password).await?;
-    crate::auth::security_policy::require_on(&mut transaction, actor, crate::auth::security_policy::Access::Sensitive, user.password_hash.is_none()).await?;
+    sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+        .bind(user.id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(database_error)?;
+    crate::auth::security_policy::verify_password_on(
+        &mut transaction,
+        actor,
+        &payload.current_password,
+    )
+    .await?;
+    crate::auth::security_policy::require_on(
+        &mut transaction,
+        actor,
+        crate::auth::security_policy::Access::Sensitive,
+        user.password_hash.is_none(),
+    )
+    .await?;
     let update = sqlx::query(
         "UPDATE users SET password_hash = $2
          WHERE id = $1 AND password_hash IS NOT DISTINCT FROM $3",
@@ -45,7 +60,10 @@ pub async fn change_password(
     .await
     .map_err(database_error)?;
     if update.rows_affected() == 0 {
-        return Err(crate::i18n::status(tonic::Code::Aborted, "server-d2e4dcf3ca0e"));
+        return Err(crate::i18n::status(
+            tonic::Code::Aborted,
+            "server-d2e4dcf3ca0e",
+        ));
     }
     sqlx::query(
         "UPDATE connection_sessions SET revoked_at = COALESCE(revoked_at, $3)
@@ -63,7 +81,11 @@ pub async fn change_password(
         .await
         .map_err(database_error)?;
     sqlx::query("UPDATE connection_sessions SET password_verified_at = $2 WHERE id = $1")
-        .bind(session_id).bind(crate::connection_management::sessions::now()).execute(&mut *transaction).await.map_err(database_error)?;
+        .bind(session_id)
+        .bind(crate::connection_management::sessions::now())
+        .execute(&mut *transaction)
+        .await
+        .map_err(database_error)?;
     transaction.commit().await.map_err(database_error)?;
 
     audit::succeeded(
@@ -90,7 +112,14 @@ pub async fn reset_user_password(
 
     let target = find_user_by_username(pool, &payload.username).await?;
     if !rbac::outranks(&actor_role, &target.role) {
-        return Err(crate::i18n::status_args(tonic::Code::PermissionDenied, "server-template-519b0f843d89", &[("v0", format!("{}", actor_role)), ("v1", format!("{}", target.role))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::PermissionDenied,
+            "server-template-519b0f843d89",
+            &[
+                ("v0", format!("{}", actor_role)),
+                ("v1", format!("{}", target.role)),
+            ],
+        ));
     }
 
     let password_hash = hash_password(&payload.new_password)
@@ -109,7 +138,10 @@ pub async fn reset_user_password(
     .await
     .map_err(database_error)?;
     if update.rows_affected() == 0 {
-        return Err(crate::i18n::status(tonic::Code::Aborted, "server-00cfda9432fe"));
+        return Err(crate::i18n::status(
+            tonic::Code::Aborted,
+            "server-00cfda9432fe",
+        ));
     }
 
     audit::succeeded(
@@ -126,10 +158,16 @@ pub async fn reset_user_password(
 
 fn validate_new_password(password: &str, confirmation: &str) -> Result<(), Status> {
     if password.is_empty() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-757b294785e7"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-757b294785e7",
+        ));
     }
     if password != confirmation {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b6eb82cd3300"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-b6eb82cd3300",
+        ));
     }
     Ok(())
 }
@@ -153,7 +191,13 @@ async fn find_user_by_username(pool: &PgPool, username: &str) -> Result<Password
     .fetch_optional(pool)
     .await
     .map_err(database_error)?
-    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-6985203b7626", &[("v0", format!("{}", username))]))
+    .ok_or_else(|| {
+        crate::i18n::status_args(
+            tonic::Code::NotFound,
+            "server-template-6985203b7626",
+            &[("v0", format!("{}", username))],
+        )
+    })
 }
 
 fn database_error(error: sqlx::Error) -> Status {

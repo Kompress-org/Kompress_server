@@ -29,7 +29,11 @@ impl ProfileRateConfiguration {
         let mut enabled = BTreeSet::new();
         for source in &self.enabled_rate_sources {
             if super::source(source).is_none() || !enabled.insert(source) {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-50bf621115d8", &[("v0", format!("{}", source))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-50bf621115d8",
+                    &[("v0", format!("{}", source))],
+                ));
             }
         }
         let mut bindings = BTreeSet::new();
@@ -37,20 +41,29 @@ impl ProfileRateConfiguration {
             CurrencyCode::from_stored_code(&binding.currency)
                 .map_err(|error| Status::invalid_argument(error.to_string()))?;
             if !enabled.contains(&binding.source) || !bindings.insert(binding) {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-53be8bc148d6"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-53be8bc148d6",
+                ));
             }
         }
         let mut defaults = BTreeSet::new();
         for binding in &self.foreign_currency_defaults {
             if !bindings.contains(binding) || !defaults.insert(&binding.currency) {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7e16af2b44af"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-7e16af2b44af",
+                ));
             }
         }
         Ok(())
     }
 }
 
-pub(super) async fn load_configuration(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<ProfileRateConfiguration, Status> {
+pub(super) async fn load_configuration(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+) -> Result<ProfileRateConfiguration, Status> {
     let mut enabled_rate_sources = sqlx::query_scalar(
         "SELECT source_id
         FROM profile_enabled_rate_sources
@@ -71,7 +84,9 @@ pub(super) async fn load_configuration(tx: &mut Transaction<'_, Postgres>, schem
     .bind(schema_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(configuration_error("Failed to load foreign-currency sources"))?
+    .map_err(configuration_error(
+        "Failed to load foreign-currency sources",
+    ))?
     .into_iter()
     .map(|row| CurrencySourceBinding {
         currency: row.0,
@@ -88,7 +103,9 @@ pub(super) async fn load_configuration(tx: &mut Transaction<'_, Postgres>, schem
     .bind(schema_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(configuration_error("Failed to load foreign-currency defaults"))?
+    .map_err(configuration_error(
+        "Failed to load foreign-currency defaults",
+    ))?
     .into_iter()
     .map(|row| CurrencySourceBinding {
         currency: row.0,
@@ -122,17 +139,33 @@ pub fn prepare_profile_rate_settings(
     let accounting = CurrencyCode::from_user_input(accounting_currency)
         .map_err(|error| Status::invalid_argument(error.to_string()))?;
     let provider = super::source(source_id).ok_or_else(|| {
-        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-156b14010470", &[("v0", format!("{}", source_id))])
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-156b14010470",
+            &[("v0", format!("{}", source_id))],
+        )
     })?;
     let mut currencies = BTreeSet::new();
     for value in foreign_currencies {
         let foreign = CurrencyCode::from_user_input(value)
             .map_err(|error| Status::invalid_argument(error.to_string()))?;
         if foreign == accounting {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-f1616b86225c", &[("v0", format!("{}", foreign))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-f1616b86225c",
+                &[("v0", format!("{}", foreign))],
+            ));
         }
         if !provider.supports_pair(accounting, foreign) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-2db103b9ba27", &[("v0", format!("{}", provider.id())), ("v1", format!("{}", accounting)), ("v2", format!("{}", foreign))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-2db103b9ba27",
+                &[
+                    ("v0", format!("{}", provider.id())),
+                    ("v1", format!("{}", accounting)),
+                    ("v2", format!("{}", foreign)),
+                ],
+            ));
         }
         currencies.insert(foreign.code().to_string());
     }
@@ -168,8 +201,13 @@ pub(super) async fn enable_source(
     schema_id: i64,
     source_id: &str,
 ) -> Result<(), Status> {
-    super::source(source_id)
-        .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-156b14010470", &[("v0", format!("{}", source_id))]))?;
+    super::source(source_id).ok_or_else(|| {
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-156b14010470",
+            &[("v0", format!("{}", source_id))],
+        )
+    })?;
     sqlx::query(
         "INSERT INTO profile_enabled_rate_sources (schema_id, source_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
     )
@@ -199,15 +237,35 @@ pub(super) fn prepare_currency_source(
     foreign: CurrencyCode,
     source_id: &str,
 ) -> Result<PreparedCurrencySource, Status> {
-    let provider = super::source(source_id)
-        .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-156b14010470", &[("v0", format!("{}", source_id))]))?;
+    let provider = super::source(source_id).ok_or_else(|| {
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-156b14010470",
+            &[("v0", format!("{}", source_id))],
+        )
+    })?;
     if accounting == foreign {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5de5547306a9"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-5de5547306a9",
+        ));
     }
     if !provider.supports_pair(accounting, foreign) {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-2db103b9ba27", &[("v0", format!("{}", provider.id())), ("v1", format!("{}", accounting)), ("v2", format!("{}", foreign))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-2db103b9ba27",
+            &[
+                ("v0", format!("{}", provider.id())),
+                ("v1", format!("{}", accounting)),
+                ("v2", format!("{}", foreign)),
+            ],
+        ));
     }
-    Ok(PreparedCurrencySource { accounting, foreign, source_id: provider.id() })
+    Ok(PreparedCurrencySource {
+        accounting,
+        foreign,
+        source_id: provider.id(),
+    })
 }
 
 pub(super) async fn ensure_currency_source(
@@ -220,7 +278,13 @@ pub(super) async fn ensure_currency_source(
         "INSERT INTO profile_foreign_currency_sources (schema_id, foreign_currency, source_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
     ).bind(schema_id).bind(prepared.foreign.code()).bind(prepared.source_id)
         .execute(&mut *connection).await.map_err(configuration_error("Failed to enable currency source"))?;
-    ensure_coverage_requested(connection, prepared.source_id, prepared.accounting.code(), prepared.foreign.code()).await
+    ensure_coverage_requested(
+        connection,
+        prepared.source_id,
+        prepared.accounting.code(),
+        prepared.foreign.code(),
+    )
+    .await
 }
 
 pub(super) async fn select_currency_default(
@@ -236,9 +300,15 @@ pub(super) async fn select_currency_default(
         .map_err(configuration_error("Failed to inspect default source"))?;
     match (policy, current.as_deref()) {
         (DefaultSourcePolicy::SelectIfMissing, Some(_)) => return Ok(()),
-        (DefaultSourcePolicy::RequireSameOrMissing, Some(current)) if current == source_id => return Ok(()),
+        (DefaultSourcePolicy::RequireSameOrMissing, Some(current)) if current == source_id => {
+            return Ok(());
+        }
         (DefaultSourcePolicy::RequireSameOrMissing, Some(_)) => {
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7f8eb343cac6", &[("v0", format!("{}", foreign))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-7f8eb343cac6",
+                &[("v0", format!("{}", foreign))],
+            ));
         }
         _ => {}
     }
@@ -263,8 +333,18 @@ async fn insert_currency_source(
         .map_err(|error| Status::invalid_argument(error.to_string()))?;
     let prepared = prepare_currency_source(accounting, foreign, source_id)?;
     ensure_currency_source(&mut *connection, schema_id, &prepared).await?;
-    select_currency_default(connection, schema_id, foreign, source_id,
-        if make_default { DefaultSourcePolicy::Replace } else { DefaultSourcePolicy::SelectIfMissing }).await
+    select_currency_default(
+        connection,
+        schema_id,
+        foreign,
+        source_id,
+        if make_default {
+            DefaultSourcePolicy::Replace
+        } else {
+            DefaultSourcePolicy::SelectIfMissing
+        },
+    )
+    .await
 }
 
 async fn ensure_coverage_requested(
@@ -299,13 +379,22 @@ pub async fn add_currency_source(
     let foreign = CurrencyCode::from_user_input(currency_text)
         .map_err(|error| Status::invalid_argument(error.to_string()))?;
     let provider = super::source(source_id).ok_or_else(|| {
-        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-156b14010470", &[("v0", format!("{}", source_id))])
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-156b14010470",
+            &[("v0", format!("{}", source_id))],
+        )
     })?;
     let mut tx = pool
         .begin()
         .await
         .map_err(|error| crate::error::internal(error.to_string()))?;
-    crate::capabilities::runtime::selection::require_enabled_on(&mut tx, profile_name, "exchange_rates").await?;
+    crate::capabilities::runtime::selection::require_enabled_on(
+        &mut tx,
+        profile_name,
+        "exchange_rates",
+    )
+    .await?;
     let profile = sqlx::query_as::<_, (i64, String)>(
         "SELECT id, accounting_currency FROM schemas WHERE name = $1 FOR UPDATE",
     )
@@ -313,14 +402,31 @@ pub async fn add_currency_source(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(error.to_string()))?
-    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-0193c743366f", &[("v0", format!("{}", profile_name))]))?;
+    .ok_or_else(|| {
+        crate::i18n::status_args(
+            tonic::Code::NotFound,
+            "server-template-0193c743366f",
+            &[("v0", format!("{}", profile_name))],
+        )
+    })?;
     let accounting = CurrencyCode::from_stored_code(&profile.1)
         .map_err(|error| crate::error::internal(error.to_string()))?;
     if accounting == foreign {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5de5547306a9"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-5de5547306a9",
+        ));
     }
     if !provider.supports_pair(accounting, foreign) {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-2db103b9ba27", &[("v0", format!("{}", provider.id())), ("v1", format!("{}", accounting)), ("v2", format!("{}", foreign))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-2db103b9ba27",
+            &[
+                ("v0", format!("{}", provider.id())),
+                ("v1", format!("{}", accounting)),
+                ("v2", format!("{}", foreign)),
+            ],
+        ));
     }
     insert_currency_source(
         &mut tx,

@@ -23,10 +23,21 @@ pub(super) async fn profile_snapshot(db: &DatabaseContext, profile: &str) -> ser
     ).bind(profile).fetch_one(db).await.unwrap()
 }
 
-pub(super) async fn configuration(db: &DatabaseContext, actor: Uuid, profile: &str) -> td::ModuleConfiguration {
-    TableDefinitionService::new(db.clone()).get_module_configuration(request(actor, td::GetModuleConfigurationRequest {
-        scope: module_scope(profile),
-    })).await.unwrap().into_inner()
+pub(super) async fn configuration(
+    db: &DatabaseContext,
+    actor: Uuid,
+    profile: &str,
+) -> td::ModuleConfiguration {
+    TableDefinitionService::new(db.clone())
+        .get_module_configuration(request(
+            actor,
+            td::GetModuleConfigurationRequest {
+                scope: module_scope(profile),
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner()
 }
 
 pub(super) fn module_scope(profile: &str) -> Option<td::ModuleScope> {
@@ -39,17 +50,33 @@ pub(super) fn module_scope(profile: &str) -> Option<td::ModuleScope> {
     })
 }
 
-pub(super) async fn configure(db: &DatabaseContext, actor: Uuid, profile: &str, modules: &[&str]) -> Result<td::ModuleConfiguration, tonic::Status> {
-    TableDefinitionService::new(db.clone()).set_module_configuration(request(actor, td::SetModuleConfigurationRequest {
-        data_access_updates: Vec::new(),
-        scope: module_scope(profile), enabled_modules: modules.iter().map(|name| (*name).into()).collect(),
-        accounting_currency: String::new(),
-    })).await.map(tonic::Response::into_inner)
+pub(super) async fn configure(
+    db: &DatabaseContext,
+    actor: Uuid,
+    profile: &str,
+    modules: &[&str],
+) -> Result<td::ModuleConfiguration, tonic::Status> {
+    TableDefinitionService::new(db.clone())
+        .set_module_configuration(request(
+            actor,
+            td::SetModuleConfigurationRequest {
+                data_access_updates: Vec::new(),
+                scope: module_scope(profile),
+                enabled_modules: modules.iter().map(|name| (*name).into()).collect(),
+                accounting_currency: String::new(),
+            },
+        ))
+        .await
+        .map(tonic::Response::into_inner)
 }
 
 pub(super) async fn data_writer(pool: &PgPool, profiles: &[&str]) -> Uuid {
-    sqlx::query("INSERT INTO roles (name, kind, built_in) VALUES ('isolation_writer', 'data', FALSE)")
-        .execute(pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO roles (name, kind, built_in) VALUES ('isolation_writer', 'data', FALSE)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
     let actor = sqlx::query_scalar("INSERT INTO users (username, role, phone_country) VALUES ('isolation_writer', 'isolation_writer', 'SK') RETURNING id")
         .fetch_one(pool).await.unwrap();
     for profile in profiles {
@@ -78,36 +105,91 @@ impl Fixture {
         let writer = data_writer(pool, &["first", "second"]).await;
         let db = DatabaseContext::new(pool.clone());
         let (indexer, receiver) = tokio::sync::mpsc::channel(256);
-        let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer };
-        Self { db, admin, writer, rows, table_ids: [first, second], _receiver: receiver }
+        let rows = TablesDataService {
+            db_pool: db.clone(),
+            indexer_tx: indexer,
+        };
+        Self {
+            db,
+            admin,
+            writer,
+            rows,
+            table_ids: [first, second],
+            _receiver: receiver,
+        }
     }
 
     pub async fn target(&self, profile: &str, label: &str) -> data::PostTableDataResponse {
-        self.insert(profile, "targets", HashMap::from([("Target label".into(), text(label))])).await.unwrap()
+        self.insert(
+            profile,
+            "targets",
+            HashMap::from([("Target label".into(), text(label))]),
+        )
+        .await
+        .unwrap()
     }
 
-    pub async fn entry(&self, profile: &str, target: i64, value: &str) -> data::PostTableDataResponse {
+    pub async fn entry(
+        &self,
+        profile: &str,
+        target: i64,
+        value: &str,
+    ) -> data::PostTableDataResponse {
         let mut values = managed_row(value, target);
         values.insert("computed".into(), text(value));
         self.insert(profile, "entries", values).await.unwrap()
     }
 
-    pub async fn insert(&self, profile: &str, table: &str, values: HashMap<String, prost_types::Value>) -> Result<data::PostTableDataResponse, tonic::Status> {
-        server::tables_data::post_table_data(&self.db, data::PostTableDataRequest {
-            profile_name: profile.into(), table_name: table.into(), data: values,
-        }, &self.rows.indexer_tx).await
+    pub async fn insert(
+        &self,
+        profile: &str,
+        table: &str,
+        values: HashMap<String, prost_types::Value>,
+    ) -> Result<data::PostTableDataResponse, tonic::Status> {
+        server::tables_data::post_table_data(
+            &self.db,
+            data::PostTableDataRequest {
+                profile_name: profile.into(),
+                table_name: table.into(),
+                data: values,
+            },
+            &self.rows.indexer_tx,
+        )
+        .await
     }
 
-    pub async fn get(&self, profile: &str, table: &str, id: i64) -> Result<data::GetTableDataResponse, tonic::Status> {
-        self.rows.get_table_data(request(self.admin, data::GetTableDataRequest {
-            profile_name: profile.into(), table_name: table.into(), id,
-        })).await.map(tonic::Response::into_inner)
+    pub async fn get(
+        &self,
+        profile: &str,
+        table: &str,
+        id: i64,
+    ) -> Result<data::GetTableDataResponse, tonic::Status> {
+        self.rows
+            .get_table_data(request(
+                self.admin,
+                data::GetTableDataRequest {
+                    profile_name: profile.into(),
+                    table_name: table.into(),
+                    id,
+                },
+            ))
+            .await
+            .map(tonic::Response::into_inner)
     }
 
     pub async fn count(&self, profile: &str, table: &str) -> i64 {
-        self.rows.get_table_data_count(request(self.admin, data::GetTableDataCountRequest {
-            profile_name: profile.into(), table_name: table.into(),
-        })).await.unwrap().into_inner().count
+        self.rows
+            .get_table_data_count(request(
+                self.admin,
+                data::GetTableDataCountRequest {
+                    profile_name: profile.into(),
+                    table_name: table.into(),
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner()
+            .count
     }
 
     pub async fn snapshot(&self, profile: &str) -> serde_json::Value {
@@ -122,33 +204,87 @@ impl Fixture {
 
     pub async fn rename_input(&self, profile: &str, table_id: i64, alias: &str) {
         let columns = module_reset_columns(self.db.pool(), table_id).await;
-        server::table_definition::set_column_presentation(&self.db, td::SetColumnPresentationRequest {
-            profile_name: profile.into(), table_name: "entries".into(),
-            expected_row_version: module_reset_revision(self.db.pool(), table_id).await,
-            columns: columns.into_iter().map(|(column_id, physical, current)| td::ColumnPresentation {
-                column_id, alias: if physical == "input" { alias.into() } else { current },
-            }).collect(),
-        }).await.unwrap();
+        server::table_definition::set_column_presentation(
+            &self.db,
+            td::SetColumnPresentationRequest {
+                profile_name: profile.into(),
+                table_name: "entries".into(),
+                expected_row_version: module_reset_revision(self.db.pool(), table_id).await,
+                columns: columns
+                    .into_iter()
+                    .map(|(column_id, physical, current)| td::ColumnPresentation {
+                        column_id,
+                        alias: if physical == "input" {
+                            alias.into()
+                        } else {
+                            current
+                        },
+                    })
+                    .collect(),
+            },
+        )
+        .await
+        .unwrap();
     }
 
     pub async fn begin_import(&self, actor: Uuid, profile: &str) -> String {
-        self.rows.begin_table_data_import(request(actor, data::BeginTableDataImportRequest {
-            profile_name: profile.into(),
-        })).await.unwrap().into_inner().import_id
+        self.rows
+            .begin_table_data_import(request(
+                actor,
+                data::BeginTableDataImportRequest {
+                    profile_name: profile.into(),
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner()
+            .import_id
     }
 
-    pub async fn stage(&self, actor: Uuid, import_id: &str, profile: &str, table: &str, rows: Vec<data::TableDataImportRow>) -> Result<data::StageTableDataImportResponse, tonic::Status> {
-        let descriptor = server::table_structure::get_table_import_descriptor(&self.db, table_structure::GetTableImportDescriptorRequest {
-            profile_name: profile.into(), table_name: table.into(),
-        }).await.unwrap();
-        self.rows.stage_table_data_import(request(actor, data::StageTableDataImportRequest {
-            import_id: import_id.into(), table_name: table.into(), expected_table_revision: descriptor.table_revision, rows,
-        })).await.map(tonic::Response::into_inner)
+    pub async fn stage(
+        &self,
+        actor: Uuid,
+        import_id: &str,
+        profile: &str,
+        table: &str,
+        rows: Vec<data::TableDataImportRow>,
+    ) -> Result<data::StageTableDataImportResponse, tonic::Status> {
+        let descriptor = server::table_structure::get_table_import_descriptor(
+            &self.db,
+            table_structure::GetTableImportDescriptorRequest {
+                profile_name: profile.into(),
+                table_name: table.into(),
+            },
+        )
+        .await
+        .unwrap();
+        self.rows
+            .stage_table_data_import(request(
+                actor,
+                data::StageTableDataImportRequest {
+                    import_id: import_id.into(),
+                    table_name: table.into(),
+                    expected_table_revision: descriptor.table_revision,
+                    rows,
+                },
+            ))
+            .await
+            .map(tonic::Response::into_inner)
     }
 
     pub async fn abort(&self, actor: Uuid, import_id: &str) {
-        assert!(self.rows.abort_table_data_import(request(actor, data::AbortTableDataImportRequest {
-            import_id: import_id.into(),
-        })).await.unwrap().into_inner().success);
+        assert!(
+            self.rows
+                .abort_table_data_import(request(
+                    actor,
+                    data::AbortTableDataImportRequest {
+                        import_id: import_id.into(),
+                    }
+                ))
+                .await
+                .unwrap()
+                .into_inner()
+                .success
+        );
     }
 }

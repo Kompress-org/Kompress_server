@@ -1,11 +1,11 @@
 pub(crate) mod balance_carry_forward;
 mod balances;
+pub(crate) mod closing;
+pub(crate) mod lifecycle;
 pub(crate) mod profit_loss;
 pub(crate) mod profit_loss_setup;
-pub(crate) mod closing;
 pub(crate) mod revaluation;
 pub(crate) mod revaluation_setup;
-pub(crate) mod lifecycle;
 
 pub use balance_carry_forward::list_carry_forward;
 pub use closing::{configure_closing_period, list_closing_periods};
@@ -15,7 +15,7 @@ pub use lifecycle::{
 };
 
 pub(crate) use crate::modules::accounting::accounts::AccountPath;
-pub(crate) use balances::{JournalScope, CalculatedAccountBalance, calculate_period_balances};
+pub(crate) use balances::{CalculatedAccountBalance, JournalScope, calculate_period_balances};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case", no_pg_array)]

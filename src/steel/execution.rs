@@ -87,7 +87,9 @@ pub async fn execute_script(
         run_script(&mut vm, script, &target_type, context)
     })
     .await
-    .map_err(|error| ExecutionError::RuntimeError(format!("Steel execution thread failed: {error}")))?
+    .map_err(|error| {
+        ExecutionError::RuntimeError(format!("Steel execution thread failed: {error}"))
+    })?
 }
 
 /// Runs one script synchronously on `vm` with `context` active.
@@ -228,7 +230,9 @@ pub(crate) async fn execute_script_with_reused_engine(
         result
     })
     .await
-    .map_err(|error| ExecutionError::RuntimeError(format!("Steel execution thread failed: {error}")))?
+    .map_err(|error| {
+        ExecutionError::RuntimeError(format!("Steel execution thread failed: {error}"))
+    })?
 }
 
 fn process_string_results(
@@ -242,24 +246,43 @@ fn process_string_results(
     for result in results {
         let result_str = if let Some(expected_currency) = target_money_currency {
             let money = ScriptMoney::from_steelval(&result).map_err(|_| {
-                ExecutionError::TypeConversionError(crate::i18n::text_args("server-detail-b571edf6858b", &[("v0", format!("{:?}", result))]))
+                ExecutionError::TypeConversionError(crate::i18n::text_args(
+                    "server-detail-b571edf6858b",
+                    &[("v0", format!("{:?}", result))],
+                ))
             })?;
             if money.inner().currency().iso_alpha_code != expected_currency {
-                return Err(ExecutionError::TypeConversionError(crate::i18n::text_args("server-detail-46c89c90e1c9", &[("v0", format!("{}", expected_currency)), ("v1", format!("{}", money.inner().currency().iso_alpha_code))])));
+                return Err(ExecutionError::TypeConversionError(crate::i18n::text_args(
+                    "server-detail-46c89c90e1c9",
+                    &[
+                        ("v0", format!("{}", expected_currency)),
+                        ("v1", format!("{}", money.inner().currency().iso_alpha_code)),
+                    ],
+                )));
             }
-            money.inner().finish(target_money_rounding)
-                .map_err(ExecutionError::TypeConversionError)?.amount().to_string()
+            money
+                .inner()
+                .finish(target_money_rounding)
+                .map_err(ExecutionError::TypeConversionError)?
+                .amount()
+                .to_string()
         } else {
             match result {
                 SteelVal::StringV(value) => value.to_string(),
                 SteelVal::NumV(value) => {
-                    return Err(ExecutionError::TypeConversionError(crate::i18n::text_args("server-detail-ee0ca680c01b", &[("v0", format!("{:?}", value))])));
+                    return Err(ExecutionError::TypeConversionError(crate::i18n::text_args(
+                        "server-detail-ee0ca680c01b",
+                        &[("v0", format!("{:?}", value))],
+                    )));
                 }
                 SteelVal::IntV(value) => value.to_string(),
                 SteelVal::BoolV(value) => value.to_string(),
                 _ => {
                     error!("Unexpected result type: {:?}", result);
-                    return Err(ExecutionError::TypeConversionError(crate::i18n::text_args("server-detail-7bce95ef3a7c", &[("v0", format!("{:?}", result))])));
+                    return Err(ExecutionError::TypeConversionError(crate::i18n::text_args(
+                        "server-detail-7bce95ef3a7c",
+                        &[("v0", format!("{:?}", result))],
+                    )));
                 }
             }
         };
@@ -334,14 +357,13 @@ mod tests {
 
     #[test]
     fn native_float_results_are_rejected() {
-        let error =
-            process_string_results(
-                vec![SteelVal::NumV(0.1_f64 + 0.2_f64)],
-                None,
-                common::proto::komp_ac::table_definition::MoneyRounding::None,
-                ScriptLedgerEffects::default(),
-            )
-                .expect_err("native floating-point results must never reach storage");
+        let error = process_string_results(
+            vec![SteelVal::NumV(0.1_f64 + 0.2_f64)],
+            None,
+            common::proto::komp_ac::table_definition::MoneyRounding::None,
+            ScriptLedgerEffects::default(),
+        )
+        .expect_err("native floating-point results must never reach storage");
 
         assert!(matches!(error, ExecutionError::TypeConversionError(_)));
         assert!(error.to_string().contains("Floating-point script result"));
@@ -356,9 +378,13 @@ mod tests {
             )
             .expect("money math should execute");
 
-        let Value::Strings(values) =
-            process_string_results(results, Some("EUR"), common::proto::komp_ac::table_definition::MoneyRounding::None, ScriptLedgerEffects::default()).unwrap()
-        else {
+        let Value::Strings(values) = process_string_results(
+            results,
+            Some("EUR"),
+            common::proto::komp_ac::table_definition::MoneyRounding::None,
+            ScriptLedgerEffects::default(),
+        )
+        .unwrap() else {
             panic!("expected string values without quantity effects");
         };
         assert_eq!(values, vec!["25".to_string()]);
@@ -699,16 +725,23 @@ mod regression_tests {
 
     fn pooled(script: &str) -> Result<Vec<String>, ExecutionError> {
         let script = script.to_string();
-        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
         runtime
-            .block_on(execute_script_with_reused_engine(script, "STRINGS", SteelContext::default()))
+            .block_on(execute_script_with_reused_engine(
+                script,
+                "STRINGS",
+                SteelContext::default(),
+            ))
             .map(|value| value.into_strings_and_ledger_effects().0)
     }
 
     #[test]
     fn pooled_engine_left_with_new_globals_is_not_reused() {
         // Stored scripts cannot define globals; this simulates a validation gap.
-        pooled(r#"(begin (define pool_poison_marker 12345) "defined")"#).expect("define should run");
+        pooled(r#"(begin (define pool_poison_marker 12345) "defined")"#)
+            .expect("define should run");
         for _ in 0..MAX_POOLED_ENGINES + 1 {
             assert!(
                 pooled("pool_poison_marker").is_err(),
@@ -720,32 +753,38 @@ mod regression_tests {
     #[test]
     fn a_failed_pooled_run_does_not_break_the_next_one() {
         assert!(pooled("(undefined-function 1)").is_err());
-        assert_eq!(pooled(r#"(decimal-add "1" "2")"#).expect("next run"), vec!["3".to_string()]);
+        assert_eq!(
+            pooled(r#"(decimal-add "1" "2")"#).expect("next run"),
+            vec!["3".to_string()]
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_pooled_runs_return_their_own_results_and_bound_the_pool() {
-        let runs = (0..64).map(|index| {
-            let context = SteelContext::new(
-                std::collections::HashMap::from([(
-                    ("test_table".to_string(), "value".to_string()),
-                    crate::steel::builtins::functions::ScriptValue::Plain(index.to_string()),
-                )]),
-                std::collections::HashMap::new(),
-                std::collections::HashSet::new(),
-                None,
-            );
-            tokio::spawn(async move {
-                let value = execute_script_with_reused_engine(
-                    r#"(decimal-add (steel_get_column "test_table" "value") "1000")"#.to_string(),
-                    "STRINGS",
-                    context,
-                )
-                .await
-                .expect("pooled run");
-                (index, value.into_strings_and_ledger_effects().0)
+        let runs = (0..64)
+            .map(|index| {
+                let context = SteelContext::new(
+                    std::collections::HashMap::from([(
+                        ("test_table".to_string(), "value".to_string()),
+                        crate::steel::builtins::functions::ScriptValue::Plain(index.to_string()),
+                    )]),
+                    std::collections::HashMap::new(),
+                    std::collections::HashSet::new(),
+                    None,
+                );
+                tokio::spawn(async move {
+                    let value = execute_script_with_reused_engine(
+                        r#"(decimal-add (steel_get_column "test_table" "value") "1000")"#
+                            .to_string(),
+                        "STRINGS",
+                        context,
+                    )
+                    .await
+                    .expect("pooled run");
+                    (index, value.into_strings_and_ledger_effects().0)
+                })
             })
-        }).collect::<Vec<_>>();
+            .collect::<Vec<_>>();
         for run in runs {
             let (index, values) = run.await.expect("task");
             assert_eq!(values, vec![(index + 1000).to_string()]);
@@ -758,8 +797,16 @@ mod regression_tests {
     #[allow(dead_code)]
     fn execution_futures_are_send() {
         fn assert_send<T: Send>(_: &T) {}
-        assert_send(&execute_script(String::new(), "STRINGS", SteelContext::default()));
-        assert_send(&execute_script_with_reused_engine(String::new(), "STRINGS", SteelContext::default()));
+        assert_send(&execute_script(
+            String::new(),
+            "STRINGS",
+            SteelContext::default(),
+        ));
+        assert_send(&execute_script_with_reused_engine(
+            String::new(),
+            "STRINGS",
+            SteelContext::default(),
+        ));
     }
 
     #[test]
@@ -768,13 +815,42 @@ mod regression_tests {
         let mut vm = get_fresh_engine().unwrap();
         let script = r#"(money-div (money-new "EUR" "0.03") "2.0000000000000000000000000001")"#;
         let results = vm.compile_and_run_raw_program(script).unwrap();
-        assert!(process_string_results(results, Some("EUR"), MoneyRounding::None, ScriptLedgerEffects::default()).is_err());
+        assert!(
+            process_string_results(
+                results,
+                Some("EUR"),
+                MoneyRounding::None,
+                ScriptLedgerEffects::default()
+            )
+            .is_err()
+        );
         let results = vm.compile_and_run_raw_program(script).unwrap();
-        let rounded = process_string_results(results, Some("EUR"), MoneyRounding::HalfUp, ScriptLedgerEffects::default()).unwrap();
-        assert_eq!(rounded.into_strings_and_ledger_effects().0, vec!["0.01".to_string()]);
-        let results = vm.compile_and_run_raw_program(r#"(money-mul (money-div (money-new "EUR" "10") "3") "3")"#).unwrap();
-        let exact = process_string_results(results, Some("EUR"), MoneyRounding::None, ScriptLedgerEffects::default()).unwrap();
-        assert_eq!(exact.into_strings_and_ledger_effects().0, vec!["10".to_string()]);
+        let rounded = process_string_results(
+            results,
+            Some("EUR"),
+            MoneyRounding::HalfUp,
+            ScriptLedgerEffects::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            rounded.into_strings_and_ledger_effects().0,
+            vec!["0.01".to_string()]
+        );
+        let results = vm
+            .compile_and_run_raw_program(
+                r#"(money-mul (money-div (money-new "EUR" "10") "3") "3")"#,
+            )
+            .unwrap();
+        let exact = process_string_results(
+            results,
+            Some("EUR"),
+            MoneyRounding::None,
+            ScriptLedgerEffects::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            exact.into_strings_and_ledger_effects().0,
+            vec!["10".to_string()]
+        );
     }
-
 }

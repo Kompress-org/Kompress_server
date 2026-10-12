@@ -28,16 +28,18 @@ pub(crate) async fn load_output_aliases(
     .bind(table_definition_id)
     .fetch_all(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load output option aliases: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to load output option aliases: {error}"))
+    })?;
 
     let mut aliases = OutputAliases::new();
     for row in rows {
-        let column: String = row
-            .try_get("display_name")
-            .map_err(|error| crate::error::internal(format!("Invalid option alias column: {error}")))?;
-        let value: String = row
-            .try_get("canonical_value")
-            .map_err(|error| crate::error::internal(format!("Invalid option alias value: {error}")))?;
+        let column: String = row.try_get("display_name").map_err(|error| {
+            crate::error::internal(format!("Invalid option alias column: {error}"))
+        })?;
+        let value: String = row.try_get("canonical_value").map_err(|error| {
+            crate::error::internal(format!("Invalid option alias value: {error}"))
+        })?;
         let alias: String = row
             .try_get("display_alias")
             .map_err(|error| crate::error::internal(format!("Invalid option alias: {error}")))?;
@@ -46,10 +48,7 @@ pub(crate) async fn load_output_aliases(
     Ok(aliases)
 }
 
-pub(crate) fn expose_output_aliases(
-    data: &mut HashMap<String, String>,
-    aliases: &OutputAliases,
-) {
+pub(crate) fn expose_output_aliases(data: &mut HashMap<String, String>, aliases: &OutputAliases) {
     for (column, values) in aliases {
         if let Some(value) = data.get_mut(column)
             && let Some(alias) = values.get(value)
@@ -73,10 +72,7 @@ pub(crate) fn expose_json_output_aliases(
     }
 }
 
-pub(crate) fn expose_validation_aliases(
-    validation: &mut FieldValidation,
-    aliases: &OutputAliases,
-) {
+pub(crate) fn expose_validation_aliases(validation: &mut FieldValidation, aliases: &OutputAliases) {
     let Some(allowed_values) = validation.allowed_values.as_mut() else {
         return;
     };
@@ -117,7 +113,15 @@ pub(crate) fn resolve_public_output_alias(
         .iter()
         .find(|(value, _)| value.as_str() == input)
     {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d532c642638f", &[("v0", format!("{}", input)), ("v1", format!("{}", column)), ("v2", format!("{}", alias))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-d532c642638f",
+            &[
+                ("v0", format!("{}", input)),
+                ("v1", format!("{}", column)),
+                ("v2", format!("{}", alias)),
+            ],
+        ));
     }
     Ok(input.to_string())
 }
@@ -228,31 +232,32 @@ pub(crate) async fn resolve_option_alias_inputs(
     let mut overrides = HashMap::<(String, String), String>::with_capacity(rows.len());
     let mut vocabularies = HashMap::<String, OptionVocabulary>::new();
     for row in rows {
-        let column: String = row
-            .try_get("physical_name")
-            .map_err(|error| crate::error::internal(format!("Invalid option alias column: {error}")))?;
-        let value: String = row
-            .try_get("canonical_value")
-            .map_err(|error| crate::error::internal(format!("Invalid option alias value: {error}")))?;
-        let alias: String = row
-            .try_get("canonical_display_alias")
-            .map_err(|error| crate::error::internal(format!("Invalid option alias key: {error}")))?;
+        let column: String = row.try_get("physical_name").map_err(|error| {
+            crate::error::internal(format!("Invalid option alias column: {error}"))
+        })?;
+        let value: String = row.try_get("canonical_value").map_err(|error| {
+            crate::error::internal(format!("Invalid option alias value: {error}"))
+        })?;
+        let alias: String = row.try_get("canonical_display_alias").map_err(|error| {
+            crate::error::internal(format!("Invalid option alias key: {error}"))
+        })?;
         let display_alias: String = row
             .try_get("display_alias")
             .map_err(|error| crate::error::internal(format!("Invalid option alias: {error}")))?;
-        let field_type: String = row
-            .try_get("field_type")
-            .map_err(|error| crate::error::internal(format!("Invalid option field type: {error}")))?;
+        let field_type: String = row.try_get("field_type").map_err(|error| {
+            crate::error::internal(format!("Invalid option field type: {error}"))
+        })?;
         let physical_name: String = row
             .try_get("physical_name")
             .map_err(|error| crate::error::internal(format!("Invalid option data key: {error}")))?;
-        let config: Option<serde_json::Value> = row
-            .try_get("config")
-            .map_err(|error| crate::error::internal(format!("Invalid option validation: {error}")))?;
+        let config: Option<serde_json::Value> = row.try_get("config").map_err(|error| {
+            crate::error::internal(format!("Invalid option validation: {error}"))
+        })?;
         let vocabulary = option_vocabulary(&field_type, &physical_name, config)?;
-        if vocabulary.as_ref().is_some_and(|vocabulary| {
-            vocabulary.values.iter().any(|option| option == &value)
-        }) {
+        if vocabulary
+            .as_ref()
+            .is_some_and(|vocabulary| vocabulary.values.iter().any(|option| option == &value))
+        {
             aliases.insert((column.clone(), alias), value.clone());
             overrides.insert((column.clone(), value), display_alias);
         }
@@ -282,7 +287,15 @@ pub(crate) async fn resolve_option_alias_inputs(
         if let Some(canonical_value) = canonical_input
             && let Some(current_alias) = overrides.get(&(column.clone(), canonical_value.clone()))
         {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d532c642638f", &[("v0", format!("{}", input)), ("v1", format!("{}", column)), ("v2", format!("{}", current_alias))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-d532c642638f",
+                &[
+                    ("v0", format!("{}", input)),
+                    ("v1", format!("{}", column)),
+                    ("v2", format!("{}", current_alias)),
+                ],
+            ));
         }
     }
     Ok(())
@@ -290,7 +303,10 @@ pub(crate) async fn resolve_option_alias_inputs(
 
 #[cfg(test)]
 mod tests {
-    use super::{effective_aliases, expose_json_output_aliases, expose_output_aliases, option_vocabulary, public_aliases, resolve_public_output_alias};
+    use super::{
+        effective_aliases, expose_json_output_aliases, expose_output_aliases, option_vocabulary,
+        public_aliases, resolve_public_output_alias,
+    };
     use std::collections::HashMap;
 
     #[test]
@@ -345,9 +361,9 @@ mod tests {
 
     #[test]
     fn intrinsic_options_survive_validation_without_allowed_values() {
-        let config = serde_json::to_value(
-            crate::table_validation::config::empty_field_validation("side".to_string()),
-        )
+        let config = serde_json::to_value(crate::table_validation::config::empty_field_validation(
+            "side".to_string(),
+        ))
         .unwrap();
 
         let vocabulary = option_vocabulary(
@@ -398,7 +414,10 @@ mod tests {
             HashMap::from([("draft".to_string(), "Rozpracované".to_string())]),
         )]);
         let mut data = serde_json::Map::from_iter([
-            ("status".to_string(), serde_json::Value::String("draft".to_string())),
+            (
+                "status".to_string(),
+                serde_json::Value::String("draft".to_string()),
+            ),
             ("count".to_string(), serde_json::Value::Number(1.into())),
         ]);
         expose_json_output_aliases(&mut data, &aliases);

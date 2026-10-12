@@ -1,9 +1,7 @@
 use tonic::Status;
 
 use crate::catalog::shared::column_mapping::TableColumnMapping;
-use crate::column_types::money::{
-    money_from_decimal, parse_decimal_exact, round_money,
-};
+use crate::column_types::money::{money_from_decimal, parse_decimal_exact, round_money};
 
 /// Who supplies the values of script-computed columns on a write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,12 +18,20 @@ pub(crate) enum ComputedValues {
 /// the column's SQL type.
 pub(super) fn request_value(sql_type: &str, value: &str) -> Result<prost_types::Value, Status> {
     use prost_types::value::Kind;
-    let invalid = || crate::error::internal(format!("Script result '{value}' does not fit a {sql_type} column"));
+    let invalid = || {
+        crate::error::internal(format!(
+            "Script result '{value}' does not fit a {sql_type} column"
+        ))
+    };
     let kind = if value.is_empty() {
         Kind::NullValue(0)
     } else {
         match sql_type {
-            "BOOLEAN" => Kind::BoolValue(match value { "true" | "#true" => true, "false" | "#false" => false, _ => return Err(invalid()) }),
+            "BOOLEAN" => Kind::BoolValue(match value {
+                "true" | "#true" => true,
+                "false" | "#false" => false,
+                _ => return Err(invalid()),
+            }),
             "INTEGER" => Kind::NumberValue(f64::from(value.parse::<i32>().map_err(|_| invalid())?)),
             // A string keeps every i64 exact; a NumberValue is an f64 and would not.
             "BIGINT" => Kind::StringValue(value.parse::<i64>().map_err(|_| invalid())?.to_string()),
@@ -119,18 +125,21 @@ fn invalid_value(
     value_type: &str,
     value: &str,
 ) -> Status {
-    let message = crate::i18n::text_args("server-detail-b437750f0f4e", &[("v0", format!("{}", value_type)), ("v1", format!("{}", mapping.display_name)), ("v2", format!("{}", value))]);
+    let message = crate::i18n::text_args(
+        "server-detail-b437750f0f4e",
+        &[
+            ("v0", format!("{}", value_type)),
+            ("v1", format!("{}", mapping.display_name)),
+            ("v2", format!("{}", value)),
+        ],
+    );
     match source {
         ComparedValueSource::Request => Status::invalid_argument(message),
         ComparedValueSource::StoredRow => crate::error::internal(message),
     }
 }
 
-fn invalid_computed(
-    mapping: &TableColumnMapping,
-    value_type: &str,
-    value: &str,
-) -> Status {
+fn invalid_computed(mapping: &TableColumnMapping, value_type: &str, value: &str) -> Status {
     crate::error::internal(format!(
         "Script for column '{}' produced an invalid {value_type} format: {value}",
         mapping.display_name
@@ -163,7 +172,10 @@ mod tests {
 
         for expected in [i32::MIN, -1, 0, 1, i32::MAX] {
             let value = request_value("INTEGER", &expected.to_string()).unwrap();
-            assert_eq!(integer_column(value.kind.as_ref().unwrap(), "c").unwrap(), expected);
+            assert_eq!(
+                integer_column(value.kind.as_ref().unwrap(), "c").unwrap(),
+                expected
+            );
         }
         for expected in [
             i64::MIN,
@@ -173,7 +185,10 @@ mod tests {
             i64::MAX,
         ] {
             let value = request_value("BIGINT", &expected.to_string()).unwrap();
-            assert_eq!(bigint_column(value.kind.as_ref().unwrap(), "c").unwrap(), expected);
+            assert_eq!(
+                bigint_column(value.kind.as_ref().unwrap(), "c").unwrap(),
+                expected
+            );
         }
         assert!(request_value("INTEGER", "2147483648").is_err());
         assert!(request_value("BIGINT", "9223372036854775808").is_err());
@@ -209,15 +224,27 @@ mod tests {
         let mapping = mapping("numeric");
         for value in ["1e2", "+1", "NaN", " 1"] {
             assert_eq!(
-                values_match(value, "1", "NUMERIC", &mapping, ComparedValueSource::Request)
-                    .unwrap_err()
-                    .code(),
+                values_match(
+                    value,
+                    "1",
+                    "NUMERIC",
+                    &mapping,
+                    ComparedValueSource::Request
+                )
+                .unwrap_err()
+                .code(),
                 tonic::Code::InvalidArgument
             );
             assert_eq!(
-                values_match("1", value, "NUMERIC", &mapping, ComparedValueSource::Request)
-                    .unwrap_err()
-                    .code(),
+                values_match(
+                    "1",
+                    value,
+                    "NUMERIC",
+                    &mapping,
+                    ComparedValueSource::Request
+                )
+                .unwrap_err()
+                .code(),
                 tonic::Code::Internal
             );
         }
@@ -227,19 +254,18 @@ mod tests {
     fn integer_comparison_obeys_the_sql_width() {
         let mapping = mapping("int");
         assert!(
+            values_match("01", "1", "INTEGER", &mapping, ComparedValueSource::Request,).unwrap()
+        );
+        assert_eq!(
             values_match(
-                "01",
+                "2147483648",
                 "1",
                 "INTEGER",
                 &mapping,
-                ComparedValueSource::Request,
+                ComparedValueSource::Request
             )
-            .unwrap()
-        );
-        assert_eq!(
-            values_match("2147483648", "1", "INTEGER", &mapping, ComparedValueSource::Request)
-                .unwrap_err()
-                .code(),
+            .unwrap_err()
+            .code(),
             tonic::Code::InvalidArgument
         );
         assert!(
@@ -253,9 +279,15 @@ mod tests {
             .unwrap()
         );
         assert_eq!(
-            values_match("1", "2147483648", "INTEGER", &mapping, ComparedValueSource::Request)
-                .unwrap_err()
-                .code(),
+            values_match(
+                "1",
+                "2147483648",
+                "INTEGER",
+                &mapping,
+                ComparedValueSource::Request
+            )
+            .unwrap_err()
+            .code(),
             tonic::Code::Internal
         );
     }
@@ -324,9 +356,15 @@ mod tests {
             .unwrap()
         );
         assert_eq!(
-            values_match("yes", "true", "BOOLEAN", &boolean, ComparedValueSource::Request)
-                .unwrap_err()
-                .code(),
+            values_match(
+                "yes",
+                "true",
+                "BOOLEAN",
+                &boolean,
+                ComparedValueSource::Request
+            )
+            .unwrap_err()
+            .code(),
             tonic::Code::InvalidArgument
         );
 
@@ -351,12 +389,8 @@ mod tests {
             )
             .unwrap()
         );
-        assert!(
-            values_match("", "", "NUMERIC", &text, ComparedValueSource::Request).unwrap()
-        );
-        assert!(
-            !values_match("", "0", "NUMERIC", &text, ComparedValueSource::Request).unwrap()
-        );
+        assert!(values_match("", "", "NUMERIC", &text, ComparedValueSource::Request).unwrap());
+        assert!(!values_match("", "0", "NUMERIC", &text, ComparedValueSource::Request).unwrap());
     }
 
     #[test]
@@ -389,7 +423,9 @@ mod server_computed_tests {
     use prost_types::{Value, value::Kind};
 
     fn number(value: f64) -> Value {
-        Value { kind: Some(Kind::NumberValue(value)) }
+        Value {
+            kind: Some(Kind::NumberValue(value)),
+        }
     }
 
     /// The app supplies script-computed values and the server checks them; a
@@ -397,47 +433,134 @@ mod server_computed_tests {
     #[sqlx::test(migrations = false)]
     async fn server_side_writers_get_computed_values_filled(pool: sqlx::PgPool) {
         crate::db::migrate(&pool).await.unwrap();
-        sqlx::query("INSERT INTO schemas (name) VALUES ('computed')").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO schemas (name) VALUES ('computed')")
+            .execute(&pool)
+            .await
+            .unwrap();
         let db = crate::db::DatabaseContext::uncached(pool.clone());
-        crate::table_definition::post_table_definition(&db, PostTableDefinitionRequest {
-            profile_name: "computed".into(), table_name: "items".into(),
-            columns: vec![
-                ColumnDefinition { name: "quantity".into(), field_type: "int".into(), ..Default::default() },
-                ColumnDefinition { name: "double".into(), field_type: "int".into(), ..Default::default() },
-            ],
-            ..Default::default()
-        }).await.unwrap();
-        let table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE table_name = 'items'").fetch_one(&pool).await.unwrap();
-        crate::table_script::post_table_script(&pool, PostTableScriptRequest {
-            table_definition_id: table, target_column: "double".into(), description: String::new(),
-            script: r#"(* (steel_get_column "items" "quantity") 2)"#.into(),
-        }).await.unwrap();
+        crate::table_definition::post_table_definition(
+            &db,
+            PostTableDefinitionRequest {
+                profile_name: "computed".into(),
+                table_name: "items".into(),
+                columns: vec![
+                    ColumnDefinition {
+                        name: "quantity".into(),
+                        field_type: "int".into(),
+                        ..Default::default()
+                    },
+                    ColumnDefinition {
+                        name: "double".into(),
+                        field_type: "int".into(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let table: i64 =
+            sqlx::query_scalar("SELECT id FROM table_definitions WHERE table_name = 'items'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        crate::table_script::post_table_script(
+            &pool,
+            PostTableScriptRequest {
+                table_definition_id: table,
+                target_column: "double".into(),
+                description: String::new(),
+                script: r#"(* (steel_get_column "items" "quantity") 2)"#.into(),
+            },
+        )
+        .await
+        .unwrap();
         let (indexer, _indexed) = tokio::sync::mpsc::channel(64);
-        let request = |data: HashMap<String, Value>| PostTableDataRequest { profile_name: "computed".into(), table_name: "items".into(), data };
-        let read = |id: i64| crate::tables_data::operations::get_table_data(&db, GetTableDataRequest {
-            profile_name: "computed".into(), table_name: "items".into(), id });
+        let request = |data: HashMap<String, Value>| PostTableDataRequest {
+            profile_name: "computed".into(),
+            table_name: "items".into(),
+            data,
+        };
+        let read = |id: i64| {
+            crate::tables_data::operations::get_table_data(
+                &db,
+                GetTableDataRequest {
+                    profile_name: "computed".into(),
+                    table_name: "items".into(),
+                    id,
+                },
+            )
+        };
 
         // The app's path still requires the value.
-        let missing = super::super::post_table_data(&pool, request(HashMap::from([("quantity".into(), number(3.0))])), &indexer).await;
+        let missing = super::super::post_table_data(
+            &pool,
+            request(HashMap::from([("quantity".into(), number(3.0))])),
+            &indexer,
+        )
+        .await;
         assert_eq!(missing.unwrap_err().code(), tonic::Code::InvalidArgument);
 
         // A server-side writer gets it computed, and a value it does send is checked.
         let actor = uuid::Uuid::new_v4();
-        let id = super::super::post_table_data_server_computed(&pool, request(HashMap::from([("quantity".into(), number(3.0))])),
-            actor, uuid::Uuid::new_v4(), &indexer).await.unwrap().inserted_id;
+        let id = super::super::post_table_data_server_computed(
+            &pool,
+            request(HashMap::from([("quantity".into(), number(3.0))])),
+            actor,
+            uuid::Uuid::new_v4(),
+            &indexer,
+        )
+        .await
+        .unwrap()
+        .inserted_id;
         let row = read(id).await.unwrap();
         assert_eq!(row.data["double"], "6");
-        let wrong = super::super::post_table_data_server_computed(&pool,
-            request(HashMap::from([("quantity".into(), number(3.0)), ("double".into(), number(7.0))])), actor, uuid::Uuid::new_v4(), &indexer).await;
+        let wrong = super::super::post_table_data_server_computed(
+            &pool,
+            request(HashMap::from([
+                ("quantity".into(), number(3.0)),
+                ("double".into(), number(7.0)),
+            ])),
+            actor,
+            uuid::Uuid::new_v4(),
+            &indexer,
+        )
+        .await;
         // A sent value that differs from the script's result is a mismatch.
         assert_eq!(wrong.unwrap_err().code(), tonic::Code::FailedPrecondition);
 
         // Changing an input: the app must resend the result, the server refreshes it.
         let revision: i64 = row.data["row_revision"].parse().unwrap();
-        let update = |revision: i64| PutTableDataRequest { profile_name: "computed".into(), table_name: "items".into(), id,
-            expected_revision: revision, data: HashMap::from([("quantity".into(), number(5.0))]) };
-        assert!(super::super::put_table_data_for_actor_timezone(&pool, update(revision), actor, &indexer, "UTC", None).await.is_err());
-        super::super::put_table_data_server_computed(&pool, update(revision), actor, &indexer, false, Vec::new()).await.unwrap();
+        let update = |revision: i64| PutTableDataRequest {
+            profile_name: "computed".into(),
+            table_name: "items".into(),
+            id,
+            expected_revision: revision,
+            data: HashMap::from([("quantity".into(), number(5.0))]),
+        };
+        assert!(
+            super::super::put_table_data_for_actor_timezone(
+                &pool,
+                update(revision),
+                actor,
+                &indexer,
+                "UTC",
+                None
+            )
+            .await
+            .is_err()
+        );
+        super::super::put_table_data_server_computed(
+            &pool,
+            update(revision),
+            actor,
+            &indexer,
+            false,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
         assert_eq!(read(id).await.unwrap().data["double"], "10");
     }
 }

@@ -57,11 +57,17 @@ async fn previous(
         let evidence: DecisionEvidence = serde_json::from_value(json)
             .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-b49476265562"))?;
         if evidence.quote.version != 1 {
-            return Err(crate::i18n::status(tonic::Code::DataLoss, "server-d0924fe202d6"));
+            return Err(crate::i18n::status(
+                tonic::Code::DataLoss,
+                "server-d0924fe202d6",
+            ));
         }
         let currency: String = row.try_get("currency").map_err(crate::error::internal)?;
         if evidence.quote.input.currency != currency {
-            return Err(crate::i18n::status(tonic::Code::DataLoss, "server-2588fddff0c5"));
+            return Err(crate::i18n::status(
+                tonic::Code::DataLoss,
+                "server-2588fddff0c5",
+            ));
         }
         Ok(PreviousDecision {
             id: row.try_get("id").map_err(crate::error::internal)?,
@@ -94,7 +100,10 @@ pub(super) async fn row(
             .iter()
             .any(|choice| !binding_ids.contains(&choice.binding_id))
         {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-11758ffa86f4"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-11758ffa86f4",
+            ));
         }
     }
     if binding_ids.is_empty() {
@@ -123,21 +132,25 @@ pub(super) async fn row(
             .unwrap_or_default();
         if amount.is_empty() {
             if previous.is_some() || choice.is_some() {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-86aeb982c87e"));
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-86aeb982c87e",
+                ));
             }
             continue;
         }
         let input = match evaluation::input(&mut **tx, &binding, &saved).await? {
             InputState::Ready(input) => input,
             InputState::Incomplete { .. } => {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-28d129fb2cb9"));
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-28d129fb2cb9",
+                ));
             }
         };
-        let currency = binding
-            .price
-            .currency
-            .as_deref()
-            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-391b57fd0f11"))?;
+        let currency = binding.price.currency.as_deref().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-391b57fd0f11")
+        })?;
         let money = money_from_strings(currency.to_owned(), amount.to_owned())
             .map_err(Status::invalid_argument)?;
         if let Some(previous) = &previous {
@@ -147,7 +160,10 @@ pub(super) async fn row(
                 continue;
             }
             if choice.is_none() && !same_inputs {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b592d73d902c"));
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-b592d73d902c",
+                ));
             }
         }
         let quote = evaluation::quote(
@@ -165,7 +181,10 @@ pub(super) async fn row(
         };
         if let Some(fingerprint) = choice.and_then(|choice| choice.choice.expected_fingerprint()) {
             if fingerprint != quote.evidence.fingerprint()? {
-                return Err(crate::i18n::status(tonic::Code::Aborted, "server-634b8702f1ed"));
+                return Err(crate::i18n::status(
+                    tonic::Code::Aborted,
+                    "server-634b8702f1ed",
+                ));
             }
         }
         let acceptance = match choice.map(|choice| &choice.choice) {
@@ -179,7 +198,10 @@ pub(super) async fn row(
                     crate::i18n::status(tonic::Code::FailedPrecondition, "server-1f278524106d")
                 })?;
                 if previous.accepted != money {
-                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-8de92751448a"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::FailedPrecondition,
+                        "server-8de92751448a",
+                    ));
                 }
                 Acceptance::Retain {
                     unit_price: money,
@@ -193,7 +215,10 @@ pub(super) async fn row(
         };
         let accepted = engine::accept(binding.policy, suggestion, acceptance, currency)?;
         if accepted.unit_price != money {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-ed72d73c23a3"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-ed72d73c23a3",
+            ));
         }
         let actor = context.actor_id.ok_or_else(|| {
             crate::i18n::status(tonic::Code::Unauthenticated, "server-c50c4a302dbe")
@@ -212,20 +237,17 @@ pub(super) async fn row(
                     reference: format!("{table}/{record_id}/{}/{binding_id}", context.revision),
                 }
             };
-            let receipt = currency_conversion::convert(
-                tx,
-                request,
-                ConversionContext {
-                    actor,
-                    target,
-                },
-            )
-            .await?;
+            let receipt =
+                currency_conversion::convert(tx, request, ConversionContext { actor, target })
+                    .await?;
             if Some(receipt.conversion.converted) != suggestion
                 || quote.evidence.conversion.as_ref()
                     != Some(&ConversionEvidence::capture(&receipt.conversion))
             {
-                return Err(crate::i18n::status(tonic::Code::Aborted, "server-c2b4a9356574"));
+                return Err(crate::i18n::status(
+                    tonic::Code::Aborted,
+                    "server-c2b4a9356574",
+                ));
             }
             Some(ConversionReference {
                 table_id: receipt.table_definition_id,

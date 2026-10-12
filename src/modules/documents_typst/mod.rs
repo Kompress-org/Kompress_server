@@ -1,6 +1,8 @@
 pub(crate) mod tables;
 
-use crate::capabilities::contracts::{Capability, ModuleContext, ProfileCopyContext, ProfileCopyPhase};
+use crate::capabilities::contracts::{
+    Capability, ModuleContext, ProfileCopyContext, ProfileCopyPhase,
+};
 use crate::documents::{DocumentFormat, lifecycle};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
@@ -21,7 +23,9 @@ impl Capability for TypstCapability {
     fn id(&self) -> &'static str {
         DocumentFormat::Typst.module_id()
     }
-    fn tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> { tables::declarations() }
+    fn tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> {
+        tables::declarations()
+    }
     fn global_tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> {
         crate::documents::tables::global_declarations()
     }

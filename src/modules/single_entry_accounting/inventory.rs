@@ -38,15 +38,14 @@ async fn count(
     schema: i64,
     id: i64,
 ) -> Result<api::InventoryCount, Status> {
-    let row = sqlx::query(
-        "SELECT * FROM single_entry_inventory_counts WHERE schema_id = $1 AND id = $2",
-    )
-    .bind(schema)
-    .bind(id)
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(crate::error::internal)?
-    .ok_or_else(|| Status::not_found("Inventory count not found"))?;
+    let row =
+        sqlx::query("SELECT * FROM single_entry_inventory_counts WHERE schema_id = $1 AND id = $2")
+            .bind(schema)
+            .bind(id)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(crate::error::internal)?
+            .ok_or_else(|| Status::not_found("Inventory count not found"))?;
     let lines = sqlx::query(
         "SELECT item_id, book_quantity, book_value_accounting, counted_quantity, counted_value_accounting
          FROM single_entry_inventory_count_lines WHERE schema_id = $1 AND count_id = $2 ORDER BY id",
@@ -130,10 +129,13 @@ pub(super) async fn save(
                 "A register item may appear only once per count",
             ));
         }
-        let item = storage::register_item(connection, schema, item_id, Some(period.ends_on)).await?;
+        let item =
+            storage::register_item(connection, schema, item_id, Some(period.ends_on)).await?;
         let counted_quantity = model::decimal(&line.counted_quantity, "counted quantity")?;
         let counted_value = model::currency_amount(&line.counted_value_accounting, &accounting)?;
-        if counted_quantity.is_sign_negative() || model::money(counted_value, &accounting)?.is_negative() {
+        if counted_quantity.is_sign_negative()
+            || model::money(counted_value, &accounting)?.is_negative()
+        {
             return Err(Status::invalid_argument(
                 "A counted quantity or value cannot be negative",
             ));

@@ -1,8 +1,8 @@
-use sqlx::Row;
 use common::proto::komp_ac::exchange_rates::{
     ConversionEvidence, ListConversionEvidenceRequest, ListConversionEvidenceResponse,
 };
 use sqlx::PgPool;
+use sqlx::Row;
 use tonic::Status;
 
 use crate::column_types::stored_money::read_money;
@@ -14,24 +14,42 @@ pub async fn list_conversion_evidence(
     db_pool: &PgPool,
     request: ListConversionEvidenceRequest,
 ) -> Result<ListConversionEvidenceResponse, Status> {
-    crate::capabilities::runtime::selection::require_enabled(db_pool, &request.profile_name, "exchange_rates").await?;
+    crate::capabilities::runtime::selection::require_enabled(
+        db_pool,
+        &request.profile_name,
+        "exchange_rates",
+    )
+    .await?;
     if request.record_id <= 0 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-62deb0301e6e"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-62deb0301e6e",
+        ));
     }
     if request.column_name.trim().is_empty() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f2dddd061a2a"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-f2dddd061a2a",
+        ));
     }
     if request
         .before_evidence_id
         .is_some_and(|evidence_id| evidence_id <= 0)
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e1b3a05491cc"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-e1b3a05491cc",
+        ));
     }
     let limit = match request.limit {
         0 => DEFAULT_EVIDENCE_LIMIT,
         1..=MAX_EVIDENCE_LIMIT => request.limit,
         _ => {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-e9fb99116b09", &[("v0", format!("{}", MAX_EVIDENCE_LIMIT))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-e9fb99116b09",
+                &[("v0", format!("{}", MAX_EVIDENCE_LIMIT))],
+            ));
         }
     };
 
@@ -58,11 +76,17 @@ pub async fn list_conversion_evidence(
     .await
     .map_err(|error| crate::error::internal(format!("Column mapping failed: {error}")))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-78845169dedc"))?;
-    let Some((_, conversions)) = super::storage::source(db_pool, &request.profile_name, super::storage::CONVERSIONS).await? else {
+    let Some((_, conversions)) =
+        super::storage::source(db_pool, &request.profile_name, super::storage::CONVERSIONS).await?
+    else {
         return Ok(ListConversionEvidenceResponse::default());
     };
-    let (_, metadata) = super::storage::source(db_pool, &request.profile_name, super::storage::METADATA)
-        .await?.ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-073f1d742542"))?;
+    let (_, metadata) =
+        super::storage::source(db_pool, &request.profile_name, super::storage::METADATA)
+            .await?
+            .ok_or_else(|| {
+                crate::i18n::status(tonic::Code::FailedPrecondition, "server-073f1d742542")
+            })?;
     let conversions = conversions.read_sql();
     let metadata = metadata.read_sql();
     let predicate = r#"metadata.usage::JSONB ->> 'kind' = 'record'
@@ -83,7 +107,9 @@ pub async fn list_conversion_evidence(
     .bind(&physical_column_name)
     .fetch_one(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Conversion-evidence lookup failed: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Conversion-evidence lookup failed: {error}"))
+    })?;
 
     let fetch_limit = i64::from(limit) + 1;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -136,7 +162,8 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<ConversionEvidence, Sta
         .try_get::<Option<jiff_sqlx::Date>, _>("rate_date")
         .map_err(row_read_error)?
         .map(|date| date.to_jiff().to_string());
-    let provider_evidence: serde_json::Value = row.try_get("provider_evidence").map_err(row_read_error)?;
+    let provider_evidence: serde_json::Value =
+        row.try_get("provider_evidence").map_err(row_read_error)?;
     let rate_fetched_at = super::preview::evidence_text(&provider_evidence, "rate_fetched_at");
     let evidence_created_at = row
         .try_get::<jiff_sqlx::Timestamp, _>("evidence_created_at")
@@ -160,13 +187,18 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<ConversionEvidence, Sta
         original_currency,
         converted_amount: accounting_money.amount().to_string(),
         accounting_currency,
-        accounting_units: crate::column_types::stored_decimal::read_optional(&row, "accounting_units")
-            .map_err(row_read_error)?
-            .map(|value| value.to_string()).unwrap_or_default(),
+        accounting_units: crate::column_types::stored_decimal::read_optional(
+            &row,
+            "accounting_units",
+        )
+        .map_err(row_read_error)?
+        .map(|value| value.to_string())
+        .unwrap_or_default(),
         foreign_currency: row.try_get("original_currency").map_err(row_read_error)?,
         foreign_units: crate::column_types::stored_decimal::read_optional(&row, "foreign_units")
             .map_err(row_read_error)?
-            .map(|value| value.to_string()).unwrap_or_default(),
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
         conversion_context: row.try_get("conversion_context").map_err(row_read_error)?,
         conversion_basis_date: row
             .try_get::<jiff_sqlx::Date, _>("conversion_basis_date")
@@ -181,12 +213,16 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<ConversionEvidence, Sta
         source_id: row.try_get("source_id").map_err(row_read_error)?,
         official_observation_id: provider_evidence["official_observation_id"].as_i64(),
         observation_hash: super::preview::evidence_text(&provider_evidence, "observation_hash"),
-        source_payload_hash: super::preview::evidence_text(&provider_evidence, "source_payload_hash"),
+        source_payload_hash: super::preview::evidence_text(
+            &provider_evidence,
+            "source_payload_hash",
+        ),
         rate_fetched_at,
         import_batch_id: provider_evidence["import_batch_id"].as_i64(),
         source_endpoint: super::preview::evidence_text(&provider_evidence, "source_endpoint"),
         evidence_created_at,
-        custom_rate_table_definition_id: provider_evidence["custom_rate_table_definition_id"].as_i64(),
+        custom_rate_table_definition_id: provider_evidence["custom_rate_table_definition_id"]
+            .as_i64(),
         custom_rate_record_id: provider_evidence["custom_rate_record_id"].as_i64(),
         custom_rate_row_revision: provider_evidence["custom_rate_row_revision"].as_i64(),
         custom_rate_note: super::preview::evidence_text(&provider_evidence, "custom_rate_note"),

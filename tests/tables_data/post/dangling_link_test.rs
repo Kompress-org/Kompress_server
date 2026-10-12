@@ -4,12 +4,12 @@
 //! database only knows the column by its ordinal -- so these tests pin the
 //! translation back into the caller's own vocabulary.
 
-use server::db::DatabaseContext;
 use crate::common::{resolve_db_column_name, setup_isolated_db, unique_profile_name};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::tables_data::{PostTableDataRequest, PutTableDataRequest};
 use prost_types::Value;
 use prost_types::value::Kind;
+use server::db::DatabaseContext;
 use server::table_definition::post_table_definition;
 use server::tables_data::{post_table_data, put_table_data};
 use std::collections::HashMap;
@@ -30,7 +30,9 @@ async fn linked_tables() -> LinkedTables {
     let parent_table = "categories";
     let child_table = "products";
 
-    let column = |name: &str, field_type: &str| ColumnDefinition { linked_value: None, required: false,
+    let column = |name: &str, field_type: &str| ColumnDefinition {
+        linked_value: None,
+        required: false,
         name: name.to_string(),
         field_type: field_type.to_string(),
         rounding: 0,

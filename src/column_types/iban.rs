@@ -20,9 +20,13 @@ pub fn normalize_iban(value: &str) -> Result<NormalizedIban, Status> {
         .filter(|character| !character.is_whitespace())
         .map(|character| character.to_ascii_uppercase())
         .collect::<String>();
-    let iban = compact
-        .parse::<Iban>()
-        .map_err(|error| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-a325201f891b", &[("detail0", format!("{}", error))]))?;
+    let iban = compact.parse::<Iban>().map_err(|error| {
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-a325201f891b",
+            &[("detail0", format!("{}", error))],
+        )
+    })?;
 
     Ok(NormalizedIban {
         electronic: iban.electronic_str().to_string(),
@@ -75,14 +79,24 @@ pub fn enrich_iban_values(
         match value.kind {
             Some(Kind::StringValue(iban)) if !iban.is_empty() => {
                 let normalized = normalize_iban(&iban).map_err(|error| {
-                    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-aa055213d17a", &[("v0", format!("{}", column_name)), ("v1", format!("{}", error.message()))])
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-aa055213d17a",
+                        &[
+                            ("v0", format!("{}", column_name)),
+                            ("v1", format!("{}", error.message())),
+                        ],
+                    )
                 })?;
                 data.insert(column_name.clone(), string_value(normalized.electronic));
                 data.insert(
                     companion(companion_role::COUNTRY)?,
                     string_value(normalized.country),
                 );
-                data.insert(companion(companion_role::BBAN)?, string_value(normalized.bban));
+                data.insert(
+                    companion(companion_role::BBAN)?,
+                    string_value(normalized.bban),
+                );
                 data.insert(
                     companion(companion_role::BANK_IDENTIFIER)?,
                     optional_string_value(normalized.bank_identifier),
@@ -100,7 +114,11 @@ pub fn enrich_iban_values(
                 clear_companion_values(data, companions, column_name);
             }
             _ => {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-8dc6fc21e0c1", &[("v0", format!("{}", column_name))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-8dc6fc21e0c1",
+                    &[("v0", format!("{}", column_name))],
+                ));
             }
         }
     }
@@ -114,7 +132,11 @@ fn clear_companion_values(
     companions: &CompanionColumns,
     column_name: &str,
 ) {
-    for companion in companions.all_of(column_name).map(str::to_string).collect::<Vec<_>>() {
+    for companion in companions
+        .all_of(column_name)
+        .map(str::to_string)
+        .collect::<Vec<_>>()
+    {
         data.insert(companion, null_value());
     }
 }
@@ -138,9 +160,9 @@ fn null_value() -> Value {
 #[cfg(test)]
 mod tests {
     use super::{enrich_iban_values, normalize_iban};
+    use crate::catalog::shared::column_mapping::{CompanionColumns, TableColumnMapping};
     use prost_types::{Value, value::Kind};
     use std::collections::HashMap;
-    use crate::catalog::shared::column_mapping::{CompanionColumns, TableColumnMapping};
 
     /// Builds the recorded companion relationships a table would carry, so the
     /// enrichment can be tested under names of the caller's choosing.
@@ -171,7 +193,6 @@ mod tests {
         }
         CompanionColumns::from_mappings(&mappings)
     }
-
 
     #[test]
     fn normalizes_paper_iban_to_electronic_format() {
@@ -242,10 +263,7 @@ mod tests {
             data["banka"].kind,
             Some(Kind::StringValue("1200".to_string()))
         );
-        assert_eq!(
-            data["pobocka"].kind,
-            Some(Kind::NullValue(0))
-        );
+        assert_eq!(data["pobocka"].kind, Some(Kind::NullValue(0)));
     }
 
     #[test]

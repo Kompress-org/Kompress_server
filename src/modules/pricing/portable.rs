@@ -33,7 +33,11 @@ impl TableRef {
         let resolved =
             table_resolution::resolve_visible_table(connection, profile, &self.name).await?;
         if resolved.is_global != self.global {
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-18ef47d771e0", &[("v0", format!("{}", self.name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-18ef47d771e0",
+                &[("v0", format!("{}", self.name))],
+            ));
         }
         Ok(resolved.table_definition_id)
     }
@@ -70,7 +74,14 @@ impl ColumnRef {
             .find(|column| common::alias::canonical_alias(&column.alias) == key)
             .map(|column| column.id)
             .ok_or_else(|| {
-                crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-08398fdc9626", &[("v0", format!("{}", self.table.name)), ("v1", format!("{}", self.alias))])
+                crate::i18n::status_args(
+                    tonic::Code::FailedPrecondition,
+                    "server-template-08398fdc9626",
+                    &[
+                        ("v0", format!("{}", self.table.name)),
+                        ("v1", format!("{}", self.alias)),
+                    ],
+                )
             })
     }
 }
@@ -166,13 +177,19 @@ impl Configuration {
 
     pub(super) fn validate(&self) -> Result<(), Status> {
         if self.version != 1 {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ea41acc9649e"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-ea41acc9649e",
+            ));
         }
         fn keys(values: impl Iterator<Item = (i64, String)>) -> Result<HashSet<i64>, Status> {
             let mut keys = HashSet::new();
             for (key, name) in values {
                 if key <= 0 || !keys.insert(key) {
-                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9737674bba7b"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-9737674bba7b",
+                    ));
                 }
                 label(&name)?;
             }
@@ -196,7 +213,10 @@ impl Configuration {
         let mut entry_tables = HashSet::new();
         for source in &self.sources {
             if source.entries.global || !entry_tables.insert(source.entries.clone()) {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4d99496f04ef"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-4d99496f04ef",
+                ));
             }
             for role in [
                 SourceRole::List,
@@ -205,7 +225,14 @@ impl Configuration {
                 SourceRole::Price,
             ] {
                 if !source.columns.contains_key(&role) {
-                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-557c11586e46", &[("v0", format!("{}", source.name)), ("v1", format!("{}", role.field()))]));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-557c11586e46",
+                        &[
+                            ("v0", format!("{}", source.name)),
+                            ("v1", format!("{}", role.field())),
+                        ],
+                    ));
                 }
             }
             for (role, column) in &source.columns {
@@ -222,7 +249,10 @@ impl Configuration {
                     Some(&source.entries)
                 };
                 if expected != Some(&column.table) {
-                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-957fb21afd1c"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-957fb21afd1c",
+                    ));
                 }
             }
             if let Some(assignment) = &source.assignments {
@@ -231,20 +261,32 @@ impl Configuration {
                     || !source.columns.contains_key(&SourceRole::AssignmentCustomer)
                     || !source.columns.contains_key(&SourceRole::AssignmentList)
                 {
-                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-488b6180b00f"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-488b6180b00f",
+                    ));
                 }
             }
         }
         for list in &self.lists {
             if !sources.contains(&list.source) {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-94e45c37dd00"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-94e45c37dd00",
+                ));
             }
             let parse = |value: &Option<String>| {
                 value
                     .as_ref()
                     .map(|value| {
-                        crate::column_types::temporal::parse_civil_date(value, "Date")
-                            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-dc4cd61ec5ac"))
+                        crate::column_types::temporal::parse_civil_date(value, "Date").map_err(
+                            |_| {
+                                crate::i18n::status(
+                                    tonic::Code::InvalidArgument,
+                                    "server-dc4cd61ec5ac",
+                                )
+                            },
+                        )
                     })
                     .transpose()
             };
@@ -262,14 +304,20 @@ impl Configuration {
                 || !policies.contains(&binding.policy)
                 || binding.default_list.is_some_and(|id| !lists.contains(&id))
             {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4303c20d6785"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-4303c20d6785",
+                ));
             }
             if binding.default_list.is_some_and(|id| {
                 self.lists
                     .iter()
                     .any(|list| list.key == id && list.source != binding.source)
             }) {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a30fe4ffe996"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-a30fe4ffe996",
+                ));
             }
             for role in [
                 BindingRole::Item,
@@ -278,23 +326,38 @@ impl Configuration {
                 BindingRole::Price,
             ] {
                 if !binding.columns.contains_key(&role) {
-                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c9d71c156dd8", &[("v0", format!("{}", binding.name)), ("v1", format!("{}", role.field()))]));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-c9d71c156dd8",
+                        &[
+                            ("v0", format!("{}", binding.name)),
+                            ("v1", format!("{}", role.field())),
+                        ],
+                    ));
                 }
             }
             for (role, column) in &binding.columns {
                 let indirect = match role {
-                    BindingRole::Customer => binding.columns.contains_key(&BindingRole::CustomerLink),
+                    BindingRole::Customer => {
+                        binding.columns.contains_key(&BindingRole::CustomerLink)
+                    }
                     BindingRole::Date => binding.columns.contains_key(&BindingRole::DateLink),
                     _ => false,
                 };
                 if !indirect && column.table != binding.sales {
-                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b697a24c31cf"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-b697a24c31cf",
+                    ));
                 }
             }
             if binding.columns.contains_key(&BindingRole::CustomerLink)
                 && !binding.columns.contains_key(&BindingRole::Customer)
             {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d4925e301344"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-d4925e301344",
+                ));
             }
             if binding.enabled {
                 let column = &binding.columns[&BindingRole::Price];
@@ -302,7 +365,10 @@ impl Configuration {
                     column.table.clone(),
                     common::alias::canonical_alias(&column.alias),
                 )) {
-                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-88df19f60fdc"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-88df19f60fdc",
+                    ));
                 }
             }
         }
@@ -422,7 +488,10 @@ impl Configuration {
 
 fn label(value: &str) -> Result<(), Status> {
     if value.trim().is_empty() || value.len() > 2048 || value.chars().any(char::is_control) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b7b7578f550a"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-b7b7578f550a",
+        ));
     }
     Ok(())
 }
@@ -526,9 +595,9 @@ pub(super) async fn capture(
                 default_list: records::optional_id(&row, "default_list_id")?,
                 sales: TableRef::capture(&mut **tx, records::id(&row, "sale_table_id")?).await?,
                 columns,
-                enabled: records::text(&row, "enabled")?
-                    .parse()
-                    .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-dac9768db972"))?,
+                enabled: records::text(&row, "enabled")?.parse().map_err(|_| {
+                    crate::i18n::status(tonic::Code::DataLoss, "server-dac9768db972")
+                })?,
             });
         }
     }
@@ -549,7 +618,10 @@ pub(super) async fn ensure_empty(
     .await
     .map_err(crate::error::internal)?;
     if occupied {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b5c64ab90b1e"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-b5c64ab90b1e",
+        ));
     }
     Ok(())
 }
@@ -607,10 +679,18 @@ pub(super) async fn apply(
     }
     let mut lists = HashMap::new();
     for list in &configuration.lists {
-        let from = list.valid_from.as_deref().map(|value| crate::column_types::temporal::parse_civil_date(value, "Valid from"))
-            .transpose()?.map(jiff_sqlx::Date::from);
-        let until = list.valid_until.as_deref().map(|value| crate::column_types::temporal::parse_civil_date(value, "Valid until"))
-            .transpose()?.map(jiff_sqlx::Date::from);
+        let from = list
+            .valid_from
+            .as_deref()
+            .map(|value| crate::column_types::temporal::parse_civil_date(value, "Valid from"))
+            .transpose()?
+            .map(jiff_sqlx::Date::from);
+        let until = list
+            .valid_until
+            .as_deref()
+            .map(|value| crate::column_types::temporal::parse_civil_date(value, "Valid until"))
+            .transpose()?
+            .map(jiff_sqlx::Date::from);
         let id: i64 = sqlx::query_scalar("INSERT INTO price_lists (schema_id, name, source_id, publication, valid_from, valid_until) VALUES ($1, $2, $3, 'draft', $4, $5) RETURNING id")
             .bind(schema).bind(&list.name).bind(sources[&list.source]).bind(from).bind(until)
             .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;

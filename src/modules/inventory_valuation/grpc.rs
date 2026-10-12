@@ -14,21 +14,39 @@ pub(crate) struct InventoryValuationService {
 
 #[tonic::async_trait]
 impl InventoryValuation for InventoryValuationService {
-    async fn adopt_location(&self, request: Request<api::AdoptLocationRequest>) -> Result<Response<api::Pool>, Status> {
+    async fn adopt_location(
+        &self,
+        request: Request<api::AdoptLocationRequest>,
+    ) -> Result<Response<api::Pool>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let actor_id = rbac::claims(&request)?.sub;
         let input = request.into_inner();
         let profile = input.profile_name.clone();
-        let context = OperationContext { actor_id, role: &role, profile_name: &profile };
-        Ok(Response::new(super::location_api::adopt(&self.db_pool, &context, input).await?))
+        let context = OperationContext {
+            actor_id,
+            role: &role,
+            profile_name: &profile,
+        };
+        Ok(Response::new(
+            super::location_api::adopt(&self.db_pool, &context, input).await?,
+        ))
     }
-    async fn save_binding(&self, request: Request<api::SaveBindingRequest>) -> Result<Response<api::DocumentBinding>, Status> {
+    async fn save_binding(
+        &self,
+        request: Request<api::SaveBindingRequest>,
+    ) -> Result<Response<api::DocumentBinding>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let actor_id = rbac::claims(&request)?.sub;
         let input = request.into_inner();
         let profile = input.profile_name.clone();
-        let context = OperationContext { actor_id, role: &role, profile_name: &profile };
-        Ok(Response::new(super::binding_api::save(&self.db_pool, &context, input).await?))
+        let context = OperationContext {
+            actor_id,
+            role: &role,
+            profile_name: &profile,
+        };
+        Ok(Response::new(
+            super::binding_api::save(&self.db_pool, &context, input).await?,
+        ))
     }
     async fn get_workspace(
         &self,
@@ -96,7 +114,10 @@ impl InventoryValuation for InventoryValuationService {
             profile_name: &profile,
         };
         if input.kind != api::OperationKind::AcceptCosts as i32 {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-0353da194542"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-0353da194542",
+            ));
         }
         let key = contract::key(&input.request_key)?;
         let result =
@@ -138,9 +159,14 @@ impl InventoryValuation for InventoryValuationService {
             role: &role,
             profile_name: &input.profile_name,
         };
-        let operation = operations::get_preview(&self.db_pool, &context, contract::id(&input.operation_id)?).await?;
+        let operation =
+            operations::get_preview(&self.db_pool, &context, contract::id(&input.operation_id)?)
+                .await?;
         if operation.prepared.kind != super::operation_model::OperationKind::AcceptCosts {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-0353da194542"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-0353da194542",
+            ));
         }
         Ok(Response::new(service::applied(
             operations::apply(

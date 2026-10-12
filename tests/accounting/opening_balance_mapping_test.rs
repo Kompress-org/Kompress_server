@@ -1,11 +1,11 @@
 use crate::common::close_balance_only_fixture as close_accounting_period;
-use server::db::DatabaseContext;
-use crate::common::{create_account_fixture, provision_accounting, setup_isolated_db, test_profile_name};
+use crate::common::{
+    create_account_fixture, provision_accounting, setup_isolated_db, test_profile_name,
+};
 use common::proto::komp_ac::accounting::{
     AccountingPeriodType, CarryForwardAllocation, CarryForwardIssueKind, CarryForwardSource,
-    CloseAccountingPeriodRequest, CloseJournalRequest,
-    CorrectJournalRequest, ConfigureAccountingPeriodRequest,
-    JournalLineCorrection, JournalLineInput, JournalSide,
+    CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest,
+    CorrectJournalRequest, JournalLineCorrection, JournalLineInput, JournalSide,
     ListCarryForwardRequest, ListCarryForwardResponse, ListPeriodBalancesRequest,
     OpeningBalanceStatus, PostJournalRequest, ReopenAccountingPeriodRequest,
 };
@@ -14,9 +14,9 @@ use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use prost_types::{Value, value::Kind};
 use rust_decimal::Decimal;
+use server::db::DatabaseContext;
 use server::modules::accounting::{
-    close_journal, configure_accounting_period,
-    correct_journal, list_carry_forward,
+    close_journal, configure_accounting_period, correct_journal, list_carry_forward,
     list_period_balances, post_journal_for_actor, reopen_accounting_period,
 };
 use sqlx::Executor;
@@ -28,7 +28,9 @@ const LINES: &str = "accounting_carry_forward_lines";
 const CONDITIONS: &str = "accounting_carry_forward_conditions";
 
 fn text(value: &str) -> Value {
-    Value { kind: Some(Kind::StringValue(value.to_string())) }
+    Value {
+        kind: Some(Kind::StringValue(value.to_string())),
+    }
 }
 
 /// Writes a row the way the forms UI does, row hooks included.
@@ -44,7 +46,10 @@ async fn post_row(
         PostTableDataRequest {
             profile_name: profile_name.to_string(),
             table_name: table.to_string(),
-            data: data.into_iter().map(|(name, value)| (name.to_string(), value)).collect(),
+            data: data
+                .into_iter()
+                .map(|(name, value)| (name.to_string(), value))
+                .collect(),
         },
         &indexer,
     )
@@ -129,21 +134,34 @@ async fn carry(
         ("transfer_id", text(&transfer_id.to_string())),
         ("target_account", text(&target_id.to_string())),
     ];
-    for (key, value) in [("kind", "query"), ("group_by", "total"), ("when_sign", "any"), ("target_mode", "fixed")] {
+    for (key, value) in [
+        ("kind", "query"),
+        ("group_by", "total"),
+        ("when_sign", "any"),
+        ("target_mode", "fixed"),
+    ] {
         if !line.iter().any(|(name, _)| *name == key) {
             data.push((key, text(value)));
         }
     }
     data.extend(line);
     let line_id = post_row(pool, profile_name, LINES, data).await?;
-    let mut carried = Carried { line_id, condition_ids: Vec::new() };
+    let mut carried = Carried {
+        line_id,
+        condition_ids: Vec::new(),
+    };
     for (attribute, operator, value) in conditions {
-        let saved = post_row(pool, profile_name, CONDITIONS, vec![
-            ("line_id", text(&line_id.to_string())),
-            ("attribute", text(attribute)),
-            ("operator", text(operator)),
-            ("value", text(value)),
-        ])
+        let saved = post_row(
+            pool,
+            profile_name,
+            CONDITIONS,
+            vec![
+                ("line_id", text(&line_id.to_string())),
+                ("attribute", text(attribute)),
+                ("operator", text(operator)),
+                ("value", text(value)),
+            ],
+        )
         .await;
         match saved {
             Ok(id) => carried.condition_ids.push(id),
@@ -163,7 +181,14 @@ async fn carry_balance(
     source: &str,
     target: &str,
 ) -> Result<Carried, tonic::Status> {
-    carry(pool, profile_name, vec![("take", text("all"))], &[("account", "under", source)], target).await
+    carry(
+        pool,
+        profile_name,
+        vec![("take", text("all"))],
+        &[("account", "under", source)],
+        target,
+    )
+    .await
 }
 
 /// Carries a typed amount: an explicit manual line without conditions.
@@ -173,7 +198,18 @@ async fn carry_manual(
     amount: &str,
     target: &str,
 ) -> Result<Carried, tonic::Status> {
-    carry(pool, profile_name, vec![("kind", text("manual")), ("take", text("fixed")), ("take_amount", text(amount))], &[], target).await
+    carry(
+        pool,
+        profile_name,
+        vec![
+            ("kind", text("manual")),
+            ("take", text("fixed")),
+            ("take_amount", text(amount)),
+        ],
+        &[],
+        target,
+    )
+    .await
 }
 
 async fn uncarry(pool: &DatabaseContext, profile_name: &str, carried: Carried) {
@@ -199,16 +235,19 @@ async fn classify(pool: &DatabaseContext, profile_name: &str, classes: &[(&str, 
     .fetch_one(pool)
     .await
     .expect("account catalogue must exist");
-    server::table_definition::add_table_columns(pool, AddTableColumnsRequest {
-        profile_name: profile_name.to_string(),
-        table_name: table.clone(),
-        columns: vec![ColumnDefinition {
-            name: "Statement class".into(),
-            field_type: "account_statement_class".into(),
+    server::table_definition::add_table_columns(
+        pool,
+        AddTableColumnsRequest {
+            profile_name: profile_name.to_string(),
+            table_name: table.clone(),
+            columns: vec![ColumnDefinition {
+                name: "Statement class".into(),
+                field_type: "account_statement_class".into(),
+                ..Default::default()
+            }],
             ..Default::default()
-        }],
-        ..Default::default()
-    })
+        },
+    )
     .await
     .expect("statement class column must be added");
     let class_column = sqlx::query_scalar::<_, String>(
@@ -238,13 +277,19 @@ async fn classify(pool: &DatabaseContext, profile_name: &str, classes: &[(&str, 
     }
 }
 
-fn allocations<'a>(opening: &'a ListCarryForwardResponse, target: &str) -> Vec<&'a CarryForwardAllocation> {
+fn allocations<'a>(
+    opening: &'a ListCarryForwardResponse,
+    target: &str,
+) -> Vec<&'a CarryForwardAllocation> {
     let allocations = opening
         .allocations
         .iter()
         .filter(|allocation| allocation.target_account == target)
         .collect::<Vec<_>>();
-    assert!(!allocations.is_empty(), "{target} must receive an allocation");
+    assert!(
+        !allocations.is_empty(),
+        "{target} must receive an allocation"
+    );
     allocations
 }
 
@@ -252,7 +297,12 @@ fn allocations<'a>(opening: &'a ListCarryForwardResponse, target: &str) -> Vec<&
 fn landed(opening: &ListCarryForwardResponse, target: &str) -> String {
     allocations(opening, target)
         .iter()
-        .map(|allocation| allocation.amount.parse::<Decimal>().expect("allocation amounts are decimal"))
+        .map(|allocation| {
+            allocation
+                .amount
+                .parse::<Decimal>()
+                .expect("allocation amounts are decimal")
+        })
         .sum::<Decimal>()
         .normalize()
         .to_string()
@@ -260,7 +310,10 @@ fn landed(opening: &ListCarryForwardResponse, target: &str) -> String {
 
 /// Predecessor accounts the allocations into `target` read.
 fn read_from<'a>(opening: &'a ListCarryForwardResponse, target: &str) -> Vec<&'a str> {
-    allocations(opening, target).iter().map(|allocation| allocation.source_account.as_str()).collect()
+    allocations(opening, target)
+        .iter()
+        .map(|allocation| allocation.source_account.as_str())
+        .collect()
 }
 
 fn issues(opening: &ListCarryForwardResponse, kind: CarryForwardIssueKind) -> Vec<&str> {
@@ -289,7 +342,9 @@ fn left_behind_amount<'a>(opening: &'a ListCarryForwardResponse, account: &str) 
     opening
         .issues
         .iter()
-        .find(|issue| issue.kind == i32::from(CarryForwardIssueKind::LeftBehind) && issue.account == account)
+        .find(|issue| {
+            issue.kind == i32::from(CarryForwardIssueKind::LeftBehind) && issue.account == account
+        })
         .map(|issue| issue.amount.as_str())
         .expect("the account must be reported as left behind")
 }
@@ -388,10 +443,20 @@ async fn set_manual_revaluation(pool: &DatabaseContext, profile_name: &str, acco
             PostTableDataRequest {
                 profile_name: profile_name.to_string(),
                 table_name: "currency_revaluation_rules".to_string(),
-                data: [("account", account_id.to_string()), ("mode", "manual".to_string())]
-                    .into_iter()
-                    .map(|(name, value)| (name.to_string(), Value { kind: Some(Kind::StringValue(value)) }))
-                    .collect(),
+                data: [
+                    ("account", account_id.to_string()),
+                    ("mode", "manual".to_string()),
+                ]
+                .into_iter()
+                .map(|(name, value)| {
+                    (
+                        name.to_string(),
+                        Value {
+                            kind: Some(Kind::StringValue(value)),
+                        },
+                    )
+                })
+                .collect(),
             },
             &indexer,
         )
@@ -530,7 +595,12 @@ async fn post_closed_journal(
     .expect("journal must close")
 }
 
-async fn import_ecb_rate(pool: &DatabaseContext, rate_date: Date, currency: &str, units_per_eur: Decimal) {
+async fn import_ecb_rate(
+    pool: &DatabaseContext,
+    rate_date: Date,
+    currency: &str,
+    units_per_eur: Decimal,
+) {
     let payload_hash = "b".repeat(64);
     let batch_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO exchange_rate_import_batches (source_id, requested_from, requested_through, endpoint)
@@ -671,13 +741,22 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     let january = carry_forward(&pool, target_period.id).await;
     assert_eq!(landed(&january, "311"), "10000");
     assert_eq!(read_from(&january, "311"), ["311"]);
-    assert!(source(&january).stored_at.is_empty(), "an open predecessor is read live");
-    assert_eq!(source(&january).status, i32::from(OpeningBalanceStatus::Provisional));
+    assert!(
+        source(&january).stored_at.is_empty(),
+        "an open predecessor is read live"
+    );
+    assert_eq!(
+        source(&january).status,
+        i32::from(OpeningBalanceStatus::Provisional)
+    );
 
     let twice = carry_balance(&pool, &target_profile, "311", "315")
         .await
         .expect("a source read twice is reported, not rejected");
-    assert_eq!(used_twice(&carry_forward(&pool, target_period.id).await), ["311"]);
+    assert_eq!(
+        used_twice(&carry_forward(&pool, target_period.id).await),
+        ["311"]
+    );
     uncarry(&pool, &target_profile, twice).await;
     assert!(used_twice(&carry_forward(&pool, target_period.id).await).is_empty());
 
@@ -692,7 +771,10 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     .await;
     let march = carry_forward(&pool, target_period.id).await;
     assert_eq!(landed(&march, "311"), "10500");
-    assert_eq!(source(&march).status, i32::from(OpeningBalanceStatus::Provisional));
+    assert_eq!(
+        source(&march).status,
+        i32::from(OpeningBalanceStatus::Provisional)
+    );
 
     close_accounting_period(
         &pool,
@@ -706,7 +788,10 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     .expect("source year must close");
     let june = carry_forward(&pool, target_period.id).await;
     assert_eq!(landed(&june, "311"), "10500");
-    assert!(!source(&june).stored_at.is_empty(), "closing the predecessor stores the allocations");
+    assert!(
+        !source(&june).stored_at.is_empty(),
+        "closing the predecessor stores the allocations"
+    );
     assert_eq!(source(&june).status, i32::from(OpeningBalanceStatus::Final));
     assert_eq!(june.opening_total, "10500");
 
@@ -770,8 +855,12 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
 #[tokio::test]
 #[serial_test::serial]
 async fn internal_closing_periods_carry_balances_by_account_path() {
-    use common::proto::komp_ac::accounting::{ConfigureClosingPeriodRequest, GetTrialBalanceRequest};
-    use common::proto::komp_ac::table_definition::{self as td, table_definition_server::TableDefinition};
+    use common::proto::komp_ac::accounting::{
+        ConfigureClosingPeriodRequest, GetTrialBalanceRequest,
+    };
+    use common::proto::komp_ac::table_definition::{
+        self as td, table_definition_server::TableDefinition,
+    };
     use server::modules::accounting::configure_closing_period;
     use server::modules::financial_reports_basic::get_trial_balance;
 
@@ -779,55 +868,132 @@ async fn internal_closing_periods_carry_balances_by_account_path() {
     let profile = test_profile_name(&pool).await;
     provision_profile(&pool, &profile, false).await;
     let service = server::table_definition::grpc::TableDefinitionService::new(pool.clone());
-    let scope = Some(td::ModuleScope { target: Some(td::module_scope::Target::ProfileName(profile.clone())) });
-    let current = service.get_module_configuration(crate::common::superadmin_request(td::GetModuleConfigurationRequest {
-        scope: scope.clone(),
-    })).await.unwrap().into_inner();
+    let scope = Some(td::ModuleScope {
+        target: Some(td::module_scope::Target::ProfileName(profile.clone())),
+    });
+    let current = service
+        .get_module_configuration(crate::common::superadmin_request(
+            td::GetModuleConfigurationRequest {
+                scope: scope.clone(),
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
     let mut selected = current.selected_modules;
     selected.push("financial_reports_basic".into());
-    service.set_module_configuration(crate::common::superadmin_request(td::SetModuleConfigurationRequest {
-        scope, enabled_modules: selected, accounting_currency: String::new(),
-        data_access_updates: vec![td::ModuleDataAccessUpdate {
-            requesting_module: "financial_reports_basic".into(), export_id: Some(td::ModuleDataExportId {
-                providing_module: "accounting".into(), name: "period_balances".into(), version: 1,
-            }),
-            decision: td::ModuleDataAccessDecision::Allow.into(),
-        }],
-    })).await.unwrap();
+    service
+        .set_module_configuration(crate::common::superadmin_request(
+            td::SetModuleConfigurationRequest {
+                scope,
+                enabled_modules: selected,
+                accounting_currency: String::new(),
+                data_access_updates: vec![td::ModuleDataAccessUpdate {
+                    requesting_module: "financial_reports_basic".into(),
+                    export_id: Some(td::ModuleDataExportId {
+                        providing_module: "accounting".into(),
+                        name: "period_balances".into(),
+                        version: 1,
+                    }),
+                    decision: td::ModuleDataAccessDecision::Allow.into(),
+                }],
+            },
+        ))
+        .await
+        .unwrap();
     let actor = sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE username = 'superadmin'")
-        .fetch_one(&pool).await.unwrap();
-    let annual = configure_accounting_period(&pool, ConfigureAccountingPeriodRequest {
-        profile_name: profile.clone(), period_start: "2027-01-01".into(),
-        period_type: AccountingPeriodType::Year.into(), period_end: String::new(), previous_period_id: None,
-    }).await.unwrap();
-    let january = configure_closing_period(&pool, ConfigureClosingPeriodRequest {
-        financial_year_id: annual.id, period_start: "2027-01-01".into(),
-        period_type: AccountingPeriodType::Month.into(), period_end: String::new(),
-    }).await.unwrap();
-    let february = configure_closing_period(&pool, ConfigureClosingPeriodRequest {
-        financial_year_id: annual.id, period_start: "2027-02-01".into(),
-        period_type: AccountingPeriodType::Month.into(), period_end: String::new(),
-    }).await.unwrap();
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let annual = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile.clone(),
+            period_start: "2027-01-01".into(),
+            period_type: AccountingPeriodType::Year.into(),
+            period_end: String::new(),
+            previous_period_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let january = configure_closing_period(
+        &pool,
+        ConfigureClosingPeriodRequest {
+            financial_year_id: annual.id,
+            period_start: "2027-01-01".into(),
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let february = configure_closing_period(
+        &pool,
+        ConfigureClosingPeriodRequest {
+            financial_year_id: annual.id,
+            period_start: "2027-02-01".into(),
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+        },
+    )
+    .await
+    .unwrap();
     create_accounts(&pool, &profile, "EUR", &["311", "602"]).await;
-    post_closed(&pool, &profile, "AUTOCARRY", "2027-01-15", lines("311", "602", "10000"), actor).await;
+    post_closed(
+        &pool,
+        &profile,
+        "AUTOCARRY",
+        "2027-01-15",
+        lines("311", "602", "10000"),
+        actor,
+    )
+    .await;
     let openings = carry_forward(&pool, february.id).await;
-    assert!(openings.allocations.is_empty(), "a month inside a year opens from the month before it");
+    assert!(
+        openings.allocations.is_empty(),
+        "a month inside a year opens from the month before it"
+    );
     assert!(openings.sources.is_empty());
     for source_closed in [false, true] {
         if source_closed {
-            close_accounting_period(&pool, CloseAccountingPeriodRequest {
-                period_id: january.id, revaluation_preview: String::new(),
-            }, actor).await.unwrap();
+            close_accounting_period(
+                &pool,
+                CloseAccountingPeriodRequest {
+                    period_id: january.id,
+                    revaluation_preview: String::new(),
+                },
+                actor,
+            )
+            .await
+            .unwrap();
         }
-        let snapshots = list_period_balances(&pool, ListPeriodBalancesRequest {
-            period_id: february.id, preview_revaluation: false,
-        }).await.unwrap();
-        assert!(snapshots.balances.is_empty(), "open February must have no frozen balances");
-        let report = get_trial_balance(&pool, GetTrialBalanceRequest {
-            period_id: february.id,
-        }).await.unwrap();
+        let snapshots = list_period_balances(
+            &pool,
+            ListPeriodBalancesRequest {
+                period_id: february.id,
+                preview_revaluation: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            snapshots.balances.is_empty(),
+            "open February must have no frozen balances"
+        );
+        let report = get_trial_balance(
+            &pool,
+            GetTrialBalanceRequest {
+                period_id: february.id,
+            },
+        )
+        .await
+        .unwrap();
         for (account, debit, credit) in [("311", "10000", "0"), ("602", "0", "10000")] {
-            let balance = report.rows.iter().find(|balance| balance.account == account)
+            let balance = report
+                .rows
+                .iter()
+                .find(|balance| balance.account == account)
                 .expect("live February report must include the carried account");
             assert_eq!(balance.opening_debit, debit);
             assert_eq!(balance.opening_credit, credit);
@@ -837,14 +1003,30 @@ async fn internal_closing_periods_carry_balances_by_account_path() {
             assert_eq!(balance.closing_credit, credit);
         }
     }
-    close_accounting_period(&pool, CloseAccountingPeriodRequest {
-        period_id: february.id, revaluation_preview: String::new(),
-    }, actor).await.unwrap();
-    let balances = list_period_balances(&pool, ListPeriodBalancesRequest {
-        period_id: february.id, preview_revaluation: false,
-    }).await.unwrap();
+    close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: february.id,
+            revaluation_preview: String::new(),
+        },
+        actor,
+    )
+    .await
+    .unwrap();
+    let balances = list_period_balances(
+        &pool,
+        ListPeriodBalancesRequest {
+            period_id: february.id,
+            preview_revaluation: false,
+        },
+    )
+    .await
+    .unwrap();
     for (account, expected) in [("311", "10000"), ("602", "-10000")] {
-        let balance = balances.balances.iter().find(|balance| balance.account == account)
+        let balance = balances
+            .balances
+            .iter()
+            .find(|balance| balance.account == account)
             .expect("closed February snapshot must include the carried account");
         assert_eq!(balance.opening_balance, expected);
         assert_eq!(balance.period_debit, "0");
@@ -921,7 +1103,10 @@ async fn mapped_opening_balance_transfers_between_months_in_different_profiles()
         .expect("successor profile may carry opening balances");
     let opening = carry_forward(&pool, february.id).await;
     assert_eq!(landed(&opening, "315"), "10000");
-    assert_eq!(source(&opening).status, i32::from(OpeningBalanceStatus::Provisional));
+    assert_eq!(
+        source(&opening).status,
+        i32::from(OpeningBalanceStatus::Provisional)
+    );
 
     close_accounting_period(
         &pool,
@@ -944,7 +1129,11 @@ async fn mapped_opening_balance_transfers_between_months_in_different_profiles()
     )
     .await;
     let pending = carry_forward(&pool, february.id).await;
-    assert_eq!(left_behind(&pending), ["602"], "a balance without a destination is reported, not enforced");
+    assert_eq!(
+        left_behind(&pending),
+        ["602"],
+        "a balance without a destination is reported, not enforced"
+    );
     assert_eq!(pending.opening_total, "10000");
 
     carry_balance(&pool, &target_profile, "602", "602")
@@ -1060,7 +1249,11 @@ async fn unmapped_source_balances_report_value_left_behind() {
 
     transfer(&pool, &target_profile).await;
     let unmapped = carry_forward(&pool, february.id).await;
-    assert_eq!(left_behind(&unmapped), ["311/10", "602"], "a transfer without lines leaves every balance behind");
+    assert_eq!(
+        left_behind(&unmapped),
+        ["311/10", "602"],
+        "a transfer without lines leaves every balance behind"
+    );
 
     carry_balance(&pool, &target_profile, "311", "315")
         .await
@@ -1068,11 +1261,23 @@ async fn unmapped_source_balances_report_value_left_behind() {
     let provisional = carry_forward(&pool, february.id).await;
     assert_eq!(landed(&provisional, "315"), "10000");
     assert_eq!(read_from(&provisional, "315"), ["311/10"]);
-    assert_eq!(left_behind(&provisional), ["602"], "the parent line reads 311/10, so only revenue is left behind");
+    assert_eq!(
+        left_behind(&provisional),
+        ["602"],
+        "the parent line reads 311/10, so only revenue is left behind"
+    );
     assert_eq!(left_behind_amount(&provisional, "602"), "-10000");
-    assert!(provisional.issues.iter().all(|issue| issue.currency == "EUR"));
+    assert!(
+        provisional
+            .issues
+            .iter()
+            .all(|issue| issue.currency == "EUR")
+    );
     assert_eq!(source(&provisional).source_period_id, january.id);
-    assert_eq!(source(&provisional).status, i32::from(OpeningBalanceStatus::Provisional));
+    assert_eq!(
+        source(&provisional).status,
+        i32::from(OpeningBalanceStatus::Provisional)
+    );
 
     close_accounting_period(
         &pool,
@@ -1087,13 +1292,19 @@ async fn unmapped_source_balances_report_value_left_behind() {
     let frozen = carry_forward(&pool, february.id).await;
     assert_eq!(left_behind(&frozen), ["602"]);
     assert_eq!(left_behind_amount(&frozen, "602"), "-10000");
-    assert_eq!(source(&frozen).status, i32::from(OpeningBalanceStatus::Final));
+    assert_eq!(
+        source(&frozen).status,
+        i32::from(OpeningBalanceStatus::Final)
+    );
 
     carry_balance(&pool, &target_profile, "602", "602")
         .await
         .expect("revenue must carry");
     let complete = carry_forward(&pool, february.id).await;
-    assert!(left_behind(&complete).is_empty(), "nothing is left behind once every source balance is carried");
+    assert!(
+        left_behind(&complete).is_empty(),
+        "nothing is left behind once every source balance is carried"
+    );
     assert_eq!(complete.opening_total, "0");
 }
 
@@ -1204,7 +1415,11 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
     }
     let opening = carry_forward(&pool, target_period.id).await;
     for account in ["311", "602"] {
-        assert!(allocations(&opening, account).iter().all(|allocation| allocation.denomination_currency == "CZK"));
+        assert!(
+            allocations(&opening, account)
+                .iter()
+                .all(|allocation| allocation.denomination_currency == "CZK")
+        );
     }
     assert!(left_behind(&opening).is_empty());
     assert!(issues(&opening, CarryForwardIssueKind::QuantityNotCarried).is_empty());
@@ -1285,7 +1500,12 @@ async fn first_year_opens_from_manual_values() {
     let opening = carry_forward(&pool, january.id).await;
     assert_eq!(source(&opening).source_period_id, 0);
     assert_eq!(opening.allocations.len(), 2);
-    assert!(opening.allocations.iter().all(|allocation| allocation.source_account.is_empty()));
+    assert!(
+        opening
+            .allocations
+            .iter()
+            .all(|allocation| allocation.source_account.is_empty())
+    );
     assert!(opening.issues.is_empty());
     assert_eq!(opening.opening_total, "0");
 
@@ -1361,8 +1581,24 @@ async fn result_value_sums_chosen_statement_classes_into_one_target() {
     .expect("February must follow January");
     create_accounts(&pool, &profile_name, "EUR", &["311", "501", "602"]).await;
     create_accounts(&pool, &target_profile, "EUR", &["311", "431"]).await;
-    post_closed(&pool, &profile_name, "RESSALE", "2027-01-10", lines("311", "602", "1000"), accountant_id).await;
-    post_closed(&pool, &profile_name, "RESCOST", "2027-01-20", lines("501", "311", "300"), accountant_id).await;
+    post_closed(
+        &pool,
+        &profile_name,
+        "RESSALE",
+        "2027-01-10",
+        lines("311", "602", "1000"),
+        accountant_id,
+    )
+    .await;
+    post_closed(
+        &pool,
+        &profile_name,
+        "RESCOST",
+        "2027-01-20",
+        lines("501", "311", "300"),
+        accountant_id,
+    )
+    .await;
 
     classify(&pool, &profile_name, &[("501", "N"), ("602", "V")]).await;
 
@@ -1381,7 +1617,11 @@ async fn result_value_sums_chosen_statement_classes_into_one_target() {
     let opening = carry_forward(&pool, february.id).await;
     assert_eq!(landed(&opening, "431"), "-700");
     assert_eq!(read_from(&opening, "431"), ["501", "602"]);
-    assert!(allocations(&opening, "431").iter().all(|allocation| allocation.line_label == "Result"));
+    assert!(
+        allocations(&opening, "431")
+            .iter()
+            .all(|allocation| allocation.line_label == "Result")
+    );
     assert_eq!(opening.opening_total, "0");
     assert!(left_behind(&opening).is_empty());
     assert!(used_twice(&opening).is_empty());
@@ -1389,7 +1629,10 @@ async fn result_value_sums_chosen_statement_classes_into_one_target() {
     let twice = carry_balance(&pool, &target_profile, "602", "431")
         .await
         .expect("an account read twice is reported, not rejected");
-    assert_eq!(used_twice(&carry_forward(&pool, february.id).await), ["602"]);
+    assert_eq!(
+        used_twice(&carry_forward(&pool, february.id).await),
+        ["602"]
+    );
     uncarry(&pool, &target_profile, twice).await;
     assert!(used_twice(&carry_forward(&pool, february.id).await).is_empty());
 
@@ -1408,7 +1651,10 @@ async fn result_value_sums_chosen_statement_classes_into_one_target() {
     let stored = carry_forward(&pool, february.id).await;
     assert_eq!(landed(&stored, "431"), "-700");
     assert!(!source(&stored).stored_at.is_empty());
-    assert!(left_behind(&stored).is_empty(), "the income transfer leaves nothing behind in the result account");
+    assert!(
+        left_behind(&stored).is_empty(),
+        "the income transfer leaves nothing behind in the result account"
+    );
     assert_eq!(stored.opening_total, "0");
 
     close_accounting_period(
@@ -1534,7 +1780,10 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
         "3000",
         "the parent's direct balance must not be hidden by its child"
     );
-    assert_eq!(source(&provisional).status, i32::from(OpeningBalanceStatus::Provisional));
+    assert_eq!(
+        source(&provisional).status,
+        i32::from(OpeningBalanceStatus::Provisional)
+    );
 
     close_accounting_period(
         &pool,
@@ -1547,8 +1796,15 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
     .await
     .expect("January must close");
     let frozen = carry_forward(&pool, february.id).await;
-    assert_eq!(left_behind_amount(&frozen, "311"), "3000", "the frozen parent's direct balance must remain visible");
-    assert_eq!(source(&frozen).status, i32::from(OpeningBalanceStatus::Final));
+    assert_eq!(
+        left_behind_amount(&frozen, "311"),
+        "3000",
+        "the frozen parent's direct balance must remain visible"
+    );
+    assert_eq!(
+        source(&frozen).status,
+        i32::from(OpeningBalanceStatus::Final)
+    );
 }
 
 #[tokio::test]
@@ -1612,8 +1868,8 @@ async fn predecessor_correction_updates_successor_opening_then_freezes_on_close(
     let before = carry_forward(&pool, february.id).await;
     assert_eq!(landed(&before, "311"), "100");
 
-    let replacement = |line: &common::proto::komp_ac::accounting::JournalLine| {
-        JournalLineCorrection {
+    let replacement =
+        |line: &common::proto::komp_ac::accounting::JournalLine| JournalLineCorrection {
             journal_line_id: line.id,
             replacement: Some(JournalLineInput {
                 side: line.side,
@@ -1624,8 +1880,7 @@ async fn predecessor_correction_updates_successor_opening_then_freezes_on_close(
             }),
             currency: "EUR".to_string(),
             correction_reason: "Source document corrected before period close".to_string(),
-        }
-    };
+        };
     correct_journal(
         &pool,
         CorrectJournalRequest {
@@ -1641,7 +1896,10 @@ async fn predecessor_correction_updates_successor_opening_then_freezes_on_close(
 
     let corrected = carry_forward(&pool, february.id).await;
     assert_eq!(landed(&corrected, "311"), "150");
-    assert_eq!(source(&corrected).status, i32::from(OpeningBalanceStatus::Provisional));
+    assert_eq!(
+        source(&corrected).status,
+        i32::from(OpeningBalanceStatus::Provisional)
+    );
 
     close_accounting_period(
         &pool,
@@ -1656,7 +1914,10 @@ async fn predecessor_correction_updates_successor_opening_then_freezes_on_close(
     let frozen = carry_forward(&pool, february.id).await;
     assert_eq!(landed(&frozen, "311"), "150");
     assert!(!source(&frozen).stored_at.is_empty());
-    assert_eq!(source(&frozen).status, i32::from(OpeningBalanceStatus::Final));
+    assert_eq!(
+        source(&frozen).status,
+        i32::from(OpeningBalanceStatus::Final)
+    );
 }
 
 #[tokio::test]
@@ -1823,5 +2084,8 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
     .fetch_one(&pool)
     .await
     .expect("carry-forward allocations must be countable");
-    assert_eq!(allocation_count, 2, "remapping replaces the stored allocations instead of adding to them");
+    assert_eq!(
+        allocation_count, 2,
+        "remapping replaces the stored allocations instead of adding to them"
+    );
 }

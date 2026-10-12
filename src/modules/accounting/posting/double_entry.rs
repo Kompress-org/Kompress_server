@@ -34,7 +34,10 @@ impl std::str::FromStr for AccountSide {
         match value {
             "debit" => Ok(Self::Debit),
             "credit" => Ok(Self::Credit),
-            _ => Err(crate::i18n::text_args("server-extra-8b87f14f2bac", &[("v0", format!("{}", value))])),
+            _ => Err(crate::i18n::text_args(
+                "server-extra-8b87f14f2bac",
+                &[("v0", format!("{}", value))],
+            )),
         }
     }
 }
@@ -71,7 +74,10 @@ impl PostingLine {
         description: String,
     ) -> Result<Self, String> {
         if description.chars().count() > MAX_LINE_DESCRIPTION_LENGTH {
-            return Err(crate::i18n::text_args("server-extra-24235aa16e8f", &[("v0", format!("{}", MAX_LINE_DESCRIPTION_LENGTH))]));
+            return Err(crate::i18n::text_args(
+                "server-extra-24235aa16e8f",
+                &[("v0", format!("{}", MAX_LINE_DESCRIPTION_LENGTH))],
+            ));
         }
         // A line carries a side plus a signed amount. A negative amount is a
         // contra movement on its own side, not a movement on the opposite side,
@@ -79,7 +85,13 @@ impl PostingLine {
         // a single line is not the unit that has to move value; the posting it
         // belongs to is, and `PostingPlan::validate` enforces that.
         if money.round(money.currency().exponent, Round::HalfUp) != money {
-            return Err(crate::i18n::text_args("server-extra-7cfb6515c258", &[("v0", format!("{}", money.currency().exponent)), ("v1", format!("{}", money.currency().iso_alpha_code))]));
+            return Err(crate::i18n::text_args(
+                "server-extra-7cfb6515c258",
+                &[
+                    ("v0", format!("{}", money.currency().exponent)),
+                    ("v1", format!("{}", money.currency().iso_alpha_code)),
+                ],
+            ));
         }
 
         Ok(Self {
@@ -141,7 +153,13 @@ impl PostingPlan {
 
         for line in &self.lines {
             if line.money().currency() != currency {
-                return Err(crate::i18n::text_args("server-extra-d94aced0d6cc", &[("v0", format!("{}", currency.iso_alpha_code)), ("v1", format!("{}", line.currency_code()))]));
+                return Err(crate::i18n::text_args(
+                    "server-extra-d94aced0d6cc",
+                    &[
+                        ("v0", format!("{}", currency.iso_alpha_code)),
+                        ("v1", format!("{}", line.currency_code())),
+                    ],
+                ));
             }
 
             match line.side() {
@@ -372,11 +390,20 @@ mod tests {
     #[test]
     fn journal_totals_cannot_hide_a_four_cent_imbalance() {
         let posting = PostingPlan::new(vec![
-            PostingLine::debit(account("311"), eur("792281625142643375935439503.35"), String::new()).unwrap(),
+            PostingLine::debit(
+                account("311"),
+                eur("792281625142643375935439503.35"),
+                String::new(),
+            )
+            .unwrap(),
             PostingLine::debit(account("311"), eur("0.01"), String::new()).unwrap(),
-            PostingLine::credit(account("604"), eur("792281625142643375935439503.4"), String::new()).unwrap(),
+            PostingLine::credit(
+                account("604"),
+                eur("792281625142643375935439503.4"),
+                String::new(),
+            )
+            .unwrap(),
         ]);
         assert!(posting.validate().is_err());
     }
-
 }

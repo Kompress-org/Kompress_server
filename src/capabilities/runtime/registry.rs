@@ -17,9 +17,18 @@ impl TryFrom<&str> for TableOwner {
     fn try_from(value: &str) -> Result<Self, Self::Error> {
         match value {
             "core" => Ok(Self::Core),
-            _ => registry().entries.into_iter().find(|module| module.id() == value)
+            _ => registry()
+                .entries
+                .into_iter()
+                .find(|module| module.id() == value)
                 .map(Self::Module)
-                .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-2f57e1314a91", &[("v0", format!("{}", value))])),
+                .ok_or_else(|| {
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-2f57e1314a91",
+                        &[("v0", format!("{}", value))],
+                    )
+                }),
         }
     }
 }
@@ -60,16 +69,24 @@ impl CapabilityRegistry {
         let mut registered = std::collections::HashMap::new();
         for module in &self.entries {
             for table in module.global_tables() {
-                let key = (module.migration_id(), common::alias::canonical_table_name(table.name()));
+                let key = (
+                    module.migration_id(),
+                    common::alias::canonical_table_name(table.name()),
+                );
                 if let Some(previous) = registered.get(&key) {
                     if previous != &table {
-                        return Err(Status::failed_precondition(crate::i18n::text("server-extra-045357563a6e")));
+                        return Err(Status::failed_precondition(crate::i18n::text(
+                            "server-extra-045357563a6e",
+                        )));
                     }
                     continue;
                 }
                 crate::catalog::module_tables::registration::register_global_exposed(
-                    tx, module.migration_id(), &table,
-                ).await?;
+                    tx,
+                    module.migration_id(),
+                    &table,
+                )
+                .await?;
                 registered.insert(key, table);
             }
         }
@@ -80,9 +97,13 @@ impl CapabilityRegistry {
         self.entries.iter().map(|entry| entry.id()).collect()
     }
 
-    pub(crate) fn migrations(&self) -> impl Iterator<Item = (&'static str, sqlx::migrate::Migrator)> + '_ {
+    pub(crate) fn migrations(
+        &self,
+    ) -> impl Iterator<Item = (&'static str, sqlx::migrate::Migrator)> + '_ {
         self.entries.iter().filter_map(|module| {
-            module.migrations().map(|migrator| (module.migration_id(), migrator))
+            module
+                .migrations()
+                .map(|migrator| (module.migration_id(), migrator))
         })
     }
 
@@ -101,13 +122,27 @@ impl CapabilityRegistry {
         let mut unique = HashSet::new();
         for id in ids {
             if !unique.insert(id.as_str()) {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-a7e65c3d3b78", &[("v0", format!("{}", id))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-extra-a7e65c3d3b78",
+                    &[("v0", format!("{}", id))],
+                ));
             }
             if !self.contains(id) {
-                return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-37c41bad2c30", &[("v0", format!("{}", id))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::FailedPrecondition,
+                    "server-extra-37c41bad2c30",
+                    &[("v0", format!("{}", id))],
+                ));
             }
         }
-        let selected = Self::new(self.entries.iter().copied().filter(|entry| unique.contains(entry.id())).collect());
+        let selected = Self::new(
+            self.entries
+                .iter()
+                .copied()
+                .filter(|entry| unique.contains(entry.id()))
+                .collect(),
+        );
         selected.validate()?;
         selected.validate_exclusive_roles()?;
         selected.validate_conversion_selection()?;
@@ -119,8 +154,12 @@ impl CapabilityRegistry {
         let mut roles = HashSet::new();
         for module in &self.entries {
             for role in module.exclusive_roles() {
-                if *role == common::proto::komp_ac::table_definition::ModuleRole::Unspecified || !roles.insert(*role) {
-                    return Err(Status::failed_precondition("Only one module may provide each exclusive role"));
+                if *role == common::proto::komp_ac::table_definition::ModuleRole::Unspecified
+                    || !roles.insert(*role)
+                {
+                    return Err(Status::failed_precondition(
+                        "Only one module may provide each exclusive role",
+                    ));
                 }
             }
         }
@@ -128,21 +167,41 @@ impl CapabilityRegistry {
     }
 
     pub(crate) fn inventory_accounting_engine(&self) -> Result<&super::Module, Status> {
-        self.inventory_accounting_provider()?
-            .ok_or_else(|| Status::failed_precondition("Select an accounting engine that supports inventory accounting"))
+        self.inventory_accounting_provider()?.ok_or_else(|| {
+            Status::failed_precondition(
+                "Select an accounting engine that supports inventory accounting",
+            )
+        })
     }
 
     pub(crate) fn inventory_accounting_provider(&self) -> Result<Option<&super::Module>, Status> {
         use common::proto::komp_ac::table_definition::ModuleRole;
         self.validate_exclusive_roles()?;
-        Ok(self.entries.iter().find(|module| module.exclusive_roles().contains(&ModuleRole::AccountingEngine))
+        Ok(self
+            .entries
+            .iter()
+            .find(|module| {
+                module
+                    .exclusive_roles()
+                    .contains(&ModuleRole::AccountingEngine)
+            })
             .filter(|module| module.supports_inventory_accounting()))
     }
 
-    pub(crate) async fn guard_inventory_binding_removal(&self, connection: &mut sqlx::PgConnection, schema_id: i64, binding_id: i64) -> Result<(), Status> {
+    pub(crate) async fn guard_inventory_binding_removal(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        schema_id: i64,
+        binding_id: i64,
+    ) -> Result<(), Status> {
         for module in &self.entries {
-            if module.uses_inventory_binding(connection, schema_id, binding_id).await? {
-                return Err(Status::failed_precondition("The inventory binding is used by an accounting rule"));
+            if module
+                .uses_inventory_binding(connection, schema_id, binding_id)
+                .await?
+            {
+                return Err(Status::failed_precondition(
+                    "The inventory binding is used by an accounting rule",
+                ));
             }
         }
         Ok(())
@@ -154,37 +213,73 @@ impl CapabilityRegistry {
             for requested in module.requested_data() {
                 let export = exports.get(*requested)?;
                 if !self.contains(export.id().provider()) {
-                    return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-7faf312f4171", &[("v0", format!("{}", module.id())), ("v1", format!("{}", export.id().provider()))]));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::FailedPrecondition,
+                        "server-extra-7faf312f4171",
+                        &[
+                            ("v0", format!("{}", module.id())),
+                            ("v1", format!("{}", export.id().provider())),
+                        ],
+                    ));
                 }
             }
         }
         Ok(())
     }
 
-    pub(crate) fn document_format(&self) -> Result<Option<crate::documents::DocumentFormat>, Status> {
-        let mut formats = self.entries.iter().filter_map(|entry| entry.document_format());
+    pub(crate) fn document_format(
+        &self,
+    ) -> Result<Option<crate::documents::DocumentFormat>, Status> {
+        let mut formats = self
+            .entries
+            .iter()
+            .filter_map(|entry| entry.document_format());
         let format = formats.next();
         if formats.next().is_some() {
-            return Err(Status::failed_precondition(crate::i18n::text("server-extra-2beac877a78c")));
+            return Err(Status::failed_precondition(crate::i18n::text(
+                "server-extra-2beac877a78c",
+            )));
         }
         Ok(format)
     }
 
     fn validate_conversion_selection(&self) -> Result<(), Status> {
-        if self.entries.iter().filter(|entry| entry.currency_conversion().is_some()).count() > 1 {
-            return Err(Status::failed_precondition(crate::i18n::text("server-extra-b0ea5a3168a4")));
+        if self
+            .entries
+            .iter()
+            .filter(|entry| entry.currency_conversion().is_some())
+            .count()
+            > 1
+        {
+            return Err(Status::failed_precondition(crate::i18n::text(
+                "server-extra-b0ea5a3168a4",
+            )));
         }
         Ok(())
     }
 
-    pub(crate) fn currency_conversion(&self) -> Result<(&'static str, super::ModuleConversion), Status> {
+    pub(crate) fn currency_conversion(
+        &self,
+    ) -> Result<(&'static str, super::ModuleConversion), Status> {
         self.validate_conversion_selection()?;
-        self.entries.iter().find_map(|entry| entry.currency_conversion().map(|provider| (entry.id(), provider)))
-            .ok_or_else(|| Status::failed_precondition(crate::i18n::text("server-extra-2980b3f803f0")))
+        self.entries
+            .iter()
+            .find_map(|entry| {
+                entry
+                    .currency_conversion()
+                    .map(|provider| (entry.id(), provider))
+            })
+            .ok_or_else(|| {
+                Status::failed_precondition(crate::i18n::text("server-extra-2980b3f803f0"))
+            })
     }
 
-    pub(in crate::capabilities) fn blueprints(&self) -> impl Iterator<Item = super::ModuleBlueprint> + '_ {
-        self.entries.iter().filter_map(|entry| entry.profile_blueprint())
+    pub(in crate::capabilities) fn blueprints(
+        &self,
+    ) -> impl Iterator<Item = super::ModuleBlueprint> + '_ {
+        self.entries
+            .iter()
+            .filter_map(|entry| entry.profile_blueprint())
     }
 
     /// Reject ambiguous dispatch before invoking any module. Order is explicit:
@@ -197,34 +292,48 @@ impl CapabilityRegistry {
         let mut column_roles = HashSet::new();
         for entry in &self.entries {
             if !valid_name(entry.id()) || !ids.insert(entry.id()) {
-                return Err(Status::failed_precondition(
-                    crate::i18n::text("server-extra-82f0880088a0"),
-                ));
+                return Err(Status::failed_precondition(crate::i18n::text(
+                    "server-extra-82f0880088a0",
+                )));
             }
             for table in entry.system_tables() {
                 if !valid_name(table.name) || !system_tables.insert(table.name) {
-                    return Err(Status::failed_precondition(crate::i18n::text("server-extra-157a9378a605")));
+                    return Err(Status::failed_precondition(crate::i18n::text(
+                        "server-extra-157a9378a605",
+                    )));
                 }
             }
             for role in entry.column_roles() {
-                if role.role.module_id() != entry.id() || !column_roles.insert(role.role)
-                    || !entry.column_types().iter().any(|spec| spec.describes(role.field_type)) {
-                    return Err(Status::failed_precondition(crate::i18n::text("server-extra-c95b02f65625")));
+                if role.role.module_id() != entry.id()
+                    || !column_roles.insert(role.role)
+                    || !entry
+                        .column_types()
+                        .iter()
+                        .any(|spec| spec.describes(role.field_type))
+                {
+                    return Err(Status::failed_precondition(crate::i18n::text(
+                        "server-extra-c95b02f65625",
+                    )));
                 }
             }
             let mut operations = HashSet::new();
             for operation in entry.operations() {
                 if !valid_name(operation) || !operations.insert(operation) {
-                    return Err(Status::failed_precondition(
-                        crate::i18n::text("server-extra-cb3dd7355109"),
-                    ));
+                    return Err(Status::failed_precondition(crate::i18n::text(
+                        "server-extra-cb3dd7355109",
+                    )));
                 }
             }
             for spec in entry.column_types() {
-                if !valid_name(spec.name) || !types.insert(spec.name)
-                    || crate::column_types::registry::CORE_COLUMN_TYPES.iter().any(|core| core.name == spec.name)
+                if !valid_name(spec.name)
+                    || !types.insert(spec.name)
+                    || crate::column_types::registry::CORE_COLUMN_TYPES
+                        .iter()
+                        .any(|core| core.name == spec.name)
                 {
-                    return Err(Status::failed_precondition(crate::i18n::text("server-extra-46dd5126fc75")));
+                    return Err(Status::failed_precondition(crate::i18n::text(
+                        "server-extra-46dd5126fc75",
+                    )));
                 }
             }
         }
@@ -234,7 +343,11 @@ impl CapabilityRegistry {
     pub(crate) fn require_modules(&self, ids: &[&str]) -> Result<(), Status> {
         for id in ids {
             if !self.contains(id) {
-                return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-73a793f299e9", &[("v0", format!("{}", id))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::FailedPrecondition,
+                    "server-template-73a793f299e9",
+                    &[("v0", format!("{}", id))],
+                ));
             }
         }
         Ok(())
@@ -249,12 +362,16 @@ impl CapabilityRegistry {
         for entry in &self.entries {
             if entry.id() == capability {
                 if !entry.operations().contains(&operation) {
-                    return Err(Status::not_found(crate::i18n::text("server-extra-51e20560759a")));
+                    return Err(Status::not_found(crate::i18n::text(
+                        "server-extra-51e20560759a",
+                    )));
                 }
                 return Ok(entry.id());
             }
         }
-        Err(Status::not_found(crate::i18n::text("server-extra-92285355a122")))
+        Err(Status::not_found(crate::i18n::text(
+            "server-extra-92285355a122",
+        )))
     }
 
     /// Composable inside a larger domain workflow. The caller owns transaction
@@ -274,7 +391,9 @@ impl CapabilityRegistry {
                 return entry.execute(tx, context, operation, input).await;
             }
         }
-        Err(Status::not_found(crate::i18n::text("server-extra-92285355a122")))
+        Err(Status::not_found(crate::i18n::text(
+            "server-extra-92285355a122",
+        )))
     }
 }
 

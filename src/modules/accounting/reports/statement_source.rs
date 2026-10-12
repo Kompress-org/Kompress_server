@@ -18,7 +18,9 @@ use crate::modules::accounting::periods::lifecycle::parse_accounting_date;
 use crate::modules::accounting::relations::resolve_accounting_relations_in_transaction;
 
 use super::PeriodSnapshot;
-use common::proto::komp_ac::accounting::{AccountingPeriod, TechnicalClosingJournal, TechnicalClosingKind};
+use common::proto::komp_ac::accounting::{
+    AccountingPeriod, TechnicalClosingJournal, TechnicalClosingKind,
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct ClosingJournal {
@@ -29,18 +31,32 @@ pub(crate) struct ClosingJournal {
 
 impl ClosingJournal {
     pub(crate) fn parse(value: &TechnicalClosingJournal) -> Result<Self, Status> {
-        let kind = TechnicalClosingKind::try_from(value.kind)
-            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-7d8f5c6641cd"))?;
+        let kind = TechnicalClosingKind::try_from(value.kind).map_err(|_| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-7d8f5c6641cd")
+        })?;
         if value.journal_id <= 0 || kind == TechnicalClosingKind::Unspecified {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ce859347b622"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-ce859347b622",
+            ));
         }
-        let account = AccountPath::parse(&value.closing_account).map_err(Status::invalid_argument)?;
-        Ok(Self { id: value.journal_id, kind, account: account.segments().to_vec() })
+        let account =
+            AccountPath::parse(&value.closing_account).map_err(Status::invalid_argument)?;
+        Ok(Self {
+            id: value.journal_id,
+            kind,
+            account: account.segments().to_vec(),
+        })
     }
 
     pub(crate) fn to_proto(&self) -> TechnicalClosingJournal {
-        TechnicalClosingJournal { journal_id: self.id, kind: self.kind.into(),
-            closing_account: AccountPath::from_segments(self.account.clone()).expect("validated account").as_external() }
+        TechnicalClosingJournal {
+            journal_id: self.id,
+            kind: self.kind.into(),
+            closing_account: AccountPath::from_segments(self.account.clone())
+                .expect("validated account")
+                .as_external(),
+        }
     }
 }
 
@@ -103,11 +119,20 @@ pub(crate) async fn load_reporting_input_on(
     .await
     .map_err(crate::error::internal)?;
     if !belongs {
-        return Err(crate::i18n::status(tonic::Code::NotFound, "server-d1a003dbe900"));
+        return Err(crate::i18n::status(
+            tonic::Code::NotFound,
+            "server-d1a003dbe900",
+        ));
     }
     let (snapshot, periods) = super::period_snapshot::load_period_range_on(
-        tx, requester, profile, first_period_id, period_id, journal_scope,
-    ).await?;
+        tx,
+        requester,
+        profile,
+        first_period_id,
+        period_id,
+        journal_scope,
+    )
+    .await?;
     data_access::require_on(tx, requester, profile, REPORT_ACCOUNT_METADATA.id()).await?;
     let (catalogue_id, catalogue_name, account_column) =
         report_catalogue(&mut **tx, profile).await?;
@@ -164,24 +189,58 @@ pub(crate) async fn load_reporting_input_on(
             .segments()
             .to_vec();
         if metadata.insert(segments, value).is_some() {
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-c2aaf47013f7", &[("v0", format!("{}", path))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-c2aaf47013f7",
+                &[("v0", format!("{}", path))],
+            ));
         }
     }
     let generated_closing_journals = generated_transfers(tx, &snapshot).await?;
     for selection in closing_journals {
-        if let Some(generated) = generated_closing_journals.iter().find(|generated| generated.id == selection.id) {
+        if let Some(generated) = generated_closing_journals
+            .iter()
+            .find(|generated| generated.id == selection.id)
+        {
             if selection.kind != generated.kind || selection.account != generated.account {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a819ab68d715"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-a819ab68d715",
+                ));
             }
         }
     }
-    let manual: Vec<_> = closing_journals.iter().filter(|selection|
-        !generated_closing_journals.iter().any(|generated| generated.id == selection.id)
-    ).cloned().collect();
+    let manual: Vec<_> = closing_journals
+        .iter()
+        .filter(|selection| {
+            !generated_closing_journals
+                .iter()
+                .any(|generated| generated.id == selection.id)
+        })
+        .cloned()
+        .collect();
     let mut all_closings = manual.clone();
     all_closings.extend(generated_closing_journals.iter().cloned());
-    let closing_activity = load_closing_activity(tx, requester, &snapshot, &metadata, &manual, false, &all_closings).await?;
-    let generated_closing_activity = load_closing_activity(tx, requester, &snapshot, &metadata, &generated_closing_journals, true, &all_closings).await?;
+    let closing_activity = load_closing_activity(
+        tx,
+        requester,
+        &snapshot,
+        &metadata,
+        &manual,
+        false,
+        &all_closings,
+    )
+    .await?;
+    let generated_closing_activity = load_closing_activity(
+        tx,
+        requester,
+        &snapshot,
+        &metadata,
+        &generated_closing_journals,
+        true,
+        &all_closings,
+    )
+    .await?;
     Ok(ReportingInput {
         snapshot,
         periods,
@@ -194,9 +253,14 @@ pub(crate) async fn load_reporting_input_on(
     })
 }
 
-async fn generated_transfers(tx: &mut Transaction<'_, Postgres>, snapshot: &PeriodSnapshot) -> Result<Vec<ClosingJournal>, Status> {
-    let relations = resolve_accounting_relations_in_transaction(tx, &snapshot.period.profile_name).await?;
-    let tracking = resolve_account_tracking_relation(&mut **tx, &snapshot.period.profile_name).await?;
+async fn generated_transfers(
+    tx: &mut Transaction<'_, Postgres>,
+    snapshot: &PeriodSnapshot,
+) -> Result<Vec<ClosingJournal>, Status> {
+    let relations =
+        resolve_accounting_relations_in_transaction(tx, &snapshot.period.profile_name).await?;
+    let tracking =
+        resolve_account_tracking_relation(&mut **tx, &snapshot.period.profile_name).await?;
     let start = parse_accounting_date(&snapshot.period.period_start, "period_start")?;
     let end = parse_accounting_date(&snapshot.period.period_end, "period_end")?;
     let rows: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -205,19 +269,38 @@ async fn generated_transfers(tx: &mut Transaction<'_, Postgres>, snapshot: &Peri
          JOIN {} account ON account.id = (run.evidence->>'result_account')::bigint
          WHERE run.schema_id = $1 AND journal.closed_at IS NOT NULL
            AND journal.period_start >= $2 AND journal.period_end <= $3 ORDER BY journal.id",
-        relations.general_ledger(), tracking.table(),
-    ))).bind(relations.schema_id()).bind(start.to_sqlx()).bind(end.to_sqlx()).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-    rows.into_iter().map(|(id, path)| Ok(ClosingJournal {
-        id, kind: TechnicalClosingKind::IncomeTransfer,
-        account: AccountPath::parse(&path).map_err(crate::error::internal)?.segments().to_vec(),
-    })).collect()
+        relations.general_ledger(),
+        tracking.table(),
+    )))
+    .bind(relations.schema_id())
+    .bind(start.to_sqlx())
+    .bind(end.to_sqlx())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    rows.into_iter()
+        .map(|(id, path)| {
+            Ok(ClosingJournal {
+                id,
+                kind: TechnicalClosingKind::IncomeTransfer,
+                account: AccountPath::parse(&path)
+                    .map_err(crate::error::internal)?
+                    .segments()
+                    .to_vec(),
+            })
+        })
+        .collect()
 }
 
 fn optional_column(columns: &[(String, String)], field_type: &str) -> Result<String, Status> {
     let mut matches = columns.iter().filter(|(kind, _)| kind == field_type);
     let column = matches.next();
     if matches.next().is_some() {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-5ab6f5525d97", &[("v0", format!("{}", field_type))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-5ab6f5525d97",
+            &[("v0", format!("{}", field_type))],
+        ));
     }
     Ok(column
         .map(|(_, name)| format!("source.{}", quote(name)))
@@ -233,7 +316,15 @@ fn parse_optional<T>(
     match value {
         None | Some("") => Ok(None),
         Some(value) => parse(value).map(Some).ok_or_else(|| {
-            crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-8fb015597b74", &[("v0", format!("{}", account)), ("v1", format!("{}", field)), ("v2", format!("{}", value))])
+            crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-8fb015597b74",
+                &[
+                    ("v0", format!("{}", account)),
+                    ("v1", format!("{}", field)),
+                    ("v2", format!("{}", value)),
+                ],
+            )
         }),
     }
 }
@@ -252,7 +343,10 @@ async fn load_closing_activity(
         return Ok(BTreeMap::new());
     }
     if ids.iter().any(|id| *id <= 0) || ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-32c483b60718"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-32c483b60718",
+        ));
     }
     let profile = &snapshot.period.profile_name;
     data_access::require_on(tx, requester, profile, REPORT_CLOSING_ACTIVITY.id()).await?;
@@ -273,7 +367,10 @@ async fn load_closing_activity(
     .await
     .map_err(crate::error::internal)?;
     if count != ids.len() as i64 {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-bd1617ca1ffa"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-bd1617ca1ffa",
+        ));
     }
     let revaluation: bool = sqlx::query_scalar(
         r#"SELECT EXISTS (
@@ -282,9 +379,17 @@ async fn load_closing_activity(
                WHERE profile.name = $1
                  AND (run.journal_id = ANY($2) OR run.reversal_journal_id = ANY($2))
            )"#,
-    ).bind(profile).bind(&ids).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    )
+    .bind(profile)
+    .bind(&ids)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
     if revaluation {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5e4e34dbf0ad"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-5e4e34dbf0ad",
+        ));
     }
     let tracking = resolve_account_tracking_relation(&mut **tx, profile).await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -308,7 +413,10 @@ async fn load_closing_activity(
     for row in rows {
         let currency: String = row.try_get("currency").map_err(crate::error::internal)?;
         if currency != snapshot.currency {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-8b6e67cdf8fc"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-8b6e67cdf8fc",
+            ));
         }
         let path: String = row.try_get("full_path").map_err(crate::error::internal)?;
         let segments = AccountPath::parse(&path)
@@ -320,19 +428,34 @@ async fn load_closing_activity(
             read_money(&row, "credit", &currency)?,
         );
         let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
-        if journals.entry(id).or_default().insert(segments, amounts).is_some() {
+        if journals
+            .entry(id)
+            .or_default()
+            .insert(segments, amounts)
+            .is_some()
+        {
             return Err(crate::error::internal("Duplicate closing activity account"));
         }
     }
     let mut activity = BTreeMap::new();
     for selection in selections {
-        let rows = journals.get(&selection.id).ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-51340245946a"))?;
-        if !generated { validate_closing_journal(selection, rows, metadata, all_closings)?; }
+        let rows = journals.get(&selection.id).ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-51340245946a")
+        })?;
+        if !generated {
+            validate_closing_journal(selection, rows, metadata, all_closings)?;
+        }
         for (path, &(debit, credit)) in rows {
-            let zero = crate::column_types::money::money_from_decimal(rust_decimal::Decimal::ZERO, &snapshot.currency).map_err(crate::error::internal)?;
+            let zero = crate::column_types::money::money_from_decimal(
+                rust_decimal::Decimal::ZERO,
+                &snapshot.currency,
+            )
+            .map_err(crate::error::internal)?;
             let entry = activity.entry(path.clone()).or_insert((zero, zero));
-            entry.0 = crate::column_types::money::add_money(entry.0, debit).map_err(crate::error::internal)?;
-            entry.1 = crate::column_types::money::add_money(entry.1, credit).map_err(crate::error::internal)?;
+            entry.0 = crate::column_types::money::add_money(entry.0, debit)
+                .map_err(crate::error::internal)?;
+            entry.1 = crate::column_types::money::add_money(entry.1, credit)
+                .map_err(crate::error::internal)?;
         }
     }
     Ok(activity)
@@ -347,22 +470,39 @@ fn validate_closing_journal(
     let class = |path: &Vec<String>| metadata.get(path).and_then(|m| m.statement_class);
     let control = class(&selection.account);
     let valid_control = match selection.kind {
-        TechnicalClosingKind::IncomeTransfer => control.is_none() || control == Some(StatementClass::EquityAndLiabilities),
+        TechnicalClosingKind::IncomeTransfer => {
+            control.is_none() || control == Some(StatementClass::EquityAndLiabilities)
+        }
         TechnicalClosingKind::BalanceTransfer => control.is_none(),
         TechnicalClosingKind::Unspecified => false,
     };
     if !valid_control || !rows.contains_key(&selection.account) || rows.len() < 2 {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-35a55530c0e0"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-35a55530c0e0",
+        ));
     }
     for path in rows.keys().filter(|p| **p != selection.account) {
         let valid = match selection.kind {
-            TechnicalClosingKind::IncomeTransfer => matches!(class(path), Some(StatementClass::Expenses | StatementClass::Revenue)),
-            TechnicalClosingKind::BalanceTransfer => matches!(class(path), Some(StatementClass::Assets | StatementClass::EquityAndLiabilities))
-                || selections.iter().any(|s| s.kind == TechnicalClosingKind::IncomeTransfer && s.account == *path),
+            TechnicalClosingKind::IncomeTransfer => matches!(
+                class(path),
+                Some(StatementClass::Expenses | StatementClass::Revenue)
+            ),
+            TechnicalClosingKind::BalanceTransfer => {
+                matches!(
+                    class(path),
+                    Some(StatementClass::Assets | StatementClass::EquityAndLiabilities)
+                ) || selections
+                    .iter()
+                    .any(|s| s.kind == TechnicalClosingKind::IncomeTransfer && s.account == *path)
+            }
             TechnicalClosingKind::Unspecified => false,
         };
         if !valid {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-23f7889e969e"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-23f7889e969e",
+            ));
         }
     }
     Ok(())
@@ -399,11 +539,20 @@ pub(crate) async fn lock_report_period_on(
     )
     .bind(period_id)
     .bind(profile)
-    .bind(if first_period_id == 0 { period_id } else { first_period_id })
+    .bind(if first_period_id == 0 {
+        period_id
+    } else {
+        first_period_id
+    })
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    if ids.is_empty() { return Err(crate::i18n::status(tonic::Code::NotFound, "server-a73c1fd4fb00")); }
+    if ids.is_empty() {
+        return Err(crate::i18n::status(
+            tonic::Code::NotFound,
+            "server-a73c1fd4fb00",
+        ));
+    }
     Ok(())
 }
 
@@ -483,28 +632,66 @@ mod tests {
         use rust_decimal::Decimal;
         let money = |n| money_from_decimal(Decimal::from(n), "EUR").unwrap();
         let metadata: BTreeMap<_, _> = [
-            ("asset", StatementClass::Assets), ("gain", StatementClass::Revenue),
-            ("loss", StatementClass::Expenses), ("capital", StatementClass::EquityAndLiabilities),
-        ].into_iter().map(|(path, class)| (vec![path.into()], AccountMetadata {
-            denomination_currency: "EUR".into(), statement_class: Some(class), balance_side: None,
-        })).collect();
-        let gain = BTreeMap::from([(vec!["asset".into()], (money(50), money(0))), (vec!["gain".into()], (money(0), money(50)))]);
+            ("asset", StatementClass::Assets),
+            ("gain", StatementClass::Revenue),
+            ("loss", StatementClass::Expenses),
+            ("capital", StatementClass::EquityAndLiabilities),
+        ]
+        .into_iter()
+        .map(|(path, class)| {
+            (
+                vec![path.into()],
+                AccountMetadata {
+                    denomination_currency: "EUR".into(),
+                    statement_class: Some(class),
+                    balance_side: None,
+                },
+            )
+        })
+        .collect();
+        let gain = BTreeMap::from([
+            (vec!["asset".into()], (money(50), money(0))),
+            (vec!["gain".into()], (money(0), money(50))),
+        ]);
         for control in ["asset", "gain", "capital"] {
-            let selection = ClosingJournal { id: 1, kind: TechnicalClosingKind::IncomeTransfer, account: vec![control.into()] };
+            let selection = ClosingJournal {
+                id: 1,
+                kind: TechnicalClosingKind::IncomeTransfer,
+                account: vec![control.into()],
+            };
             assert!(validate_closing_journal(&selection, &gain, &metadata, &[]).is_err());
         }
-        let loss = BTreeMap::from([(vec!["loss".into()], (money(50), money(0))), (vec!["asset".into()], (money(0), money(50)))]);
+        let loss = BTreeMap::from([
+            (vec!["loss".into()], (money(50), money(0))),
+            (vec!["asset".into()], (money(0), money(50))),
+        ]);
         for control in ["asset", "loss", "capital"] {
-            for kind in [TechnicalClosingKind::IncomeTransfer, TechnicalClosingKind::BalanceTransfer] {
-                let selection = ClosingJournal { id: 1, kind, account: vec![control.into()] };
+            for kind in [
+                TechnicalClosingKind::IncomeTransfer,
+                TechnicalClosingKind::BalanceTransfer,
+            ] {
+                let selection = ClosingJournal {
+                    id: 1,
+                    kind,
+                    account: vec![control.into()],
+                };
                 assert!(validate_closing_journal(&selection, &loss, &metadata, &[]).is_err());
             }
         }
-        let transfer = BTreeMap::from([(vec!["gain".into()], (money(50), money(0))), (vec!["capital".into()], (money(0), money(50)))]);
-        let selection = ClosingJournal { id: 2, kind: TechnicalClosingKind::IncomeTransfer, account: vec!["capital".into()] };
+        let transfer = BTreeMap::from([
+            (vec!["gain".into()], (money(50), money(0))),
+            (vec!["capital".into()], (money(0), money(50))),
+        ]);
+        let selection = ClosingJournal {
+            id: 2,
+            kind: TechnicalClosingKind::IncomeTransfer,
+            account: vec!["capital".into()],
+        };
         validate_closing_journal(&selection, &transfer, &metadata, &[]).unwrap();
-        let selection = ClosingJournal { kind: TechnicalClosingKind::BalanceTransfer, ..selection };
+        let selection = ClosingJournal {
+            kind: TechnicalClosingKind::BalanceTransfer,
+            ..selection
+        };
         assert!(validate_closing_journal(&selection, &transfer, &metadata, &[]).is_err());
     }
-
 }

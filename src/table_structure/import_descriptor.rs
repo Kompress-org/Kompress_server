@@ -29,7 +29,9 @@ pub async fn get_table_import_descriptor(
     .bind(resolved.table_definition_id)
     .fetch_one(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Import table metadata lookup failed: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Import table metadata lookup failed: {error}"))
+    })?;
     let mut structures = super::query::get_table_structure(
         db_pool,
         GetTableStructureRequest {
@@ -43,15 +45,16 @@ pub async fn get_table_import_descriptor(
         .remove(&table_name)
         .ok_or_else(|| crate::error::internal("Import table structure is missing"))?;
 
-    let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(columns_json)
-        .map_err(|error| crate::error::internal(format!("Import column metadata is invalid: {error}")))?;
-    let mappings = load_table_column_mappings(
-        db_pool,
-        resolved.table_definition_id,
-        &stored_columns,
-    )
-    .await
-    .map_err(|error| crate::error::internal(format!("Import column mapping lookup failed: {error}")))?;
+    let stored_columns: Vec<ColumnDefinition> =
+        serde_json::from_value(columns_json).map_err(|error| {
+            crate::error::internal(format!("Import column metadata is invalid: {error}"))
+        })?;
+    let mappings =
+        load_table_column_mappings(db_pool, resolved.table_definition_id, &stored_columns)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Import column mapping lookup failed: {error}"))
+            })?;
     let mappings_by_name = mappings
         .iter()
         .map(|mapping| (mapping.display_name.as_str(), mapping))
@@ -71,14 +74,21 @@ pub async fn get_table_import_descriptor(
     .bind(resolved.table_definition_id)
     .fetch_all(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Import script requirements lookup failed: {error}")))?
+    .map_err(|error| {
+        crate::error::internal(format!("Import script requirements lookup failed: {error}"))
+    })?
     .into_iter()
     .collect::<HashSet<_>>();
     let mut links = load_links(db_pool, resolved.table_definition_id).await?;
-    let bindings = crate::capabilities::registry().load_value_bindings(db_pool, resolved.table_definition_id).await?;
+    let bindings = crate::capabilities::registry()
+        .load_value_bindings(db_pool, resolved.table_definition_id)
+        .await?;
     let imports = bindings.import_bindings();
     for mapping in &mappings {
-        if imports.iter().any(|binding| binding.physical_name == mapping.physical_name) {
+        if imports
+            .iter()
+            .any(|binding| binding.physical_name == mapping.physical_name)
+        {
             links.remove(&mapping.id);
         }
     }
@@ -89,9 +99,17 @@ pub async fn get_table_import_descriptor(
         .map(|column| {
             let system = is_system_column(&column.name);
             let mapping = mappings_by_name.get(column.name.as_str()).copied();
-            let binding = mapping.and_then(|mapping| imports.iter().find(|binding| binding.physical_name == mapping.physical_name));
+            let binding = mapping.and_then(|mapping| {
+                imports
+                    .iter()
+                    .find(|binding| binding.physical_name == mapping.physical_name)
+            });
             let module_reference = binding.is_some_and(|binding| binding.reference);
-            let storage_type = if binding.is_some() { "TEXT".to_string() } else { column.data_type };
+            let storage_type = if binding.is_some() {
+                "TEXT".to_string()
+            } else {
+                column.data_type
+            };
             let logical_type = mapping
                 .map(|mapping| mapping.field_type.clone())
                 .unwrap_or_else(|| system_logical_type(&column.name).to_string());
@@ -100,7 +118,10 @@ pub async fn get_table_import_descriptor(
                 && (!system || column.name == "deleted");
             let required = writable
                 && !system
-                && (required_by_name.get(column.name.as_str()).copied().unwrap_or(false)
+                && (required_by_name
+                    .get(column.name.as_str())
+                    .copied()
+                    .unwrap_or(false)
                     || script_targets.contains(&column.name));
             let deleted = column.name == "deleted";
             let accepts_null = writable && !required && !deleted;
@@ -139,10 +160,17 @@ pub async fn get_table_import_descriptor(
     .bind(resolved.table_definition_id)
     .fetch_optional(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Import table revision verification failed: {error}")))?
+    .map_err(|error| {
+        crate::error::internal(format!(
+            "Import table revision verification failed: {error}"
+        ))
+    })?
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-97f62201ac22"))?;
     if current_revision != table_revision {
-        return Err(crate::i18n::status(tonic::Code::Aborted, "server-97f62201ac22"));
+        return Err(crate::i18n::status(
+            tonic::Code::Aborted,
+            "server-97f62201ac22",
+        ));
     }
 
     Ok(GetTableImportDescriptorResponse {
@@ -172,10 +200,14 @@ async fn load_links(
     .bind(table_definition_id)
     .fetch_all(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Import link metadata lookup failed: {error}")))?;
-    let mut links: HashMap<i64, ImportLinkDescriptor> = rows.into_iter()
+    .map_err(|error| {
+        crate::error::internal(format!("Import link metadata lookup failed: {error}"))
+    })?;
+    let mut links: HashMap<i64, ImportLinkDescriptor> = rows
+        .into_iter()
         .map(|row| {
-            let read = |error| crate::error::internal(format!("Import link metadata is invalid: {error}"));
+            let read =
+                |error| crate::error::internal(format!("Import link metadata is invalid: {error}"));
             let column_id: i64 = row.try_get("column_id").map_err(read)?;
             Ok((
                 column_id,
@@ -189,9 +221,12 @@ async fn load_links(
         })
         .collect::<Result<_, Status>>()?;
     for link in links.values_mut() {
-        let visibility = crate::capabilities::for_table(db_pool, link.target_table_id).await?
-            .load_column_visibility(db_pool, link.target_table_id, &link.target_table_name).await?;
-        link.target_row_display_columns.retain(|column| visibility.is_visible(column));
+        let visibility = crate::capabilities::for_table(db_pool, link.target_table_id)
+            .await?
+            .load_column_visibility(db_pool, link.target_table_id, &link.target_table_name)
+            .await?;
+        link.target_row_display_columns
+            .retain(|column| visibility.is_visible(column));
     }
     Ok(links)
 }

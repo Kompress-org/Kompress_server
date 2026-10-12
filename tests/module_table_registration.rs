@@ -7,8 +7,8 @@ use common::proto::komp_ac::{
 use data::tables_data_server::TablesData;
 use search2::search2_server::Search2;
 use server::auth::{jwt::Claims, rbac};
-use server::catalog::module_tables::{registration, table_spec::*};
 use server::catalog::module_tables::exposure::ExposedTable;
+use server::catalog::module_tables::{registration, table_spec::*};
 use server::db::DatabaseContext;
 use server::table_definition::grpc::TableDefinitionService;
 use server::tables_data::grpc::TablesDataService;
@@ -18,14 +18,14 @@ use td::table_definition_server::TableDefinition;
 use tonic::{Code, Request};
 use uuid::Uuid;
 
-#[path = "module_table_registration/support.rs"]
-mod support;
+#[path = "module_table_registration/companies.rs"]
+mod companies;
 #[path = "module_table_registration/module_system.rs"]
 mod module_system;
 #[path = "module_table_registration/profile_isolation.rs"]
 mod profile_isolation;
-#[path = "module_table_registration/companies.rs"]
-mod companies;
+#[path = "module_table_registration/support.rs"]
+mod support;
 
 fn request<T>(actor: Uuid, message: T) -> Request<T> {
     let mut request = Request::new(message);
@@ -131,8 +131,18 @@ fn declaration() -> TableSpec {
         },
         defaults: TableDefaults {
             columns: vec![
-                ColumnDefaults { physical_name: "title".into(), display_name: "Document label".into(), required: true, logical_type: None },
-                ColumnDefaults { physical_name: "number".into(), display_name: "title".into(), required: true, logical_type: None },
+                ColumnDefaults {
+                    physical_name: "title".into(),
+                    display_name: "Document label".into(),
+                    required: true,
+                    logical_type: None,
+                },
+                ColumnDefaults {
+                    physical_name: "number".into(),
+                    display_name: "title".into(),
+                    required: true,
+                    logical_type: None,
+                },
             ],
             row_display_columns: vec!["title".into()],
         },
@@ -155,10 +165,14 @@ async fn attach(db: &DatabaseContext, profile: &str, spec: &TableSpec) -> i64 {
 
 async fn attach_exposed(db: &DatabaseContext, profile: &str, table: &ExposedTable) -> i64 {
     let schema_id = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
-        .bind(profile).fetch_one(db).await.unwrap();
+        .bind(profile)
+        .fetch_one(db)
+        .await
+        .unwrap();
     let mut tx = db.begin().await.unwrap();
     let id = registration::register_exposed(&mut tx, "documents_text", schema_id, profile, table)
-        .await.unwrap();
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     id
 }
@@ -170,8 +184,12 @@ fn text(value: &str) -> prost_types::Value {
 }
 
 async fn lifecycle_writer(pool: &PgPool) -> Uuid {
-    sqlx::query("INSERT INTO roles (name, kind, built_in) VALUES ('lifecycle_writer', 'data', FALSE)")
-        .execute(pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO roles (name, kind, built_in) VALUES ('lifecycle_writer', 'data', FALSE)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
     let actor = sqlx::query_scalar("INSERT INTO users (username, role, phone_country) VALUES ('lifecycle_writer', 'lifecycle_writer', 'SK') RETURNING id")
         .fetch_one(pool).await.unwrap();
     sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('lifecycle_writer', 'data:first/*', 'read'), ('lifecycle_writer', 'data:first/*', 'update'), ('lifecycle_writer', 'data:first/*', 'delete')")
@@ -193,21 +211,49 @@ async fn smallint_storage_registers_and_reads_boundaries_and_nulls(pool: PgPool)
          JOIN schemas profile ON profile.name = sample.profile",
     ).execute(&pool).await.unwrap();
     let exposure = ExposedTable::shared("smallint_records")
-        .alias("quantity_type", "Quantity type").alias("optional_count", "Optional count");
+        .alias("quantity_type", "Quantity type")
+        .alias("optional_count", "Optional count");
     let table_id = attach_exposed(&db, "first", &exposure).await;
-    let source = server::catalog::shared::table_source::load(&db, table_id).await.unwrap();
+    let source = server::catalog::shared::table_source::load(&db, table_id)
+        .await
+        .unwrap();
     let storage = source.storage.as_ref().unwrap();
-    assert!(storage.columns.iter().all(|column| column.column_type == ColumnType::SmallInt));
-    let read_sql = format!("SELECT quantity_type, optional_count FROM {} source ORDER BY id", source.read_sql());
+    assert!(
+        storage
+            .columns
+            .iter()
+            .all(|column| column.column_type == ColumnType::SmallInt)
+    );
+    let read_sql = format!(
+        "SELECT quantity_type, optional_count FROM {} source ORDER BY id",
+        source.read_sql()
+    );
     let values: Vec<(i32, Option<i32>)> = sqlx::query_as(sqlx::AssertSqlSafe(read_sql))
-        .fetch_all(&pool).await.unwrap();
-    assert_eq!(values, vec![(-32768, None), (0, Some(-32768)), (32767, Some(32767))]);
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        values,
+        vec![(-32768, None), (0, Some(-32768)), (32767, Some(32767))]
+    );
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
-    let rows = TablesDataService { db_pool: db, indexer_tx: indexer };
+    let rows = TablesDataService {
+        db_pool: db,
+        indexer_tx: indexer,
+    };
     for (id, expected) in [(1, "-32768"), (2, "0"), (3, "32767")] {
-        let row = rows.get_table_data(request(admin, data::GetTableDataRequest {
-            profile_name: "first".into(), table_name: "smallint_records".into(), id,
-        })).await.unwrap().into_inner();
+        let row = rows
+            .get_table_data(request(
+                admin,
+                data::GetTableDataRequest {
+                    profile_name: "first".into(),
+                    table_name: "smallint_records".into(),
+                    id,
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner();
         assert_eq!(row.data["Quantity type"], expected);
         assert!(!row.data.contains_key("quantity_type"));
     }
@@ -223,9 +269,12 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
         FROM (VALUES (1::BIGINT, 'first', 'Allowed A', 41), (2, 'second', 'Private B', 42), (9, 'first', 'Allowed C', 43)) sample(id, profile, title, number)
         JOIN schemas profile ON profile.name = sample.profile")
         .execute(&pool).await.unwrap();
-    let exposure = ExposedTable::shared("migrated_records").named("registered_notes")
-        .columns(["title", "number"]).alias("title", "Document label")
-        .alias("number", "title").display_by("title");
+    let exposure = ExposedTable::shared("migrated_records")
+        .named("registered_notes")
+        .columns(["title", "number"])
+        .alias("title", "Document label")
+        .alias("number", "title")
+        .display_by("title");
     let first_id = attach_exposed(&db, "first", &exposure).await;
     let second_id = attach_exposed(&db, "second", &exposure).await;
     assert_ne!(first_id, second_id);
@@ -464,13 +513,16 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
             data: HashMap::new(),
         },
     );
-    insert.metadata_mut().insert("idempotency-key", Uuid::new_v4().to_string().parse().unwrap());
-    insert.metadata_mut().insert("operation-created-at", jiff::Timestamp::now().to_string().parse().unwrap());
+    insert.metadata_mut().insert(
+        "idempotency-key",
+        Uuid::new_v4().to_string().parse().unwrap(),
+    );
+    insert.metadata_mut().insert(
+        "operation-created-at",
+        jiff::Timestamp::now().to_string().parse().unwrap(),
+    );
     assert_eq!(
-        rows.post_table_data(insert)
-        .await
-        .unwrap_err()
-        .code(),
+        rows.post_table_data(insert).await.unwrap_err().code(),
         Code::FailedPrecondition
     );
     server::table_definition::post_table_definition(
@@ -514,7 +566,10 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
         .storage
         .columns
         .retain(|column| column.physical_name != "title");
-    narrowed.defaults.columns.retain(|column| column.physical_name != "title");
+    narrowed
+        .defaults
+        .columns
+        .retain(|column| column.physical_name != "title");
     narrowed.defaults.row_display_columns = vec!["number".into()];
     let schema_id = sqlx::query_scalar("SELECT schema_id FROM table_definitions WHERE id = $1")
         .bind(first_id)
@@ -609,7 +664,9 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn registration_reconciles_metadata_without_changing_columns_and_rejects_invalid_storage(pool: PgPool) {
+async fn registration_reconciles_metadata_without_changing_columns_and_rejects_invalid_storage(
+    pool: PgPool,
+) {
     let (db, admin) = setup(&pool).await;
     sqlx::query("CREATE TABLE migrated_records (id BIGINT PRIMARY KEY, schema_id BIGINT NOT NULL, title TEXT NOT NULL, number INTEGER NOT NULL, private_data BYTEA)")
         .execute(&pool).await.unwrap();
@@ -705,25 +762,43 @@ async fn registration_reconciles_metadata_without_changing_columns_and_rejects_i
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn registration_column_removal_cleans_validation_and_preserves_physical_identity(pool: PgPool) {
+async fn registration_column_removal_cleans_validation_and_preserves_physical_identity(
+    pool: PgPool,
+) {
     let (db, _admin) = setup(&pool).await;
     sqlx::query(
         "CREATE TABLE first.registration_columns (id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, note TEXT)",
     ).execute(&pool).await.unwrap();
-    let exposure = ExposedTable::profile("registration_columns").catalog_managed()
-        .alias("title", "note").alias("note", "Old note").display_by("title");
+    let exposure = ExposedTable::profile("registration_columns")
+        .catalog_managed()
+        .alias("title", "note")
+        .alias("note", "Old note")
+        .display_by("title");
     let table_id = attach_exposed(&db, "first", &exposure).await;
     let title_id: i64 = sqlx::query_scalar(
         "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = 'title'",
     ).bind(table_id).fetch_one(&pool).await.unwrap();
     let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
-    server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
-        profile_name: "first".into(), table_name: "registration_columns".into(),
-        data: HashMap::from([("note".into(), text("Before")), ("Old note".into(), text("Keep stored data"))]),
-    }, &indexer).await.unwrap();
+    server::tables_data::post_table_data(
+        &pool,
+        data::PostTableDataRequest {
+            profile_name: "first".into(),
+            table_name: "registration_columns".into(),
+            data: HashMap::from([
+                ("note".into(), text("Before")),
+                ("Old note".into(), text("Keep stored data")),
+            ]),
+        },
+        &indexer,
+    )
+    .await
+    .unwrap();
 
-    let narrowed = ExposedTable::profile("registration_columns").catalog_managed()
-        .columns(["title"]).alias("title", "note").display_by("title");
+    let narrowed = ExposedTable::profile("registration_columns")
+        .catalog_managed()
+        .columns(["title"])
+        .alias("title", "note")
+        .display_by("title");
     assert_eq!(attach_exposed(&db, "first", &narrowed).await, table_id);
     let columns: Vec<(i64, String, String)> = sqlx::query_as(
         "SELECT id, physical_name, display_name FROM table_definition_columns WHERE table_definition_id = $1",
@@ -731,67 +806,118 @@ async fn registration_column_removal_cleans_validation_and_preserves_physical_id
     assert_eq!(columns, vec![(title_id, "title".into(), "note".into())]);
     let rules: Vec<String> = sqlx::query_scalar(
         "SELECT data_key FROM table_validation_rules WHERE table_def_id = $1 ORDER BY data_key",
-    ).bind(table_id).fetch_all(&pool).await.unwrap();
+    )
+    .bind(table_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
     assert_eq!(rules, ["title"]);
-    let row = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
-        profile_name: "first".into(), table_name: "registration_columns".into(),
-        data: HashMap::from([("note".into(), text("After"))]),
-    }, &indexer).await.unwrap();
-    let title: String = sqlx::query_scalar("SELECT title FROM first.registration_columns WHERE id = $1")
-        .bind(row.inserted_id).fetch_one(&pool).await.unwrap();
+    let row = server::tables_data::post_table_data(
+        &pool,
+        data::PostTableDataRequest {
+            profile_name: "first".into(),
+            table_name: "registration_columns".into(),
+            data: HashMap::from([("note".into(), text("After"))]),
+        },
+        &indexer,
+    )
+    .await
+    .unwrap();
+    let title: String =
+        sqlx::query_scalar("SELECT title FROM first.registration_columns WHERE id = $1")
+            .bind(row.inserted_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(title, "After");
-    let note: String = sqlx::query_scalar("SELECT note FROM first.registration_columns WHERE title = 'Before'")
-        .fetch_one(&pool).await.unwrap();
+    let note: String =
+        sqlx::query_scalar("SELECT note FROM first.registration_columns WHERE title = 'Before'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(note, "Keep stored data");
 
     assert_eq!(attach_exposed(&db, "first", &exposure).await, table_id);
-    let validations = server::table_validation::runtime::load_runtime_validations(&pool, table_id).await.unwrap();
+    let validations = server::table_validation::runtime::load_runtime_validations(&pool, table_id)
+        .await
+        .unwrap();
     assert!(validations.contains_key("title"));
-    let rule_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM table_validation_rules WHERE table_def_id = $1")
-        .bind(table_id).fetch_one(&pool).await.unwrap();
+    let rule_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM table_validation_rules WHERE table_def_id = $1")
+            .bind(table_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(rule_count, 2);
 }
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn registration_column_nullability_reconciles_validation_without_losing_custom_rules(pool: PgPool) {
+async fn registration_column_nullability_reconciles_validation_without_losing_custom_rules(
+    pool: PgPool,
+) {
     use common::proto::komp_ac::table_validation::AllowedValues;
     use server::table_validation::config::{default_field_validation, serialize_field_validation};
 
     let (db, _admin) = setup(&pool).await;
     sqlx::query("CREATE TABLE first.registration_required (id BIGSERIAL PRIMARY KEY, value TEXT, marker TEXT)")
         .execute(&pool).await.unwrap();
-    let exposure = |alias: &str| ExposedTable::profile("registration_required").catalog_managed()
-        .alias("value", alias).display_by("value");
+    let exposure = |alias: &str| {
+        ExposedTable::profile("registration_required")
+            .catalog_managed()
+            .alias("value", alias)
+            .display_by("value")
+    };
     let table_id = attach_exposed(&db, "first", &exposure("Initial value")).await;
     let mut validation = default_field_validation("value".into(), "TEXT", false);
     validation.allowed_values = Some(AllowedValues {
-        values: vec!["allowed".into()], allow_empty: true, case_insensitive: true,
+        values: vec!["allowed".into()],
+        allow_empty: true,
+        case_insensitive: true,
     });
     sqlx::query("UPDATE table_validation_rules SET config = $2 WHERE table_def_id = $1 AND data_key = 'value'")
         .bind(table_id).bind(serialize_field_validation(&validation).unwrap()).execute(&pool).await.unwrap();
     let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
     for (required, sql) in [
-        (true, "ALTER TABLE first.registration_required ALTER COLUMN value SET NOT NULL"),
-        (false, "ALTER TABLE first.registration_required ALTER COLUMN value DROP NOT NULL"),
+        (
+            true,
+            "ALTER TABLE first.registration_required ALTER COLUMN value SET NOT NULL",
+        ),
+        (
+            false,
+            "ALTER TABLE first.registration_required ALTER COLUMN value DROP NOT NULL",
+        ),
     ] {
         sqlx::query(sql).execute(&pool).await.unwrap();
-        assert_eq!(attach_exposed(&db, "first", &exposure("Renamed value")).await, table_id);
+        assert_eq!(
+            attach_exposed(&db, "first", &exposure("Renamed value")).await,
+            table_id
+        );
         validation.required = required;
         let config: serde_json::Value = sqlx::query_scalar(
             "SELECT config FROM table_validation_rules WHERE table_def_id = $1 AND data_key = 'value'",
         ).bind(table_id).fetch_one(&pool).await.unwrap();
         assert_eq!(config, serialize_field_validation(&validation).unwrap());
-        let columns: serde_json::Value = sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = $1")
-            .bind(table_id).fetch_one(&pool).await.unwrap();
+        let columns: serde_json::Value =
+            sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = $1")
+                .bind(table_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         let columns: Vec<td::ColumnDefinition> = serde_json::from_value(columns).unwrap();
         assert_eq!(columns[0].required, required);
         assert_eq!(columns[0].name, "Initial value");
 
-        let missing = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
-            profile_name: "first".into(), table_name: "registration_required".into(),
-            data: HashMap::from([("marker".into(), text("Missing value"))]),
-        }, &indexer).await;
+        let missing = server::tables_data::post_table_data(
+            &pool,
+            data::PostTableDataRequest {
+                profile_name: "first".into(),
+                table_name: "registration_required".into(),
+                data: HashMap::from([("marker".into(), text("Missing value"))]),
+            },
+            &indexer,
+        )
+        .await;
         if required {
             let error = missing.unwrap_err();
             assert_eq!(error.code(), Code::InvalidArgument);
@@ -799,16 +925,33 @@ async fn registration_column_nullability_reconciles_validation_without_losing_cu
         } else {
             missing.unwrap();
         }
-        let invalid = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
-            profile_name: "first".into(), table_name: "registration_required".into(),
-            data: HashMap::from([("Initial value".into(), text("forbidden"))]),
-        }, &indexer).await.unwrap_err();
+        let invalid = server::tables_data::post_table_data(
+            &pool,
+            data::PostTableDataRequest {
+                profile_name: "first".into(),
+                table_name: "registration_required".into(),
+                data: HashMap::from([("Initial value".into(), text("forbidden"))]),
+            },
+            &indexer,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(invalid.code(), Code::InvalidArgument);
-        server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
-            profile_name: "first".into(), table_name: "registration_required".into(),
-            data: HashMap::from([("Initial value".into(), text("allowed"))]),
-        }, &indexer).await.unwrap();
-        assert_eq!(attach_exposed(&db, "first", &exposure("Renamed value")).await, table_id);
+        server::tables_data::post_table_data(
+            &pool,
+            data::PostTableDataRequest {
+                profile_name: "first".into(),
+                table_name: "registration_required".into(),
+                data: HashMap::from([("Initial value".into(), text("allowed"))]),
+            },
+            &indexer,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            attach_exposed(&db, "first", &exposure("Renamed value")).await,
+            table_id
+        );
         let unchanged: serde_json::Value = sqlx::query_scalar(
             "SELECT config FROM table_validation_rules WHERE table_def_id = $1 AND data_key = 'value'",
         ).bind(table_id).fetch_one(&pool).await.unwrap();
@@ -836,10 +979,14 @@ async fn registration_column_validation_conflicts_roll_back_all_metadata(pool: P
     sqlx::query("ALTER TABLE first.registration_locked ALTER COLUMN first_value SET NOT NULL, ALTER COLUMN locked_value SET NOT NULL")
         .execute(&pool).await.unwrap();
     let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'first'")
-        .fetch_one(&pool).await.unwrap();
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     let mut tx = db.begin().await.unwrap();
-    let error = registration::register_exposed(&mut tx, "documents_text", schema_id, "first", &exposure)
-        .await.unwrap_err();
+    let error =
+        registration::register_exposed(&mut tx, "documents_text", schema_id, "first", &exposure)
+            .await
+            .unwrap_err();
     assert_eq!(error.code(), Code::FailedPrecondition);
     assert!(error.message().contains("locked"));
     tx.rollback().await.unwrap();
@@ -867,45 +1014,93 @@ async fn full_exposure_discovers_storage_and_reconciles_migrated_columns(pool: P
             deleted BOOLEAN NOT NULL DEFAULT FALSE,
             version BIGINT NOT NULL DEFAULT 9, row_revision BIGINT NOT NULL DEFAULT 4
         )",
-    ).execute(&pool).await.unwrap();
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO first.exposed_reports (id, title, year, details, flag)
          VALUES (1, 'First report', 2026, '{\"status\":\"ready\"}', TRUE)",
-    ).execute(&pool).await.unwrap();
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let exposure = ExposedTable::profile("exposed_reports")
-        .alias("title", "Report title").display_by("title");
+        .alias("title", "Report title")
+        .display_by("title");
     let id = attach_exposed(&db, "first", &exposure).await;
-    let source = server::catalog::shared::table_source::load(&pool, id).await.unwrap();
+    let source = server::catalog::shared::table_source::load(&pool, id)
+        .await
+        .unwrap();
     let storage = source.storage.as_ref().unwrap();
-    assert_eq!(storage.columns.iter().map(|column| {
-        (column.physical_name.as_str(), column.column_type, column.not_null)
-    }).collect::<Vec<_>>(), vec![
-        ("title", ColumnType::Text, true), ("year", ColumnType::Integer, false),
-        ("tag", ColumnType::Uuid, false), ("details", ColumnType::Json, true),
-        ("flag", ColumnType::Boolean, true), ("calculated", ColumnType::Integer, false),
-    ]);
-    let defaults: serde_json::Value = sqlx::query_scalar("SELECT defaults FROM table_storage_bindings WHERE table_definition_id = $1")
-        .bind(id).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        storage
+            .columns
+            .iter()
+            .map(|column| {
+                (
+                    column.physical_name.as_str(),
+                    column.column_type,
+                    column.not_null,
+                )
+            })
+            .collect::<Vec<_>>(),
+        vec![
+            ("title", ColumnType::Text, true),
+            ("year", ColumnType::Integer, false),
+            ("tag", ColumnType::Uuid, false),
+            ("details", ColumnType::Json, true),
+            ("flag", ColumnType::Boolean, true),
+            ("calculated", ColumnType::Integer, false),
+        ]
+    );
+    let defaults: serde_json::Value = sqlx::query_scalar(
+        "SELECT defaults FROM table_storage_bindings WHERE table_definition_id = $1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(defaults["columns"][0]["display_name"], "Report title");
     assert_eq!(storage.deletion, DeletionPolicy::SoftDelete);
     assert_eq!(storage.history, HistoryPolicy::CurrentOnly);
     let row = sqlx::query_as::<_, (String, i32, i64, String)>(sqlx::AssertSqlSafe(format!(
         "SELECT title, calculated, version, details FROM {} visible_rows WHERE id = 1",
         source.read_sql(),
-    ))).fetch_one(&pool).await.unwrap();
+    )))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(row.0, "First report");
     assert_eq!(row.1, 2027);
     assert_eq!(row.2, 1);
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&row.3).unwrap(), serde_json::json!({"status": "ready"}));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&row.3).unwrap(),
+        serde_json::json!({"status": "ready"})
+    );
     let title_id: i64 = sqlx::query_scalar(
         "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = 'title'",
     ).bind(id).fetch_one(&pool).await.unwrap();
 
     sqlx::query("ALTER TABLE first.exposed_reports ADD COLUMN note TEXT")
-        .execute(&pool).await.unwrap();
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(attach_exposed(&db, "first", &exposure).await, id);
-    let source = server::catalog::shared::table_source::load(&pool, id).await.unwrap();
-    assert_eq!(source.storage.as_ref().unwrap().columns.last().unwrap().physical_name, "note");
+    let source = server::catalog::shared::table_source::load(&pool, id)
+        .await
+        .unwrap();
+    assert_eq!(
+        source
+            .storage
+            .as_ref()
+            .unwrap()
+            .columns
+            .last()
+            .unwrap()
+            .physical_name,
+        "note"
+    );
     let retained_id: i64 = sqlx::query_scalar(
         "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = 'title'",
     ).bind(id).fetch_one(&pool).await.unwrap();
@@ -917,39 +1112,79 @@ async fn full_exposure_discovers_storage_and_reconciles_migrated_columns(pool: P
     assert!(queued);
 
     sqlx::query("ALTER TABLE first.exposed_reports ADD COLUMN private_output BYTEA")
-        .execute(&pool).await.unwrap();
+        .execute(&pool)
+        .await
+        .unwrap();
     let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'first'")
-        .fetch_one(&pool).await.unwrap();
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     let mut tx = db.begin().await.unwrap();
-    let error = registration::register_exposed(&mut tx, "documents_text", schema_id, "first", &exposure)
-        .await.unwrap_err();
+    let error =
+        registration::register_exposed(&mut tx, "documents_text", schema_id, "first", &exposure)
+            .await
+            .unwrap_err();
     assert_eq!(error.code(), Code::FailedPrecondition);
     assert!(error.message().contains("private_output"));
     assert!(error.message().contains("bytea"));
     tx.rollback().await.unwrap();
-    assert_eq!(attach_exposed(&db, "first", &exposure.columns(["title", "year"])).await, id);
-    let source = server::catalog::shared::table_source::load(&pool, id).await.unwrap();
+    assert_eq!(
+        attach_exposed(&db, "first", &exposure.columns(["title", "year"])).await,
+        id
+    );
+    let source = server::catalog::shared::table_source::load(&pool, id)
+        .await
+        .unwrap();
     assert_eq!(source.storage.unwrap().columns.len(), 2);
 
     let document_id: i64 = sqlx::query_scalar(
         "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'document_runs' AND deleted = FALSE",
     ).bind(schema_id).fetch_one(&pool).await.unwrap();
-    let document = server::catalog::shared::table_source::load(&pool, document_id).await.unwrap();
+    let document = server::catalog::shared::table_source::load(&pool, document_id)
+        .await
+        .unwrap();
     let columns = document.storage.unwrap().columns;
-    assert!(columns.iter().find(|column| column.physical_name == "updated_at").unwrap().not_null);
-    assert!(!columns.iter().find(|column| column.physical_name == "created_by").unwrap().not_null);
+    assert!(
+        columns
+            .iter()
+            .find(|column| column.physical_name == "updated_at")
+            .unwrap()
+            .not_null
+    );
+    assert!(
+        !columns
+            .iter()
+            .find(|column| column.physical_name == "created_by")
+            .unwrap()
+            .not_null
+    );
 
     sqlx::query("ALTER TABLE document_runs ADD COLUMN public_note TEXT")
-        .execute(&pool).await.unwrap();
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query("ALTER TABLE document_snapshots ADD COLUMN private_note TEXT")
-        .execute(&pool).await.unwrap();
+        .execute(&pool)
+        .await
+        .unwrap();
     server::db::migrate(&pool).await.unwrap();
-    let document = server::catalog::shared::table_source::load(&pool, document_id).await.unwrap();
-    assert!(document.storage.unwrap().columns.iter().all(|column| column.physical_name != "public_note"));
+    let document = server::catalog::shared::table_source::load(&pool, document_id)
+        .await
+        .unwrap();
+    assert!(
+        document
+            .storage
+            .unwrap()
+            .columns
+            .iter()
+            .all(|column| column.physical_name != "public_note")
+    );
     let snapshot_id: i64 = sqlx::query_scalar(
         "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'document_snapshots' AND deleted = FALSE",
     ).bind(schema_id).fetch_one(&pool).await.unwrap();
-    let snapshots = server::catalog::shared::table_source::load(&pool, snapshot_id).await.unwrap();
+    let snapshots = server::catalog::shared::table_source::load(&pool, snapshot_id)
+        .await
+        .unwrap();
     assert!(snapshots.storage.unwrap().columns.iter().all(|column| {
         !["data", "source_records", "private_note"].contains(&column.physical_name.as_str())
     }));
@@ -966,84 +1201,186 @@ async fn exposed_writes_automatically_track_search_and_profile_moves(pool: PgPoo
     let (db, _) = setup(&pool).await;
     sqlx::query("CREATE TABLE public.search_tracked_rows (id BIGINT PRIMARY KEY, owner_id BIGINT NOT NULL, title TEXT NOT NULL, deleted BOOLEAN NOT NULL DEFAULT FALSE)")
         .execute(&pool).await.unwrap();
-    let exposure = ExposedTable::shared("search_tracked_rows").named("tracked_reports")
-        .scope_by_profile("owner_id").alias("title", "Report label");
+    let exposure = ExposedTable::shared("search_tracked_rows")
+        .named("tracked_reports")
+        .scope_by_profile("owner_id")
+        .alias("title", "Report label");
     let first_id = attach_exposed(&db, "first", &exposure).await;
     attach_exposed(&db, "second", &exposure).await;
     assert_eq!(attach_exposed(&db, "first", &exposure).await, first_id);
     sqlx::query("INSERT INTO public.search_tracked_rows (id, owner_id, title) SELECT 1, id, 'initial' FROM schemas WHERE name = 'first'")
         .execute(&pool).await.unwrap();
-    assert_eq!(tracked_jobs(&pool).await, vec![("first".into(), 1, "upsert".into(), 0)]);
+    assert_eq!(
+        tracked_jobs(&pool).await,
+        vec![("first".into(), 1, "upsert".into(), 0)]
+    );
 
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query("UPDATE public.search_tracked_rows SET title = 'rolled back'").execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE public.search_tracked_rows SET title = 'rolled back'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     tx.rollback().await.unwrap();
     assert_eq!(tracked_jobs(&pool).await[0].3, 0);
-    sqlx::query("UPDATE public.search_tracked_rows SET title = 'updated'").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE public.search_tracked_rows SET title = 'updated'")
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(tracked_jobs(&pool).await[0].3, 1);
 
     sqlx::query("UPDATE public.search_tracked_rows SET owner_id = (SELECT id FROM schemas WHERE name = 'second')")
         .execute(&pool).await.unwrap();
-    assert_eq!(tracked_jobs(&pool).await, vec![
-        ("first".into(), 1, "delete".into(), 2),
-        ("second".into(), 1, "upsert".into(), 0),
-    ]);
-    sqlx::query("DELETE FROM search_index_outbox WHERE table_name = 'tracked_reports'").execute(&pool).await.unwrap();
-    sqlx::query("UPDATE public.search_tracked_rows SET id = 2").execute(&pool).await.unwrap();
-    assert_eq!(tracked_jobs(&pool).await, vec![
-        ("second".into(), 1, "delete".into(), 0),
-        ("second".into(), 2, "upsert".into(), 0),
-    ]);
-    sqlx::query("UPDATE public.search_tracked_rows SET deleted = TRUE").execute(&pool).await.unwrap();
-    assert_eq!(tracked_jobs(&pool).await[1], ("second".into(), 2, "upsert".into(), 1));
-    sqlx::query("UPDATE public.search_tracked_rows SET deleted = FALSE").execute(&pool).await.unwrap();
+    assert_eq!(
+        tracked_jobs(&pool).await,
+        vec![
+            ("first".into(), 1, "delete".into(), 2),
+            ("second".into(), 1, "upsert".into(), 0),
+        ]
+    );
+    sqlx::query("DELETE FROM search_index_outbox WHERE table_name = 'tracked_reports'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE public.search_tracked_rows SET id = 2")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        tracked_jobs(&pool).await,
+        vec![
+            ("second".into(), 1, "delete".into(), 0),
+            ("second".into(), 2, "upsert".into(), 0),
+        ]
+    );
+    sqlx::query("UPDATE public.search_tracked_rows SET deleted = TRUE")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        tracked_jobs(&pool).await[1],
+        ("second".into(), 2, "upsert".into(), 1)
+    );
+    sqlx::query("UPDATE public.search_tracked_rows SET deleted = FALSE")
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(tracked_jobs(&pool).await[1].3, 2);
-    sqlx::query("DELETE FROM public.search_tracked_rows").execute(&pool).await.unwrap();
-    assert_eq!(tracked_jobs(&pool).await[1], ("second".into(), 2, "delete".into(), 3));
+    sqlx::query("DELETE FROM public.search_tracked_rows")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        tracked_jobs(&pool).await[1],
+        ("second".into(), 2, "delete".into(), 3)
+    );
 
-    sqlx::query("DELETE FROM search_index_outbox WHERE table_name = 'tracked_reports'").execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM search_index_outbox WHERE table_name = 'tracked_reports'")
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query("INSERT INTO public.search_tracked_rows (id, owner_id, title) SELECT id, id, name FROM schemas WHERE name IN ('first', 'second')")
         .execute(&pool).await.unwrap();
     let before = tracked_jobs(&pool).await;
     assert_eq!(before.len(), 2);
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query("TRUNCATE public.search_tracked_rows").execute(&mut *tx).await.unwrap();
+    sqlx::query("TRUNCATE public.search_tracked_rows")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     tx.rollback().await.unwrap();
     assert_eq!(tracked_jobs(&pool).await, before);
-    sqlx::query("TRUNCATE public.search_tracked_rows").execute(&pool).await.unwrap();
-    assert!(tracked_jobs(&pool).await.iter().all(|(_, _, operation, generation)| operation == "delete" && *generation == 1));
+    sqlx::query("TRUNCATE public.search_tracked_rows")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        tracked_jobs(&pool)
+            .await
+            .iter()
+            .all(|(_, _, operation, generation)| operation == "delete" && *generation == 1)
+    );
 }
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn exposed_search_tracks_profile_tables_and_respects_registration_lifecycle(pool: PgPool) {
     let (db, _) = setup(&pool).await;
-    sqlx::query("CREATE TABLE first.search_tracked_rows (id BIGINT PRIMARY KEY, title TEXT)").execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO first.search_tracked_rows VALUES (1, 'before registration')").execute(&pool).await.unwrap();
+    sqlx::query("CREATE TABLE first.search_tracked_rows (id BIGINT PRIMARY KEY, title TEXT)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO first.search_tracked_rows VALUES (1, 'before registration')")
+        .execute(&pool)
+        .await
+        .unwrap();
     assert!(tracked_jobs(&pool).await.is_empty());
     let exposure = ExposedTable::profile("search_tracked_rows").named("tracked_reports");
     let table_id = attach_exposed(&db, "first", &exposure).await;
     assert_eq!(tracked_jobs(&pool).await.len(), 1);
-    sqlx::query("DELETE FROM search_index_outbox WHERE table_name = 'tracked_reports'").execute(&pool).await.unwrap();
-    sqlx::query("UPDATE first.search_tracked_rows SET title = 'after registration'").execute(&pool).await.unwrap();
-    assert_eq!(tracked_jobs(&pool).await, vec![("first".into(), 1, "upsert".into(), 0)]);
+    sqlx::query("DELETE FROM search_index_outbox WHERE table_name = 'tracked_reports'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE first.search_tracked_rows SET title = 'after registration'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        tracked_jobs(&pool).await,
+        vec![("first".into(), 1, "upsert".into(), 0)]
+    );
 
-    sqlx::query("UPDATE table_definitions SET deleted = TRUE WHERE id = $1").bind(table_id).execute(&pool).await.unwrap();
-    sqlx::query("UPDATE first.search_tracked_rows SET title = 'inactive'").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE table_definitions SET deleted = TRUE WHERE id = $1")
+        .bind(table_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE first.search_tracked_rows SET title = 'inactive'")
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(tracked_jobs(&pool).await[0].3, 0);
     attach_exposed(&db, "first", &exposure).await;
-    sqlx::query("DELETE FROM search_index_outbox WHERE table_name = 'tracked_reports'").execute(&pool).await.unwrap();
-    sqlx::query("UPDATE first.search_tracked_rows SET title = 'active again'").execute(&pool).await.unwrap();
-    assert_eq!(tracked_jobs(&pool).await, vec![("first".into(), 1, "upsert".into(), 0)]);
+    sqlx::query("DELETE FROM search_index_outbox WHERE table_name = 'tracked_reports'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE first.search_tracked_rows SET title = 'active again'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        tracked_jobs(&pool).await,
+        vec![("first".into(), 1, "upsert".into(), 0)]
+    );
 
-    sqlx::query("DROP TRIGGER track_exposed_search_rows ON first.search_tracked_rows").execute(&pool).await.unwrap();
+    sqlx::query("DROP TRIGGER track_exposed_search_rows ON first.search_tracked_rows")
+        .execute(&pool)
+        .await
+        .unwrap();
     attach_exposed(&db, "first", &exposure).await;
-    sqlx::query("DELETE FROM search_index_outbox WHERE table_name = 'tracked_reports'").execute(&pool).await.unwrap();
-    sqlx::query("UPDATE first.search_tracked_rows SET title = 'tracking repaired'").execute(&pool).await.unwrap();
-    assert_eq!(tracked_jobs(&pool).await, vec![("first".into(), 1, "upsert".into(), 0)]);
+    sqlx::query("DELETE FROM search_index_outbox WHERE table_name = 'tracked_reports'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE first.search_tracked_rows SET title = 'tracking repaired'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        tracked_jobs(&pool).await,
+        vec![("first".into(), 1, "upsert".into(), 0)]
+    );
 
-    sqlx::query("UPDATE table_definitions SET is_global = TRUE WHERE id = $1").bind(table_id).execute(&pool).await.unwrap();
-    sqlx::query("UPDATE first.search_tracked_rows SET title = 'globally visible'").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE table_definitions SET is_global = TRUE WHERE id = $1")
+        .bind(table_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE first.search_tracked_rows SET title = 'globally visible'")
+        .execute(&pool)
+        .await
+        .unwrap();
     let jobs = tracked_jobs(&pool).await;
     assert!(jobs.iter().any(|(profile, _, _, _)| profile == "first"));
     assert!(jobs.iter().any(|(profile, _, _, _)| profile == "second"));
@@ -1052,17 +1389,24 @@ async fn exposed_search_tracks_profile_tables_and_respects_registration_lifecycl
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn migrated_lifecycle_provisions_storage_and_uses_shared_archive_and_delete_apis(pool: PgPool) {
+async fn migrated_lifecycle_provisions_storage_and_uses_shared_archive_and_delete_apis(
+    pool: PgPool,
+) {
     let (db, admin) = setup(&pool).await;
     let writer = lifecycle_writer(&pool).await;
     sqlx::query("CREATE TABLE public.lifecycle_records (id BIGINT PRIMARY KEY, owner_id BIGINT NOT NULL, title TEXT NOT NULL, number INTEGER NOT NULL, details JSONB, private_data BYTEA)")
         .execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO public.lifecycle_records SELECT sample.id, profile.id, sample.title, 7, '{\"status\":\"original\"}'::JSONB, decode('abcdef', 'hex') FROM (VALUES (1::BIGINT, 'first', 'Original'), (2, 'second', 'Private')) sample(id, profile, title) JOIN schemas profile ON profile.name = sample.profile")
         .execute(&pool).await.unwrap();
-    let exposure = ExposedTable::shared("lifecycle_records").named("reports")
-        .scope_by_profile("owner_id").columns(["title", "number", "details"])
-        .alias("title", "number").alias("number", "Report number").display_by("title")
-        .soft_delete().versioned();
+    let exposure = ExposedTable::shared("lifecycle_records")
+        .named("reports")
+        .scope_by_profile("owner_id")
+        .columns(["title", "number", "details"])
+        .alias("title", "number")
+        .alias("number", "Report number")
+        .display_by("title")
+        .soft_delete()
+        .versioned();
     let table_id = attach_exposed(&db, "first", &exposure).await;
     attach_exposed(&db, "second", &exposure).await;
     assert_eq!(attach_exposed(&db, "first", &exposure).await, table_id);
@@ -1070,28 +1414,89 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_archive_and_delet
         .fetch_one(&pool).await.unwrap();
     assert_eq!(lifecycle, (false, 1, 1, true));
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
-    let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer };
+    let rows = TablesDataService {
+        db_pool: db.clone(),
+        indexer_tx: indexer,
+    };
     let archive = |profile: &str, id, revision| data::ArchiveTableDataRequest {
-        profile_name: profile.into(), table_name: "reports".into(), id, expected_revision: revision,
+        profile_name: profile.into(),
+        table_name: "reports".into(),
+        id,
+        expected_revision: revision,
     };
     let delete = |profile: &str, id, revision| data::DeleteTableDataRequest {
-        profile_name: profile.into(), table_name: "reports".into(), record_id: id, expected_revision: revision,
+        profile_name: profile.into(),
+        table_name: "reports".into(),
+        record_id: id,
+        expected_revision: revision,
     };
-    assert_eq!(rows.archive_table_data(request(writer, archive("first", 2, 1))).await.unwrap_err().code(), Code::NotFound);
-    assert_eq!(rows.delete_table_data(request(writer, delete("first", 2, 1))).await.unwrap_err().code(), Code::NotFound);
-    server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
-        profile_name: "first".into(), table_name: "report_links".into(),
-        columns: vec![td::ColumnDefinition { name: "Report".into(), field_type: "link(reports)".into(), ..Default::default() }],
-        ..Default::default()
-    }).await.unwrap();
-    let linked = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
-        profile_name: "first".into(), table_name: "report_links".into(),
-        data: HashMap::from([("Report".into(), text("Original"))]),
-    }, &rows.indexer_tx).await.unwrap();
-    assert_eq!(rows.delete_table_data(request(writer, delete("first", 1, 1))).await.unwrap_err().code(), Code::FailedPrecondition);
-    let result = rows.archive_table_data(request(writer, archive("first", 1, 1))).await.unwrap().into_inner();
-    assert_eq!((result.archived_version, result.current_version, result.row_revision), (1, 2, 2));
-    assert_eq!(rows.archive_table_data(request(writer, archive("first", 1, 1))).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(
+        rows.archive_table_data(request(writer, archive("first", 2, 1)))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::NotFound
+    );
+    assert_eq!(
+        rows.delete_table_data(request(writer, delete("first", 2, 1)))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::NotFound
+    );
+    server::table_definition::post_table_definition(
+        &db,
+        td::PostTableDefinitionRequest {
+            profile_name: "first".into(),
+            table_name: "report_links".into(),
+            columns: vec![td::ColumnDefinition {
+                name: "Report".into(),
+                field_type: "link(reports)".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let linked = server::tables_data::post_table_data(
+        &db,
+        data::PostTableDataRequest {
+            profile_name: "first".into(),
+            table_name: "report_links".into(),
+            data: HashMap::from([("Report".into(), text("Original"))]),
+        },
+        &rows.indexer_tx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rows.delete_table_data(request(writer, delete("first", 1, 1)))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
+    let result = rows
+        .archive_table_data(request(writer, archive("first", 1, 1)))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        (
+            result.archived_version,
+            result.current_version,
+            result.row_revision
+        ),
+        (1, 2, 2)
+    );
+    assert_eq!(
+        rows.archive_table_data(request(writer, archive("first", 1, 1)))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
     let (snapshot, actor): (serde_json::Value, Uuid) = sqlx::query_as("SELECT snapshot, archived_by FROM table_row_archives WHERE table_definition_id = $1 AND source_row_id = 1")
         .bind(table_id).fetch_one(&pool).await.unwrap();
     assert_eq!(actor, writer);
@@ -1103,50 +1508,140 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_archive_and_delet
 
     sqlx::query("UPDATE public.lifecycle_records SET title = 'Updated', details = '{\"status\":\"updated\"}' WHERE id = 1")
         .execute(&pool).await.unwrap();
-    let current = rows.get_table_data(request(admin, data::GetTableDataRequest {
-        profile_name: "first".into(), table_name: "reports".into(), id: 1,
-    })).await.unwrap().into_inner();
+    let current = rows
+        .get_table_data(request(
+            admin,
+            data::GetTableDataRequest {
+                profile_name: "first".into(),
+                table_name: "reports".into(),
+                id: 1,
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(current.data["number"], "Updated");
     assert_eq!(current.data["row_revision"], "3");
     assert_eq!(current.row_version, 2);
-    let saved = rows.get_table_data_version(request(admin, data::GetTableDataVersionRequest {
-        profile_name: "first".into(), table_name: "reports".into(), id: 1, version: 1,
-    })).await.unwrap().into_inner();
+    let saved = rows
+        .get_table_data_version(request(
+            admin,
+            data::GetTableDataVersionRequest {
+                profile_name: "first".into(),
+                table_name: "reports".into(),
+                id: 1,
+                version: 1,
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(saved.data["number"], "Original");
     assert_eq!(saved.data["Report number"], "7");
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&saved.data["details"]).unwrap()["status"], "original");
-    assert_eq!(rows.delete_table_data(request(writer, delete("first", 1, 2))).await.unwrap_err().code(), Code::FailedPrecondition);
-    rows.delete_table_data(request(writer, delete("first", 1, 3))).await.unwrap();
-    assert_eq!(rows.get_table_data(request(admin, data::GetTableDataRequest {
-        profile_name: "first".into(), table_name: "reports".into(), id: 1,
-    })).await.unwrap_err().code(), Code::NotFound);
-    let saved = rows.get_table_data_version(request(admin, data::GetTableDataVersionRequest {
-        profile_name: "first".into(), table_name: "reports".into(), id: 1, version: 1,
-    })).await.unwrap().into_inner();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&saved.data["details"]).unwrap()["status"],
+        "original"
+    );
+    assert_eq!(
+        rows.delete_table_data(request(writer, delete("first", 1, 2)))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
+    rows.delete_table_data(request(writer, delete("first", 1, 3)))
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.get_table_data(request(
+            admin,
+            data::GetTableDataRequest {
+                profile_name: "first".into(),
+                table_name: "reports".into(),
+                id: 1,
+            }
+        ))
+        .await
+        .unwrap_err()
+        .code(),
+        Code::NotFound
+    );
+    let saved = rows
+        .get_table_data_version(request(
+            admin,
+            data::GetTableDataVersionRequest {
+                profile_name: "first".into(),
+                table_name: "reports".into(),
+                id: 1,
+                version: 1,
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(saved.data["number"], "Original");
-    let lifecycle: (bool, i64, i64) = sqlx::query_as("SELECT deleted, row_revision, version FROM public.lifecycle_records WHERE id = 1")
-        .fetch_one(&pool).await.unwrap();
+    let lifecycle: (bool, i64, i64) = sqlx::query_as(
+        "SELECT deleted, row_revision, version FROM public.lifecycle_records WHERE id = 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(lifecycle, (true, 4, 2));
     let operation: String = sqlx::query_scalar("SELECT operation FROM search_index_outbox WHERE profile_name = 'first' AND table_name = 'reports' AND row_id = 1")
         .fetch_one(&pool).await.unwrap();
     assert_eq!(operation, "upsert");
-    let blocked = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
-        profile_name: "first".into(), table_name: "reports".into(), ..Default::default()
-    }, &rows.indexer_tx).await.unwrap_err();
+    let blocked = server::tables_data::post_table_data(
+        &db,
+        data::PostTableDataRequest {
+            profile_name: "first".into(),
+            table_name: "reports".into(),
+            ..Default::default()
+        },
+        &rows.indexer_tx,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(blocked.code(), Code::FailedPrecondition);
     assert!(blocked.message().contains("dedicated backend APIs"));
-    let linked = rows.get_table_data(request(admin, data::GetTableDataRequest {
-        profile_name: "first".into(), table_name: "report_links".into(), id: linked.inserted_id,
-    })).await.unwrap().into_inner();
-    assert_eq!(linked.resolved_links["Report"].saved.as_ref().unwrap().data["number"], "Original");
-    let renamed = ExposedTable::shared("lifecycle_records").named("reports")
-        .scope_by_profile("owner_id").columns(["title", "number", "details"])
-        .alias("title", "Renamed label").alias("number", "Report number").display_by("title")
-        .soft_delete().versioned();
+    let linked = rows
+        .get_table_data(request(
+            admin,
+            data::GetTableDataRequest {
+                profile_name: "first".into(),
+                table_name: "report_links".into(),
+                id: linked.inserted_id,
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        linked.resolved_links["Report"].saved.as_ref().unwrap().data["number"],
+        "Original"
+    );
+    let renamed = ExposedTable::shared("lifecycle_records")
+        .named("reports")
+        .scope_by_profile("owner_id")
+        .columns(["title", "number", "details"])
+        .alias("title", "Renamed label")
+        .alias("number", "Report number")
+        .display_by("title")
+        .soft_delete()
+        .versioned();
     assert_eq!(attach_exposed(&db, "first", &renamed).await, table_id);
-    let saved = rows.get_table_data_version(request(admin, data::GetTableDataVersionRequest {
-        profile_name: "first".into(), table_name: "reports".into(), id: 1, version: 1,
-    })).await.unwrap().into_inner();
+    let saved = rows
+        .get_table_data_version(request(
+            admin,
+            data::GetTableDataVersionRequest {
+                profile_name: "first".into(),
+                table_name: "reports".into(),
+                id: 1,
+                version: 1,
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(saved.data["number"], "Original");
 }
 
@@ -1159,10 +1654,18 @@ async fn migrated_lifecycle_opt_ins_are_independent_and_require_ordinary_permiss
         sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TABLE first.{name} (id BIGINT PRIMARY KEY, title TEXT, deleted BOOLEAN NOT NULL DEFAULT FALSE)")))
             .execute(&pool).await.unwrap();
         let table = ExposedTable::profile(name);
-        let table = match name { "soft" => table.soft_delete(), "history" => table.versioned(), _ => table };
+        let table = match name {
+            "soft" => table.soft_delete(),
+            "history" => table.versioned(),
+            _ => table,
+        };
         attach_exposed(&db, "first", &table).await;
-        sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO first.{name} (id, title) VALUES (1, 'example')")))
-            .execute(&pool).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO first.{name} (id, title) VALUES (1, 'example')"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
     }
     let reader: Uuid = sqlx::query_scalar("INSERT INTO users (username, role, phone_country) VALUES ('lifecycle_reader', 'accountant', 'SK') RETURNING id")
         .fetch_one(&pool).await.unwrap();
@@ -1170,56 +1673,158 @@ async fn migrated_lifecycle_opt_ins_are_independent_and_require_ordinary_permiss
         .execute(&pool).await.unwrap();
     rbac::reload(&pool).await.unwrap();
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
-    let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer };
+    let rows = TablesDataService {
+        db_pool: db.clone(),
+        indexer_tx: indexer,
+    };
     let delete = |name: &str| data::DeleteTableDataRequest {
-        profile_name: "first".into(), table_name: name.into(), record_id: 1, expected_revision: 1,
+        profile_name: "first".into(),
+        table_name: name.into(),
+        record_id: 1,
+        expected_revision: 1,
     };
     let archive = |name: &str| data::ArchiveTableDataRequest {
-        profile_name: "first".into(), table_name: name.into(), id: 1, expected_revision: 1,
+        profile_name: "first".into(),
+        table_name: name.into(),
+        id: 1,
+        expected_revision: 1,
     };
-    assert_eq!(rows.delete_table_data(request(admin, delete("soft"))).await.unwrap_err().code(), Code::PermissionDenied);
-    assert_eq!(rows.archive_table_data(request(admin, archive("history"))).await.unwrap_err().code(), Code::PermissionDenied);
-    assert_eq!(rows.delete_table_data(request(writer, delete("plain"))).await.unwrap_err().code(), Code::FailedPrecondition);
-    assert_eq!(rows.archive_table_data(request(writer, archive("plain"))).await.unwrap_err().code(), Code::FailedPrecondition);
-    assert_eq!(rows.archive_table_data(request(writer, archive("soft"))).await.unwrap_err().code(), Code::FailedPrecondition);
-    assert_eq!(rows.delete_table_data(request(writer, delete("history"))).await.unwrap_err().code(), Code::FailedPrecondition);
-    assert_eq!(rows.delete_table_data(request(reader, delete("soft"))).await.unwrap_err().code(), Code::PermissionDenied);
-    assert_eq!(rows.archive_table_data(request(reader, archive("history"))).await.unwrap_err().code(), Code::PermissionDenied);
+    assert_eq!(
+        rows.delete_table_data(request(admin, delete("soft")))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::PermissionDenied
+    );
+    assert_eq!(
+        rows.archive_table_data(request(admin, archive("history")))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::PermissionDenied
+    );
+    assert_eq!(
+        rows.delete_table_data(request(writer, delete("plain")))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
+    assert_eq!(
+        rows.archive_table_data(request(writer, archive("plain")))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
+    assert_eq!(
+        rows.archive_table_data(request(writer, archive("soft")))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
+    assert_eq!(
+        rows.delete_table_data(request(writer, delete("history")))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
+    assert_eq!(
+        rows.delete_table_data(request(reader, delete("soft")))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::PermissionDenied
+    );
+    assert_eq!(
+        rows.archive_table_data(request(reader, archive("history")))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::PermissionDenied
+    );
     sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:first/soft', 'delete'), ('accountant', 'data:first/history', 'update')")
         .execute(&pool).await.unwrap();
     rbac::reload(&pool).await.unwrap();
-    rows.delete_table_data(request(reader, delete("soft"))).await.unwrap();
-    let deleted: (bool, i64) = sqlx::query_as("SELECT deleted, row_revision FROM first.soft WHERE id = 1").fetch_one(&pool).await.unwrap();
+    rows.delete_table_data(request(reader, delete("soft")))
+        .await
+        .unwrap();
+    let deleted: (bool, i64) =
+        sqlx::query_as("SELECT deleted, row_revision FROM first.soft WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(deleted, (true, 2));
-    rows.archive_table_data(request(reader, archive("history"))).await.unwrap();
-    let stored_actor: Uuid = sqlx::query_scalar("SELECT archived_by FROM table_row_archives LIMIT 1").fetch_one(&pool).await.unwrap();
+    rows.archive_table_data(request(reader, archive("history")))
+        .await
+        .unwrap();
+    let stored_actor: Uuid =
+        sqlx::query_scalar("SELECT archived_by FROM table_row_archives LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(stored_actor, reader);
 }
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn migrated_lifecycle_rejects_incompatible_storage_without_partial_provisioning(pool: PgPool) {
+async fn migrated_lifecycle_rejects_incompatible_storage_without_partial_provisioning(
+    pool: PgPool,
+) {
     let (db, _) = setup(&pool).await;
     sqlx::query("CREATE TABLE first.invalid_lifecycle (id BIGINT PRIMARY KEY, title TEXT, row_revision TEXT)").execute(&pool).await.unwrap();
-    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'first'").fetch_one(&pool).await.unwrap();
+    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'first'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     let mut tx = db.begin().await.unwrap();
-    let error = registration::register_exposed(&mut tx, "documents_text", schema_id, "first", &ExposedTable::profile("invalid_lifecycle").soft_delete().versioned())
-        .await.unwrap_err();
+    let error = registration::register_exposed(
+        &mut tx,
+        "documents_text",
+        schema_id,
+        "first",
+        &ExposedTable::profile("invalid_lifecycle")
+            .soft_delete()
+            .versioned(),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(error.code(), Code::FailedPrecondition);
     assert!(error.message().contains("row_revision"));
     tx.rollback().await.unwrap();
     let added: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'first' AND table_name = 'invalid_lifecycle' AND column_name IN ('deleted', 'version', 'created_at'))")
         .fetch_one(&pool).await.unwrap();
     assert!(!added);
-    sqlx::query("ALTER TABLE first.invalid_lifecycle DROP COLUMN row_revision").execute(&pool).await.unwrap();
-    sqlx::query("ALTER TABLE first.invalid_lifecycle ADD COLUMN row_revision BIGINT NOT NULL DEFAULT 1").execute(&pool).await.unwrap();
+    sqlx::query("ALTER TABLE first.invalid_lifecycle DROP COLUMN row_revision")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "ALTER TABLE first.invalid_lifecycle ADD COLUMN row_revision BIGINT NOT NULL DEFAULT 1",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query("CREATE TRIGGER bump_row_revision AFTER UPDATE ON first.invalid_lifecycle FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision()")
         .execute(&pool).await.unwrap();
     let mut tx = db.begin().await.unwrap();
-    let error = registration::register_exposed(&mut tx, "documents_text", schema_id, "first", &ExposedTable::profile("invalid_lifecycle").soft_delete())
-        .await.unwrap_err();
+    let error = registration::register_exposed(
+        &mut tx,
+        "documents_text",
+        schema_id,
+        "first",
+        &ExposedTable::profile("invalid_lifecycle").soft_delete(),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(error.code(), Code::FailedPrecondition);
-    assert!(error.message().contains("conflicts with managed revision tracking"));
+    assert!(
+        error
+            .message()
+            .contains("conflicts with managed revision tracking")
+    );
     tx.rollback().await.unwrap();
 }
 
@@ -1232,8 +1837,12 @@ async fn managed_shared_catalog(db: &DatabaseContext) -> (i64, i64) {
              projected TEXT NOT NULL, details JSONB, token UUID
          )",
     ).execute(db.pool()).await.unwrap();
-    let target = ExposedTable::shared("catalog_targets").scope_by_profile("profile_id")
-        .named("targets").catalog_managed().alias("label", "Target label").display_by("label");
+    let target = ExposedTable::shared("catalog_targets")
+        .scope_by_profile("profile_id")
+        .named("targets")
+        .catalog_managed()
+        .alias("label", "Target label")
+        .display_by("label");
     let entries = managed_entries_exposure("computed");
     attach_exposed(db, "first", &target).await;
     attach_exposed(db, "second", &target).await;
@@ -1251,19 +1860,47 @@ async fn catalog_feature_reporting_matches_table_rpc_guards(pool: PgPool) {
     sqlx::raw_sql(
         "CREATE TABLE first.feature_managed (id BIGSERIAL PRIMARY KEY, value TEXT);
          CREATE TABLE first.feature_readonly (id BIGSERIAL PRIMARY KEY, value TEXT)",
-    ).execute(&pool).await.unwrap();
-    attach_exposed(&db, "first", &ExposedTable::profile("feature_managed").catalog_managed().alias("value", "Value")).await;
-    attach_exposed(&db, "first", &ExposedTable::profile("feature_readonly").alias("value", "Value")).await;
-    let details = server::table_definition::get_profile_details(&pool, request(admin, td::GetProfileDetailsRequest {
-        profile_name: "first".into(),
-    })).await.unwrap().into_inner();
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    attach_exposed(
+        &db,
+        "first",
+        &ExposedTable::profile("feature_managed")
+            .catalog_managed()
+            .alias("value", "Value"),
+    )
+    .await;
+    attach_exposed(
+        &db,
+        "first",
+        &ExposedTable::profile("feature_readonly").alias("value", "Value"),
+    )
+    .await;
+    let details = server::table_definition::get_profile_details(
+        &pool,
+        request(
+            admin,
+            td::GetProfileDetailsRequest {
+                profile_name: "first".into(),
+            },
+        ),
+    )
+    .await
+    .unwrap()
+    .into_inner();
     let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
     for (name, writable, structure) in [
         ("notes", true, true),
         ("feature_managed", true, false),
         ("feature_readonly", false, false),
     ] {
-        let detail = details.tables.iter().find(|table| table.name == name).unwrap();
+        let detail = details
+            .tables
+            .iter()
+            .find(|table| table.name == name)
+            .unwrap();
         let has = |feature: Feature| detail.catalog_features.contains(&(feature as i32));
         assert_eq!(has(Feature::WriteRows), writable);
         assert_eq!(has(Feature::ColumnRequired), writable);
@@ -1278,28 +1915,53 @@ async fn catalog_feature_reporting_matches_table_rpc_guards(pool: PgPool) {
         assert!(has(Feature::ColumnPresentation));
         assert!(has(Feature::ColumnOptionAliases));
 
-        let indexes = server::table_definition::set_table_indexes(&db, td::SetTableIndexesRequest {
-            profile_name: "first".into(), table_name: name.into(), indexes: Vec::new(),
-            expected_row_version: detail.row_version,
-        }).await;
+        let indexes = server::table_definition::set_table_indexes(
+            &db,
+            td::SetTableIndexesRequest {
+                profile_name: "first".into(),
+                table_name: name.into(),
+                indexes: Vec::new(),
+                expected_row_version: detail.row_version,
+            },
+        )
+        .await;
         assert_eq!(indexes.is_ok(), has(Feature::Indexes));
         if let Err(error) = indexes {
             assert_eq!(error.code(), Code::FailedPrecondition);
         }
-        let current: i64 = sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
-            .bind(detail.id).fetch_one(&pool).await.unwrap();
-        let display = server::table_definition::set_row_display_columns(&db, td::SetRowDisplayColumnsRequest {
-            profile_name: "first".into(), table_name: name.into(), row_display_columns: Vec::new(),
-            expected_row_version: current,
-        }).await;
+        let current: i64 =
+            sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
+                .bind(detail.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let display = server::table_definition::set_row_display_columns(
+            &db,
+            td::SetRowDisplayColumnsRequest {
+                profile_name: "first".into(),
+                table_name: name.into(),
+                row_display_columns: Vec::new(),
+                expected_row_version: current,
+            },
+        )
+        .await;
         assert_eq!(display.is_ok(), has(Feature::RowDisplayColumns));
         if let Err(error) = display {
             assert_eq!(error.code(), Code::FailedPrecondition);
         }
-        let rows = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
-            profile_name: "first".into(), table_name: name.into(),
-            data: HashMap::from([(if name == "notes" { "Note" } else { "Value" }.into(), text("present"))]),
-        }, &indexer).await;
+        let rows = server::tables_data::post_table_data(
+            &pool,
+            data::PostTableDataRequest {
+                profile_name: "first".into(),
+                table_name: name.into(),
+                data: HashMap::from([(
+                    if name == "notes" { "Note" } else { "Value" }.into(),
+                    text("present"),
+                )]),
+            },
+            &indexer,
+        )
+        .await;
         assert_eq!(rows.is_ok(), has(Feature::WriteRows));
         if let Err(error) = rows {
             assert_eq!(error.code(), Code::FailedPrecondition);
@@ -1317,7 +1979,11 @@ async fn global_module_alias_swaps_survive_startup(pool: PgPool) {
          WHERE profile.name = 'global' AND definition.table_name = $1",
     ).bind(table_name).fetch_one(&pool).await.unwrap();
     let columns = module_reset_columns(&pool, table_id).await;
-    let source_id = columns.iter().find(|column| column.1 == "source_id").unwrap().0;
+    let source_id = columns
+        .iter()
+        .find(|column| column.1 == "source_id")
+        .unwrap()
+        .0;
     let registration_alias = format!("__registration_{source_id}");
     let row_id: i64 = sqlx::query_scalar(
         "INSERT INTO exchange_rate_import_batches (source_id, requested_from, requested_through, endpoint)
@@ -1325,10 +1991,21 @@ async fn global_module_alias_swaps_survive_startup(pool: PgPool) {
     ).fetch_one(&pool).await.unwrap();
     let service = TableDefinitionService::new(db.clone());
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
-    let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer };
+    let rows = TablesDataService {
+        db_pool: db.clone(),
+        indexer_tx: indexer,
+    };
     for swapped in [false, true] {
-        let source_alias = if swapped { registration_alias.as_str() } else { "Account" };
-        let endpoint_alias = if swapped { "Account" } else { registration_alias.as_str() };
+        let source_alias = if swapped {
+            registration_alias.as_str()
+        } else {
+            "Account"
+        };
+        let endpoint_alias = if swapped {
+            "Account"
+        } else {
+            registration_alias.as_str()
+        };
         let mut expected = columns.clone();
         for (_, physical, alias) in &mut expected {
             match physical.as_str() {
@@ -1337,20 +2014,44 @@ async fn global_module_alias_swaps_survive_startup(pool: PgPool) {
                 _ => {}
             }
         }
-        service.set_column_presentation(request(admin, td::SetColumnPresentationRequest {
-            profile_name: "global".into(), table_name: table_name.into(),
-            expected_row_version: module_reset_revision(&pool, table_id).await,
-            columns: expected.iter().rev().map(|(id, _, alias)| td::ColumnPresentation {
-                column_id: *id, alias: alias.clone(),
-            }).collect(),
-        })).await.unwrap();
-        assert_eq!(module_reset_columns(&pool, table_id).await, expected.iter().rev().cloned().collect::<Vec<_>>());
+        service
+            .set_column_presentation(request(
+                admin,
+                td::SetColumnPresentationRequest {
+                    profile_name: "global".into(),
+                    table_name: table_name.into(),
+                    expected_row_version: module_reset_revision(&pool, table_id).await,
+                    columns: expected
+                        .iter()
+                        .rev()
+                        .map(|(id, _, alias)| td::ColumnPresentation {
+                            column_id: *id,
+                            alias: alias.clone(),
+                        })
+                        .collect(),
+                },
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            module_reset_columns(&pool, table_id).await,
+            expected.iter().rev().cloned().collect::<Vec<_>>()
+        );
         for _ in 0..2 {
             server::db::migrate(&pool).await.unwrap();
             assert_eq!(module_reset_columns(&pool, table_id).await, expected);
-            let read = rows.get_table_data(request(admin, data::GetTableDataRequest {
-                profile_name: "global".into(), table_name: table_name.into(), id: row_id,
-            })).await.unwrap().into_inner();
+            let read = rows
+                .get_table_data(request(
+                    admin,
+                    data::GetTableDataRequest {
+                        profile_name: "global".into(),
+                        table_name: table_name.into(),
+                        id: row_id,
+                    },
+                ))
+                .await
+                .unwrap()
+                .into_inner();
             assert_eq!(read.data[source_alias], "alias-test");
             assert_eq!(read.data[endpoint_alias], "test-endpoint");
             assert!(!read.data.contains_key("source_id"));
@@ -1360,21 +2061,41 @@ async fn global_module_alias_swaps_survive_startup(pool: PgPool) {
     let columns = module_reset_columns(&pool, table_id).await;
     let before = module_reset_snapshot(&pool, table_id).await;
     for (column_id, alias, code) in [
-        (source_id, "\u{1}KOMP_AC_PRESENTATION_1", Code::InvalidArgument),
+        (
+            source_id,
+            "\u{1}KOMP_AC_PRESENTATION_1",
+            Code::InvalidArgument,
+        ),
         (source_id, "ACCOUNT🙂", Code::AlreadyExists),
         (i64::MAX, "Unknown", Code::InvalidArgument),
     ] {
-        let error = service.set_column_presentation(request(admin, td::SetColumnPresentationRequest {
-            profile_name: "global".into(), table_name: table_name.into(),
-            expected_row_version: module_reset_revision(&pool, table_id).await,
-            columns: columns.iter().map(|(id, _, saved)| {
-                if *id == source_id {
-                    td::ColumnPresentation { column_id, alias: alias.into() }
-                } else {
-                    td::ColumnPresentation { column_id: *id, alias: saved.clone() }
-                }
-            }).collect(),
-        })).await.unwrap_err();
+        let error = service
+            .set_column_presentation(request(
+                admin,
+                td::SetColumnPresentationRequest {
+                    profile_name: "global".into(),
+                    table_name: table_name.into(),
+                    expected_row_version: module_reset_revision(&pool, table_id).await,
+                    columns: columns
+                        .iter()
+                        .map(|(id, _, saved)| {
+                            if *id == source_id {
+                                td::ColumnPresentation {
+                                    column_id,
+                                    alias: alias.into(),
+                                }
+                            } else {
+                                td::ColumnPresentation {
+                                    column_id: *id,
+                                    alias: saved.clone(),
+                                }
+                            }
+                        })
+                        .collect(),
+                },
+            ))
+            .await
+            .unwrap_err();
         assert_eq!(error.code(), code);
         assert_eq!(module_reset_snapshot(&pool, table_id).await, before);
     }
@@ -1382,163 +2103,399 @@ async fn global_module_alias_swaps_survive_startup(pool: PgPool) {
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn readonly_module_labels_survive_registration_and_can_be_reset_without_enabling_writes(pool: PgPool) {
+async fn readonly_module_labels_survive_registration_and_can_be_reset_without_enabling_writes(
+    pool: PgPool,
+) {
     let (db, admin) = setup(&pool).await;
     sqlx::query("CREATE TABLE public.readonly_labels (id BIGSERIAL PRIMARY KEY, schema_id BIGINT NOT NULL, title TEXT, number TEXT)")
         .execute(&pool).await.unwrap();
     let exposure = ExposedTable::shared("readonly_labels")
-        .alias("title", "Customer").alias("number", "title").display_by("title");
+        .alias("title", "Customer")
+        .alias("number", "title")
+        .display_by("title");
     let mut connection = pool.acquire().await.unwrap();
-    let mut spec = exposure.resolve(&mut connection, "first", "public").await.unwrap();
+    let mut spec = exposure
+        .resolve(&mut connection, "first", "public")
+        .await
+        .unwrap();
     drop(connection);
     let first = attach(&db, "first", &spec).await;
     let second = attach(&db, "second", &spec).await;
     let row_id: i64 = sqlx::query_scalar(
         "INSERT INTO public.readonly_labels (schema_id, title, number)
          SELECT id, 'Alice', '42' FROM schemas WHERE name = 'first' RETURNING id",
-    ).fetch_one(&pool).await.unwrap();
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let columns = module_reset_columns(&pool, first).await;
     let title_id = columns.iter().find(|column| column.1 == "title").unwrap().0;
-    let number_id = columns.iter().find(|column| column.1 == "number").unwrap().0;
+    let number_id = columns
+        .iter()
+        .find(|column| column.1 == "number")
+        .unwrap()
+        .0;
     let service = TableDefinitionService::new(db.clone());
-    service.set_column_presentation(request(admin, td::SetColumnPresentationRequest {
-        profile_name: "first".into(), table_name: spec.name.clone(),
-        expected_row_version: module_reset_revision(&pool, first).await,
-        columns: columns.iter().map(|(id, physical, alias)| td::ColumnPresentation {
-            column_id: *id, alias: if physical == "title" { "Client".into() } else { alias.clone() },
-        }).collect(),
-    })).await.unwrap();
+    service
+        .set_column_presentation(request(
+            admin,
+            td::SetColumnPresentationRequest {
+                profile_name: "first".into(),
+                table_name: spec.name.clone(),
+                expected_row_version: module_reset_revision(&pool, first).await,
+                columns: columns
+                    .iter()
+                    .map(|(id, physical, alias)| td::ColumnPresentation {
+                        column_id: *id,
+                        alias: if physical == "title" {
+                            "Client".into()
+                        } else {
+                            alias.clone()
+                        },
+                    })
+                    .collect(),
+            },
+        ))
+        .await
+        .unwrap();
     let second_before = module_reset_snapshot(&pool, second).await;
     for _ in 0..2 {
         assert_eq!(attach(&db, "first", &spec).await, first);
         let aliases = module_reset_columns(&pool, first).await;
-        assert!(aliases.iter().any(|column| column.0 == title_id && column.2 == "Client"));
-        assert!(aliases.iter().any(|column| column.1 == "number" && column.2 == "title"));
+        assert!(
+            aliases
+                .iter()
+                .any(|column| column.0 == title_id && column.2 == "Client")
+        );
+        assert!(
+            aliases
+                .iter()
+                .any(|column| column.1 == "number" && column.2 == "title")
+        );
     }
     assert_eq!(module_reset_snapshot(&pool, second).await, second_before);
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
-    let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer.clone() };
-    let read = rows.get_table_data(request(admin, data::GetTableDataRequest {
-        profile_name: "first".into(), table_name: spec.name.clone(), id: row_id,
-    })).await.unwrap().into_inner();
+    let rows = TablesDataService {
+        db_pool: db.clone(),
+        indexer_tx: indexer.clone(),
+    };
+    let read = rows
+        .get_table_data(request(
+            admin,
+            data::GetTableDataRequest {
+                profile_name: "first".into(),
+                table_name: spec.name.clone(),
+                id: row_id,
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(read.data["Client"], "Alice");
     assert_eq!(read.data["title"], "42");
-    assert_eq!(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
-        profile_name: "first".into(), table_name: spec.name.clone(),
-        data: HashMap::from([("Client".into(), text("Bob"))]),
-    }, &indexer).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(
+        server::tables_data::post_table_data(
+            &pool,
+            data::PostTableDataRequest {
+                profile_name: "first".into(),
+                table_name: spec.name.clone(),
+                data: HashMap::from([("Client".into(), text("Bob"))]),
+            },
+            &indexer
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        Code::FailedPrecondition
+    );
 
     let reset = td::ResetModuleDefaultsRequest {
-        profile_name: "first".into(), table_name: spec.name.clone(), column_alias_ids: vec![title_id],
-        expected_row_version: module_reset_revision(&pool, first).await, ..Default::default()
+        profile_name: "first".into(),
+        table_name: spec.name.clone(),
+        column_alias_ids: vec![title_id],
+        expected_row_version: module_reset_revision(&pool, first).await,
+        ..Default::default()
     };
     let before = module_reset_snapshot(&pool, first).await;
     for invalid in [
-        td::ResetModuleDefaultsRequest { column_required_ids: vec![title_id], ..reset.clone() },
-        td::ResetModuleDefaultsRequest { reset_row_display_columns: true, ..reset.clone() },
+        td::ResetModuleDefaultsRequest {
+            column_required_ids: vec![title_id],
+            ..reset.clone()
+        },
+        td::ResetModuleDefaultsRequest {
+            reset_row_display_columns: true,
+            ..reset.clone()
+        },
     ] {
-        assert_eq!(service.reset_module_defaults(request(admin, invalid)).await.unwrap_err().code(), Code::FailedPrecondition);
+        assert_eq!(
+            service
+                .reset_module_defaults(request(admin, invalid))
+                .await
+                .unwrap_err()
+                .code(),
+            Code::FailedPrecondition
+        );
         assert_eq!(module_reset_snapshot(&pool, first).await, before);
     }
     for column in &mut spec.defaults.columns {
-        column.display_name = if column.physical_name == "title" { "Buyer".into() } else { "Account label".into() };
+        column.display_name = if column.physical_name == "title" {
+            "Buyer".into()
+        } else {
+            "Account label".into()
+        };
     }
     attach(&db, "first", &spec).await;
     attach(&db, "second", &spec).await;
-    assert!(module_reset_columns(&pool, first).await.iter().any(|column| column.2 == "Client"));
-    assert!(module_reset_columns(&pool, first).await.iter().any(|column| column.2 == "title"));
-    assert!(module_reset_columns(&pool, second).await.iter().any(|column| column.2 == "Customer"));
+    assert!(
+        module_reset_columns(&pool, first)
+            .await
+            .iter()
+            .any(|column| column.2 == "Client")
+    );
+    assert!(
+        module_reset_columns(&pool, first)
+            .await
+            .iter()
+            .any(|column| column.2 == "title")
+    );
+    assert!(
+        module_reset_columns(&pool, second)
+            .await
+            .iter()
+            .any(|column| column.2 == "Customer")
+    );
     let mut conflicting = spec.clone();
-    conflicting.defaults.columns.iter_mut().find(|column| column.physical_name == "number").unwrap().display_name = "CLIENT".into();
-    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'first'").fetch_one(&pool).await.unwrap();
+    conflicting
+        .defaults
+        .columns
+        .iter_mut()
+        .find(|column| column.physical_name == "number")
+        .unwrap()
+        .display_name = "CLIENT".into();
+    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'first'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     let before = module_reset_columns(&pool, first).await;
     let mut tx = db.begin().await.unwrap();
-    registration::register(&mut tx, "documents_text", schema_id, "first", &conflicting).await.unwrap();
+    registration::register(&mut tx, "documents_text", schema_id, "first", &conflicting)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(module_reset_columns(&pool, first).await, before);
     let failed_reset = td::ResetModuleDefaultsRequest {
-        column_alias_ids: vec![number_id], expected_row_version: module_reset_revision(&pool, first).await, ..reset.clone()
+        column_alias_ids: vec![number_id],
+        expected_row_version: module_reset_revision(&pool, first).await,
+        ..reset.clone()
     };
     let snapshot = module_reset_snapshot(&pool, first).await;
-    assert!(service.reset_module_defaults(request(admin, failed_reset)).await.is_err());
+    assert!(
+        service
+            .reset_module_defaults(request(admin, failed_reset))
+            .await
+            .is_err()
+    );
     assert_eq!(module_reset_snapshot(&pool, first).await, snapshot);
     let reset = td::ResetModuleDefaultsRequest {
-        expected_row_version: module_reset_revision(&pool, first).await, ..reset
+        expected_row_version: module_reset_revision(&pool, first).await,
+        ..reset
     };
-    service.reset_module_defaults(request(admin, reset)).await.unwrap();
-    assert!(module_reset_columns(&pool, first).await.iter().any(|column| column.2 == "Buyer"));
-    service.reset_module_defaults(request(admin, td::ResetModuleDefaultsRequest {
-        profile_name: "first".into(), table_name: spec.name.clone(), column_alias_ids: vec![number_id],
-        expected_row_version: module_reset_revision(&pool, first).await, ..Default::default()
-    })).await.unwrap();
-    assert!(module_reset_columns(&pool, first).await.iter().any(|column| column.0 == number_id && column.2 == "CLIENT"));
-    spec.defaults.columns.iter_mut().find(|column| column.physical_name == "title").unwrap().display_name = "Latest buyer".into();
+    service
+        .reset_module_defaults(request(admin, reset))
+        .await
+        .unwrap();
+    assert!(
+        module_reset_columns(&pool, first)
+            .await
+            .iter()
+            .any(|column| column.2 == "Buyer")
+    );
+    service
+        .reset_module_defaults(request(
+            admin,
+            td::ResetModuleDefaultsRequest {
+                profile_name: "first".into(),
+                table_name: spec.name.clone(),
+                column_alias_ids: vec![number_id],
+                expected_row_version: module_reset_revision(&pool, first).await,
+                ..Default::default()
+            },
+        ))
+        .await
+        .unwrap();
+    assert!(
+        module_reset_columns(&pool, first)
+            .await
+            .iter()
+            .any(|column| column.0 == number_id && column.2 == "CLIENT")
+    );
+    spec.defaults
+        .columns
+        .iter_mut()
+        .find(|column| column.physical_name == "title")
+        .unwrap()
+        .display_name = "Latest buyer".into();
     attach(&db, "first", &spec).await;
-    assert!(module_reset_columns(&pool, first).await.iter().any(|column| column.2 == "Buyer"));
+    assert!(
+        module_reset_columns(&pool, first)
+            .await
+            .iter()
+            .any(|column| column.2 == "Buyer")
+    );
 }
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn new_module_columns_allocate_stable_aliases_and_public_rows_resolve_them_once(pool: PgPool) {
+async fn new_module_columns_allocate_stable_aliases_and_public_rows_resolve_them_once(
+    pool: PgPool,
+) {
     let (db, _admin) = setup(&pool).await;
-    sqlx::query("CREATE TABLE first.alias_allocation (id BIGSERIAL PRIMARY KEY, title TEXT, number TEXT)")
-        .execute(&pool).await.unwrap();
-    let initial = ExposedTable::profile("alias_allocation").catalog_managed()
-        .alias("title", "Company").alias("number", "Contact").display_by("title");
+    sqlx::query(
+        "CREATE TABLE first.alias_allocation (id BIGSERIAL PRIMARY KEY, title TEXT, number TEXT)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let initial = ExposedTable::profile("alias_allocation")
+        .catalog_managed()
+        .alias("title", "Company")
+        .alias("number", "Contact")
+        .display_by("title");
     let table_id = attach_exposed(&db, "first", &initial).await;
     let columns = module_reset_columns(&pool, table_id).await;
-    server::table_definition::set_column_presentation(&db, td::SetColumnPresentationRequest {
-        profile_name: "first".into(), table_name: initial.name().into(), expected_row_version: module_reset_revision(&pool, table_id).await,
-        columns: columns.iter().map(|(id, physical, alias)| td::ColumnPresentation {
-            column_id: *id, alias: if physical == "title" { "number".into() } else { alias.clone() },
-        }).collect(),
-    }).await.unwrap();
+    server::table_definition::set_column_presentation(
+        &db,
+        td::SetColumnPresentationRequest {
+            profile_name: "first".into(),
+            table_name: initial.name().into(),
+            expected_row_version: module_reset_revision(&pool, table_id).await,
+            columns: columns
+                .iter()
+                .map(|(id, physical, alias)| td::ColumnPresentation {
+                    column_id: *id,
+                    alias: if physical == "title" {
+                        "number".into()
+                    } else {
+                        alias.clone()
+                    },
+                })
+                .collect(),
+        },
+    )
+    .await
+    .unwrap();
     sqlx::query("ALTER TABLE first.alias_allocation ADD COLUMN new_name TEXT, ADD COLUMN reserved_name TEXT")
         .execute(&pool).await.unwrap();
-    let expanded = initial.clone().alias("new_name", "NUMBER🙂").alias("reserved_name", "number (2)");
+    let expanded = initial
+        .clone()
+        .alias("new_name", "NUMBER🙂")
+        .alias("reserved_name", "number (2)");
     attach_exposed(&db, "first", &expanded).await;
     let after = module_reset_columns(&pool, table_id).await;
-    for (physical, alias) in [("title", "number"), ("number", "Contact"), ("new_name", "NUMBER🙂 (3)"), ("reserved_name", "number (2)")] {
-        assert!(after.iter().any(|column| column.1 == physical && column.2 == alias), "{after:?}");
+    for (physical, alias) in [
+        ("title", "number"),
+        ("number", "Contact"),
+        ("new_name", "NUMBER🙂 (3)"),
+        ("reserved_name", "number (2)"),
+    ] {
+        assert!(
+            after
+                .iter()
+                .any(|column| column.1 == physical && column.2 == alias),
+            "{after:?}"
+        );
     }
     for (id, physical, _) in &columns {
-        assert!(after.iter().any(|column| column.0 == *id && column.1 == *physical));
+        assert!(
+            after
+                .iter()
+                .any(|column| column.0 == *id && column.1 == *physical)
+        );
     }
     let revision = module_reset_revision(&pool, table_id).await;
-    for _ in 0..2 { attach_exposed(&db, "first", &expanded).await; }
+    for _ in 0..2 {
+        attach_exposed(&db, "first", &expanded).await;
+    }
     assert_eq!(module_reset_columns(&pool, table_id).await, after);
     assert_eq!(module_reset_revision(&pool, table_id).await, revision);
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
     for input in [
         HashMap::from([("title".into(), text("Unknown alias"))]),
         HashMap::from([("new_name".into(), text("Physical name"))]),
-        HashMap::from([("number".into(), text("First")), ("NUMBER🙂".into(), text("Duplicate"))]),
+        HashMap::from([
+            ("number".into(), text("First")),
+            ("NUMBER🙂".into(), text("Duplicate")),
+        ]),
     ] {
-        let error = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
-            profile_name: "first".into(), table_name: initial.name().into(), data: input,
-        }, &indexer).await.unwrap_err();
+        let error = server::tables_data::post_table_data(
+            &db,
+            data::PostTableDataRequest {
+                profile_name: "first".into(),
+                table_name: initial.name().into(),
+                data: input,
+            },
+            &indexer,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code(), Code::InvalidArgument);
     }
-    let inserted = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
-        profile_name: "first".into(), table_name: initial.name().into(),
-        data: HashMap::from([("NUMBER".into(), text("Company value")), ("Contact".into(), text("Contact value")),
-            ("number (3)".into(), text("New value")), ("number (2)".into(), text("Reserved value"))]),
-    }, &indexer).await.unwrap();
-    let stored: (String, String, String, String) = sqlx::query_as("SELECT title, number, new_name, reserved_name FROM first.alias_allocation WHERE id = $1")
-        .bind(inserted.inserted_id).fetch_one(&pool).await.unwrap();
-    assert_eq!(stored, ("Company value".into(), "Contact value".into(), "New value".into(), "Reserved value".into()));
+    let inserted = server::tables_data::post_table_data(
+        &db,
+        data::PostTableDataRequest {
+            profile_name: "first".into(),
+            table_name: initial.name().into(),
+            data: HashMap::from([
+                ("NUMBER".into(), text("Company value")),
+                ("Contact".into(), text("Contact value")),
+                ("number (3)".into(), text("New value")),
+                ("number (2)".into(), text("Reserved value")),
+            ]),
+        },
+        &indexer,
+    )
+    .await
+    .unwrap();
+    let stored: (String, String, String, String) = sqlx::query_as(
+        "SELECT title, number, new_name, reserved_name FROM first.alias_allocation WHERE id = $1",
+    )
+    .bind(inserted.inserted_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stored,
+        (
+            "Company value".into(),
+            "Contact value".into(),
+            "New value".into(),
+            "Reserved value".into()
+        )
+    );
 }
 
 async fn module_reset_fixture(pool: &PgPool) -> (DatabaseContext, Uuid, TableSpec, i64, i64) {
     let (db, admin) = setup(pool).await;
     sqlx::query("CREATE TABLE public.reset_rows (id BIGSERIAL PRIMARY KEY, schema_id BIGINT NOT NULL, value TEXT, other TEXT)")
         .execute(pool).await.unwrap();
-    let exposure = ExposedTable::shared("reset_rows").catalog_managed().scope_by_profile("schema_id")
-        .alias("value", "Value label").alias("other", "value").display_by("other");
+    let exposure = ExposedTable::shared("reset_rows")
+        .catalog_managed()
+        .scope_by_profile("schema_id")
+        .alias("value", "Value label")
+        .alias("other", "value")
+        .display_by("other");
     let mut connection = pool.acquire().await.unwrap();
-    let mut spec = exposure.resolve(&mut connection, "first", "public").await.unwrap();
+    let mut spec = exposure
+        .resolve(&mut connection, "first", "public")
+        .await
+        .unwrap();
     drop(connection);
-    spec.defaults.columns.iter_mut().find(|column| column.physical_name == "value").unwrap().required = true;
+    spec.defaults
+        .columns
+        .iter_mut()
+        .find(|column| column.physical_name == "value")
+        .unwrap()
+        .required = true;
     let first = attach(&db, "first", &spec).await;
     let second = attach(&db, "second", &spec).await;
     (db, admin, spec, first, second)
@@ -1546,7 +2503,10 @@ async fn module_reset_fixture(pool: &PgPool) -> (DatabaseContext, Uuid, TableSpe
 
 async fn module_reset_revision(pool: &PgPool, table_id: i64) -> i64 {
     sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
-        .bind(table_id).fetch_one(pool).await.unwrap()
+        .bind(table_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
 
 async fn module_reset_columns(pool: &PgPool, table_id: i64) -> Vec<(i64, String, String)> {
@@ -1571,10 +2531,19 @@ async fn module_reset_snapshot(pool: &PgPool, table_id: i64) -> serde_json::Valu
 async fn module_reset_defaults_accepts_builtin_table_names(pool: PgPool) {
     let (db, admin) = setup(&pool).await;
     for profile in ["first", "second"] {
-        set_modules(&db, admin, profile, &["documents_text", "accounting", "exchange_rates"]).await.unwrap();
+        set_modules(
+            &db,
+            admin,
+            profile,
+            &["documents_text", "accounting", "exchange_rates"],
+        )
+        .await
+        .unwrap();
     }
     let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'first'")
-        .fetch_one(&pool).await.unwrap();
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     let service = TableDefinitionService::new(db.clone());
     for (table_name, module, physical) in [
         ("ledger_accounts", "accounting", "full_path"),
@@ -1588,38 +2557,85 @@ async fn module_reset_defaults_accepts_builtin_table_names(pool: PgPool) {
         let table_id = table_ids[0];
         let other_profile = module_reset_snapshot(&pool, table_ids[1]).await;
         let columns = module_reset_columns(&pool, table_id).await;
-        let column_id = columns.iter().find(|column| column.1 == physical).unwrap().0;
+        let column_id = columns
+            .iter()
+            .find(|column| column.1 == physical)
+            .unwrap()
+            .0;
         let (storage, defaults): (serde_json::Value, serde_json::Value) = sqlx::query_as(
             "SELECT storage, defaults FROM table_storage_bindings WHERE table_definition_id = $1",
-        ).bind(table_id).fetch_one(&pool).await.unwrap();
+        )
+        .bind(table_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         let mut spec = TableSpec {
-            name: table_name.into(), storage: serde_json::from_value(storage).unwrap(),
+            name: table_name.into(),
+            storage: serde_json::from_value(storage).unwrap(),
             defaults: serde_json::from_value(defaults).unwrap(),
         };
-        spec.defaults.columns.iter_mut().find(|column| column.physical_name == physical).unwrap().display_name = "Updated default".into();
+        spec.defaults
+            .columns
+            .iter_mut()
+            .find(|column| column.physical_name == physical)
+            .unwrap()
+            .display_name = "Updated default".into();
         let mut tx = db.begin().await.unwrap();
-        registration::register(&mut tx, module, schema_id, "first", &spec).await.unwrap();
+        registration::register(&mut tx, module, schema_id, "first", &spec)
+            .await
+            .unwrap();
         tx.commit().await.unwrap();
         assert_eq!(module_reset_columns(&pool, table_id).await, columns);
         let mut reset = td::ResetModuleDefaultsRequest {
-            profile_name: "first".into(), table_name: table_name.into(), column_alias_ids: vec![column_id],
-            expected_row_version: module_reset_revision(&pool, table_id).await, ..Default::default()
+            profile_name: "first".into(),
+            table_name: table_name.into(),
+            column_alias_ids: vec![column_id],
+            expected_row_version: module_reset_revision(&pool, table_id).await,
+            ..Default::default()
         };
-        let response = service.reset_module_defaults(request(admin, reset.clone())).await.unwrap().into_inner();
+        let response = service
+            .reset_module_defaults(request(admin, reset.clone()))
+            .await
+            .unwrap()
+            .into_inner();
         assert!(response.success && response.row_version > reset.expected_row_version);
         let mut expected = columns;
-        expected.iter_mut().find(|column| column.0 == column_id).unwrap().2 = "Updated default".into();
+        expected
+            .iter_mut()
+            .find(|column| column.0 == column_id)
+            .unwrap()
+            .2 = "Updated default".into();
         assert_eq!(module_reset_columns(&pool, table_id).await, expected);
-        assert_eq!(module_reset_snapshot(&pool, table_ids[1]).await, other_profile);
+        assert_eq!(
+            module_reset_snapshot(&pool, table_ids[1]).await,
+            other_profile
+        );
         reset.expected_row_version = response.row_version;
-        let repeated = service.reset_module_defaults(request(admin, reset.clone())).await.unwrap().into_inner();
+        let repeated = service
+            .reset_module_defaults(request(admin, reset.clone()))
+            .await
+            .unwrap()
+            .into_inner();
         assert_eq!(repeated.row_version, response.row_version);
         let before = module_reset_snapshot(&pool, table_id).await;
         for invalid in [
-            td::ResetModuleDefaultsRequest { column_required_ids: vec![column_id], ..reset.clone() },
-            td::ResetModuleDefaultsRequest { reset_row_display_columns: true, ..reset.clone() },
+            td::ResetModuleDefaultsRequest {
+                column_required_ids: vec![column_id],
+                ..reset.clone()
+            },
+            td::ResetModuleDefaultsRequest {
+                reset_row_display_columns: true,
+                ..reset.clone()
+            },
         ] {
-            assert_eq!(service.reset_module_defaults(request(admin, invalid)).await.unwrap_err().code(), Code::FailedPrecondition);
+            assert_eq!(
+                service
+                    .reset_module_defaults(request(admin, invalid))
+                    .await
+                    .unwrap_err()
+                    .code(),
+                Code::FailedPrecondition
+            );
             assert_eq!(module_reset_snapshot(&pool, table_id).await, before);
         }
     }
@@ -1627,46 +2643,89 @@ async fn module_reset_defaults_accepts_builtin_table_names(pool: PgPool) {
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn module_reset_defaults_applies_aliases_once_and_clears_other_selected_overrides(pool: PgPool) {
+async fn module_reset_defaults_applies_aliases_once_and_clears_other_selected_overrides(
+    pool: PgPool,
+) {
     let (db, admin, mut spec, first, second) = module_reset_fixture(&pool).await;
     let columns = module_reset_columns(&pool, first).await;
     let value_id = columns.iter().find(|column| column.1 == "value").unwrap().0;
     let other_id = columns.iter().find(|column| column.1 == "other").unwrap().0;
-    server::table_definition::set_column_presentation(&db, td::SetColumnPresentationRequest {
-        profile_name: "first".into(), table_name: spec.name.clone(),
-        expected_row_version: module_reset_revision(&pool, first).await,
-        columns: columns.iter().rev().map(|(id, physical, _)| td::ColumnPresentation {
-            column_id: *id, alias: format!("Custom {physical}"),
-        }).collect(),
-    }).await.unwrap();
-    for column_id in [value_id, other_id] {
-        server::table_definition::set_column_required(&db, td::SetColumnRequiredRequest {
-            profile_name: "first".into(), table_name: spec.name.clone(), column_id, required: false,
+    server::table_definition::set_column_presentation(
+        &db,
+        td::SetColumnPresentationRequest {
+            profile_name: "first".into(),
+            table_name: spec.name.clone(),
             expected_row_version: module_reset_revision(&pool, first).await,
-        }).await.unwrap();
+            columns: columns
+                .iter()
+                .rev()
+                .map(|(id, physical, _)| td::ColumnPresentation {
+                    column_id: *id,
+                    alias: format!("Custom {physical}"),
+                })
+                .collect(),
+        },
+    )
+    .await
+    .unwrap();
+    for column_id in [value_id, other_id] {
+        server::table_definition::set_column_required(
+            &db,
+            td::SetColumnRequiredRequest {
+                profile_name: "first".into(),
+                table_name: spec.name.clone(),
+                column_id,
+                required: false,
+                expected_row_version: module_reset_revision(&pool, first).await,
+            },
+        )
+        .await
+        .unwrap();
     }
-    server::table_definition::set_row_display_columns(&db, td::SetRowDisplayColumnsRequest {
-        profile_name: "first".into(), table_name: spec.name.clone(), row_display_columns: vec!["Custom value".into()],
-        expected_row_version: module_reset_revision(&pool, first).await,
-    }).await.unwrap();
+    server::table_definition::set_row_display_columns(
+        &db,
+        td::SetRowDisplayColumnsRequest {
+            profile_name: "first".into(),
+            table_name: spec.name.clone(),
+            row_display_columns: vec!["Custom value".into()],
+            expected_row_version: module_reset_revision(&pool, first).await,
+        },
+    )
+    .await
+    .unwrap();
     let other_profile = module_reset_snapshot(&pool, second).await;
     let revision = module_reset_revision(&pool, first).await;
     let mut reset = td::ResetModuleDefaultsRequest {
-        profile_name: "first".into(), table_name: spec.name.clone(), column_alias_ids: vec![value_id],
-        column_required_ids: vec![value_id], reset_row_display_columns: true, expected_row_version: revision,
+        profile_name: "first".into(),
+        table_name: spec.name.clone(),
+        column_alias_ids: vec![value_id],
+        column_required_ids: vec![value_id],
+        reset_row_display_columns: true,
+        expected_row_version: revision,
     };
     let service = TableDefinitionService::new(db.clone());
-    let response = service.reset_module_defaults(request(admin, reset.clone())).await.unwrap().into_inner();
+    let response = service
+        .reset_module_defaults(request(admin, reset.clone()))
+        .await
+        .unwrap()
+        .into_inner();
     assert!(response.success && response.row_version > revision);
     assert_eq!(module_reset_snapshot(&pool, second).await, other_profile);
     let saved: Vec<(String, String, Option<bool>)> = sqlx::query_as(
         "SELECT physical_name, display_name, module_required_override
          FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
-    ).bind(first).fetch_all(&pool).await.unwrap();
-    assert_eq!(saved, vec![
-        ("other".into(), "Custom other".into(), Some(false)),
-        ("value".into(), "Value label".into(), None),
-    ]);
+    )
+    .bind(first)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        saved,
+        vec![
+            ("other".into(), "Custom other".into(), Some(false)),
+            ("value".into(), "Value label".into(), None),
+        ]
+    );
     let (labels, display_override): (Vec<String>, Option<Vec<String>>) = sqlx::query_as(
         "SELECT row_display_columns, module_row_display_columns_override FROM table_definitions WHERE id = $1",
     ).bind(first).fetch_one(&pool).await.unwrap();
@@ -1679,16 +2738,39 @@ async fn module_reset_defaults_applies_aliases_once_and_clears_other_selected_ov
     ).bind(first).fetch_one(&pool).await.unwrap();
     assert!(required);
     assert_eq!(actor, Some(admin));
-    assert_eq!(service.reset_module_defaults(request(admin, reset.clone())).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(
+        service
+            .reset_module_defaults(request(admin, reset.clone()))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
     reset.expected_row_version = response.row_version;
-    let no_op = service.reset_module_defaults(request(admin, reset.clone())).await.unwrap().into_inner();
+    let no_op = service
+        .reset_module_defaults(request(admin, reset.clone()))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(no_op.row_version, response.row_version);
-    let pinned = server::table_definition::set_column_required(&db, td::SetColumnRequiredRequest {
-        profile_name: "first".into(), table_name: spec.name.clone(), column_id: value_id, required: true,
-        expected_row_version: no_op.row_version,
-    }).await.unwrap();
+    let pinned = server::table_definition::set_column_required(
+        &db,
+        td::SetColumnRequiredRequest {
+            profile_name: "first".into(),
+            table_name: spec.name.clone(),
+            column_id: value_id,
+            required: true,
+            expected_row_version: no_op.row_version,
+        },
+    )
+    .await
+    .unwrap();
     reset.expected_row_version = pinned.row_version;
-    let unpinned = service.reset_module_defaults(request(admin, reset)).await.unwrap().into_inner();
+    let unpinned = service
+        .reset_module_defaults(request(admin, reset))
+        .await
+        .unwrap()
+        .into_inner();
     assert!(unpinned.row_version > pinned.row_version);
 
     for column in &mut spec.defaults.columns {
@@ -1698,14 +2780,41 @@ async fn module_reset_defaults_applies_aliases_once_and_clears_other_selected_ov
     spec.defaults.row_display_columns = vec!["value".into()];
     attach(&db, "first", &spec).await;
     attach(&db, "second", &spec).await;
-    let details = server::table_definition::get_profile_details(&pool, request(admin, td::GetProfileDetailsRequest {
-        profile_name: "first".into(),
-    })).await.unwrap().into_inner();
-    let detail = details.tables.iter().find(|table| table.id == first).unwrap();
-    assert!(detail.catalog_features.contains(&(td::CatalogFeature::ResetModuleDefaults as i32)));
+    let details = server::table_definition::get_profile_details(
+        &pool,
+        request(
+            admin,
+            td::GetProfileDetailsRequest {
+                profile_name: "first".into(),
+            },
+        ),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+    let detail = details
+        .tables
+        .iter()
+        .find(|table| table.id == first)
+        .unwrap();
+    assert!(
+        detail
+            .catalog_features
+            .contains(&(td::CatalogFeature::ResetModuleDefaults as i32))
+    );
     assert_eq!(detail.row_display_columns, ["Value label"]);
-    assert!(detail.columns.iter().any(|column| column.name == "Value label" && !column.required));
-    assert!(detail.columns.iter().any(|column| column.name == "Custom other" && !column.required));
+    assert!(
+        detail
+            .columns
+            .iter()
+            .any(|column| column.name == "Value label" && !column.required)
+    );
+    assert!(
+        detail
+            .columns
+            .iter()
+            .any(|column| column.name == "Custom other" && !column.required)
+    );
     let other_columns = module_reset_columns(&pool, second).await;
     assert!(other_columns.iter().any(|column| column.2 == "value"));
 }
@@ -1716,116 +2825,287 @@ async fn module_reset_defaults_rolls_back_aliases_when_required_defaults_are_inv
     let (db, admin, spec, first, _) = module_reset_fixture(&pool).await;
     let columns = module_reset_columns(&pool, first).await;
     let value_id = columns.iter().find(|column| column.1 == "value").unwrap().0;
-    server::table_definition::set_column_required(&db, td::SetColumnRequiredRequest {
-        profile_name: "first".into(), table_name: spec.name.clone(), column_id: value_id, required: false,
-        expected_row_version: module_reset_revision(&pool, first).await,
-    }).await.unwrap();
-    server::table_definition::set_column_presentation(&db, td::SetColumnPresentationRequest {
-        profile_name: "first".into(), table_name: spec.name.clone(),
-        expected_row_version: module_reset_revision(&pool, first).await,
-        columns: columns.iter().map(|(id, physical, alias)| td::ColumnPresentation {
-            column_id: *id, alias: if physical == "value" { "Custom value".into() } else { alias.clone() },
-        }).collect(),
-    }).await.unwrap();
+    server::table_definition::set_column_required(
+        &db,
+        td::SetColumnRequiredRequest {
+            profile_name: "first".into(),
+            table_name: spec.name.clone(),
+            column_id: value_id,
+            required: false,
+            expected_row_version: module_reset_revision(&pool, first).await,
+        },
+    )
+    .await
+    .unwrap();
+    server::table_definition::set_column_presentation(
+        &db,
+        td::SetColumnPresentationRequest {
+            profile_name: "first".into(),
+            table_name: spec.name.clone(),
+            expected_row_version: module_reset_revision(&pool, first).await,
+            columns: columns
+                .iter()
+                .map(|(id, physical, alias)| td::ColumnPresentation {
+                    column_id: *id,
+                    alias: if physical == "value" {
+                        "Custom value".into()
+                    } else {
+                        alias.clone()
+                    },
+                })
+                .collect(),
+        },
+    )
+    .await
+    .unwrap();
     sqlx::query("INSERT INTO public.reset_rows (schema_id, value, other) SELECT id, NULL, 'label' FROM schemas WHERE name = 'first'")
         .execute(&pool).await.unwrap();
     let service = TableDefinitionService::new(db.clone());
     let reset = td::ResetModuleDefaultsRequest {
-        profile_name: "first".into(), table_name: spec.name.clone(), column_alias_ids: vec![value_id],
-        column_required_ids: vec![value_id], expected_row_version: module_reset_revision(&pool, first).await,
+        profile_name: "first".into(),
+        table_name: spec.name.clone(),
+        column_alias_ids: vec![value_id],
+        column_required_ids: vec![value_id],
+        expected_row_version: module_reset_revision(&pool, first).await,
         ..Default::default()
     };
     let before = module_reset_snapshot(&pool, first).await;
-    assert_eq!(service.reset_module_defaults(request(admin, reset.clone())).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(
+        service
+            .reset_module_defaults(request(admin, reset.clone()))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
     assert_eq!(module_reset_snapshot(&pool, first).await, before);
-    sqlx::query("UPDATE public.reset_rows SET value = 'present'").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE public.reset_rows SET value = 'present'")
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query("UPDATE table_validation_rules SET locked = TRUE WHERE table_def_id = $1 AND data_key = 'value'")
         .bind(first).execute(&pool).await.unwrap();
     let before = module_reset_snapshot(&pool, first).await;
     let mut reset = reset;
     reset.expected_row_version = module_reset_revision(&pool, first).await;
-    assert_eq!(service.reset_module_defaults(request(admin, reset.clone())).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(
+        service
+            .reset_module_defaults(request(admin, reset.clone()))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
     assert_eq!(module_reset_snapshot(&pool, first).await, before);
     sqlx::query("UPDATE table_validation_rules SET locked = FALSE WHERE table_def_id = $1 AND data_key = 'value'")
         .bind(first).execute(&pool).await.unwrap();
-    server::table_definition::set_column_form_visibility(&db, td::SetColumnFormVisibilityRequest {
-        profile_name: "first".into(), table_name: spec.name.clone(), column_id: value_id, hidden_from_forms: true,
-        expected_row_version: module_reset_revision(&pool, first).await,
-    }).await.unwrap();
+    server::table_definition::set_column_form_visibility(
+        &db,
+        td::SetColumnFormVisibilityRequest {
+            profile_name: "first".into(),
+            table_name: spec.name.clone(),
+            column_id: value_id,
+            hidden_from_forms: true,
+            expected_row_version: module_reset_revision(&pool, first).await,
+        },
+    )
+    .await
+    .unwrap();
     reset.expected_row_version = module_reset_revision(&pool, first).await;
     let before = module_reset_snapshot(&pool, first).await;
-    assert_eq!(service.reset_module_defaults(request(admin, reset.clone())).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(
+        service
+            .reset_module_defaults(request(admin, reset.clone()))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
     assert_eq!(module_reset_snapshot(&pool, first).await, before);
-    server::table_definition::set_row_display_columns(&db, td::SetRowDisplayColumnsRequest {
-        profile_name: "first".into(), table_name: spec.name.clone(), row_display_columns: Vec::new(),
-        expected_row_version: module_reset_revision(&pool, first).await,
-    }).await.unwrap();
+    server::table_definition::set_row_display_columns(
+        &db,
+        td::SetRowDisplayColumnsRequest {
+            profile_name: "first".into(),
+            table_name: spec.name.clone(),
+            row_display_columns: Vec::new(),
+            expected_row_version: module_reset_revision(&pool, first).await,
+        },
+    )
+    .await
+    .unwrap();
     let other_id = columns.iter().find(|column| column.1 == "other").unwrap().0;
-    server::table_definition::set_column_form_visibility(&db, td::SetColumnFormVisibilityRequest {
-        profile_name: "first".into(), table_name: spec.name.clone(), column_id: other_id, hidden_from_forms: true,
-        expected_row_version: module_reset_revision(&pool, first).await,
-    }).await.unwrap();
+    server::table_definition::set_column_form_visibility(
+        &db,
+        td::SetColumnFormVisibilityRequest {
+            profile_name: "first".into(),
+            table_name: spec.name.clone(),
+            column_id: other_id,
+            hidden_from_forms: true,
+            expected_row_version: module_reset_revision(&pool, first).await,
+        },
+    )
+    .await
+    .unwrap();
     reset.column_required_ids.clear();
     reset.reset_row_display_columns = true;
     reset.expected_row_version = module_reset_revision(&pool, first).await;
     let before = module_reset_snapshot(&pool, first).await;
-    assert_eq!(service.reset_module_defaults(request(admin, reset)).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(
+        service
+            .reset_module_defaults(request(admin, reset))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
     assert_eq!(module_reset_snapshot(&pool, first).await, before);
 }
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn module_reset_defaults_rejects_alias_conflicts_unknown_columns_and_unsupported_tables(pool: PgPool) {
+async fn module_reset_defaults_rejects_alias_conflicts_unknown_columns_and_unsupported_tables(
+    pool: PgPool,
+) {
     let (db, admin, spec, first, second) = module_reset_fixture(&pool).await;
     let columns = module_reset_columns(&pool, first).await;
     let value_id = columns.iter().find(|column| column.1 == "value").unwrap().0;
     let other_id = columns.iter().find(|column| column.1 == "other").unwrap().0;
-    server::table_definition::set_column_presentation(&db, td::SetColumnPresentationRequest {
-        profile_name: "first".into(), table_name: spec.name.clone(),
-        expected_row_version: module_reset_revision(&pool, first).await,
-        columns: columns.iter().map(|(id, physical, _)| td::ColumnPresentation {
-            column_id: *id, alias: if physical == "value" { "Custom value".into() } else { "VALUE LABEL".into() },
-        }).collect(),
-    }).await.unwrap();
+    server::table_definition::set_column_presentation(
+        &db,
+        td::SetColumnPresentationRequest {
+            profile_name: "first".into(),
+            table_name: spec.name.clone(),
+            expected_row_version: module_reset_revision(&pool, first).await,
+            columns: columns
+                .iter()
+                .map(|(id, physical, _)| td::ColumnPresentation {
+                    column_id: *id,
+                    alias: if physical == "value" {
+                        "Custom value".into()
+                    } else {
+                        "VALUE LABEL".into()
+                    },
+                })
+                .collect(),
+        },
+    )
+    .await
+    .unwrap();
     let service = TableDefinitionService::new(db.clone());
     let mut reset = td::ResetModuleDefaultsRequest {
-        profile_name: "first".into(), table_name: spec.name.clone(), column_alias_ids: vec![value_id],
-        expected_row_version: module_reset_revision(&pool, first).await, ..Default::default()
+        profile_name: "first".into(),
+        table_name: spec.name.clone(),
+        column_alias_ids: vec![value_id],
+        expected_row_version: module_reset_revision(&pool, first).await,
+        ..Default::default()
     };
     let before = module_reset_snapshot(&pool, first).await;
-    assert_eq!(service.reset_module_defaults(request(admin, reset.clone())).await.unwrap_err().code(), Code::AlreadyExists);
+    assert_eq!(
+        service
+            .reset_module_defaults(request(admin, reset.clone()))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::AlreadyExists
+    );
     assert_eq!(module_reset_snapshot(&pool, first).await, before);
     reset.column_alias_ids = vec![module_reset_columns(&pool, second).await[0].0];
-    assert_eq!(service.reset_module_defaults(request(admin, reset.clone())).await.unwrap_err().code(), Code::InvalidArgument);
+    assert_eq!(
+        service
+            .reset_module_defaults(request(admin, reset.clone()))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::InvalidArgument
+    );
     assert_eq!(module_reset_snapshot(&pool, first).await, before);
     reset.column_alias_ids = vec![i64::MAX];
-    assert_eq!(service.reset_module_defaults(request(admin, reset.clone())).await.unwrap_err().code(), Code::InvalidArgument);
+    assert_eq!(
+        service
+            .reset_module_defaults(request(admin, reset.clone()))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::InvalidArgument
+    );
     assert_eq!(module_reset_snapshot(&pool, first).await, before);
     reset.column_alias_ids = vec![value_id, other_id];
-    service.reset_module_defaults(request(admin, reset.clone())).await.unwrap();
+    service
+        .reset_module_defaults(request(admin, reset.clone()))
+        .await
+        .unwrap();
     let restored = module_reset_columns(&pool, first).await;
-    assert!(restored.iter().any(|column| column.1 == "value" && column.2 == "Value label"));
-    assert!(restored.iter().any(|column| column.1 == "other" && column.2 == "value"));
-    assert_eq!(service.reset_module_defaults(Request::new(reset.clone())).await.unwrap_err().code(), Code::Unauthenticated);
+    assert!(
+        restored
+            .iter()
+            .any(|column| column.1 == "value" && column.2 == "Value label")
+    );
+    assert!(
+        restored
+            .iter()
+            .any(|column| column.1 == "other" && column.2 == "value")
+    );
+    assert_eq!(
+        service
+            .reset_module_defaults(Request::new(reset.clone()))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Unauthenticated
+    );
     let reader = lifecycle_writer(&pool).await;
-    assert_eq!(service.reset_module_defaults(request(reader, reset.clone())).await.unwrap_err().code(), Code::PermissionDenied);
+    assert_eq!(
+        service
+            .reset_module_defaults(request(reader, reset.clone()))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::PermissionDenied
+    );
     reset.table_name = "notes".into();
     reset.column_alias_ids.clear();
     reset.reset_row_display_columns = true;
-    assert_eq!(service.reset_module_defaults(request(admin, reset.clone())).await.unwrap_err().code(), Code::FailedPrecondition);
-    attach_exposed(&db, "first", &ExposedTable::shared("reset_rows").scope_by_profile("schema_id").named("readonly_reset")).await;
+    assert_eq!(
+        service
+            .reset_module_defaults(request(admin, reset.clone()))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
+    attach_exposed(
+        &db,
+        "first",
+        &ExposedTable::shared("reset_rows")
+            .scope_by_profile("schema_id")
+            .named("readonly_reset"),
+    )
+    .await;
     reset.table_name = "readonly_reset".into();
-    assert_eq!(service.reset_module_defaults(request(admin, reset)).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(
+        service
+            .reset_module_defaults(request(admin, reset))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
 }
 
 fn managed_entries_exposure(input_alias: &str) -> ExposedTable {
-    ExposedTable::shared("catalog_entries").scope_by_profile("profile_id")
-        .named("entries").catalog_managed()
-        .alias("input", input_alias).alias("computed", "Result")
-        .alias("target_id", "Reference").alias("projected", "Linked label")
-        .alias("details", "Payload").alias("token", "Token")
+    ExposedTable::shared("catalog_entries")
+        .scope_by_profile("profile_id")
+        .named("entries")
+        .catalog_managed()
+        .alias("input", input_alias)
+        .alias("computed", "Result")
+        .alias("target_id", "Reference")
+        .alias("projected", "Linked label")
+        .alias("details", "Payload")
+        .alias("token", "Token")
         .link("target_id", "targets", "target_version")
-        .projection("projected", "target_id", "label").display_by("input")
+        .projection("projected", "target_id", "label")
+        .display_by("input")
 }
 
 #[sqlx::test(migrations = false)]
@@ -1834,35 +3114,75 @@ async fn module_configuration_preserves_aliases_while_other_defaults_follow_upda
     let (db, _admin) = setup(&pool).await;
     sqlx::query("CREATE TABLE public.configuration_rows (id BIGSERIAL PRIMARY KEY, schema_id BIGINT NOT NULL, value TEXT, other TEXT)")
         .execute(&pool).await.unwrap();
-    let exposure = ExposedTable::shared("configuration_rows").catalog_managed()
-        .alias("value", "Value label").alias("other", "Other label").display_by("value");
+    let exposure = ExposedTable::shared("configuration_rows")
+        .catalog_managed()
+        .alias("value", "Value label")
+        .alias("other", "Other label")
+        .display_by("value");
     let mut connection = pool.acquire().await.unwrap();
-    let mut spec = exposure.resolve(&mut connection, "first", "public").await.unwrap();
+    let mut spec = exposure
+        .resolve(&mut connection, "first", "public")
+        .await
+        .unwrap();
     drop(connection);
     let first = attach(&db, "first", &spec).await;
     let second = attach(&db, "second", &spec).await;
     let columns: Vec<(i64, String, String)> = sqlx::query_as(
         "SELECT id, physical_name, display_name FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
     ).bind(first).fetch_all(&pool).await.unwrap();
-    let revision: i64 = sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
-        .bind(first).fetch_one(&pool).await.unwrap();
-    let required = server::table_definition::set_column_required(&db, td::SetColumnRequiredRequest {
-        profile_name: "first".into(), table_name: spec.name.clone(), column_id: columns[0].0,
-        required: false, expected_row_version: revision,
-    }).await.unwrap();
+    let revision: i64 =
+        sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
+            .bind(first)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let required = server::table_definition::set_column_required(
+        &db,
+        td::SetColumnRequiredRequest {
+            profile_name: "first".into(),
+            table_name: spec.name.clone(),
+            column_id: columns[0].0,
+            required: false,
+            expected_row_version: revision,
+        },
+    )
+    .await
+    .unwrap();
     assert!(required.row_version > revision);
-    let display = server::table_definition::set_row_display_columns(&db, td::SetRowDisplayColumnsRequest {
-        profile_name: "first".into(), table_name: spec.name.clone(),
-        row_display_columns: vec!["value label".into()], expected_row_version: required.row_version,
-    }).await.unwrap();
+    let display = server::table_definition::set_row_display_columns(
+        &db,
+        td::SetRowDisplayColumnsRequest {
+            profile_name: "first".into(),
+            table_name: spec.name.clone(),
+            row_display_columns: vec!["value label".into()],
+            expected_row_version: required.row_version,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(display.row_display_columns, ["Value label"]);
     assert!(display.row_version > required.row_version);
-    server::table_definition::set_column_presentation(&db, td::SetColumnPresentationRequest {
-        profile_name: "first".into(), table_name: spec.name.clone(), expected_row_version: display.row_version,
-        columns: columns.iter().map(|(id, physical, alias)| td::ColumnPresentation {
-            column_id: *id, alias: if physical == "value" { "Custom label".into() } else { alias.clone() },
-        }).collect(),
-    }).await.unwrap();
+    server::table_definition::set_column_presentation(
+        &db,
+        td::SetColumnPresentationRequest {
+            profile_name: "first".into(),
+            table_name: spec.name.clone(),
+            expected_row_version: display.row_version,
+            columns: columns
+                .iter()
+                .map(|(id, physical, alias)| td::ColumnPresentation {
+                    column_id: *id,
+                    alias: if physical == "value" {
+                        "Custom label".into()
+                    } else {
+                        alias.clone()
+                    },
+                })
+                .collect(),
+        },
+    )
+    .await
+    .unwrap();
     spec.defaults.columns[0].display_name = "New value".into();
     spec.defaults.columns[0].required = true;
     spec.defaults.columns[1].display_name = "New other".into();
@@ -1890,8 +3210,14 @@ async fn module_configuration_preserves_aliases_while_other_defaults_follow_upda
         assert_eq!(config["required"], required);
     }
     for (not_null, sql) in [
-        (true, "ALTER TABLE public.configuration_rows ALTER COLUMN value SET NOT NULL"),
-        (false, "ALTER TABLE public.configuration_rows ALTER COLUMN value DROP NOT NULL"),
+        (
+            true,
+            "ALTER TABLE public.configuration_rows ALTER COLUMN value SET NOT NULL",
+        ),
+        (
+            false,
+            "ALTER TABLE public.configuration_rows ALTER COLUMN value DROP NOT NULL",
+        ),
     ] {
         sqlx::query(sql).execute(&pool).await.unwrap();
         spec.storage.columns[0].not_null = not_null;
@@ -1910,17 +3236,32 @@ async fn module_configuration_preserves_aliases_while_other_defaults_follow_upda
     }
     spec.defaults.columns[1].display_name = "CUSTOM LABEL".into();
     let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'first'")
-        .fetch_one(&pool).await.unwrap();
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     let mut tx = db.begin().await.unwrap();
-    registration::register(&mut tx, "documents_text", schema_id, "first", &spec).await.unwrap();
+    registration::register(&mut tx, "documents_text", schema_id, "first", &spec)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
-    let defaults: serde_json::Value = sqlx::query_scalar("SELECT defaults FROM table_storage_bindings WHERE table_definition_id = $1")
-        .bind(first).fetch_one(&pool).await.unwrap();
+    let defaults: serde_json::Value = sqlx::query_scalar(
+        "SELECT defaults FROM table_storage_bindings WHERE table_definition_id = $1",
+    )
+    .bind(first)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(defaults, serde_json::to_value(&spec.defaults).unwrap());
     let retained: Vec<(i64, String)> = sqlx::query_as(
         "SELECT id, physical_name FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
     ).bind(first).fetch_all(&pool).await.unwrap();
-    assert_eq!(retained, columns.into_iter().map(|(id, physical, _)| (id, physical)).collect::<Vec<_>>());
+    assert_eq!(
+        retained,
+        columns
+            .into_iter()
+            .map(|(id, physical, _)| (id, physical))
+            .collect::<Vec<_>>()
+    );
 }
 
 fn managed_row(result: &str, reference: i64) -> HashMap<String, prost_types::Value> {
@@ -1931,7 +3272,13 @@ fn managed_row(result: &str, reference: i64) -> HashMap<String, prost_types::Val
     ])
 }
 
-async fn assert_required_configuration(pool: &PgPool, table_id: i64, physical: &str, required: bool, saved: Option<bool>) {
+async fn assert_required_configuration(
+    pool: &PgPool,
+    table_id: i64,
+    physical: &str,
+    required: bool,
+    saved: Option<bool>,
+) {
     let (alias, columns, config, overridden): (String, serde_json::Value, serde_json::Value, Option<bool>) = sqlx::query_as(
         "SELECT column_meta.display_name, definition.columns, validation.config, column_meta.module_required_override
          FROM table_definitions definition JOIN table_definition_columns column_meta ON column_meta.table_definition_id = definition.id
@@ -1939,56 +3286,128 @@ async fn assert_required_configuration(pool: &PgPool, table_id: i64, physical: &
          WHERE definition.id = $1 AND column_meta.physical_name = $2",
     ).bind(table_id).bind(physical).fetch_one(pool).await.unwrap();
     let columns: Vec<td::ColumnDefinition> = serde_json::from_value(columns).unwrap();
-    assert_eq!(columns.iter().find(|column| column.name == alias).unwrap().required, required);
+    assert_eq!(
+        columns
+            .iter()
+            .find(|column| column.name == alias)
+            .unwrap()
+            .required,
+        required
+    );
     assert_eq!(config["required"], required);
     assert_eq!(overridden, saved);
 }
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn module_configuration_validation_apis_keep_requirements_and_overrides_in_sync(pool: PgPool) {
-    use common::proto::komp_ac::table_validation::{self as validation, table_validation_service_server::TableValidationService};
+async fn module_configuration_validation_apis_keep_requirements_and_overrides_in_sync(
+    pool: PgPool,
+) {
+    use common::proto::komp_ac::table_validation::{
+        self as validation, table_validation_service_server::TableValidationService,
+    };
     let (db, admin) = setup(&pool).await;
     sqlx::query("CREATE TABLE public.validation_choices (id BIGSERIAL PRIMARY KEY, schema_id BIGINT NOT NULL, value TEXT, other TEXT)")
         .execute(&pool).await.unwrap();
-    let exposure = ExposedTable::shared("validation_choices").catalog_managed()
-        .alias("value", "Other label").alias("other", "value");
+    let exposure = ExposedTable::shared("validation_choices")
+        .catalog_managed()
+        .alias("value", "Other label")
+        .alias("other", "value");
     let first = attach_exposed(&db, "first", &exposure).await;
     let second = attach_exposed(&db, "second", &exposure).await;
     let service = server::table_validation::grpc::TableValidationSvc { db: db.clone() };
     let patch = |alias: &str, required, paths: &[&str]| validation::UpdateFieldValidationRequest {
-        profile_name: "first".into(), table_name: "validation_choices".into(), data_key: alias.into(),
-        validation: Some(validation::FieldValidation { required, ..Default::default() }),
-        update_mask: Some(prost_types::FieldMask { paths: paths.iter().map(|path| (*path).into()).collect() }),
+        profile_name: "first".into(),
+        table_name: "validation_choices".into(),
+        data_key: alias.into(),
+        validation: Some(validation::FieldValidation {
+            required,
+            ..Default::default()
+        }),
+        update_mask: Some(prost_types::FieldMask {
+            paths: paths.iter().map(|path| (*path).into()).collect(),
+        }),
     };
-    service.update_field_validation(request(admin, patch("Other label", true, &["required"]))).await.unwrap();
+    service
+        .update_field_validation(request(admin, patch("Other label", true, &["required"])))
+        .await
+        .unwrap();
     assert_required_configuration(&pool, first, "value", true, Some(true)).await;
     assert_required_configuration(&pool, second, "value", false, None).await;
-    service.update_field_validation(request(admin, patch("Other label", false, &["mask"]))).await.unwrap();
+    service
+        .update_field_validation(request(admin, patch("Other label", false, &["mask"])))
+        .await
+        .unwrap();
     assert_required_configuration(&pool, first, "value", true, Some(true)).await;
-    service.update_field_validation(request(admin, patch("value", true, &["mask"]))).await.unwrap();
+    service
+        .update_field_validation(request(admin, patch("value", true, &["mask"])))
+        .await
+        .unwrap();
     assert_required_configuration(&pool, first, "other", false, None).await;
-    service.update_field_validation(request(admin, patch("value", false, &["required"]))).await.unwrap();
+    service
+        .update_field_validation(request(admin, patch("value", false, &["required"])))
+        .await
+        .unwrap();
     assert_required_configuration(&pool, first, "other", false, Some(false)).await;
-    assert!(service.update_field_validation(request(admin, patch("other", true, &["required"]))).await.is_err());
+    assert!(
+        service
+            .update_field_validation(request(admin, patch("other", true, &["required"])))
+            .await
+            .is_err()
+    );
 
-    service.upsert_validation_set(request(admin, validation::UpsertValidationSetRequest {
-        profile_name: "first".into(), set: Some(validation::ValidationSetDefinition {
-            name: "Required choice".into(), rule_items: vec![validation::ValidationSetRuleItem {
-                source: Some(validation::validation_set_rule_item::Source::InlineValidation(validation::FieldValidation {
-                    required: true, ..Default::default()
-                })), ..Default::default()
-            }], ..Default::default()
-        }),
-    })).await.unwrap();
-    service.apply_validation_set(request(admin, validation::ApplyValidationSetRequest {
-        profile_name: "first".into(), table_name: "validation_choices".into(), data_key: "value".into(), set_name: "Required choice".into(),
-    })).await.unwrap();
+    service
+        .upsert_validation_set(request(
+            admin,
+            validation::UpsertValidationSetRequest {
+                profile_name: "first".into(),
+                set: Some(validation::ValidationSetDefinition {
+                    name: "Required choice".into(),
+                    rule_items: vec![validation::ValidationSetRuleItem {
+                        source: Some(
+                            validation::validation_set_rule_item::Source::InlineValidation(
+                                validation::FieldValidation {
+                                    required: true,
+                                    ..Default::default()
+                                },
+                            ),
+                        ),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+            },
+        ))
+        .await
+        .unwrap();
+    service
+        .apply_validation_set(request(
+            admin,
+            validation::ApplyValidationSetRequest {
+                profile_name: "first".into(),
+                table_name: "validation_choices".into(),
+                data_key: "value".into(),
+                set_name: "Required choice".into(),
+            },
+        ))
+        .await
+        .unwrap();
     assert_required_configuration(&pool, first, "other", true, Some(true)).await;
-    service.replace_table_validation(request(admin, validation::ReplaceTableValidationRequest {
-        profile_name: "first".into(), table_name: "validation_choices".into(),
-        fields: vec![validation::FieldValidation { data_key: "Other label".into(), required: true, ..Default::default() }],
-    })).await.unwrap();
+    service
+        .replace_table_validation(request(
+            admin,
+            validation::ReplaceTableValidationRequest {
+                profile_name: "first".into(),
+                table_name: "validation_choices".into(),
+                fields: vec![validation::FieldValidation {
+                    data_key: "Other label".into(),
+                    required: true,
+                    ..Default::default()
+                }],
+            },
+        ))
+        .await
+        .unwrap();
     let missing: bool = sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM table_validation_rules WHERE table_def_id = $1 AND data_key = 'other')")
         .bind(first).fetch_one(&pool).await.unwrap();
     assert!(missing);
@@ -1997,17 +3416,28 @@ async fn module_configuration_validation_apis_keep_requirements_and_overrides_in
          JOIN table_definition_columns column_meta ON column_meta.table_definition_id = definition.id
          WHERE definition.id = $1 AND column_meta.physical_name = 'other'",
     ).bind(first).fetch_one(&pool).await.unwrap();
-    server::table_definition::set_column_required(&db, td::SetColumnRequiredRequest {
-        profile_name: "first".into(), table_name: "validation_choices".into(), column_id,
-        required: false, expected_row_version: revision,
-    }).await.unwrap();
+    server::table_definition::set_column_required(
+        &db,
+        td::SetColumnRequiredRequest {
+            profile_name: "first".into(),
+            table_name: "validation_choices".into(),
+            column_id,
+            required: false,
+            expected_row_version: revision,
+        },
+    )
+    .await
+    .unwrap();
     assert_required_configuration(&pool, first, "other", false, Some(false)).await;
     attach_exposed(&db, "first", &exposure).await;
     assert_required_configuration(&pool, first, "value", true, Some(true)).await;
     assert_required_configuration(&pool, first, "other", false, Some(false)).await;
 
     let mut connection = pool.acquire().await.unwrap();
-    let mut spec = exposure.resolve(&mut connection, "first", "public").await.unwrap();
+    let mut spec = exposure
+        .resolve(&mut connection, "first", "public")
+        .await
+        .unwrap();
     drop(connection);
     spec.defaults.columns[0].display_name = "Renamed default".into();
     spec.defaults.columns[1].required = true;
@@ -2018,7 +3448,9 @@ async fn module_configuration_validation_apis_keep_requirements_and_overrides_in
     assert_required_configuration(&pool, second, "value", false, None).await;
     assert_required_configuration(&pool, second, "other", true, None).await;
 
-    let concurrent = server::table_validation::grpc::TableValidationSvc { db: DatabaseContext::uncached(pool.clone()) };
+    let concurrent = server::table_validation::grpc::TableValidationSvc {
+        db: DatabaseContext::uncached(pool.clone()),
+    };
     let (required, unrelated) = tokio::join!(
         service.update_field_validation(request(admin, patch("value", true, &["required"]))),
         concurrent.update_field_validation(request(admin, patch("value", false, &["mask"]))),
@@ -2027,10 +3459,23 @@ async fn module_configuration_validation_apis_keep_requirements_and_overrides_in
     unrelated.unwrap();
     assert_required_configuration(&pool, first, "other", true, Some(true)).await;
 
-    service.lock_field_validation(request(admin, validation::LockFieldValidationRequest {
-        profile_name: "first".into(), table_name: "validation_choices".into(), data_key: "Other label".into(),
-    })).await.unwrap();
-    assert!(service.update_field_validation(request(admin, patch("Other label", false, &["required"]))).await.is_err());
+    service
+        .lock_field_validation(request(
+            admin,
+            validation::LockFieldValidationRequest {
+                profile_name: "first".into(),
+                table_name: "validation_choices".into(),
+                data_key: "Other label".into(),
+            },
+        ))
+        .await
+        .unwrap();
+    assert!(
+        service
+            .update_field_validation(request(admin, patch("Other label", false, &["required"])))
+            .await
+            .is_err()
+    );
     assert_required_configuration(&pool, first, "value", true, Some(true)).await;
     attach(&db, "first", &spec).await;
     assert_required_configuration(&pool, first, "value", true, Some(true)).await;
@@ -2038,8 +3483,12 @@ async fn module_configuration_validation_apis_keep_requirements_and_overrides_in
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn module_configuration_requirement_changes_validate_profile_rows_and_roll_back(pool: PgPool) {
-    use common::proto::komp_ac::table_validation::{self as validation, table_validation_service_server::TableValidationService};
+async fn module_configuration_requirement_changes_validate_profile_rows_and_roll_back(
+    pool: PgPool,
+) {
+    use common::proto::komp_ac::table_validation::{
+        self as validation, table_validation_service_server::TableValidationService,
+    };
     let (db, admin) = setup(&pool).await;
     sqlx::query("CREATE TABLE public.requirement_checks (id BIGSERIAL PRIMARY KEY, schema_id BIGINT NOT NULL, value TEXT, other TEXT, fixed TEXT NOT NULL)")
         .execute(&pool).await.unwrap();
@@ -2049,19 +3498,35 @@ async fn module_configuration_requirement_changes_validate_profile_rows_and_roll
     sqlx::query("INSERT INTO public.requirement_checks (schema_id, value, other, fixed) SELECT id, CASE WHEN name = 'first' THEN '' ELSE 'Present' END, NULL, 'Fixed' FROM schemas WHERE name IN ('first', 'second')")
         .execute(&pool).await.unwrap();
     let mut connection = pool.acquire().await.unwrap();
-    let mut spec = exposure.resolve(&mut connection, "first", "public").await.unwrap();
+    let mut spec = exposure
+        .resolve(&mut connection, "first", "public")
+        .await
+        .unwrap();
     drop(connection);
     spec.defaults.columns[0].required = true;
-    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'first'").fetch_one(&pool).await.unwrap();
-    let before: (serde_json::Value, i64) = sqlx::query_as("SELECT columns, row_revision FROM table_definitions WHERE id = $1")
-        .bind(first).fetch_one(&pool).await.unwrap();
+    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'first'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let before: (serde_json::Value, i64) =
+        sqlx::query_as("SELECT columns, row_revision FROM table_definitions WHERE id = $1")
+            .bind(first)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     let mut tx = db.begin().await.unwrap();
-    let error = registration::register(&mut tx, "documents_text", schema_id, "first", &spec).await.unwrap_err();
+    let error = registration::register(&mut tx, "documents_text", schema_id, "first", &spec)
+        .await
+        .unwrap_err();
     assert_eq!(error.code(), Code::FailedPrecondition);
     assert!(error.message().contains("active row"));
     tx.rollback().await.unwrap();
-    let after: (serde_json::Value, i64) = sqlx::query_as("SELECT columns, row_revision FROM table_definitions WHERE id = $1")
-        .bind(first).fetch_one(&pool).await.unwrap();
+    let after: (serde_json::Value, i64) =
+        sqlx::query_as("SELECT columns, row_revision FROM table_definitions WHERE id = $1")
+            .bind(first)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(before, after);
     attach(&db, "second", &spec).await;
     assert_required_configuration(&pool, second, "value", true, None).await;
@@ -2069,11 +3534,40 @@ async fn module_configuration_requirement_changes_validate_profile_rows_and_roll
 
     let service = server::table_validation::grpc::TableValidationSvc { db: db.clone() };
     let update = |alias: &str, required| validation::UpdateFieldValidationRequest {
-        profile_name: "first".into(), table_name: "requirement_checks".into(), data_key: alias.into(),
-        validation: Some(validation::FieldValidation { required, ..Default::default() }), update_mask: Some(prost_types::FieldMask { paths: ["limits", "pattern", "allowed_values", "external_validation_enabled", "mask", "required", "locked"].into_iter().map(String::from).collect() }),
+        profile_name: "first".into(),
+        table_name: "requirement_checks".into(),
+        data_key: alias.into(),
+        validation: Some(validation::FieldValidation {
+            required,
+            ..Default::default()
+        }),
+        update_mask: Some(prost_types::FieldMask {
+            paths: [
+                "limits",
+                "pattern",
+                "allowed_values",
+                "external_validation_enabled",
+                "mask",
+                "required",
+                "locked",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        }),
     };
-    assert!(service.update_field_validation(request(admin, update("value", true))).await.is_err());
-    assert!(service.update_field_validation(request(admin, update("fixed", false))).await.is_err());
+    assert!(
+        service
+            .update_field_validation(request(admin, update("value", true)))
+            .await
+            .is_err()
+    );
+    assert!(
+        service
+            .update_field_validation(request(admin, update("fixed", false)))
+            .await
+            .is_err()
+    );
     assert_required_configuration(&pool, first, "value", false, None).await;
     assert_required_configuration(&pool, first, "fixed", true, None).await;
 
@@ -2082,55 +3576,113 @@ async fn module_configuration_requirement_changes_validate_profile_rows_and_roll
          JOIN table_definition_columns column_meta ON column_meta.table_definition_id = definition.id
          WHERE definition.id = $1 AND column_meta.physical_name = 'other'",
     ).bind(first).fetch_one(&pool).await.unwrap();
-    server::table_definition::set_column_form_visibility(&db, td::SetColumnFormVisibilityRequest {
-        profile_name: "first".into(), table_name: "requirement_checks".into(), column_id,
-        hidden_from_forms: true, expected_row_version: revision,
-    }).await.unwrap();
-    assert!(service.update_field_validation(request(admin, update("other", true))).await.is_err());
+    server::table_definition::set_column_form_visibility(
+        &db,
+        td::SetColumnFormVisibilityRequest {
+            profile_name: "first".into(),
+            table_name: "requirement_checks".into(),
+            column_id,
+            hidden_from_forms: true,
+            expected_row_version: revision,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        service
+            .update_field_validation(request(admin, update("other", true)))
+            .await
+            .is_err()
+    );
     for required in [false, true] {
         let mut hidden = spec.clone();
         hidden.defaults.columns[0].required = false;
         hidden.defaults.columns[1].required = required;
         hidden.defaults.row_display_columns = vec!["other".into()];
         let mut tx = db.begin().await.unwrap();
-        let error = registration::register(&mut tx, "documents_text", schema_id, "first", &hidden).await.unwrap_err();
+        let error = registration::register(&mut tx, "documents_text", schema_id, "first", &hidden)
+            .await
+            .unwrap_err();
         assert_eq!(error.code(), Code::FailedPrecondition);
         assert!(error.message().contains("hidden"));
         tx.rollback().await.unwrap();
     }
-    assert!(service.replace_table_validation(request(admin, validation::ReplaceTableValidationRequest {
-        profile_name: "first".into(), table_name: "requirement_checks".into(), fields: vec![
-            validation::FieldValidation { data_key: "value".into(), required: false, ..Default::default() },
-            validation::FieldValidation { data_key: "fixed".into(), required: false, ..Default::default() },
-        ],
-    })).await.is_err());
+    assert!(
+        service
+            .replace_table_validation(request(
+                admin,
+                validation::ReplaceTableValidationRequest {
+                    profile_name: "first".into(),
+                    table_name: "requirement_checks".into(),
+                    fields: vec![
+                        validation::FieldValidation {
+                            data_key: "value".into(),
+                            required: false,
+                            ..Default::default()
+                        },
+                        validation::FieldValidation {
+                            data_key: "fixed".into(),
+                            required: false,
+                            ..Default::default()
+                        },
+                    ],
+                }
+            ))
+            .await
+            .is_err()
+    );
     assert_required_configuration(&pool, first, "value", false, None).await;
     assert_required_configuration(&pool, first, "fixed", true, None).await;
 }
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn module_configuration_same_required_value_records_an_override_without_rechecking_rows(pool: PgPool) {
+async fn module_configuration_same_required_value_records_an_override_without_rechecking_rows(
+    pool: PgPool,
+) {
     let (db, _admin) = setup(&pool).await;
-    sqlx::query("CREATE TABLE first.same_requirement (id BIGSERIAL PRIMARY KEY, value TEXT NOT NULL)")
-        .execute(&pool).await.unwrap();
+    sqlx::query(
+        "CREATE TABLE first.same_requirement (id BIGSERIAL PRIMARY KEY, value TEXT NOT NULL)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let exposure = ExposedTable::profile("same_requirement").catalog_managed();
     let table_id = attach_exposed(&db, "first", &exposure).await;
-    sqlx::query("INSERT INTO first.same_requirement (value) VALUES ('')").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO first.same_requirement (value) VALUES ('')")
+        .execute(&pool)
+        .await
+        .unwrap();
     let (column_id, revision): (i64, i64) = sqlx::query_as(
         "SELECT column_meta.id, definition.row_revision FROM table_definitions definition
          JOIN table_definition_columns column_meta ON column_meta.table_definition_id = definition.id WHERE definition.id = $1",
     ).bind(table_id).fetch_one(&pool).await.unwrap();
-    let response = server::table_definition::set_column_required(&db, td::SetColumnRequiredRequest {
-        profile_name: "first".into(), table_name: "same_requirement".into(), column_id,
-        required: true, expected_row_version: revision,
-    }).await.unwrap();
+    let response = server::table_definition::set_column_required(
+        &db,
+        td::SetColumnRequiredRequest {
+            profile_name: "first".into(),
+            table_name: "same_requirement".into(),
+            column_id,
+            required: true,
+            expected_row_version: revision,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(response.row_version, revision + 1);
     assert_required_configuration(&pool, table_id, "value", true, Some(true)).await;
-    let unchanged = server::table_definition::set_column_required(&db, td::SetColumnRequiredRequest {
-        profile_name: "first".into(), table_name: "same_requirement".into(), column_id,
-        required: true, expected_row_version: response.row_version,
-    }).await.unwrap();
+    let unchanged = server::table_definition::set_column_required(
+        &db,
+        td::SetColumnRequiredRequest {
+            profile_name: "first".into(),
+            table_name: "same_requirement".into(),
+            column_id,
+            required: true,
+            expected_row_version: response.row_version,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(unchanged.row_version, response.row_version);
 }
 
@@ -2139,26 +3691,56 @@ async fn module_configuration_same_required_value_records_an_override_without_re
 async fn module_configuration_owner_transfer_clears_retired_overrides_once(pool: PgPool) {
     let (db, admin) = setup(&pool).await;
     sqlx::query("CREATE TABLE first.owner_choices (id BIGSERIAL PRIMARY KEY, value TEXT)")
-        .execute(&pool).await.unwrap();
-    let exposure = ExposedTable::profile("owner_choices").catalog_managed().alias("value", "Original");
+        .execute(&pool)
+        .await
+        .unwrap();
+    let exposure = ExposedTable::profile("owner_choices")
+        .catalog_managed()
+        .alias("value", "Original");
     let table_id = attach_exposed(&db, "first", &exposure).await;
     let column_id = module_reset_columns(&pool, table_id).await[0].0;
-    server::table_definition::set_column_presentation(&db, td::SetColumnPresentationRequest {
-        profile_name: "first".into(), table_name: exposure.name().into(), expected_row_version: module_reset_revision(&pool, table_id).await,
-        columns: vec![td::ColumnPresentation { column_id, alias: "Custom".into() }],
-    }).await.unwrap();
+    server::table_definition::set_column_presentation(
+        &db,
+        td::SetColumnPresentationRequest {
+            profile_name: "first".into(),
+            table_name: exposure.name().into(),
+            expected_row_version: module_reset_revision(&pool, table_id).await,
+            columns: vec![td::ColumnPresentation {
+                column_id,
+                alias: "Custom".into(),
+            }],
+        },
+    )
+    .await
+    .unwrap();
     sqlx::query("UPDATE table_definition_columns SET module_required_override = TRUE WHERE table_definition_id = $1")
         .bind(table_id).execute(&pool).await.unwrap();
     sqlx::query("UPDATE table_definitions SET module_row_display_columns_override = ARRAY['value'] WHERE id = $1")
         .bind(table_id).execute(&pool).await.unwrap();
     attach_exposed(&db, "first", &exposure).await;
     assert_required_configuration(&pool, table_id, "value", true, Some(true)).await;
-    set_modules(&db, admin, "first", &["documents_typst"]).await.unwrap();
-    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'first'").fetch_one(&pool).await.unwrap();
+    set_modules(&db, admin, "first", &["documents_typst"])
+        .await
+        .unwrap();
+    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'first'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     let mut retained_revision = None;
     for _ in 0..2 {
         let mut tx = db.begin().await.unwrap();
-        assert_eq!(registration::register_exposed(&mut tx, "documents_typst", schema_id, "first", &exposure).await.unwrap(), table_id);
+        assert_eq!(
+            registration::register_exposed(
+                &mut tx,
+                "documents_typst",
+                schema_id,
+                "first",
+                &exposure
+            )
+            .await
+            .unwrap(),
+            table_id
+        );
         tx.commit().await.unwrap();
         assert_required_configuration(&pool, table_id, "value", false, None).await;
         let (alias, display, saved_display, revision): (String, Vec<String>, Option<Vec<String>>, i64) = sqlx::query_as(
@@ -2170,7 +3752,9 @@ async fn module_configuration_owner_transfer_clears_retired_overrides_once(pool:
         assert_eq!(alias, "Original");
         assert!(display.is_empty());
         assert_eq!(saved_display, None);
-        if let Some(previous) = retained_revision { assert_eq!(revision, previous); }
+        if let Some(previous) = retained_revision {
+            assert_eq!(revision, previous);
+        }
         retained_revision = Some(revision);
     }
 }
@@ -2186,26 +3770,59 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
     let writer = lifecycle_writer(&pool).await;
     let (first_table, second_table) = managed_shared_catalog(&db).await;
     let (indexer, _receiver) = tokio::sync::mpsc::channel(64);
-    let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer.clone() };
+    let rows = TablesDataService {
+        db_pool: db.clone(),
+        indexer_tx: indexer.clone(),
+    };
     let mut targets = Vec::new();
     for profile in ["first", "second"] {
-        targets.push(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
-            profile_name: profile.into(), table_name: "targets".into(),
-            data: HashMap::from([("Target label".into(), text("Same label"))]),
-        }, &indexer).await.unwrap().inserted_id);
+        targets.push(
+            server::tables_data::post_table_data(
+                &pool,
+                data::PostTableDataRequest {
+                    profile_name: profile.into(),
+                    table_name: "targets".into(),
+                    data: HashMap::from([("Target label".into(), text("Same label"))]),
+                },
+                &indexer,
+            )
+            .await
+            .unwrap()
+            .inserted_id,
+        );
     }
     let mut inserted = Vec::new();
-    for (profile, table_id, target) in [("first", first_table, targets[0]), ("second", second_table, targets[1])] {
-        server::table_script::post_table_script(&pool, common::proto::komp_ac::table_script::PostTableScriptRequest {
-            table_definition_id: table_id, target_column: "Result".into(),
-            script: format!("(begin \"{profile}\")"), ..Default::default()
-        }).await.unwrap();
+    for (profile, table_id, target) in [
+        ("first", first_table, targets[0]),
+        ("second", second_table, targets[1]),
+    ] {
+        server::table_script::post_table_script(
+            &pool,
+            common::proto::komp_ac::table_script::PostTableScriptRequest {
+                table_definition_id: table_id,
+                target_column: "Result".into(),
+                script: format!("(begin \"{profile}\")"),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         let mut values = managed_row(profile, target);
         values.insert("Payload".into(), text(r#"{"profile":"value"}"#));
         values.insert("Token".into(), text("0d4b862c-2fe4-4273-a252-b76198de7515"));
-        inserted.push(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
-            profile_name: profile.into(), table_name: "entries".into(), data: values,
-        }, &indexer).await.unwrap());
+        inserted.push(
+            server::tables_data::post_table_data(
+                &pool,
+                data::PostTableDataRequest {
+                    profile_name: profile.into(),
+                    table_name: "entries".into(),
+                    data: values,
+                },
+                &indexer,
+            )
+            .await
+            .unwrap(),
+        );
     }
     let stored: Vec<(String, String, String, i64, String, serde_json::Value, Uuid)> = sqlx::query_as(
         "SELECT profile.name, entry.input, entry.computed, entry.target_id, entry.projected, entry.details, entry.token
@@ -2220,160 +3837,485 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
         assert_eq!(stored[index].4, "Same label");
         assert_eq!(stored[index].5, serde_json::json!({"profile": "value"}));
     }
-    let descriptor = server::table_structure::get_table_import_descriptor(&pool, table_structure::GetTableImportDescriptorRequest {
-        profile_name: "first".into(), table_name: "entries".into(),
-    }).await.unwrap();
-    assert!(descriptor.fields.iter().any(|field| field.name == "computed" && field.writable));
-    assert!(descriptor.fields.iter().any(|field| field.name == "Linked label" && !field.writable));
-    assert!(!descriptor.fields.iter().any(|field| matches!(field.name.as_str(), "profile_id" | "target_version" | "input")));
+    let descriptor = server::table_structure::get_table_import_descriptor(
+        &pool,
+        table_structure::GetTableImportDescriptorRequest {
+            profile_name: "first".into(),
+            table_name: "entries".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        descriptor
+            .fields
+            .iter()
+            .any(|field| field.name == "computed" && field.writable)
+    );
+    assert!(
+        descriptor
+            .fields
+            .iter()
+            .any(|field| field.name == "Linked label" && !field.writable)
+    );
+    assert!(!descriptor.fields.iter().any(|field| matches!(
+        field.name.as_str(),
+        "profile_id" | "target_version" | "input"
+    )));
     server::table_validation::grpc::TableValidationSvc { db: db.clone() }
-        .update_field_validation(request(admin, UpdateFieldValidationRequest {
-            profile_name: "second".into(), table_name: "entries".into(), data_key: "Token".into(),
-            validation: Some(FieldValidation { required: true, ..Default::default() }), update_mask: Some(prost_types::FieldMask { paths: ["limits", "pattern", "allowed_values", "external_validation_enabled", "mask", "required", "locked"].into_iter().map(String::from).collect() }),
-        })).await.unwrap();
-    let invalid = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
-        profile_name: "second".into(), table_name: "entries".into(), data: managed_row("second", targets[1]),
-    }, &indexer).await.unwrap_err();
+        .update_field_validation(request(
+            admin,
+            UpdateFieldValidationRequest {
+                profile_name: "second".into(),
+                table_name: "entries".into(),
+                data_key: "Token".into(),
+                validation: Some(FieldValidation {
+                    required: true,
+                    ..Default::default()
+                }),
+                update_mask: Some(prost_types::FieldMask {
+                    paths: [
+                        "limits",
+                        "pattern",
+                        "allowed_values",
+                        "external_validation_enabled",
+                        "mask",
+                        "required",
+                        "locked",
+                    ]
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+                }),
+            },
+        ))
+        .await
+        .unwrap();
+    let invalid = server::tables_data::post_table_data(
+        &pool,
+        data::PostTableDataRequest {
+            profile_name: "second".into(),
+            table_name: "entries".into(),
+            data: managed_row("second", targets[1]),
+        },
+        &indexer,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(invalid.code(), Code::InvalidArgument);
-    server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
-        profile_name: "first".into(), table_name: "entries".into(), data: managed_row("first", targets[0]),
-    }, &indexer).await.unwrap();
-    for extra in ["profile_id", "input", "unknown", "target_version", "Linked label"] {
+    server::tables_data::post_table_data(
+        &pool,
+        data::PostTableDataRequest {
+            profile_name: "first".into(),
+            table_name: "entries".into(),
+            data: managed_row("first", targets[0]),
+        },
+        &indexer,
+    )
+    .await
+    .unwrap();
+    for extra in [
+        "profile_id",
+        "input",
+        "unknown",
+        "target_version",
+        "Linked label",
+    ] {
         let mut values = managed_row("first", targets[0]);
         values.insert(extra.into(), text("123"));
-        assert_eq!(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
-            profile_name: "first".into(), table_name: "entries".into(), data: values,
-        }, &indexer).await.unwrap_err().code(), Code::InvalidArgument);
+        assert_eq!(
+            server::tables_data::post_table_data(
+                &pool,
+                data::PostTableDataRequest {
+                    profile_name: "first".into(),
+                    table_name: "entries".into(),
+                    data: values,
+                },
+                &indexer
+            )
+            .await
+            .unwrap_err()
+            .code(),
+            Code::InvalidArgument
+        );
     }
     for (column, value) in [("Payload", "not-json"), ("Token", "not-a-uuid")] {
         let mut values = managed_row("first", targets[0]);
         values.insert(column.into(), text(value));
-        assert_eq!(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
-            profile_name: "first".into(), table_name: "entries".into(), data: values,
-        }, &indexer).await.unwrap_err().code(), Code::InvalidArgument);
+        assert_eq!(
+            server::tables_data::post_table_data(
+                &pool,
+                data::PostTableDataRequest {
+                    profile_name: "first".into(),
+                    table_name: "entries".into(),
+                    data: values,
+                },
+                &indexer
+            )
+            .await
+            .unwrap_err()
+            .code(),
+            Code::InvalidArgument
+        );
     }
     let mut duplicate = managed_row("first", targets[0]);
     duplicate.insert("COMPUTED".into(), text("duplicate"));
-    assert_eq!(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
-        profile_name: "first".into(), table_name: "entries".into(), data: duplicate,
-    }, &indexer).await.unwrap_err().code(), Code::InvalidArgument);
-    assert!(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
-        profile_name: "first".into(), table_name: "entries".into(), data: managed_row("second", targets[0]),
-    }, &indexer).await.is_err());
-    assert_eq!(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
-        profile_name: "first".into(), table_name: "entries".into(), data: managed_row("first", targets[1]),
-    }, &indexer).await.unwrap_err().code(), Code::InvalidArgument);
-    assert_eq!(server::tables_data::put_table_data(&pool, data::PutTableDataRequest {
-        profile_name: "first".into(), table_name: "entries".into(), id: inserted[1].inserted_id,
-        expected_revision: inserted[1].row_revision, data: HashMap::from([("computed".into(), text("foreign"))]),
-    }, &indexer).await.unwrap_err().code(), Code::NotFound);
-    let updated = server::tables_data::put_table_data(&pool, data::PutTableDataRequest {
-        profile_name: "first".into(), table_name: "entries".into(), id: inserted[0].inserted_id,
-        expected_revision: inserted[0].row_revision,
-        data: HashMap::from([
-            ("computed".into(), text("Changed")),
-            ("Payload".into(), text(r#"{"updated":true}"#)),
-            ("Token".into(), prost_types::Value { kind: Some(prost_types::value::Kind::NullValue(0)) }),
-        ]),
-    }, &indexer).await.unwrap();
+    assert_eq!(
+        server::tables_data::post_table_data(
+            &pool,
+            data::PostTableDataRequest {
+                profile_name: "first".into(),
+                table_name: "entries".into(),
+                data: duplicate,
+            },
+            &indexer
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        Code::InvalidArgument
+    );
+    assert!(
+        server::tables_data::post_table_data(
+            &pool,
+            data::PostTableDataRequest {
+                profile_name: "first".into(),
+                table_name: "entries".into(),
+                data: managed_row("second", targets[0]),
+            },
+            &indexer
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        server::tables_data::post_table_data(
+            &pool,
+            data::PostTableDataRequest {
+                profile_name: "first".into(),
+                table_name: "entries".into(),
+                data: managed_row("first", targets[1]),
+            },
+            &indexer
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        Code::InvalidArgument
+    );
+    assert_eq!(
+        server::tables_data::put_table_data(
+            &pool,
+            data::PutTableDataRequest {
+                profile_name: "first".into(),
+                table_name: "entries".into(),
+                id: inserted[1].inserted_id,
+                expected_revision: inserted[1].row_revision,
+                data: HashMap::from([("computed".into(), text("foreign"))]),
+            },
+            &indexer
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        Code::NotFound
+    );
+    let updated = server::tables_data::put_table_data(
+        &pool,
+        data::PutTableDataRequest {
+            profile_name: "first".into(),
+            table_name: "entries".into(),
+            id: inserted[0].inserted_id,
+            expected_revision: inserted[0].row_revision,
+            data: HashMap::from([
+                ("computed".into(), text("Changed")),
+                ("Payload".into(), text(r#"{"updated":true}"#)),
+                (
+                    "Token".into(),
+                    prost_types::Value {
+                        kind: Some(prost_types::value::Kind::NullValue(0)),
+                    },
+                ),
+            ]),
+        },
+        &indexer,
+    )
+    .await
+    .unwrap();
     let first_values: (String, String, serde_json::Value, Option<Uuid>) = sqlx::query_as(
         "SELECT input, computed, details, token FROM public.catalog_entries WHERE id = $1",
-    ).bind(inserted[0].inserted_id).fetch_one(&pool).await.unwrap();
-    assert_eq!(first_values, ("Changed".into(), "first".into(), serde_json::json!({"updated": true}), None));
+    )
+    .bind(inserted[0].inserted_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        first_values,
+        (
+            "Changed".into(),
+            "first".into(),
+            serde_json::json!({"updated": true}),
+            None
+        )
+    );
     assert!(updated.row_revision > inserted[0].row_revision);
-    assert_eq!(rows.get_table_data(request(admin, data::GetTableDataRequest {
-        profile_name: "first".into(), table_name: "entries".into(), id: inserted[1].inserted_id,
-    })).await.unwrap_err().code(), Code::NotFound);
-    assert_eq!(rows.delete_table_data(request(writer, data::DeleteTableDataRequest {
-        profile_name: "first".into(), table_name: "entries".into(), record_id: inserted[1].inserted_id,
-        expected_revision: inserted[1].row_revision,
-    })).await.unwrap_err().code(), Code::NotFound);
-    assert_eq!(rows.archive_table_data(request(writer, data::ArchiveTableDataRequest {
-        profile_name: "first".into(), table_name: "entries".into(), id: inserted[1].inserted_id,
-        expected_revision: inserted[1].row_revision,
-    })).await.unwrap_err().code(), Code::NotFound);
-    let archive = rows.archive_table_data(request(writer, data::ArchiveTableDataRequest {
-        profile_name: "first".into(), table_name: "entries".into(), id: inserted[0].inserted_id,
-        expected_revision: updated.row_revision,
-    })).await.unwrap().into_inner();
+    assert_eq!(
+        rows.get_table_data(request(
+            admin,
+            data::GetTableDataRequest {
+                profile_name: "first".into(),
+                table_name: "entries".into(),
+                id: inserted[1].inserted_id,
+            }
+        ))
+        .await
+        .unwrap_err()
+        .code(),
+        Code::NotFound
+    );
+    assert_eq!(
+        rows.delete_table_data(request(
+            writer,
+            data::DeleteTableDataRequest {
+                profile_name: "first".into(),
+                table_name: "entries".into(),
+                record_id: inserted[1].inserted_id,
+                expected_revision: inserted[1].row_revision,
+            }
+        ))
+        .await
+        .unwrap_err()
+        .code(),
+        Code::NotFound
+    );
+    assert_eq!(
+        rows.archive_table_data(request(
+            writer,
+            data::ArchiveTableDataRequest {
+                profile_name: "first".into(),
+                table_name: "entries".into(),
+                id: inserted[1].inserted_id,
+                expected_revision: inserted[1].row_revision,
+            }
+        ))
+        .await
+        .unwrap_err()
+        .code(),
+        Code::NotFound
+    );
+    let archive = rows
+        .archive_table_data(request(
+            writer,
+            data::ArchiveTableDataRequest {
+                profile_name: "first".into(),
+                table_name: "entries".into(),
+                id: inserted[0].inserted_id,
+                expected_revision: updated.row_revision,
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
     let snapshot: serde_json::Value = sqlx::query_scalar("SELECT snapshot FROM table_row_archives WHERE table_definition_id = $1 AND source_row_id = $2")
         .bind(first_table).bind(inserted[0].inserted_id).fetch_one(&pool).await.unwrap();
     assert_eq!(snapshot["target_version"], 1);
     assert!(snapshot.get("profile_id").is_none());
-    rows.delete_table_data(request(writer, data::DeleteTableDataRequest {
-        profile_name: "first".into(), table_name: "entries".into(), record_id: inserted[0].inserted_id,
-        expected_revision: archive.row_revision,
-    })).await.unwrap();
-    let second_state: (String, i64, bool) = sqlx::query_as("SELECT input, row_revision, deleted FROM public.catalog_entries WHERE id = $1")
-        .bind(inserted[1].inserted_id).fetch_one(&pool).await.unwrap();
+    rows.delete_table_data(request(
+        writer,
+        data::DeleteTableDataRequest {
+            profile_name: "first".into(),
+            table_name: "entries".into(),
+            record_id: inserted[0].inserted_id,
+            expected_revision: archive.row_revision,
+        },
+    ))
+    .await
+    .unwrap();
+    let second_state: (String, i64, bool) = sqlx::query_as(
+        "SELECT input, row_revision, deleted FROM public.catalog_entries WHERE id = $1",
+    )
+    .bind(inserted[1].inserted_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(second_state, ("Input".into(), 1, false));
 }
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_destination_profile(pool: PgPool) {
+async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_destination_profile(
+    pool: PgPool,
+) {
     let (db, admin) = setup(&pool).await;
     let (first_table, _) = managed_shared_catalog(&db).await;
-    assert_eq!(attach_exposed(&db, "first", &managed_entries_exposure("Renamed input")).await, first_table);
+    assert_eq!(
+        attach_exposed(&db, "first", &managed_entries_exposure("Renamed input")).await,
+        first_table
+    );
     let columns = module_reset_columns(&pool, first_table).await;
-    server::table_definition::set_column_presentation(&db, td::SetColumnPresentationRequest {
-        profile_name: "first".into(), table_name: "entries".into(), expected_row_version: module_reset_revision(&pool, first_table).await,
-        columns: columns.iter().map(|(id, physical, alias)| td::ColumnPresentation {
-            column_id: *id, alias: if physical == "input" { "Renamed input".into() } else { alias.clone() },
-        }).collect(),
-    }).await.unwrap();
+    server::table_definition::set_column_presentation(
+        &db,
+        td::SetColumnPresentationRequest {
+            profile_name: "first".into(),
+            table_name: "entries".into(),
+            expected_row_version: module_reset_revision(&pool, first_table).await,
+            columns: columns
+                .iter()
+                .map(|(id, physical, alias)| td::ColumnPresentation {
+                    column_id: *id,
+                    alias: if physical == "input" {
+                        "Renamed input".into()
+                    } else {
+                        alias.clone()
+                    },
+                })
+                .collect(),
+        },
+    )
+    .await
+    .unwrap();
     let (indexer, _receiver) = tokio::sync::mpsc::channel(64);
-    let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer.clone() };
+    let rows = TablesDataService {
+        db_pool: db.clone(),
+        indexer_tx: indexer.clone(),
+    };
     let mut targets = Vec::new();
     for profile in ["first", "second"] {
-        targets.push(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
-            profile_name: profile.into(), table_name: "targets".into(),
-            data: HashMap::from([("Target label".into(), text(profile))]),
-        }, &indexer).await.unwrap());
+        targets.push(
+            server::tables_data::post_table_data(
+                &pool,
+                data::PostTableDataRequest {
+                    profile_name: profile.into(),
+                    table_name: "targets".into(),
+                    data: HashMap::from([("Target label".into(), text(profile))]),
+                },
+                &indexer,
+            )
+            .await
+            .unwrap(),
+        );
     }
-    server::table_script::post_table_script(&pool, common::proto::komp_ac::table_script::PostTableScriptRequest {
-        table_definition_id: first_table, target_column: "Result".into(),
-        script: r#"(steel_get_column "Reference" "Target label")"#.into(), ..Default::default()
-    }).await.unwrap();
-    let descriptor = server::table_structure::get_table_import_descriptor(&pool, table_structure::GetTableImportDescriptorRequest {
-        profile_name: "first".into(), table_name: "entries".into(),
-    }).await.unwrap();
+    server::table_script::post_table_script(
+        &pool,
+        common::proto::komp_ac::table_script::PostTableScriptRequest {
+            table_definition_id: first_table,
+            target_column: "Result".into(),
+            script: r#"(steel_get_column "Reference" "Target label")"#.into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let descriptor = server::table_structure::get_table_import_descriptor(
+        &pool,
+        table_structure::GetTableImportDescriptorRequest {
+            profile_name: "first".into(),
+            table_name: "entries".into(),
+        },
+    )
+    .await
+    .unwrap();
     let imported = |reference: i64| data::TableDataImportRow {
         data: HashMap::from([
             ("Renamed input".into(), text("Imported")),
             ("Result".into(), text("first")),
             ("Reference".into(), text(&reference.to_string())),
-        ]), reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32, link_display_columns: Vec::new(),
+        ]),
+        reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+        link_display_columns: Vec::new(),
     };
-    let invalid_id = rows.begin_table_data_import(request(admin, data::BeginTableDataImportRequest {
-        profile_name: "first".into(),
-    })).await.unwrap().into_inner().import_id;
-    rows.stage_table_data_import(request(admin, data::StageTableDataImportRequest {
-        import_id: invalid_id.clone(), table_name: "entries".into(), expected_table_revision: descriptor.table_revision,
-        rows: vec![imported(targets[0].inserted_id), imported(targets[1].inserted_id)],
-    })).await.unwrap();
-    let invalid_import = rows.commit_table_data_import(request(admin, data::CommitTableDataImportRequest {
-        import_id: invalid_id,
-    })).await.expect_err("cross-profile reference must reject the import");
+    let invalid_id = rows
+        .begin_table_data_import(request(
+            admin,
+            data::BeginTableDataImportRequest {
+                profile_name: "first".into(),
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .import_id;
+    rows.stage_table_data_import(request(
+        admin,
+        data::StageTableDataImportRequest {
+            import_id: invalid_id.clone(),
+            table_name: "entries".into(),
+            expected_table_revision: descriptor.table_revision,
+            rows: vec![
+                imported(targets[0].inserted_id),
+                imported(targets[1].inserted_id),
+            ],
+        },
+    ))
+    .await
+    .unwrap();
+    let invalid_import = rows
+        .commit_table_data_import(request(
+            admin,
+            data::CommitTableDataImportRequest {
+                import_id: invalid_id,
+            },
+        ))
+        .await
+        .expect_err("cross-profile reference must reject the import");
     assert_ne!(invalid_import.code(), Code::PermissionDenied);
-    assert_eq!(invalid_import.metadata().get(common::grpc_error::IMPORT_FAILED_ROW_INDEX_METADATA_KEY)
-        .and_then(|value| value.to_str().ok()), Some("1"));
-    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM public.catalog_entries").fetch_one(&pool).await.unwrap(), 0);
-    let import_id = rows.begin_table_data_import(request(admin, data::BeginTableDataImportRequest {
-        profile_name: "first".into(),
-    })).await.unwrap().into_inner().import_id;
-    rows.stage_table_data_import(request(admin, data::StageTableDataImportRequest {
-        import_id: import_id.clone(), table_name: "entries".into(), expected_table_revision: descriptor.table_revision,
-        rows: vec![imported(targets[0].inserted_id)],
-    })).await.unwrap();
-    let payload: Vec<u8> = sqlx::query_scalar("SELECT row_payload FROM table_data_import_staged_rows WHERE import_id = $1")
-        .bind(Uuid::parse_str(&import_id).unwrap()).fetch_one(&pool).await.unwrap();
-    let staged = <data::TableDataImportRow as prost::Message>::decode(payload.strip_prefix(b"physical-columns-v1\0").unwrap()).unwrap();
+    assert_eq!(
+        invalid_import
+            .metadata()
+            .get(common::grpc_error::IMPORT_FAILED_ROW_INDEX_METADATA_KEY)
+            .and_then(|value| value.to_str().ok()),
+        Some("1")
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM public.catalog_entries")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    let import_id = rows
+        .begin_table_data_import(request(
+            admin,
+            data::BeginTableDataImportRequest {
+                profile_name: "first".into(),
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .import_id;
+    rows.stage_table_data_import(request(
+        admin,
+        data::StageTableDataImportRequest {
+            import_id: import_id.clone(),
+            table_name: "entries".into(),
+            expected_table_revision: descriptor.table_revision,
+            rows: vec![imported(targets[0].inserted_id)],
+        },
+    ))
+    .await
+    .unwrap();
+    let payload: Vec<u8> = sqlx::query_scalar(
+        "SELECT row_payload FROM table_data_import_staged_rows WHERE import_id = $1",
+    )
+    .bind(Uuid::parse_str(&import_id).unwrap())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let staged = <data::TableDataImportRow as prost::Message>::decode(
+        payload.strip_prefix(b"physical-columns-v1\0").unwrap(),
+    )
+    .unwrap();
     assert_eq!(staged.data["input"], text("Imported"));
     assert_eq!(staged.data["computed"], text("first"));
     assert!(!staged.data.contains_key("Renamed input"));
     assert!(!staged.data.contains_key("profile_id"));
-    rows.commit_table_data_import(request(admin, data::CommitTableDataImportRequest { import_id })).await.unwrap();
+    rows.commit_table_data_import(request(
+        admin,
+        data::CommitTableDataImportRequest { import_id },
+    ))
+    .await
+    .unwrap();
     let stored: (i64, String, String, String, String, i64) = sqlx::query_as(
         "SELECT entry.id, profile.name, entry.input, entry.computed, entry.projected, entry.target_version
          FROM public.catalog_entries entry JOIN schemas profile ON profile.id = entry.profile_id",
@@ -2391,41 +4333,122 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
          VALUES ('accountant', 'data:first/targets', 'update'), ('accountant', 'data:second/targets', 'update')",
     ).execute(&pool).await.unwrap();
     rbac::reload(&pool).await.unwrap();
-    let impact = rows.get_table_update_impact(request(editor, data::TableUpdateImpactRequest {
-        profile_name: "first".into(), table_name: "targets".into(), id: targets[0].inserted_id,
-    })).await.unwrap().into_inner();
+    let impact = rows
+        .get_table_update_impact(request(
+            editor,
+            data::TableUpdateImpactRequest {
+                profile_name: "first".into(),
+                table_name: "targets".into(),
+                id: targets[0].inserted_id,
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(impact.affected_profiles, ["first"]);
-    assert!(rows.get_table_update_impact(request(editor, data::TableUpdateImpactRequest {
-        profile_name: "second".into(), table_name: "targets".into(), id: targets[1].inserted_id,
-    })).await.unwrap().into_inner().affected_profiles.is_empty());
-    assert_eq!(server::tables_data::put_table_data(&pool, data::PutTableDataRequest {
-        profile_name: "first".into(), table_name: "targets".into(), id: targets[0].inserted_id,
-        expected_revision: targets[0].row_revision,
-        data: HashMap::from([("Target label".into(), text("Changed"))]),
-    }, &indexer).await.unwrap_err().code(), Code::FailedPrecondition);
-    assert!(rows.get_table_data(request(admin, data::GetTableDataRequest {
-        profile_name: "second".into(), table_name: "entries".into(), id: stored.0,
-    })).await.is_err());
-    server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
-        profile_name: "first".into(), table_name: "entry_references".into(),
-        columns: vec![td::ColumnDefinition { name: "Reference".into(), field_type: "link(targets)".into(), ..Default::default() }],
-        ..Default::default()
-    }).await.unwrap();
-    let reference = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
-        profile_name: "first".into(), table_name: "entry_references".into(),
-        data: HashMap::from([("Reference".into(), text(&targets[0].inserted_id.to_string()))]),
-    }, &indexer).await.unwrap();
-    server::table_definition::add_table_columns(&db, td::AddTableColumnsRequest {
-        profile_name: "first".into(), table_name: "entry_references".into(),
-        columns: vec![td::ColumnDefinition {
-            name: "Stored label".into(),
-            linked_value: Some(td::LinkedValueDefinition { link_column: "Reference".into(), source_column: "Target label".into() }),
+    assert!(
+        rows.get_table_update_impact(request(
+            editor,
+            data::TableUpdateImpactRequest {
+                profile_name: "second".into(),
+                table_name: "targets".into(),
+                id: targets[1].inserted_id,
+            }
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .affected_profiles
+        .is_empty()
+    );
+    assert_eq!(
+        server::tables_data::put_table_data(
+            &pool,
+            data::PutTableDataRequest {
+                profile_name: "first".into(),
+                table_name: "targets".into(),
+                id: targets[0].inserted_id,
+                expected_revision: targets[0].row_revision,
+                data: HashMap::from([("Target label".into(), text("Changed"))]),
+            },
+            &indexer
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        Code::FailedPrecondition
+    );
+    assert!(
+        rows.get_table_data(request(
+            admin,
+            data::GetTableDataRequest {
+                profile_name: "second".into(),
+                table_name: "entries".into(),
+                id: stored.0,
+            }
+        ))
+        .await
+        .is_err()
+    );
+    server::table_definition::post_table_definition(
+        &db,
+        td::PostTableDefinitionRequest {
+            profile_name: "first".into(),
+            table_name: "entry_references".into(),
+            columns: vec![td::ColumnDefinition {
+                name: "Reference".into(),
+                field_type: "link(targets)".into(),
+                ..Default::default()
+            }],
             ..Default::default()
-        }], ..Default::default()
-    }).await.unwrap();
-    let backfilled = rows.get_table_data(request(admin, data::GetTableDataRequest {
-        profile_name: "first".into(), table_name: "entry_references".into(), id: reference.inserted_id,
-    })).await.unwrap().into_inner();
+        },
+    )
+    .await
+    .unwrap();
+    let reference = server::tables_data::post_table_data(
+        &pool,
+        data::PostTableDataRequest {
+            profile_name: "first".into(),
+            table_name: "entry_references".into(),
+            data: HashMap::from([(
+                "Reference".into(),
+                text(&targets[0].inserted_id.to_string()),
+            )]),
+        },
+        &indexer,
+    )
+    .await
+    .unwrap();
+    server::table_definition::add_table_columns(
+        &db,
+        td::AddTableColumnsRequest {
+            profile_name: "first".into(),
+            table_name: "entry_references".into(),
+            columns: vec![td::ColumnDefinition {
+                name: "Stored label".into(),
+                linked_value: Some(td::LinkedValueDefinition {
+                    link_column: "Reference".into(),
+                    source_column: "Target label".into(),
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let backfilled = rows
+        .get_table_data(request(
+            admin,
+            data::GetTableDataRequest {
+                profile_name: "first".into(),
+                table_name: "entry_references".into(),
+                id: reference.inserted_id,
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(backfilled.data["Stored label"], "first");
     let queued: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT profile_name FROM search_index_outbox WHERE table_name = 'entries' AND row_id = $1",
@@ -2435,94 +4458,255 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn shared_catalog_profile_settings_survive_registration_and_use_scoped_data_checks(pool: PgPool) {
+async fn shared_catalog_profile_settings_survive_registration_and_use_scoped_data_checks(
+    pool: PgPool,
+) {
     let (db, admin) = setup(&pool).await;
     let (first_table, second_table) = managed_shared_catalog(&db).await;
     let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
-    let target = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
-        profile_name: "second".into(), table_name: "targets".into(),
-        data: HashMap::from([("Target label".into(), text("Second"))]),
-    }, &indexer).await.unwrap();
-    server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
-        profile_name: "second".into(), table_name: "entries".into(), data: managed_row("no script", target.inserted_id),
-    }, &indexer).await.unwrap();
+    let target = server::tables_data::post_table_data(
+        &pool,
+        data::PostTableDataRequest {
+            profile_name: "second".into(),
+            table_name: "targets".into(),
+            data: HashMap::from([("Target label".into(), text("Second"))]),
+        },
+        &indexer,
+    )
+    .await
+    .unwrap();
+    server::tables_data::post_table_data(
+        &pool,
+        data::PostTableDataRequest {
+            profile_name: "second".into(),
+            table_name: "entries".into(),
+            data: managed_row("no script", target.inserted_id),
+        },
+        &indexer,
+    )
+    .await
+    .unwrap();
     for (profile, populated) in [("first", false), ("second", true)] {
-        let details = server::table_definition::get_profile_details(&pool, request(admin, td::GetProfileDetailsRequest {
-            profile_name: profile.into(),
-        })).await.unwrap().into_inner();
-        assert_eq!(details.tables.iter().find(|table| table.name == "entries").unwrap().has_data, populated);
+        let details = server::table_definition::get_profile_details(
+            &pool,
+            request(
+                admin,
+                td::GetProfileDetailsRequest {
+                    profile_name: profile.into(),
+                },
+            ),
+        )
+        .await
+        .unwrap()
+        .into_inner();
+        assert_eq!(
+            details
+                .tables
+                .iter()
+                .find(|table| table.name == "entries")
+                .unwrap()
+                .has_data,
+            populated
+        );
     }
     let columns: Vec<(i64, String, String)> = sqlx::query_as(
         "SELECT id, physical_name, display_name FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
     ).bind(first_table).fetch_all(&pool).await.unwrap();
-    let token_id = columns.iter().find(|(_, physical, _)| physical == "token").unwrap().0;
-    let payload_id = columns.iter().find(|(_, physical, _)| physical == "details").unwrap().0;
-    let revision: i64 = sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
-        .bind(first_table).fetch_one(&pool).await.unwrap();
-    let required = server::table_definition::set_column_required(&db, td::SetColumnRequiredRequest {
-        profile_name: "first".into(), table_name: "entries".into(), column_id: token_id,
-        required: true, expected_row_version: revision,
-    }).await.unwrap();
-    let hidden = server::table_definition::set_column_form_visibility(&db, td::SetColumnFormVisibilityRequest {
-        profile_name: "first".into(), table_name: "entries".into(), column_id: payload_id,
-        hidden_from_forms: true, expected_row_version: required.row_version,
-    }).await.unwrap();
-    let display = server::table_definition::set_row_display_columns(&db, td::SetRowDisplayColumnsRequest {
-        profile_name: "first".into(), table_name: "entries".into(), row_display_columns: vec!["Result".into()],
-        expected_row_version: hidden.row_version,
-    }).await.unwrap();
-    server::table_definition::set_column_presentation(&db, td::SetColumnPresentationRequest {
-        profile_name: "first".into(), table_name: "entries".into(), expected_row_version: display.row_version,
-        columns: columns.iter().map(|(id, physical, alias)| td::ColumnPresentation {
-            column_id: *id, alias: if physical == "input" { "Custom input".into() } else { alias.clone() },
-        }).collect(),
-    }).await.unwrap();
-    assert_eq!(attach_exposed(&db, "first", &managed_entries_exposure("computed")).await, first_table);
-    let first = server::table_definition::get_profile_details(&pool, request(admin, td::GetProfileDetailsRequest {
-        profile_name: "first".into(),
-    })).await.unwrap().into_inner();
-    let first = first.tables.iter().find(|table| table.name == "entries").unwrap();
+    let token_id = columns
+        .iter()
+        .find(|(_, physical, _)| physical == "token")
+        .unwrap()
+        .0;
+    let payload_id = columns
+        .iter()
+        .find(|(_, physical, _)| physical == "details")
+        .unwrap()
+        .0;
+    let revision: i64 =
+        sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
+            .bind(first_table)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let required = server::table_definition::set_column_required(
+        &db,
+        td::SetColumnRequiredRequest {
+            profile_name: "first".into(),
+            table_name: "entries".into(),
+            column_id: token_id,
+            required: true,
+            expected_row_version: revision,
+        },
+    )
+    .await
+    .unwrap();
+    let hidden = server::table_definition::set_column_form_visibility(
+        &db,
+        td::SetColumnFormVisibilityRequest {
+            profile_name: "first".into(),
+            table_name: "entries".into(),
+            column_id: payload_id,
+            hidden_from_forms: true,
+            expected_row_version: required.row_version,
+        },
+    )
+    .await
+    .unwrap();
+    let display = server::table_definition::set_row_display_columns(
+        &db,
+        td::SetRowDisplayColumnsRequest {
+            profile_name: "first".into(),
+            table_name: "entries".into(),
+            row_display_columns: vec!["Result".into()],
+            expected_row_version: hidden.row_version,
+        },
+    )
+    .await
+    .unwrap();
+    server::table_definition::set_column_presentation(
+        &db,
+        td::SetColumnPresentationRequest {
+            profile_name: "first".into(),
+            table_name: "entries".into(),
+            expected_row_version: display.row_version,
+            columns: columns
+                .iter()
+                .map(|(id, physical, alias)| td::ColumnPresentation {
+                    column_id: *id,
+                    alias: if physical == "input" {
+                        "Custom input".into()
+                    } else {
+                        alias.clone()
+                    },
+                })
+                .collect(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        attach_exposed(&db, "first", &managed_entries_exposure("computed")).await,
+        first_table
+    );
+    let first = server::table_definition::get_profile_details(
+        &pool,
+        request(
+            admin,
+            td::GetProfileDetailsRequest {
+                profile_name: "first".into(),
+            },
+        ),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+    let first = first
+        .tables
+        .iter()
+        .find(|table| table.name == "entries")
+        .unwrap();
     assert_eq!(first.row_display_columns, ["Result"]);
-    assert!(first.columns.iter().any(|column| column.name == "Token" && column.required));
-    assert!(first.columns.iter().any(|column| column.name == "Custom input"));
-    let hidden: bool = sqlx::query_scalar("SELECT hidden_from_forms FROM table_definition_columns WHERE id = $1")
-        .bind(payload_id).fetch_one(&pool).await.unwrap();
+    assert!(
+        first
+            .columns
+            .iter()
+            .any(|column| column.name == "Token" && column.required)
+    );
+    assert!(
+        first
+            .columns
+            .iter()
+            .any(|column| column.name == "Custom input")
+    );
+    let hidden: bool =
+        sqlx::query_scalar("SELECT hidden_from_forms FROM table_definition_columns WHERE id = $1")
+            .bind(payload_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert!(hidden);
-    let second_required: serde_json::Value = sqlx::query_scalar("SELECT config FROM table_validation_rules WHERE table_def_id = $1 AND data_key = 'token'")
-        .bind(second_table).fetch_one(&pool).await.unwrap();
+    let second_required: serde_json::Value = sqlx::query_scalar(
+        "SELECT config FROM table_validation_rules WHERE table_def_id = $1 AND data_key = 'token'",
+    )
+    .bind(second_table)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(second_required["required"], false);
-    let second_schema: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'second'").fetch_one(&pool).await.unwrap();
+    let second_schema: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'second'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     let mut tx = pool.begin().await.unwrap();
-    assert_eq!(registration::register_exposed(&mut tx, "documents_text", second_schema, "second",
-        &ExposedTable::shared("catalog_entries").scope_by_profile("profile_id").named("entries").catalog_managed(),
-    ).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(
+        registration::register_exposed(
+            &mut tx,
+            "documents_text",
+            second_schema,
+            "second",
+            &ExposedTable::shared("catalog_entries")
+                .scope_by_profile("profile_id")
+                .named("entries")
+                .catalog_managed(),
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        Code::FailedPrecondition
+    );
     tx.rollback().await.unwrap();
-    let retained: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM table_definition_links WHERE source_table_id = $1")
-        .bind(second_table).fetch_one(&pool).await.unwrap();
+    let retained: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM table_definition_links WHERE source_table_id = $1",
+    )
+    .bind(second_table)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(retained, 1);
     let second_token: (i64, i64) = sqlx::query_as(
         "SELECT column_meta.id, definition.row_revision FROM table_definition_columns column_meta
          JOIN table_definitions definition ON definition.id = column_meta.table_definition_id
          WHERE definition.id = $1 AND column_meta.physical_name = 'token'",
-    ).bind(second_table).fetch_one(&pool).await.unwrap();
-    assert_eq!(server::table_definition::set_column_required(&db, td::SetColumnRequiredRequest {
-        profile_name: "second".into(), table_name: "entries".into(), column_id: second_token.0,
-        required: true, expected_row_version: second_token.1,
-    }).await.unwrap_err().code(), Code::FailedPrecondition);
+    )
+    .bind(second_table)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        server::table_definition::set_column_required(
+            &db,
+            td::SetColumnRequiredRequest {
+                profile_name: "second".into(),
+                table_name: "entries".into(),
+                column_id: second_token.0,
+                required: true,
+                expected_row_version: second_token.1,
+            }
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        Code::FailedPrecondition
+    );
 }
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn document_catalog_library_is_global_read_only_and_permission_controlled(pool: PgPool) {
     let (db, admin) = setup(&pool).await;
-    set_modules(&db, admin, "second", &["documents_typst"]).await.unwrap();
+    set_modules(&db, admin, "second", &["documents_typst"])
+        .await
+        .unwrap();
     let catalogs: Vec<(i64, String)> = sqlx::query_as(
         "SELECT definition.id, definition.table_name FROM table_definitions definition
          JOIN schemas profile ON profile.id = definition.schema_id
          WHERE profile.name = 'global' AND definition.is_global = TRUE
            AND definition.table_name IN ('document_templates', 'document_template_versions')
            AND definition.deleted = FALSE ORDER BY definition.table_name",
-    ).fetch_all(&pool).await.unwrap();
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
     assert_eq!(catalogs.len(), 2);
     for profile in ["first", "second"] {
         let count: i64 = sqlx::query_scalar(
@@ -2531,7 +4715,11 @@ async fn document_catalog_library_is_global_read_only_and_permission_controlled(
              JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
              WHERE profile.name = $1 AND definition.deleted = FALSE
                AND binding.owner_module IN ('documents_text', 'documents_typst')",
-        ).bind(profile).fetch_one(&pool).await.unwrap();
+        )
+        .bind(profile)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(count, 5);
     }
     let registered_ids: Vec<i64> = sqlx::query_scalar(
@@ -2541,77 +4729,153 @@ async fn document_catalog_library_is_global_read_only_and_permission_controlled(
     ).fetch_all(&pool).await.unwrap();
     assert_eq!(registered_ids.len(), 12);
     for id in registered_ids {
-        assert_eq!(server::catalog::shared::system_table::reject_system_table_rows_by_id(&pool, id)
-            .await.unwrap_err().code(), Code::FailedPrecondition);
-        let source = server::catalog::shared::table_source::load(&pool, id).await.unwrap();
+        assert_eq!(
+            server::catalog::shared::system_table::reject_system_table_rows_by_id(&pool, id)
+                .await
+                .unwrap_err()
+                .code(),
+            Code::FailedPrecondition
+        );
+        let source = server::catalog::shared::table_source::load(&pool, id)
+            .await
+            .unwrap();
         let storage = source.storage.unwrap();
         assert_eq!(storage.row_writes, RowWritePolicy::Module);
         assert!(storage.columns.iter().all(|column| {
-            !["data", "source_records", "source_code", "template_source", "output"]
-                .contains(&column.physical_name.as_str())
+            ![
+                "data",
+                "source_records",
+                "source_code",
+                "template_source",
+                "output",
+            ]
+            .contains(&column.physical_name.as_str())
         }));
     }
     let template_id: i64 = sqlx::query_scalar(
         "INSERT INTO document_templates (template_name, format, input_table_name)
          VALUES ('Catalog template', 'plain_text', 'invoice') RETURNING id",
-    ).fetch_one(&pool).await.unwrap();
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let version_id: i64 = sqlx::query_scalar(
         "INSERT INTO document_template_versions
             (template_id, version, source_code, source_sha256, renderer_version)
          VALUES ($1, 7, 'Private template source', repeat('a', 64), 'plain-text-v1') RETURNING id",
-    ).bind(template_id).fetch_one(&pool).await.unwrap();
+    )
+    .bind(template_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let reader: Uuid = sqlx::query_scalar(
         "INSERT INTO users (username, role, phone_country)
          VALUES ('library_reader', 'accountant', 'SK') RETURNING id",
-    ).fetch_one(&pool).await.unwrap();
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:first/*', 'read')")
         .execute(&pool).await.unwrap();
     rbac::reload(&pool).await.unwrap();
     let (indexer_tx, _receiver) = tokio::sync::mpsc::channel(8);
-    let rows = TablesDataService { db_pool: db.clone(), indexer_tx };
+    let rows = TablesDataService {
+        db_pool: db.clone(),
+        indexer_tx,
+    };
     let read = |profile: &str, table: &str, id| data::GetTableDataRequest {
-        profile_name: profile.into(), table_name: table.into(), id,
+        profile_name: profile.into(),
+        table_name: table.into(),
+        id,
     };
     for profile in ["global", "first"] {
-        assert_eq!(rows.get_table_data(request(reader, read(profile, "document_templates", template_id)))
-            .await.unwrap_err().code(), Code::PermissionDenied);
+        assert_eq!(
+            rows.get_table_data(request(
+                reader,
+                read(profile, "document_templates", template_id)
+            ))
+            .await
+            .unwrap_err()
+            .code(),
+            Code::PermissionDenied
+        );
     }
     sqlx::query(
         "INSERT INTO role_permissions (role, object, action)
          VALUES ('accountant', 'data:global/document_templates', 'read'),
                 ('accountant', 'data:global/document_template_versions', 'read'),
                 ('accountant', 'data:global/document_templates', 'insert')",
-    ).execute(&pool).await.unwrap();
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     rbac::reload(&pool).await.unwrap();
     for profile in ["global", "first", "second"] {
-        let template = rows.get_table_data(request(reader, read(profile, "document_templates", template_id)))
-            .await.unwrap().into_inner();
+        let template = rows
+            .get_table_data(request(
+                reader,
+                read(profile, "document_templates", template_id),
+            ))
+            .await
+            .unwrap()
+            .into_inner();
         assert_eq!(template.data["template_name"], "Catalog template");
-        let version = rows.get_table_data(request(reader, read(profile, "document_template_versions", version_id)))
-            .await.unwrap().into_inner();
+        let version = rows
+            .get_table_data(request(
+                reader,
+                read(profile, "document_template_versions", version_id),
+            ))
+            .await
+            .unwrap()
+            .into_inner();
         assert_eq!(version.data["version_number"], "7");
         assert_eq!(version.row_version, 1);
         assert!(!version.data.contains_key("source_code"));
     }
-    let mut insert = request(reader, data::PostTableDataRequest {
-        profile_name: "global".into(), table_name: "document_templates".into(),
-        data: HashMap::new(),
-    });
-    insert.metadata_mut().insert("idempotency-key", Uuid::new_v4().to_string().parse().unwrap());
-    insert.metadata_mut().insert("operation-created-at", jiff::Timestamp::now().to_string().parse().unwrap());
-    assert_eq!(rows.post_table_data(insert).await.unwrap_err().code(), Code::FailedPrecondition);
-    let structure = server::table_structure::get_table_structure(
-        &pool, table_structure::GetTableStructureRequest {
-            profile_name: "global".into(), table_names: vec!["document_template_versions".into()],
+    let mut insert = request(
+        reader,
+        data::PostTableDataRequest {
+            profile_name: "global".into(),
+            table_name: "document_templates".into(),
+            data: HashMap::new(),
         },
-    ).await.unwrap();
-    assert!(structure.table_structures["document_template_versions"].columns.iter()
-        .all(|column| column.name != "source_code"));
+    );
+    insert.metadata_mut().insert(
+        "idempotency-key",
+        Uuid::new_v4().to_string().parse().unwrap(),
+    );
+    insert.metadata_mut().insert(
+        "operation-created-at",
+        jiff::Timestamp::now().to_string().parse().unwrap(),
+    );
+    assert_eq!(
+        rows.post_table_data(insert).await.unwrap_err().code(),
+        Code::FailedPrecondition
+    );
+    let structure = server::table_structure::get_table_structure(
+        &pool,
+        table_structure::GetTableStructureRequest {
+            profile_name: "global".into(),
+            table_names: vec!["document_template_versions".into()],
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        structure.table_structures["document_template_versions"]
+            .columns
+            .iter()
+            .all(|column| column.name != "source_code")
+    );
     let queued: Vec<String> = sqlx::query_scalar(
         "SELECT profile_name FROM search_index_outbox
          WHERE table_name = 'document_template_versions' AND row_id = $1 AND operation = 'upsert'
          ORDER BY profile_name",
-    ).bind(version_id).fetch_all(&pool).await.unwrap();
+    )
+    .bind(version_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
     assert_eq!(queued, vec!["first", "second"]);
     for profile in ["first", "second"] {
         set_modules(&db, admin, profile, &[]).await.unwrap();
@@ -2623,13 +4887,28 @@ async fn document_catalog_library_is_global_read_only_and_permission_controlled(
          WHERE profile.name = 'global' AND definition.is_global = TRUE
            AND definition.table_name IN ('document_templates', 'document_template_versions')
            AND definition.deleted = FALSE ORDER BY definition.table_name",
-    ).fetch_all(&pool).await.unwrap();
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
     assert_eq!(retained, catalogs);
-    sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant' AND object LIKE 'data:global/%'")
-        .execute(&pool).await.unwrap();
+    sqlx::query(
+        "DELETE FROM role_permissions WHERE role = 'accountant' AND object LIKE 'data:global/%'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     rbac::reload(&pool).await.unwrap();
-    assert_eq!(rows.get_table_data(request(reader, read("global", "document_templates", template_id)))
-        .await.unwrap_err().code(), Code::PermissionDenied);
+    assert_eq!(
+        rows.get_table_data(request(
+            reader,
+            read("global", "document_templates", template_id)
+        ))
+        .await
+        .unwrap_err()
+        .code(),
+        Code::PermissionDenied
+    );
 }
 
 #[sqlx::test(migrations = false)]
@@ -2645,51 +4924,101 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
     let mut periods = Vec::new();
     let mut first_entries = Vec::new();
     for (profile, amount) in [("first", "12.50"), ("second", "31.25")] {
-        let configuration = TableDefinitionService::new(db.clone()).set_module_configuration(request(
-            admin, td::SetModuleConfigurationRequest {
-                data_access_updates: Vec::new(),
-                scope: Some(td::ModuleScope { target: Some(td::module_scope::Target::ProfileName(profile.into())) }),
-                enabled_modules: vec!["documents_text".into(), "accounting".into()],
-                accounting_currency: "EUR".into(),
-            },
-        )).await.unwrap().into_inner();
+        let configuration = TableDefinitionService::new(db.clone())
+            .set_module_configuration(request(
+                admin,
+                td::SetModuleConfigurationRequest {
+                    data_access_updates: Vec::new(),
+                    scope: Some(td::ModuleScope {
+                        target: Some(td::module_scope::Target::ProfileName(profile.into())),
+                    }),
+                    enabled_modules: vec!["documents_text".into(), "accounting".into()],
+                    accounting_currency: "EUR".into(),
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner();
         assert_eq!(configuration.accounting_currency, "EUR");
-        periods.push(server::modules::accounting::configure_accounting_period(&db, ConfigureAccountingPeriodRequest {
-            profile_name: profile.into(), period_start: "2026-01-01".into(),
-            period_type: AccountingPeriodType::Year.into(), previous_period_id: None,
-            period_end: String::new(),
-        }).await.unwrap());
-        server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
-            profile_name: profile.into(), table_name: "chart".into(), accounting_currency: "EUR".into(),
-            columns: vec![td::ColumnDefinition {
-                name: "Code".into(), field_type: "ACCOUNT".into(), ..Default::default()
-            }],
-            row_display_columns: vec!["Code".into()], ..Default::default()
-        }).await.unwrap();
-        for code in ["311", "604"] {
-            server::tables_data::post_table_data(&db, data::PostTableDataRequest {
-                profile_name: profile.into(), table_name: "chart".into(),
-                data: HashMap::from([("Code".into(), text(code))]),
-            }, &indexer).await.unwrap();
-        }
-        server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
-            profile_name: profile.into(), table_name: "entries".into(), accounting_currency: "EUR".into(),
-            columns: vec![td::ColumnDefinition {
-                name: "accounting".into(), field_type: "ACCOUNTING".into(), currency: "EUR".into(),
+        periods.push(
+            server::modules::accounting::configure_accounting_period(
+                &db,
+                ConfigureAccountingPeriodRequest {
+                    profile_name: profile.into(),
+                    period_start: "2026-01-01".into(),
+                    period_type: AccountingPeriodType::Year.into(),
+                    previous_period_id: None,
+                    period_end: String::new(),
+                },
+            )
+            .await
+            .unwrap(),
+        );
+        server::table_definition::post_table_definition(
+            &db,
+            td::PostTableDefinitionRequest {
+                profile_name: profile.into(),
+                table_name: "chart".into(),
+                accounting_currency: "EUR".into(),
+                columns: vec![td::ColumnDefinition {
+                    name: "Code".into(),
+                    field_type: "ACCOUNT".into(),
+                    ..Default::default()
+                }],
+                row_display_columns: vec!["Code".into()],
                 ..Default::default()
-            }],
-            row_display_columns: vec!["name".into()], ..Default::default()
-        }).await.unwrap();
+            },
+        )
+        .await
+        .unwrap();
+        for code in ["311", "604"] {
+            server::tables_data::post_table_data(
+                &db,
+                data::PostTableDataRequest {
+                    profile_name: profile.into(),
+                    table_name: "chart".into(),
+                    data: HashMap::from([("Code".into(), text(code))]),
+                },
+                &indexer,
+            )
+            .await
+            .unwrap();
+        }
+        server::table_definition::post_table_definition(
+            &db,
+            td::PostTableDefinitionRequest {
+                profile_name: profile.into(),
+                table_name: "entries".into(),
+                accounting_currency: "EUR".into(),
+                columns: vec![td::ColumnDefinition {
+                    name: "accounting".into(),
+                    field_type: "ACCOUNTING".into(),
+                    currency: "EUR".into(),
+                    ..Default::default()
+                }],
+                row_display_columns: vec!["name".into()],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         for (account, side) in [("311", "debit"), ("604", "credit")] {
-            let inserted = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
-                profile_name: profile.into(), table_name: "entries".into(),
-                data: HashMap::from([
-                    ("name".into(), text("SAME")),
-                    ("tax_point_date".into(), text("2026-08-12")),
-                    ("account".into(), text(account)),
-                    (side.into(), text(amount)),
-                ]),
-            }, &indexer).await.unwrap();
+            let inserted = server::tables_data::post_table_data(
+                &db,
+                data::PostTableDataRequest {
+                    profile_name: profile.into(),
+                    table_name: "entries".into(),
+                    data: HashMap::from([
+                        ("name".into(), text("SAME")),
+                        ("tax_point_date".into(), text("2026-08-12")),
+                        ("account".into(), text(account)),
+                        (side.into(), text(amount)),
+                    ]),
+                },
+                &indexer,
+            )
+            .await
+            .unwrap();
             if profile == "first" {
                 first_entries.push((inserted.inserted_id, inserted.row_revision, side));
             }
@@ -2698,14 +5027,25 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
             "SELECT journal.id, journal.total_debit::TEXT, journal.total_credit::TEXT
              FROM general_ledger journal JOIN schemas profile ON profile.id = journal.schema_id
              WHERE profile.name = $1 AND journal.journal_name = 'SAME'",
-        ).bind(profile).fetch_one(&pool).await.unwrap();
-        assert_eq!(journal.1.parse::<rust_decimal::Decimal>().unwrap(), amount.parse::<rust_decimal::Decimal>().unwrap());
+        )
+        .bind(profile)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            journal.1.parse::<rust_decimal::Decimal>().unwrap(),
+            amount.parse::<rust_decimal::Decimal>().unwrap()
+        );
         assert_eq!(journal.1, journal.2);
         journals.push(journal.0);
         let account_count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM ledger_accounts account
              JOIN schemas profile ON profile.id = account.schema_id WHERE profile.name = $1",
-        ).bind(profile).fetch_one(&pool).await.unwrap();
+        )
+        .bind(profile)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(account_count, 2);
         let registered: Vec<(i64, String)> = sqlx::query_as(
             "SELECT definition.id, definition.table_name FROM table_definitions definition
@@ -2715,12 +5055,31 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
         ).bind(profile).fetch_all(&pool).await.unwrap();
         assert_eq!(registered.len(), 22);
         for (id, table) in registered {
-            let source = server::catalog::shared::table_source::load(&pool, id).await.unwrap();
+            let source = server::catalog::shared::table_source::load(&pool, id)
+                .await
+                .unwrap();
             let storage = source.storage.unwrap();
             assert_eq!(storage.schema, "public");
             assert_eq!(storage.relation, table);
-            assert_eq!(storage.row_scope, RowScope::Profile { column: "schema_id".into() });
-            let expected_writes = if matches!(table.as_str(), "currency_revaluation_rules" | "profit_loss_transfer_rules" | "accounting_transfer_policy" | "accounting_transfer_settings" | "accounting_closing_accounts" | "accounting_cash_rounding_accounts" | "accounting_cash_rounding_rules" | "accounting_carry_forward_transfers" | "accounting_carry_forward_lines" | "accounting_carry_forward_conditions") {
+            assert_eq!(
+                storage.row_scope,
+                RowScope::Profile {
+                    column: "schema_id".into()
+                }
+            );
+            let expected_writes = if matches!(
+                table.as_str(),
+                "currency_revaluation_rules"
+                    | "profit_loss_transfer_rules"
+                    | "accounting_transfer_policy"
+                    | "accounting_transfer_settings"
+                    | "accounting_closing_accounts"
+                    | "accounting_cash_rounding_accounts"
+                    | "accounting_cash_rounding_rules"
+                    | "accounting_carry_forward_transfers"
+                    | "accounting_carry_forward_lines"
+                    | "accounting_carry_forward_conditions"
+            ) {
                 RowWritePolicy::Catalog
             } else {
                 RowWritePolicy::Module
@@ -2740,27 +5099,56 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
                 AND to_regclass(quote_ident($1) || '.journal_lines') IS NULL
                 AND to_regclass(quote_ident($1) || '.ledger_accounts') IS NULL
                 AND to_regclass(quote_ident($1) || '.currency_revaluation_rules') IS NULL",
-        ).bind(profile).fetch_one(&pool).await.unwrap();
+        )
+        .bind(profile)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert!(no_profile_storage);
     }
     assert_ne!(journals[0], journals[1]);
     for (id, revision, side) in first_entries {
-        server::tables_data::put_table_data(&db, data::PutTableDataRequest {
-            profile_name: "first".into(), table_name: "entries".into(), id,
-            expected_revision: revision, data: HashMap::from([(side.into(), text("15.00"))]),
-        }, &indexer).await.unwrap();
+        server::tables_data::put_table_data(
+            &db,
+            data::PutTableDataRequest {
+                profile_name: "first".into(),
+                table_name: "entries".into(),
+                id,
+                expected_revision: revision,
+                data: HashMap::from([(side.into(), text("15.00"))]),
+            },
+            &indexer,
+        )
+        .await
+        .unwrap();
     }
     let totals: Vec<(String, rust_decimal::Decimal, rust_decimal::Decimal)> = sqlx::query_as(
         "SELECT profile.name, journal.total_debit, journal.total_credit FROM general_ledger journal
          JOIN schemas profile ON profile.id = journal.schema_id ORDER BY profile.name",
-    ).fetch_all(&pool).await.unwrap();
-    assert_eq!(totals, vec![
-        ("first".into(), rust_decimal::Decimal::new(1500, 2), rust_decimal::Decimal::new(1500, 2)),
-        ("second".into(), rust_decimal::Decimal::new(3125, 2), rust_decimal::Decimal::new(3125, 2)),
-    ]);
-    let same_account_ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM ledger_accounts WHERE full_path = '311' ORDER BY id",
-    ).fetch_all(&pool).await.unwrap();
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        totals,
+        vec![
+            (
+                "first".into(),
+                rust_decimal::Decimal::new(1500, 2),
+                rust_decimal::Decimal::new(1500, 2)
+            ),
+            (
+                "second".into(),
+                rust_decimal::Decimal::new(3125, 2),
+                rust_decimal::Decimal::new(3125, 2)
+            ),
+        ]
+    );
+    let same_account_ids: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE full_path = '311' ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
     assert_eq!(same_account_ids.len(), 2);
     assert_ne!(same_account_ids[0], same_account_ids[1]);
     let reader: Uuid = sqlx::query_scalar(
@@ -2772,75 +5160,190 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
     sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:first/entries', 'read')")
         .execute(&pool).await.unwrap();
     rbac::reload(&pool).await.unwrap();
-    let search = server::search::structured::grpc::Search2Service { db_pool: pool.clone() };
-    let account_search = |profile: &str| search2::Search2Request {
-        profile_name: profile.into(), table_name: "ledger_accounts".into(), ..Default::default()
+    let search = server::search::structured::grpc::Search2Service {
+        db_pool: pool.clone(),
     };
-    assert_eq!(search.search_table(request(reader, account_search("first")))
-        .await.unwrap_err().code(), Code::PermissionDenied);
+    let account_search = |profile: &str| search2::Search2Request {
+        profile_name: profile.into(),
+        table_name: "ledger_accounts".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        search
+            .search_table(request(reader, account_search("first")))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::PermissionDenied
+    );
     sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:first/ledger_accounts', 'read')")
         .execute(&pool).await.unwrap();
     rbac::reload(&pool).await.unwrap();
-    assert_eq!(search.search_table(request(reader, account_search("first")))
-        .await.unwrap().into_inner().total_count, 2);
-    assert_eq!(search.search_table(request(reader, account_search("second")))
-        .await.unwrap_err().code(), Code::PermissionDenied);
-    let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer.clone() };
-    let read = |profile: &str, id| data::GetTableDataRequest {
-        profile_name: profile.into(), table_name: "general_ledger".into(), id,
+    assert_eq!(
+        search
+            .search_table(request(reader, account_search("first")))
+            .await
+            .unwrap()
+            .into_inner()
+            .total_count,
+        2
+    );
+    assert_eq!(
+        search
+            .search_table(request(reader, account_search("second")))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::PermissionDenied
+    );
+    let rows = TablesDataService {
+        db_pool: db.clone(),
+        indexer_tx: indexer.clone(),
     };
-    assert_eq!(rows.get_table_data(request(reader, read("first", journals[0])))
-        .await.unwrap().into_inner().data["journal_name"], "SAME");
-    assert_eq!(rows.get_table_data(request(reader, read("second", journals[1])))
-        .await.unwrap_err().code(), Code::PermissionDenied);
-    assert_eq!(rows.get_table_data(request(admin, read("first", journals[1])))
-        .await.unwrap_err().code(), Code::NotFound);
-    assert_eq!(server::modules::accounting::close_journal(&db, CloseJournalRequest {
-        profile_name: "first".into(), journal_id: journals[1],
-    }, admin).await.unwrap_err().code(), Code::NotFound);
-    let still_open: bool = sqlx::query_scalar("SELECT closed_at IS NULL FROM general_ledger WHERE id = $1")
-        .bind(journals[1]).fetch_one(&pool).await.unwrap();
+    let read = |profile: &str, id| data::GetTableDataRequest {
+        profile_name: profile.into(),
+        table_name: "general_ledger".into(),
+        id,
+    };
+    assert_eq!(
+        rows.get_table_data(request(reader, read("first", journals[0])))
+            .await
+            .unwrap()
+            .into_inner()
+            .data["journal_name"],
+        "SAME"
+    );
+    assert_eq!(
+        rows.get_table_data(request(reader, read("second", journals[1])))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::PermissionDenied
+    );
+    assert_eq!(
+        rows.get_table_data(request(admin, read("first", journals[1])))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::NotFound
+    );
+    assert_eq!(
+        server::modules::accounting::close_journal(
+            &db,
+            CloseJournalRequest {
+                profile_name: "first".into(),
+                journal_id: journals[1],
+            },
+            admin
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        Code::NotFound
+    );
+    let still_open: bool =
+        sqlx::query_scalar("SELECT closed_at IS NULL FROM general_ledger WHERE id = $1")
+            .bind(journals[1])
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert!(still_open);
     for ((profile, journal), period) in ["first", "second"].into_iter().zip(journals).zip(periods) {
-        server::modules::accounting::close_journal(&db, CloseJournalRequest {
-            profile_name: profile.into(), journal_id: journal,
-        }, admin).await.unwrap();
-        test_support::close_balance_only_fixture(&db, CloseAccountingPeriodRequest {
-            period_id: period.id, ..Default::default()
-        }, admin).await.unwrap();
+        server::modules::accounting::close_journal(
+            &db,
+            CloseJournalRequest {
+                profile_name: profile.into(),
+                journal_id: journal,
+            },
+            admin,
+        )
+        .await
+        .unwrap();
+        test_support::close_balance_only_fixture(
+            &db,
+            CloseAccountingPeriodRequest {
+                period_id: period.id,
+                ..Default::default()
+            },
+            admin,
+        )
+        .await
+        .unwrap();
         let snapshot: (i64, i64) = sqlx::query_as(
             "SELECT id, schema_id FROM accounting_period_balances WHERE period_id = $1 ORDER BY id LIMIT 1",
         ).bind(period.id).fetch_one(&pool).await.unwrap();
         let owner: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
-            .bind(profile).fetch_one(&pool).await.unwrap();
+            .bind(profile)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(snapshot.1, owner);
         let read_snapshot = |profile: &str| data::GetTableDataRequest {
-            profile_name: profile.into(), table_name: "accounting_period_balances".into(), id: snapshot.0,
+            profile_name: profile.into(),
+            table_name: "accounting_period_balances".into(),
+            id: snapshot.0,
         };
-        let balance = rows.get_table_data(request(admin, read_snapshot(profile))).await.unwrap().into_inner();
+        let balance = rows
+            .get_table_data(request(admin, read_snapshot(profile)))
+            .await
+            .unwrap()
+            .into_inner();
         assert!(balance.data.contains_key("account_segments"));
         assert!(balance.data.contains_key("closing_balance"));
         assert!(!balance.data.contains_key("schema_id"));
-        let other = if profile == "first" { "second" } else { "first" };
-        assert_eq!(rows.get_table_data(request(admin, read_snapshot(other))).await.unwrap_err().code(), Code::NotFound);
+        let other = if profile == "first" {
+            "second"
+        } else {
+            "first"
+        };
+        assert_eq!(
+            rows.get_table_data(request(admin, read_snapshot(other)))
+                .await
+                .unwrap_err()
+                .code(),
+            Code::NotFound
+        );
     }
-    for table in ["ledger_accounts", "general_ledger", "journal_lines", "accounting_period_balances"] {
-        assert_eq!(server::tables_data::post_table_data(&db, data::PostTableDataRequest {
-            profile_name: "first".into(), table_name: table.into(), data: HashMap::new(),
-        }, &indexer).await.unwrap_err().code(), Code::FailedPrecondition);
+    for table in [
+        "ledger_accounts",
+        "general_ledger",
+        "journal_lines",
+        "accounting_period_balances",
+    ] {
+        assert_eq!(
+            server::tables_data::post_table_data(
+                &db,
+                data::PostTableDataRequest {
+                    profile_name: "first".into(),
+                    table_name: table.into(),
+                    data: HashMap::new(),
+                },
+                &indexer
+            )
+            .await
+            .unwrap_err()
+            .code(),
+            Code::FailedPrecondition
+        );
     }
     let internal_catalogs: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM table_definitions WHERE table_name IN
          ('profile_account_definitions', 'table_accounting_definitions')",
-    ).fetch_one(&pool).await.unwrap();
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(internal_catalogs, 0);
 }
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: PgPool) {
-    use server::currency_conversion::{self, ConversionContext, ConversionPurpose, ConversionRequest, ConversionTarget, RecordReference};
     use common::proto::komp_ac::exchange_rates::ListConversionEvidenceRequest;
+    use server::currency_conversion::{
+        self, ConversionContext, ConversionPurpose, ConversionRequest, ConversionTarget,
+        RecordReference,
+    };
     let (db, admin) = setup(&pool).await;
     let initial: (i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE definition.is_global), count(*) FILTER (WHERE NOT definition.is_global)
@@ -2849,17 +5352,32 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
     ).fetch_one(&pool).await.unwrap();
     assert_eq!(initial, (2, 0));
     let (indexer, _receiver) = tokio::sync::mpsc::channel(64);
-    let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer.clone() };
+    let rows = TablesDataService {
+        db_pool: db.clone(),
+        indexer_tx: indexer.clone(),
+    };
     let mut recorded = Vec::new();
     let mut targets = Vec::new();
     for (profile, amount) in [("first", "12.34567"), ("second", "98.76543")] {
-        set_modules(&db, admin, profile, &["documents_text", "exchange_rates"]).await.unwrap();
+        set_modules(&db, admin, profile, &["documents_text", "exchange_rates"])
+            .await
+            .unwrap();
         sqlx::query("UPDATE schemas SET accounting_currency = 'EUR' WHERE name = $1")
-            .bind(profile).execute(&pool).await.unwrap();
-        let input = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
-            profile_name: profile.into(), table_name: "notes".into(),
-            data: HashMap::from([("Note".into(), text("Invoice"))]),
-        }, &indexer).await.unwrap();
+            .bind(profile)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let input = server::tables_data::post_table_data(
+            &db,
+            data::PostTableDataRequest {
+                profile_name: profile.into(),
+                table_name: "notes".into(),
+                data: HashMap::from([("Note".into(), text("Invoice"))]),
+            },
+            &indexer,
+        )
+        .await
+        .unwrap();
         let (table_id, physical): (i64, String) = sqlx::query_as(
             "SELECT definition.id, column_meta.physical_name FROM table_definitions definition
              JOIN schemas profile ON profile.id = definition.schema_id
@@ -2867,53 +5385,103 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
              WHERE profile.name = $1 AND definition.table_name = 'notes' AND column_meta.display_name = 'Note'",
         ).bind(profile).fetch_one(&pool).await.unwrap();
         let target = RecordReference {
-            table_definition_id: table_id, record_id: input.inserted_id,
-            row_revision: input.row_revision, column_physical_name: physical,
+            table_definition_id: table_id,
+            record_id: input.inserted_id,
+            row_revision: input.row_revision,
+            column_physical_name: physical,
         };
         let mut tx = db.begin().await.unwrap();
-        let receipt = currency_conversion::convert(&mut tx, &ConversionRequest {
-            profile_name: profile.into(),
-            original: server::column_types::IsoMoney::from_decimal(amount.parse().unwrap(), rusty_money::iso::EUR),
-            target_currency: rusty_money::iso::EUR, basis_date: "2026-09-09".parse().unwrap(),
-            rounding: td::MoneyRounding::None, purpose: ConversionPurpose::Posting, options: None,
-        }, ConversionContext { actor: admin, target: ConversionTarget::Record(target.clone()) }).await.unwrap();
+        let receipt = currency_conversion::convert(
+            &mut tx,
+            &ConversionRequest {
+                profile_name: profile.into(),
+                original: server::column_types::IsoMoney::from_decimal(
+                    amount.parse().unwrap(),
+                    rusty_money::iso::EUR,
+                ),
+                target_currency: rusty_money::iso::EUR,
+                basis_date: "2026-09-09".parse().unwrap(),
+                rounding: td::MoneyRounding::None,
+                purpose: ConversionPurpose::Posting,
+                options: None,
+            },
+            ConversionContext {
+                actor: admin,
+                target: ConversionTarget::Record(target.clone()),
+            },
+        )
+        .await
+        .unwrap();
         tx.commit().await.unwrap();
         let stored: (i64, i64, rust_decimal::Decimal, Uuid) = sqlx::query_as(
             "SELECT schema_id, metadata_id, converted_amount, selected_by_user_id FROM currency_conversions WHERE id = $1",
         ).bind(receipt.evidence_id).fetch_one(&pool).await.unwrap();
         assert_eq!(stored.2, amount.parse::<rust_decimal::Decimal>().unwrap());
         assert_eq!(stored.3, admin);
-        let metadata_owner: i64 = sqlx::query_scalar("SELECT schema_id FROM currency_conversion_metadata WHERE id = $1")
-            .bind(stored.1).fetch_one(&pool).await.unwrap();
+        let metadata_owner: i64 =
+            sqlx::query_scalar("SELECT schema_id FROM currency_conversion_metadata WHERE id = $1")
+                .bind(stored.1)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(metadata_owner, stored.0);
-        let source = server::catalog::shared::table_source::load(&pool, receipt.table_definition_id).await.unwrap();
+        let source =
+            server::catalog::shared::table_source::load(&pool, receipt.table_definition_id)
+                .await
+                .unwrap();
         let storage = source.storage.unwrap();
         assert_eq!(storage.schema, "public");
-        assert_eq!(storage.row_scope, RowScope::Profile { column: "schema_id".into() });
+        assert_eq!(
+            storage.row_scope,
+            RowScope::Profile {
+                column: "schema_id".into()
+            }
+        );
         assert_eq!(storage.row_writes, RowWritePolicy::Module);
-        assert_eq!(storage.links[0].target_table, "currency_conversion_metadata");
+        assert_eq!(
+            storage.links[0].target_table,
+            "currency_conversion_metadata"
+        );
         let absent: bool = sqlx::query_scalar(
             "SELECT to_regclass(quote_ident($1) || '.currency_conversions') IS NULL
                 AND to_regclass(quote_ident($1) || '.currency_conversion_metadata') IS NULL",
-        ).bind(profile).fetch_one(&pool).await.unwrap();
+        )
+        .bind(profile)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert!(absent);
-        let history = server::modules::exchange_rates::list_conversion_evidence(&pool, ListConversionEvidenceRequest {
-            profile_name: profile.into(), table_name: "notes".into(), record_id: input.inserted_id,
-            column_name: "Note".into(), ..Default::default()
-        }).await.unwrap();
+        let history = server::modules::exchange_rates::list_conversion_evidence(
+            &pool,
+            ListConversionEvidenceRequest {
+                profile_name: profile.into(),
+                table_name: "notes".into(),
+                record_id: input.inserted_id,
+                column_name: "Note".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(history.evidence.len(), 1);
         assert_eq!(history.evidence[0].evidence_id, receipt.evidence_id);
         let jobs: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM search_index_outbox WHERE profile_name = $1
              AND table_name IN ('currency_conversions', 'currency_conversion_metadata')",
-        ).bind(profile).fetch_one(&pool).await.unwrap();
+        )
+        .bind(profile)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(jobs, 2);
         recorded.push((receipt.evidence_id, stored.1));
         targets.push(target);
     }
     assert_ne!(recorded[0].0, recorded[1].0);
     let read = |profile: &str, table: &str, id| data::GetTableDataRequest {
-        profile_name: profile.into(), table_name: table.into(), id,
+        profile_name: profile.into(),
+        table_name: table.into(),
+        id,
     };
     let reader: Uuid = sqlx::query_scalar(
         "INSERT INTO users (username, role, phone_country) VALUES ('rate_reader', 'accountant', 'SK') RETURNING id",
@@ -2922,47 +5490,120 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
         "INSERT INTO role_permissions (role, object, action) VALUES
          ('accountant', 'data:first/currency_conversions', 'read'),
          ('accountant', 'data:first/currency_conversion_metadata', 'read')",
-    ).execute(&pool).await.unwrap();
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     rbac::reload(&pool).await.unwrap();
-    let first = rows.get_table_data(request(reader, read("first", "currency_conversions", recorded[0].0)))
-        .await.unwrap().into_inner();
+    let first = rows
+        .get_table_data(request(
+            reader,
+            read("first", "currency_conversions", recorded[0].0),
+        ))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(first.data["converted_amount"], "12.34567");
     assert!(!first.data.contains_key("schema_id"));
     assert!(!first.data.contains_key("metadata_id_version"));
-    assert_eq!(first.resolved_links["metadata_id"].saved.as_ref().unwrap().data["module_id"], "exchange_rates");
-    assert_eq!(rows.get_table_data(request(reader, read("second", "currency_conversions", recorded[1].0)))
-        .await.unwrap_err().code(), Code::PermissionDenied);
-    for (table, foreign_id) in [("currency_conversions", recorded[1].0), ("currency_conversion_metadata", recorded[1].1)] {
-        assert_eq!(rows.get_table_data(request(admin, read("first", table, foreign_id)))
-            .await.unwrap_err().code(), Code::NotFound);
+    assert_eq!(
+        first.resolved_links["metadata_id"]
+            .saved
+            .as_ref()
+            .unwrap()
+            .data["module_id"],
+        "exchange_rates"
+    );
+    assert_eq!(
+        rows.get_table_data(request(
+            reader,
+            read("second", "currency_conversions", recorded[1].0)
+        ))
+        .await
+        .unwrap_err()
+        .code(),
+        Code::PermissionDenied
+    );
+    for (table, foreign_id) in [
+        ("currency_conversions", recorded[1].0),
+        ("currency_conversion_metadata", recorded[1].1),
+    ] {
+        assert_eq!(
+            rows.get_table_data(request(admin, read("first", table, foreign_id)))
+                .await
+                .unwrap_err()
+                .code(),
+            Code::NotFound
+        );
     }
-    let search = server::search::structured::grpc::Search2Service { db_pool: pool.clone() };
-    let found = search.search_table(request(reader, search2::Search2Request {
-        profile_name: "first".into(), table_name: "currency_conversions".into(), ..Default::default()
-    })).await.unwrap().into_inner();
+    let search = server::search::structured::grpc::Search2Service {
+        db_pool: pool.clone(),
+    };
+    let found = search
+        .search_table(request(
+            reader,
+            search2::Search2Request {
+                profile_name: "first".into(),
+                table_name: "currency_conversions".into(),
+                ..Default::default()
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(found.total_count, 1);
     assert_eq!(found.hits[0].id, recorded[0].0);
     let conversion_request = ConversionRequest {
         profile_name: "first".into(),
-        original: server::column_types::IsoMoney::from_decimal(rust_decimal::Decimal::ONE, rusty_money::iso::EUR),
-        target_currency: rusty_money::iso::EUR, basis_date: "2026-09-09".parse().unwrap(),
-        rounding: td::MoneyRounding::None, purpose: ConversionPurpose::Posting, options: None,
+        original: server::column_types::IsoMoney::from_decimal(
+            rust_decimal::Decimal::ONE,
+            rusty_money::iso::EUR,
+        ),
+        target_currency: rusty_money::iso::EUR,
+        basis_date: "2026-09-09".parse().unwrap(),
+        rounding: td::MoneyRounding::None,
+        purpose: ConversionPurpose::Posting,
+        options: None,
     };
     let mut tx = db.begin().await.unwrap();
-    assert_eq!(currency_conversion::convert(&mut tx, &conversion_request, ConversionContext {
-        actor: admin, target: ConversionTarget::Record(targets[1].clone()),
-    }).await.unwrap_err().code(), Code::InvalidArgument);
+    assert_eq!(
+        currency_conversion::convert(
+            &mut tx,
+            &conversion_request,
+            ConversionContext {
+                actor: admin,
+                target: ConversionTarget::Record(targets[1].clone()),
+            }
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        Code::InvalidArgument
+    );
     tx.rollback().await.unwrap();
     let mut tx = db.begin().await.unwrap();
-    currency_conversion::convert(&mut tx, &conversion_request, ConversionContext {
-        actor: admin, target: ConversionTarget::Record(targets[0].clone()),
-    }).await.unwrap();
+    currency_conversion::convert(
+        &mut tx,
+        &conversion_request,
+        ConversionContext {
+            actor: admin,
+            target: ConversionTarget::Record(targets[0].clone()),
+        },
+    )
+    .await
+    .unwrap();
     tx.rollback().await.unwrap();
     let counts: (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM currency_conversions), (SELECT count(*) FROM currency_conversion_metadata)",
     ).fetch_one(&pool).await.unwrap();
     assert_eq!(counts, (2, 2));
-    assert_eq!(set_modules(&db, admin, "first", &["documents_text"]).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(
+        set_modules(&db, admin, "first", &["documents_text"])
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
 
     let batch: i64 = sqlx::query_scalar(
         "INSERT INTO exchange_rate_import_batches (source_id, requested_from, requested_through, endpoint, source_payload)
@@ -2975,33 +5616,76 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
          VALUES ('ecb', '2026-09-08', 'EUR', 1, 'USD', 1.12567, 'fixture', repeat('a', 64), repeat('b', 64), $1)
          RETURNING id",
     ).bind(batch).fetch_one(&pool).await.unwrap();
-    assert_eq!(rows.get_table_data(request(reader, read("global", "official_direct_rate_observations", observation)))
-        .await.unwrap_err().code(), Code::PermissionDenied);
+    assert_eq!(
+        rows.get_table_data(request(
+            reader,
+            read("global", "official_direct_rate_observations", observation)
+        ))
+        .await
+        .unwrap_err()
+        .code(),
+        Code::PermissionDenied
+    );
     sqlx::query(
         "INSERT INTO role_permissions (role, object, action) VALUES
          ('accountant', 'data:global/official_direct_rate_observations', 'read'),
          ('accountant', 'data:global/exchange_rate_import_batches', 'read')",
-    ).execute(&pool).await.unwrap();
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     rbac::reload(&pool).await.unwrap();
-    let official = rows.get_table_data(request(reader, read("global", "official_direct_rate_observations", observation)))
-        .await.unwrap().into_inner();
+    let official = rows
+        .get_table_data(request(
+            reader,
+            read("global", "official_direct_rate_observations", observation),
+        ))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(official.data["foreign_units"], "1.12567");
-    let imported = rows.get_table_data(request(reader, read("global", "exchange_rate_import_batches", batch)))
-        .await.unwrap().into_inner();
+    let imported = rows
+        .get_table_data(request(
+            reader,
+            read("global", "exchange_rate_import_batches", batch),
+        ))
+        .await
+        .unwrap()
+        .into_inner();
     assert!(!imported.data.contains_key("source_payload"));
     assert_eq!(imported.data["status"], "running");
     sqlx::query("UPDATE exchange_rate_import_batches SET status = 'succeeded', completed_at = CURRENT_TIMESTAMP WHERE id = $1")
         .bind(batch).execute(&pool).await.unwrap();
-    let imported = rows.get_table_data(request(reader, read("global", "exchange_rate_import_batches", batch)))
-        .await.unwrap().into_inner();
+    let imported = rows
+        .get_table_data(request(
+            reader,
+            read("global", "exchange_rate_import_batches", batch),
+        ))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(imported.data["status"], "succeeded");
     for (profile, table) in [
-        ("first", "currency_conversions"), ("first", "currency_conversion_metadata"),
-        ("global", "official_direct_rate_observations"), ("global", "exchange_rate_import_batches"),
+        ("first", "currency_conversions"),
+        ("first", "currency_conversion_metadata"),
+        ("global", "official_direct_rate_observations"),
+        ("global", "exchange_rate_import_batches"),
     ] {
-        assert_eq!(server::tables_data::post_table_data(&db, data::PostTableDataRequest {
-            profile_name: profile.into(), table_name: table.into(), data: HashMap::new(),
-        }, &indexer).await.unwrap_err().code(), Code::FailedPrecondition);
+        assert_eq!(
+            server::tables_data::post_table_data(
+                &db,
+                data::PostTableDataRequest {
+                    profile_name: profile.into(),
+                    table_name: table.into(),
+                    data: HashMap::new(),
+                },
+                &indexer
+            )
+            .await
+            .unwrap_err()
+            .code(),
+            Code::FailedPrecondition
+        );
     }
     let ids_before: Vec<i64> = sqlx::query_scalar("SELECT table_definition_id FROM table_storage_bindings WHERE owner_module = 'exchange_rates' ORDER BY table_definition_id")
         .fetch_all(&pool).await.unwrap();

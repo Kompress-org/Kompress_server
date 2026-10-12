@@ -1,5 +1,5 @@
-use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::db::DatabaseContext;
+use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use std::collections::HashSet;
 
 use crate::table_definition::managed_table::ManagedTableKind;
@@ -34,20 +34,34 @@ pub async fn set_row_display_columns(
 ) -> Result<SetRowDisplayColumnsResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d00d91ff597c"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-d00d91ff597c",
+        ));
     }
-    let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
+    let table_name =
+        validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
     if request.expected_row_version < 1 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4329f0cb8921"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-4329f0cb8921",
+        ));
     }
 
     let mut seen = HashSet::new();
     for column in &request.row_display_columns {
         if column == "id" {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-19b5ae27b1bd"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-19b5ae27b1bd",
+            ));
         }
         if !seen.insert(column) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-ca92b915e26d", &[("v0", format!("{}", column))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-ca92b915e26d",
+                &[("v0", format!("{}", column))],
+            ));
         }
     }
 
@@ -75,10 +89,21 @@ pub async fn set_row_display_columns(
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
 
     let source = crate::catalog::shared::table_source::load(&mut *tx, table.id).await?;
-    crate::catalog::shared::features::CatalogFeatures::new(table.table_kind, &source.relation, source.storage.as_ref())
-        .require(common::proto::komp_ac::table_definition::CatalogFeature::RowDisplayColumns)?;
+    crate::catalog::shared::features::CatalogFeatures::new(
+        table.table_kind,
+        &source.relation,
+        source.storage.as_ref(),
+    )
+    .require(common::proto::komp_ac::table_definition::CatalogFeature::RowDisplayColumns)?;
     if table.row_revision != request.expected_row_version {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7354ec7031c8", &[("v0", format!("{}", request.expected_row_version)), ("v1", format!("{}", table.row_revision))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-7354ec7031c8",
+            &[
+                ("v0", format!("{}", request.expected_row_version)),
+                ("v1", format!("{}", table.row_revision)),
+            ],
+        ));
     }
 
     let columns = sqlx::query_as::<_, DisplayColumn>(
@@ -94,9 +119,11 @@ pub async fn set_row_display_columns(
     for column in &columns {
         names.insert(&column.display_name, &column.physical_name)?;
     }
-    let physical_display = request.row_display_columns.iter().map(|alias| {
-        names.physical(alias).map(str::to_owned)
-    }).collect::<Result<Vec<_>, _>>()?;
+    let physical_display = request
+        .row_display_columns
+        .iter()
+        .map(|alias| names.physical(alias).map(str::to_owned))
+        .collect::<Result<Vec<_>, _>>()?;
     let response = store_row_display_columns(&mut tx, table.id, physical_display, false).await?;
     schema_change.commit(tx).await.map_err(|error| {
         crate::error::internal(format!("Failed to commit transaction: {error}"))
@@ -119,7 +146,11 @@ pub(crate) async fn store_row_display_columns(
     let columns = sqlx::query_as::<_, DisplayColumn>(
         "SELECT display_name, physical_name, hidden_from_forms
          FROM table_definition_columns WHERE table_definition_id = $1",
-    ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    )
+    .bind(table_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
     let mut names = crate::catalog::shared::row_data::ColumnNames::default();
     for column in &columns {
         names.insert(&column.display_name, &column.physical_name)?;
@@ -131,26 +162,45 @@ pub(crate) async fn store_row_display_columns(
     let mut seen_physical = HashSet::new();
     for physical in &physical_display {
         if !seen_physical.insert(physical) {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b4704251f4ce"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-b4704251f4ce",
+            ));
         }
         if reset_override && physical == "id" {
             continue;
         }
         let display_name = names.alias(physical)?;
         let column = columns_by_name.get(physical.as_str()).ok_or_else(|| {
-            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c9041d6bd2c4", &[("v0", format!("{}", display_name))])
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-c9041d6bd2c4",
+                &[("v0", format!("{}", display_name))],
+            )
         })?;
         if column.hidden_from_forms {
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-b8f339241ca4", &[("v0", format!("{}", display_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-b8f339241ca4",
+                &[("v0", format!("{}", display_name))],
+            ));
         }
     }
 
-    let display_columns = physical_display.iter().map(|physical| {
-        if reset_override && physical == "id" { return Ok(physical.clone()); }
-        names.alias(physical).map(str::to_owned)
-    })
+    let display_columns = physical_display
+        .iter()
+        .map(|physical| {
+            if reset_override && physical == "id" {
+                return Ok(physical.clone());
+            }
+            names.alias(physical).map(str::to_owned)
+        })
         .collect::<Result<Vec<_>, _>>()?;
-    let display_override = if source.catalog_managed() && !reset_override { Some(physical_display) } else { None };
+    let display_override = if source.catalog_managed() && !reset_override {
+        Some(physical_display)
+    } else {
+        None
+    };
     let row_version = if table.row_display_columns == display_columns
         && table.module_row_display_columns_override == display_override
     {

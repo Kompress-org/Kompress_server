@@ -6,17 +6,17 @@ use sqlx::{Error as SqlxError, PgPool, Row};
 use steel::parser::parser::Parser as SteelParser;
 use tonic::Status;
 
+use crate::catalog::shared::table_data_state::table_column_has_data_in_tx;
 use crate::script_support::link_resolution::LinkResolver;
 use crate::script_support::naming::ScriptNaming;
-use crate::catalog::shared::table_data_state::table_column_has_data_in_tx;
 use crate::steel::sandbox::safety::validate_script_is_read_only;
 use crate::steel::sandbox::whitelist::validate_script_before_storage;
 use crate::table_script::dependencies::DependencyAnalyzer;
 use crate::table_script::validation::{
-    validate_math_operations_column_types, validate_money_expression,
-    validate_no_target_column_self_reference, validate_ledger_effect_targets,
-    validate_related_aggregates, validate_script_basic_syntax,
-    validate_script_column_references, validate_target_column, SYSTEM_COLUMNS,
+    SYSTEM_COLUMNS, validate_ledger_effect_targets, validate_math_operations_column_types,
+    validate_money_expression, validate_no_target_column_self_reference,
+    validate_related_aggregates, validate_script_basic_syntax, validate_script_column_references,
+    validate_target_column,
 };
 
 /// Handles the creation of a new table script with dependency validation.
@@ -25,7 +25,17 @@ pub async fn post_table_script(
     request: PostTableScriptRequest,
 ) -> Result<TableScriptResponse, Status> {
     let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
-    let response = store_table_script(&mut tx, ScriptDefinition { table_definition_id: request.table_definition_id, target_column: request.target_column, script: request.script, description: Some(request.description) }, ScriptWritePolicy::EditEmptyTarget).await?;
+    let response = store_table_script(
+        &mut tx,
+        ScriptDefinition {
+            table_definition_id: request.table_definition_id,
+            target_column: request.target_column,
+            script: request.script,
+            description: Some(request.description),
+        },
+        ScriptWritePolicy::EditEmptyTarget,
+    )
+    .await?;
     tx.commit().await.map_err(crate::error::internal)?;
     Ok(response)
 }
@@ -74,8 +84,12 @@ pub(crate) async fn store_table_script(
     .await
     .map_err(|e| crate::error::internal(format!("Failed to fetch table definition: {}", e)))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-93b52574669c"))?;
-    crate::catalog::shared::features::require(&mut **tx, request.table_definition_id,
-        common::proto::komp_ac::table_definition::CatalogFeature::Scripts).await?;
+    crate::catalog::shared::features::require(
+        &mut **tx,
+        request.table_definition_id,
+        common::proto::komp_ac::table_definition::CatalogFeature::Scripts,
+    )
+    .await?;
 
     if policy == ScriptWritePolicy::EditEmptyTarget {
         let naming = ScriptNaming::load(tx, table_def.schema_id, table_def.id).await?;
@@ -83,15 +97,26 @@ pub(crate) async fn store_table_script(
         request.script = naming.to_stored(&request.script)?;
     }
     if SYSTEM_COLUMNS.contains(&request.target_column.as_str()) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-78af9fb547a5"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-78af9fb547a5",
+        ));
     }
     let physical_columns = crate::table_script::validation::physical_validation_columns(
-        &mut **tx, table_def.id, table_def.columns.clone(),
-    ).await?;
+        &mut **tx,
+        table_def.id,
+        table_def.columns.clone(),
+    )
+    .await?;
     let stored_columns = serde_json::from_value::<Vec<ColumnDefinition>>(physical_columns.clone())
         .map_err(crate::error::internal)?;
-    let expressions = SteelParser::parse(&request.script)
-        .map_err(|error| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4522195289f1", &[("detail0", format!("{}", error))]))?;
+    let expressions = SteelParser::parse(&request.script).map_err(|error| {
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-4522195289f1",
+            &[("detail0", format!("{}", error))],
+        )
+    })?;
     let parsed_script = crate::steel::decimal_transform::transform(&request.script)
         .map_err(Status::invalid_argument)?;
     validate_script_before_storage(&parsed_script)?;
@@ -107,8 +132,13 @@ pub(crate) async fn store_table_script(
         .into_iter()
         .find(|column| column.name == request.target_column)
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-5542691eaa4c"))?;
-    if crate::table_definition::models::column_semantics(&target_column.field_type, None).read_only {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-294fd4d93c2b", &[("v0", format!("{}", request.target_column))]));
+    if crate::table_definition::models::column_semantics(&target_column.field_type, None).read_only
+    {
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-294fd4d93c2b",
+            &[("v0", format!("{}", request.target_column))],
+        ));
     }
     let target_currency = (!target_column.currency.is_empty()).then_some(target_column.currency);
 
@@ -126,20 +156,31 @@ pub(crate) async fn store_table_script(
     .bind(&target_physical_column)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to inspect projection target: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to inspect projection target: {error}"))
+    })?;
     if target_is_projection {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-9b6485ad9906", &[("v0", format!("{}", request.target_column))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-9b6485ad9906",
+            &[("v0", format!("{}", request.target_column))],
+        ));
     }
 
-    if policy == ScriptWritePolicy::EditEmptyTarget && table_column_has_data_in_tx(
-        tx,
-        &table_def.schema_name,
-        &table_def.table_name,
-        &target_physical_column,
-    )
-    .await?
+    if policy == ScriptWritePolicy::EditEmptyTarget
+        && table_column_has_data_in_tx(
+            tx,
+            &table_def.schema_name,
+            &table_def.table_name,
+            &target_physical_column,
+        )
+        .await?
     {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-3e4de81f7f4b", &[("v0", format!("{}", request.target_column))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-3e4de81f7f4b",
+            &[("v0", format!("{}", request.target_column))],
+        ));
     }
 
     // Every validation below reads columns and types from the table a script
@@ -182,7 +223,11 @@ pub(crate) async fn store_table_script(
     )
     .await?;
 
-    let stored_script = if policy == ScriptWritePolicy::RestoreMissing { request.script.clone() } else { parsed_script };
+    let stored_script = if policy == ScriptWritePolicy::RestoreMissing {
+        request.script.clone()
+    } else {
+        parsed_script
+    };
     let stored_target_column = request.target_column.clone();
 
     // Dependencies are read off the stored script, so they record real names
@@ -210,7 +255,10 @@ pub(crate) async fn store_table_script(
         })
         .count();
     if aggregate_count > 16 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-78b7ac673cfe"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-78b7ac673cfe",
+        ));
     }
 
     if policy == ScriptWritePolicy::RestoreMissing {
@@ -218,10 +266,17 @@ pub(crate) async fn store_table_script(
             "SELECT id, script, target_column_type, description FROM table_scripts WHERE table_definitions_id = $1 AND target_column = $2",
         ).bind(table_def.id).bind(&stored_target_column).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
         if let Some((id, script, kind, description)) = existing {
-            if script != stored_script || kind != column_type || description != request.description {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-60c1bf92e524"));
+            if script != stored_script || kind != column_type || description != request.description
+            {
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-60c1bf92e524",
+                ));
             }
-            return Ok(TableScriptResponse { id, warnings: String::new() });
+            return Ok(TableScriptResponse {
+                id,
+                warnings: String::new(),
+            });
         }
     }
 
@@ -274,26 +329,26 @@ pub(crate) async fn store_table_script(
     let warnings = generate_warnings(&dependencies);
 
     Ok(TableScriptResponse {
-        id: script_record
-            .try_get("id")
-            .map_err(|error| crate::error::internal(format!("Failed to read script id: {}", error)))?,
+        id: script_record.try_get("id").map_err(|error| {
+            crate::error::internal(format!("Failed to read script id: {}", error))
+        })?,
         warnings,
     })
 }
 /// Generate helpful warnings for script dependencies
-fn generate_warnings(
-    dependencies: &[crate::table_script::dependencies::Dependency],
-) -> String {
+fn generate_warnings(dependencies: &[crate::table_script::dependencies::Dependency]) -> String {
     let mut warnings = Vec::new();
 
     // Check for many dependencies
     if dependencies.len() > 5 {
-        warnings.push(crate::i18n::text_args("server-script-dependency-warning", &[("count", dependencies.len().to_string())]));
+        warnings.push(crate::i18n::text_args(
+            "server-script-dependency-warning",
+            &[("count", dependencies.len().to_string())],
+        ));
     }
 
     warnings.join(" ")
 }
-
 
 #[cfg(test)]
 mod tests {

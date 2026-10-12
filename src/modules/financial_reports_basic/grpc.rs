@@ -40,7 +40,10 @@ async fn require_source_access(
 impl FinancialReportsService {
     async fn authorize<T>(&self, request: &Request<T>, profile: &str) -> Result<String, Status> {
         if profile.trim().is_empty() {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-64a87b5c1606"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-64a87b5c1606",
+            ));
         }
         let role = rbac::role_of(&self.db_pool, request).await?;
         rbac::authorize_journal_for_role(&role, profile, rbac::action::READ)?;
@@ -60,9 +63,17 @@ impl FinancialReportsService {
                    JOIN schemas profile ON profile.id = definition.schema_id
                    WHERE definition.id = $1 AND profile.name = $2 AND definition.deleted = FALSE
                )"#,
-        ).bind(id).bind(profile).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        )
+        .bind(id)
+        .bind(profile)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
         if !exists {
-            return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-289a253ce037"));
+            return Err(crate::i18n::status(
+                tonic::Code::PermissionDenied,
+                "server-289a253ce037",
+            ));
         }
         rbac::authorize_catalogue_read_on(&mut **tx, role, id).await
     }
@@ -114,7 +125,8 @@ impl FinancialReports for FinancialReportsService {
         request: Request<FinancialReportRequest>,
     ) -> Result<Response<FinancialReportBundle>, Status> {
         let selection = ActivitySelection::parse(request.get_ref())?;
-        let role = self.authorize(&request, &request.get_ref().profile_name)
+        let role = self
+            .authorize(&request, &request.get_ref().profile_name)
             .await?;
         let mut tx = self.begin(true).await?;
         let report = self.prepare(&request, &mut tx, &selection, &role).await?;
@@ -129,12 +141,22 @@ impl FinancialReports for FinancialReportsService {
         let selection = ActivitySelection::parse(request.get_ref())?;
         let body = request.get_ref();
         if matches!(selection, ActivitySelection::IncludeOpen) {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-390bfe799186"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-390bfe799186",
+            ));
         }
         let role = self.authorize(&request, &body.profile_name).await?;
         let actor = rbac::claims(&request)?.sub;
         let mut tx = self.begin(false).await?;
-        lock_report_period_on(&mut tx, requester(), &body.profile_name, body.period_id, body.first_period_id).await?;
+        lock_report_period_on(
+            &mut tx,
+            requester(),
+            &body.profile_name,
+            body.period_id,
+            body.first_period_id,
+        )
+        .await?;
         let report = self.prepare(&request, &mut tx, &selection, &role).await?;
         require_finalizable(&report)?;
         let source = report
@@ -174,7 +196,10 @@ impl FinancialReports for FinancialReportsService {
     ) -> Result<Response<SavedFinancialReport>, Status> {
         let body = request.get_ref();
         if body.report_id <= 0 {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2134afc1949d"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-2134afc1949d",
+            ));
         }
         let role = self.authorize(&request, &body.profile_name).await?;
         let mut tx = self.begin(true).await?;
@@ -213,15 +238,24 @@ impl FinancialReports for FinancialReportsService {
         }
         let mut state = FinancialReportPeriodState::SameClosedPeriod;
         for period in &source.periods {
-            let current = current_report_period_on(&mut tx, requester(), &body.profile_name, period.id).await?;
+            let current =
+                current_report_period_on(&mut tx, requester(), &body.profile_name, period.id)
+                    .await?;
             match period_state(period, current.as_ref()) {
-                FinancialReportPeriodState::Removed => { state = FinancialReportPeriodState::Removed; break; }
-                FinancialReportPeriodState::ReopenedOrChanged => state = FinancialReportPeriodState::ReopenedOrChanged,
+                FinancialReportPeriodState::Removed => {
+                    state = FinancialReportPeriodState::Removed;
+                    break;
+                }
+                FinancialReportPeriodState::ReopenedOrChanged => {
+                    state = FinancialReportPeriodState::ReopenedOrChanged
+                }
                 _ => {}
             }
         }
         if source.periods.is_empty() {
-            return Err(crate::error::internal("Saved report has no source period generations"));
+            return Err(crate::error::internal(
+                "Saved report has no source period generations",
+            ));
         }
         let saved = SavedFinancialReport {
             id: body.report_id,
@@ -247,7 +281,10 @@ impl FinancialReports for FinancialReportsService {
     ) -> Result<Response<ListFinancialReportsResponse>, Status> {
         let body = request.get_ref();
         if body.before_id < 0 || body.limit > 100 {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c613d1884e3f"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-c613d1884e3f",
+            ));
         }
         let limit = if body.limit == 0 { 25 } else { body.limit };
         let role = self.authorize(&request, &body.profile_name).await?;

@@ -5,7 +5,6 @@
 //! -- and pin the two refusals that keep an unattended import honest: a name
 //! nothing answers to, and a name two rows answer to.
 
-use server::db::DatabaseContext;
 use crate::common::{setup_isolated_db, unique_profile_name};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
@@ -15,6 +14,7 @@ use common::proto::komp_ac::tables_data::{
 };
 use prost_types::Value;
 use prost_types::value::Kind;
+use server::db::DatabaseContext;
 use server::table_definition::post_table_definition;
 use server::tables_data::grpc::TablesDataService;
 use server::tables_data::{get_table_data, post_table_data};
@@ -391,7 +391,9 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
             ]),
         },
         &indexer_tx,
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
     let service = TablesDataService {
         db_pool: context.pool.clone(),
         indexer_tx,
@@ -409,10 +411,12 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
             ($message:expr) => {{
                 let mut request = import_request(actor_id, $message);
                 if !allowed {
-                    request.extensions_mut().insert(server::auth::middleware::AuthenticatedUser {
-                        id: actor_id,
-                        role: format!("ungranted-{actor_id}"),
-                    });
+                    request
+                        .extensions_mut()
+                        .insert(server::auth::middleware::AuthenticatedUser {
+                            id: actor_id,
+                            role: format!("ungranted-{actor_id}"),
+                        });
                 }
                 request
             }};
@@ -422,7 +426,9 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
                 match ($result, allowed) {
                     (Ok(response), true) => ($verify)(response.into_inner()),
                     (Err(error), false) => assert_eq!(error.code(), tonic::Code::PermissionDenied),
-                    (result, allowed) => panic!("unexpected read result {result:?}, allowed={allowed}"),
+                    (result, allowed) => {
+                        panic!("unexpected read result {result:?}, allowed={allowed}")
+                    }
                 }
             };
         }
@@ -433,43 +439,71 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
             }
             assert_eq!(row, expected);
         };
-        check!(service.get_table_data(request!(read.clone())).await, check_row);
-        check!(service.get_table_data_version(request!(GetTableDataVersionRequest {
-            profile_name: read.profile_name.clone(),
-            table_name: read.table_name.clone(),
-            id: read.id,
-            version: expected.row_version,
-        })).await, check_row);
-        check!(service.get_table_data_by_position(request!(GetTableDataByPositionRequest {
-            profile_name: read.profile_name.clone(),
-            table_name: read.table_name.clone(),
-            position: 1,
-            navigation_mode: RowNavigationMode::Position as i32,
-            ..Default::default()
-        })).await, check_row);
-        check!(service.get_last_table_data(request!(GetLastTableDataRequest {
-            profile_name: read.profile_name.clone(),
-            table_name: read.table_name.clone(),
-            navigation_mode: RowNavigationMode::Position as i32,
-        })).await, |response: common::proto::komp_ac::tables_data::GetLastTableDataResponse| {
-            assert_eq!(response.last_id, read.id);
-            check_row(response.row.unwrap());
-        });
-        check!(service.get_adjacent_table_data(request!(GetAdjacentTableDataRequest {
-            profile_name: read.profile_name.clone(),
-            table_name: read.table_name.clone(),
-            direction: RowIdDirection::Next as i32,
-            navigation_mode: RowNavigationMode::Position as i32,
-            ..Default::default()
-        })).await, |response: common::proto::komp_ac::tables_data::GetAdjacentTableDataResponse| {
-            check_row(response.row.unwrap());
-        });
-        check!(service.get_table_data_count(request!(GetTableDataCountRequest {
-            profile_name: read.profile_name.clone(),
-            table_name: read.table_name.clone(),
-        })).await, |response: common::proto::komp_ac::common::CountResponse| {
-            assert_eq!(response.count, 1);
-        });
+        check!(
+            service.get_table_data(request!(read.clone())).await,
+            check_row
+        );
+        check!(
+            service
+                .get_table_data_version(request!(GetTableDataVersionRequest {
+                    profile_name: read.profile_name.clone(),
+                    table_name: read.table_name.clone(),
+                    id: read.id,
+                    version: expected.row_version,
+                }))
+                .await,
+            check_row
+        );
+        check!(
+            service
+                .get_table_data_by_position(request!(GetTableDataByPositionRequest {
+                    profile_name: read.profile_name.clone(),
+                    table_name: read.table_name.clone(),
+                    position: 1,
+                    navigation_mode: RowNavigationMode::Position as i32,
+                    ..Default::default()
+                }))
+                .await,
+            check_row
+        );
+        check!(
+            service
+                .get_last_table_data(request!(GetLastTableDataRequest {
+                    profile_name: read.profile_name.clone(),
+                    table_name: read.table_name.clone(),
+                    navigation_mode: RowNavigationMode::Position as i32,
+                }))
+                .await,
+            |response: common::proto::komp_ac::tables_data::GetLastTableDataResponse| {
+                assert_eq!(response.last_id, read.id);
+                check_row(response.row.unwrap());
+            }
+        );
+        check!(
+            service
+                .get_adjacent_table_data(request!(GetAdjacentTableDataRequest {
+                    profile_name: read.profile_name.clone(),
+                    table_name: read.table_name.clone(),
+                    direction: RowIdDirection::Next as i32,
+                    navigation_mode: RowNavigationMode::Position as i32,
+                    ..Default::default()
+                }))
+                .await,
+            |response: common::proto::komp_ac::tables_data::GetAdjacentTableDataResponse| {
+                check_row(response.row.unwrap());
+            }
+        );
+        check!(
+            service
+                .get_table_data_count(request!(GetTableDataCountRequest {
+                    profile_name: read.profile_name.clone(),
+                    table_name: read.table_name.clone(),
+                }))
+                .await,
+            |response: common::proto::komp_ac::common::CountResponse| {
+                assert_eq!(response.count, 1);
+            }
+        );
     }
 
     let archived = server::tables_data::archive_table_data(
@@ -481,7 +515,9 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
             expected_revision: inserted.row_revision,
         },
         actor_id,
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
     server::tables_data::put_table_data(
         &context.pool,
         common::proto::komp_ac::tables_data::PutTableDataRequest {
@@ -492,19 +528,30 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
             expected_revision: archived.row_revision,
         },
         &service.indexer_tx,
-    ).await.unwrap();
-    let old = service.get_table_data_version(import_request(actor_id, GetTableDataVersionRequest {
-        profile_name: read.profile_name.clone(),
-        table_name: read.table_name.clone(),
-        id: read.id,
-        version: expected.row_version,
-    })).await.unwrap().into_inner();
+    )
+    .await
+    .unwrap();
+    let old = service
+        .get_table_data_version(import_request(
+            actor_id,
+            GetTableDataVersionRequest {
+                profile_name: read.profile_name.clone(),
+                table_name: read.table_name.clone(),
+                id: read.id,
+                version: expected.row_version,
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(old, expected);
-    let current = service.get_table_data(import_request(actor_id, read))
-        .await.unwrap().into_inner();
+    let current = service
+        .get_table_data(import_request(actor_id, read))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(current.data["label"], "updated product");
     assert!(current.row_version > old.row_version);
-
 }
 
 #[tokio::test]
@@ -530,7 +577,9 @@ async fn resolved_table_reads_find_global_tables_and_reject_missing_names() {
             accounting_currency: String::new(),
             ..Default::default()
         },
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
     let (indexer_tx, _indexer_rx) = mpsc::channel(16);
     let inserted = post_table_data(
         &context.pool,
@@ -540,8 +589,13 @@ async fn resolved_table_reads_find_global_tables_and_reject_missing_names() {
             data: HashMap::from([("name".to_string(), text("global value"))]),
         },
         &indexer_tx,
-    ).await.unwrap();
-    let service = TablesDataService { db_pool: context.pool.clone(), indexer_tx };
+    )
+    .await
+    .unwrap();
+    let service = TablesDataService {
+        db_pool: context.pool.clone(),
+        indexer_tx,
+    };
     let profile = crate::common::test_profile_name(&context.pool).await;
     assert_ne!(profile, context.profile_name);
     let read = GetTableDataRequest {
@@ -550,30 +604,44 @@ async fn resolved_table_reads_find_global_tables_and_reject_missing_names() {
         id: inserted.inserted_id,
     };
     let expected = get_table_data(&context.pool, read.clone()).await.unwrap();
-    let actual = service.get_table_data(import_request(actor_id, read.clone()))
-        .await.unwrap().into_inner();
+    let actual = service
+        .get_table_data(import_request(actor_id, read.clone()))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(actual, expected);
     assert_eq!(actual.data["name"], "global value");
-    let count = service.get_table_data_count(import_request(actor_id, GetTableDataCountRequest {
-        profile_name: profile,
-        table_name: read.table_name.clone(),
-    })).await.unwrap().into_inner();
+    let count = service
+        .get_table_data_count(import_request(
+            actor_id,
+            GetTableDataCountRequest {
+                profile_name: profile,
+                table_name: read.table_name.clone(),
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(count.count, 1);
 
     let missing_profile = GetTableDataRequest {
         profile_name: unique_profile_name(),
         ..read.clone()
     };
-    let error = service.get_table_data(import_request(actor_id, missing_profile))
-        .await.unwrap_err();
+    let error = service
+        .get_table_data(import_request(actor_id, missing_profile))
+        .await
+        .unwrap_err();
     assert_eq!(error.code(), tonic::Code::NotFound);
     assert_eq!(error.message(), "Profile not found");
     let missing_table = GetTableDataRequest {
         table_name: "missing_table".to_string(),
         ..read
     };
-    let error = service.get_table_data(import_request(actor_id, missing_table))
-        .await.unwrap_err();
+    let error = service
+        .get_table_data(import_request(actor_id, missing_table))
+        .await
+        .unwrap_err();
     assert_eq!(error.code(), tonic::Code::NotFound);
 }
 
@@ -597,7 +665,11 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
         let mut data = HashMap::new();
         data.insert("label".to_string(), text(label));
         data.insert(LINK_ALIAS.to_string(), text(link));
-        TableDataImportRow { data, reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32, link_display_columns: Vec::new() }
+        TableDataImportRow {
+            data,
+            reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+            link_display_columns: Vec::new(),
+        }
     };
     let display_row = |label: &str, link: &str| {
         let mut row = row(label, link);
@@ -632,16 +704,33 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
         .expect("invalid application data may be staged");
     let payloads = sqlx::query_scalar::<_, Vec<u8>>(
         "SELECT row_payload FROM table_data_import_staged_rows WHERE import_id = $1",
-    ).bind(Uuid::parse_str(&import_id).unwrap()).fetch_all(&context.pool).await.unwrap();
+    )
+    .bind(Uuid::parse_str(&import_id).unwrap())
+    .fetch_all(&context.pool)
+    .await
+    .unwrap();
     let physical_columns = sqlx::query_scalar::<_, String>(
         r#"SELECT column_meta.physical_name FROM table_definition_columns column_meta
            JOIN table_definitions owner ON owner.id = column_meta.table_definition_id
            JOIN schemas profile ON profile.id = owner.schema_id
            WHERE profile.name = $1 AND owner.table_name = $2"#,
-    ).bind(&context.profile_name).bind(CHILD_TABLE).fetch_all(&context.pool).await.unwrap();
+    )
+    .bind(&context.profile_name)
+    .bind(CHILD_TABLE)
+    .fetch_all(&context.pool)
+    .await
+    .unwrap();
     for payload in payloads {
-        let staged = <TableDataImportRow as prost::Message>::decode(payload.strip_prefix(b"physical-columns-v1\0").unwrap()).unwrap();
-        assert!(staged.data.keys().all(|column| physical_columns.contains(column)));
+        let staged = <TableDataImportRow as prost::Message>::decode(
+            payload.strip_prefix(b"physical-columns-v1\0").unwrap(),
+        )
+        .unwrap();
+        assert!(
+            staged
+                .data
+                .keys()
+                .all(|column| physical_columns.contains(column))
+        );
         assert!(!staged.data.contains_key(LINK_ALIAS));
     }
 
@@ -717,7 +806,9 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
     ).bind(&context.profile_name).bind(CHILD_TABLE).fetch_one(&context.pool).await.unwrap();
     let imported_numeric_row_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT id FROM \"{}\".\"{}\" WHERE \"{}\" = 'numeric display'",
-        context.profile_name, CHILD_TABLE, label_physical.replace('"', "\"\"")
+        context.profile_name,
+        CHILD_TABLE,
+        label_physical.replace('"', "\"\"")
     )))
     .fetch_one(&context.pool)
     .await
@@ -732,7 +823,10 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
     )
     .await
     .expect("numeric display value import must be readable");
-    assert_eq!(imported_numeric_row.data[LINK_ALIAS], numeric_parent_id.to_string());
+    assert_eq!(
+        imported_numeric_row.data[LINK_ALIAS],
+        numeric_parent_id.to_string()
+    );
     let repeated = service
         .commit_table_data_import(import_request(
             actor_id,
@@ -777,15 +871,12 @@ async fn import_refuses_a_changed_table_definition_at_stage_and_commit() {
             ("label".to_string(), text("one")),
             (LINK_ALIAS.to_string(), text("aaa")),
         ]),
-        reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32, link_display_columns: Vec::new(),
+        reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+        link_display_columns: Vec::new(),
     };
 
-    let stale_revision = import_contract_revision(
-        &context.pool,
-        &context.profile_name,
-        CHILD_TABLE,
-    )
-    .await;
+    let stale_revision =
+        import_contract_revision(&context.pool, &context.profile_name, CHILD_TABLE).await;
     bump_table_definition_revision(&context.pool, &context.profile_name, CHILD_TABLE).await;
     let import_id = service
         .begin_table_data_import(import_request(
@@ -832,12 +923,8 @@ async fn import_refuses_a_changed_table_definition_at_stage_and_commit() {
         .await
         .expect("stale import must remain abortable");
 
-    let current_revision = import_contract_revision(
-        &context.pool,
-        &context.profile_name,
-        CHILD_TABLE,
-    )
-    .await;
+    let current_revision =
+        import_contract_revision(&context.pool, &context.profile_name, CHILD_TABLE).await;
     let import_id = service
         .begin_table_data_import(import_request(
             actor_id,
@@ -887,40 +974,88 @@ async fn staged_import_accepts_unspecified_optional_links_in_both_matching_modes
     let context = tables_displayed_by_name().await;
     let _ = server::auth::rbac::init_rbac(&context.pool).await;
     let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
-        .fetch_one(&context.pool).await.unwrap();
-    let descriptor = server::table_structure::get_table_import_descriptor(&context.pool,
+        .fetch_one(&context.pool)
+        .await
+        .unwrap();
+    let descriptor = server::table_structure::get_table_import_descriptor(
+        &context.pool,
         common::proto::komp_ac::table_structure::GetTableImportDescriptorRequest {
-            profile_name: context.profile_name.clone(), table_name: CHILD_TABLE.into(),
+            profile_name: context.profile_name.clone(),
+            table_name: CHILD_TABLE.into(),
         },
-    ).await.unwrap();
-    let field = descriptor.fields.iter().find(|field| field.name == LINK_ALIAS).unwrap();
+    )
+    .await
+    .unwrap();
+    let field = descriptor
+        .fields
+        .iter()
+        .find(|field| field.name == LINK_ALIAS)
+        .unwrap();
     assert!(!field.required);
     assert!(field.accepts_null);
     let (indexer_tx, _indexer_rx) = mpsc::channel(16);
-    let service = TablesDataService { db_pool: context.pool.clone(), indexer_tx };
-    let import_id = service.begin_table_data_import(import_request(actor, BeginTableDataImportRequest {
-        profile_name: context.profile_name.clone(),
-    })).await.unwrap().into_inner().import_id;
+    let service = TablesDataService {
+        db_pool: context.pool.clone(),
+        indexer_tx,
+    };
+    let import_id = service
+        .begin_table_data_import(import_request(
+            actor,
+            BeginTableDataImportRequest {
+                profile_name: context.profile_name.clone(),
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .import_id;
     let mut rows = Vec::new();
     for display in [false, true] {
-        for value in [None, Some(Value { kind: Some(Kind::NullValue(0)) }), Some(Value { kind: None })] {
-            let mut data = HashMap::from([("label".to_string(), text(&format!("optional {}", rows.len())))]);
+        for value in [
+            None,
+            Some(Value {
+                kind: Some(Kind::NullValue(0)),
+            }),
+            Some(Value { kind: None }),
+        ] {
+            let mut data = HashMap::from([(
+                "label".to_string(),
+                text(&format!("optional {}", rows.len())),
+            )]);
             if let Some(value) = value {
                 data.insert(LINK_ALIAS.into(), value);
             }
             rows.push(TableDataImportRow {
                 data,
-                link_display_columns: if display { vec![LINK_ALIAS.into()] } else { Vec::new() },
-                reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+                link_display_columns: if display {
+                    vec![LINK_ALIAS.into()]
+                } else {
+                    Vec::new()
+                },
+                reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key
+                    as i32,
             });
         }
     }
-    service.stage_table_data_import(import_request(actor, StageTableDataImportRequest {
-        import_id: import_id.clone(), table_name: CHILD_TABLE.into(), rows,
-        expected_table_revision: descriptor.table_revision,
-    })).await.unwrap();
-    let committed = service.commit_table_data_import(import_request(actor, CommitTableDataImportRequest {
-        import_id,
-    })).await.unwrap().into_inner();
+    service
+        .stage_table_data_import(import_request(
+            actor,
+            StageTableDataImportRequest {
+                import_id: import_id.clone(),
+                table_name: CHILD_TABLE.into(),
+                rows,
+                expected_table_revision: descriptor.table_revision,
+            },
+        ))
+        .await
+        .unwrap();
+    let committed = service
+        .commit_table_data_import(import_request(
+            actor,
+            CommitTableDataImportRequest { import_id },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(committed.inserted_rows, 6);
 }

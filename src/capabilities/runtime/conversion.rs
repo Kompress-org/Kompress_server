@@ -10,21 +10,41 @@ pub(crate) enum ModuleConversion {
 }
 
 impl crate::currency_conversion::CurrencyConversion for ModuleConversion {
-    async fn record(&self, tx: &mut Transaction<'_, Postgres>, request: &crate::currency_conversion::ConversionRequest, context: &crate::currency_conversion::ConversionContext, result: &crate::currency_conversion::ConversionResult) -> Result<crate::currency_conversion::ConversionRecord, Status> {
+    async fn record(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        request: &crate::currency_conversion::ConversionRequest,
+        context: &crate::currency_conversion::ConversionContext,
+        result: &crate::currency_conversion::ConversionResult,
+    ) -> Result<crate::currency_conversion::ConversionRecord, Status> {
         match self {
             Self::ExchangeRates(module) => module.record(tx, request, context, result).await,
         }
     }
 
-    async fn quote(&self, connection: &mut PgConnection, request: &crate::currency_conversion::ConversionRequest) -> Result<crate::currency_conversion::ConversionQuote, Status> {
+    async fn quote(
+        &self,
+        connection: &mut PgConnection,
+        request: &crate::currency_conversion::ConversionRequest,
+    ) -> Result<crate::currency_conversion::ConversionQuote, Status> {
         match self {
             Self::ExchangeRates(module) => module.quote(connection, request).await,
         }
     }
 
-    async fn validate_currency(&self, connection: &mut PgConnection, profile_name: &str, currency: &'static rusty_money::iso::Currency, require_coverage: bool) -> Result<(), Status> {
+    async fn validate_currency(
+        &self,
+        connection: &mut PgConnection,
+        profile_name: &str,
+        currency: &'static rusty_money::iso::Currency,
+        require_coverage: bool,
+    ) -> Result<(), Status> {
         match self {
-            Self::ExchangeRates(module) => module.validate_currency(connection, profile_name, currency, require_coverage).await,
+            Self::ExchangeRates(module) => {
+                module
+                    .validate_currency(connection, profile_name, currency, require_coverage)
+                    .await
+            }
         }
     }
 

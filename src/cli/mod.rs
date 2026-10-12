@@ -19,7 +19,12 @@ pub fn parse() -> Command {
         Some(("migrate", _)) => Command::Migrate,
         Some(("reset-server-identity", arguments)) => {
             let Some(expected) = arguments.get_one::<uuid::Uuid>("expected-id") else {
-                clap_command().error(ErrorKind::MissingRequiredArgument, "--expected-id is required").exit();
+                clap_command()
+                    .error(
+                        ErrorKind::MissingRequiredArgument,
+                        "--expected-id is required",
+                    )
+                    .exit();
             };
             Command::ResetServerIdentity(*expected)
         }
@@ -35,7 +40,10 @@ pub fn parse() -> Command {
         Some(("restore", arguments)) => {
             let Some(file) = arguments.get_one::<PathBuf>("file") else {
                 clap_command()
-                    .error(ErrorKind::MissingRequiredArgument, "a dump file is required")
+                    .error(
+                        ErrorKind::MissingRequiredArgument,
+                        "a dump file is required",
+                    )
                     .exit();
             };
             Command::Restore(file.clone())

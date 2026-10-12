@@ -24,8 +24,7 @@ use super::status::{
 pub use delete_table_data::delete_table_data;
 pub use get_last_table_data::{
     get_adjacent_table_data, get_adjacent_table_data_for_timezone_with_link_access,
-    get_last_table_data,
-    get_last_table_data_for_timezone,
+    get_last_table_data, get_last_table_data_for_timezone,
     get_last_table_data_for_timezone_with_link_access,
 };
 pub use get_table_data::{
@@ -37,15 +36,14 @@ pub use get_table_data_by_position::{
     get_table_data_by_position_for_timezone_with_link_access,
 };
 pub use get_table_data_count::get_table_data_count;
-pub use post_table_data::{
-    post_table_data,
-    post_table_data_for_timezone, post_table_data_idempotent_for_timezone,
-};
 pub(crate) use post_table_data::post_table_data_server_computed;
+pub use post_table_data::{
+    post_table_data, post_table_data_for_timezone, post_table_data_idempotent_for_timezone,
+};
 pub(crate) use put_table_data::put_table_data_server_computed;
 pub use put_table_data::{
-    put_table_data,
-    put_table_data_confirmed_for_actor_timezone, put_table_data_confirmed_for_timezone,
-    put_table_data_for_actor_timezone, put_table_data_for_timezone,
+    put_table_data, put_table_data_confirmed_for_actor_timezone,
+    put_table_data_confirmed_for_timezone, put_table_data_for_actor_timezone,
+    put_table_data_for_timezone,
 };
 pub use row_versioning::{archive_table_data, table_update_impact};

@@ -1,19 +1,19 @@
-use common::proto::komp_ac::accounting::{Account, EnsureAccountRequest};
-use rust_decimal::Decimal;
 use crate::column_types::money::{IsoMoney, add_money};
 use crate::column_types::stored_money::{read_money_in_currency, read_optional_money_pair};
+use common::proto::komp_ac::accounting::{Account, EnsureAccountRequest};
+use rust_decimal::Decimal;
 use sqlx::PgPool;
 use sqlx::{Postgres, Row, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
 use tonic::Status;
 
-use crate::modules::accounting::accounts::AccountPath;
+use crate::column_types::money::normalize_currency_code;
 use crate::modules::accounting::AccountSide;
+use crate::modules::accounting::accounts::AccountPath;
 use crate::modules::accounting::relations::{AccountingRelations, accounting_currency};
 use crate::quantity_ledger::{
     PostQuantityEntry, QuantityChange, QuantityType, ledger::post_quantity_entry_in_transaction,
 };
-use crate::column_types::money::normalize_currency_code;
 
 use super::relations::resolve_account_tracking_relation;
 
@@ -97,7 +97,8 @@ pub(crate) async fn ensure_account_path(
             crate::column_types::money::require_iso_currency_code(&denomination_currency)
                 .map_err(Status::invalid_argument)?,
             false,
-        ).await?;
+        )
+        .await?;
     }
     let accounts = resolve_account_tracking_relation(&mut **tx, accounting.profile_name()).await?;
     let mut parent_account_id = None;
@@ -130,7 +131,15 @@ pub(crate) async fn ensure_account_path(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to resolve account path: {error}")))?;
         if stored_currency != *currency {
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-8993e8f3af69", &[("v0", format!("{}", account.segments()[..=index].join("/"))), ("v1", format!("{}", stored_currency)), ("v2", format!("{}", currency))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-8993e8f3af69",
+                &[
+                    ("v0", format!("{}", account.segments()[..=index].join("/"))),
+                    ("v1", format!("{}", stored_currency)),
+                    ("v2", format!("{}", currency)),
+                ],
+            ));
         }
         parent_account_id = Some(account_id);
     }
@@ -141,7 +150,10 @@ pub async fn ensure_account(
     _db_pool: &PgPool,
     _request: EnsureAccountRequest,
 ) -> Result<Account, Status> {
-    Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-463590062e0c"))
+    Err(crate::i18n::status(
+        tonic::Code::FailedPrecondition,
+        "server-463590062e0c",
+    ))
 }
 
 pub(crate) async fn resolve_account_path_id(
@@ -180,7 +192,16 @@ pub(crate) async fn resolve_account_path_id(
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to resolve account: {error}")))?
-        .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-3e099d001491", &[("v0", format!("{}", account.as_external())), ("v1", format!("{}", denomination_currency))]))
+        .ok_or_else(|| {
+            crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-3e099d001491",
+                &[
+                    ("v0", format!("{}", account.as_external())),
+                    ("v1", format!("{}", denomination_currency)),
+                ],
+            )
+        })
 }
 
 pub async fn resolve_external_account_id(
@@ -195,9 +216,13 @@ pub async fn resolve_external_account_id(
     let full_path = path.as_external();
     let paths = load_account_full_paths(db_pool, &accounts).await?;
     if !paths.values().any(|candidate| candidate == &full_path) {
-        let existing_prefix = paths.values()
-            .filter(|candidate| full_path.strip_prefix(candidate.as_str())
-                .is_some_and(|suffix| suffix.starts_with('/')))
+        let existing_prefix = paths
+            .values()
+            .filter(|candidate| {
+                full_path
+                    .strip_prefix(candidate.as_str())
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+            })
             .max_by_key(|candidate| candidate.len())
             .cloned()
             .unwrap_or_default();
@@ -207,12 +232,12 @@ pub async fn resolve_external_account_id(
             &denomination_currency,
         ));
     }
-    let (source_table, source_column) = crate::modules::accounting::account_source_for_profile(
-        db_pool,
-        profile_name,
-    )
-    .await?
-    .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-0e4b405d09a8"))?;
+    let (source_table, source_column) =
+        crate::modules::accounting::account_source_for_profile(db_pool, profile_name)
+            .await?
+            .ok_or_else(|| {
+                crate::i18n::status(tonic::Code::FailedPrecondition, "server-0e4b405d09a8")
+            })?;
     let source = format!(
         "{}.{}",
         quote_identifier(profile_name),
@@ -235,7 +260,14 @@ pub async fn resolve_external_account_id(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to resolve account: {error}")))?
     .ok_or_else(|| {
-        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-ae889866622b", &[("v0", format!("{}", path.as_external())), ("v1", format!("{}", denomination_currency))])
+        crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-ae889866622b",
+            &[
+                ("v0", format!("{}", path.as_external())),
+                ("v1", format!("{}", denomination_currency)),
+            ],
+        )
     })?;
     Ok(account_id)
 }
@@ -248,11 +280,17 @@ pub(crate) async fn validate_account_id(
 ) -> Result<i64, Status> {
     let currency = normalize_currency_code(denomination_currency)?;
     let accounts = resolve_account_tracking_relation(db_pool, profile_name).await?;
-    let (source_table, source_column) = crate::modules::accounting::account_source_for_profile(
-        db_pool, profile_name,
-    ).await?
-    .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-0e4b405d09a8"))?;
-    let source = format!("{}.{}", quote_identifier(profile_name), quote_identifier(&source_table));
+    let (source_table, source_column) =
+        crate::modules::accounting::account_source_for_profile(db_pool, profile_name)
+            .await?
+            .ok_or_else(|| {
+                crate::i18n::status(tonic::Code::FailedPrecondition, "server-0e4b405d09a8")
+            })?;
+    let source = format!(
+        "{}.{}",
+        quote_identifier(profile_name),
+        quote_identifier(&source_table)
+    );
     let stored_currency = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
         r#"SELECT account.denomination_currency
            FROM {} account
@@ -265,9 +303,25 @@ pub(crate) async fn validate_account_id(
     .fetch_optional(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to validate account ID: {error}")))?
-    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-d60356a35aa8", &[("v0", format!("{}", account_id)), ("v1", format!("{}", profile_name))]))?;
+    .ok_or_else(|| {
+        crate::i18n::status_args(
+            tonic::Code::NotFound,
+            "server-template-d60356a35aa8",
+            &[
+                ("v0", format!("{}", account_id)),
+                ("v1", format!("{}", profile_name)),
+            ],
+        )
+    })?;
     if stored_currency != currency {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-3caa921587f6", &[("v0", format!("{}", account_id)), ("v1", format!("{}", currency))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-3caa921587f6",
+            &[
+                ("v0", format!("{}", account_id)),
+                ("v1", format!("{}", currency)),
+            ],
+        ));
     }
     Ok(account_id)
 }
@@ -322,7 +376,9 @@ pub(crate) async fn record_existing_journal_lines(
     .bind(journal_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load journal account lines: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to load journal account lines: {error}"))
+    })?;
     record_inserted_journal_lines(tx, accounting, &line_ids).await
 }
 
@@ -366,7 +422,9 @@ async fn apply_journal_lines(
     .bind(line_ids)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load account movements: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to load account movements: {error}"))
+    })?;
     if lines.len() != line_ids.len() {
         return Err(crate::error::internal(
             "Not all journal lines were available for account tracking",
@@ -378,7 +436,8 @@ async fn apply_journal_lines(
     let mut changes = BTreeMap::<i64, AccountChanges>::new();
     let mut denomination_changes = BTreeMap::<(i64, String), IsoMoney>::new();
     for row in lines {
-        let original_money = read_optional_money_pair(&row, "original_amount", "original_currency")?;
+        let original_money =
+            read_optional_money_pair(&row, "original_amount", "original_currency")?;
         let line = TrackedLine {
             account_id: row.try_get("account_id").map_err(row_error)?,
             side: read_account_side(&row)?,
@@ -395,7 +454,9 @@ async fn apply_journal_lines(
         let denomination_currency = denomination_money.currency().iso_alpha_code.to_string();
         let zero = IsoMoney::from_decimal(Decimal::ZERO, denomination_money.currency());
         accumulate_amount(
-            denomination_changes.entry((line.account_id, denomination_currency)).or_insert(zero),
+            denomination_changes
+                .entry((line.account_id, denomination_currency))
+                .or_insert(zero),
             signed_line_amount(line.side, denomination_money, mutation),
         )?;
     }
@@ -420,18 +481,20 @@ fn accumulate_amount(total: &mut IsoMoney, amount: IsoMoney) -> Result<(), Statu
 }
 
 fn read_account_side(row: &sqlx::postgres::PgRow) -> Result<AccountSide, Status> {
-    row.try_get::<String, _>("side").map_err(row_error)?
-        .parse().map_err(crate::error::internal)
+    row.try_get::<String, _>("side")
+        .map_err(row_error)?
+        .parse()
+        .map_err(crate::error::internal)
 }
 
-fn signed_line_amount(
-    side: AccountSide,
-    amount: IsoMoney,
-    mutation: LineMutation,
-) -> IsoMoney {
+fn signed_line_amount(side: AccountSide, amount: IsoMoney, mutation: LineMutation) -> IsoMoney {
     match (side, mutation) {
-        (AccountSide::Debit, LineMutation::Add) | (AccountSide::Credit, LineMutation::Remove) => amount,
-        (AccountSide::Credit, LineMutation::Add) | (AccountSide::Debit, LineMutation::Remove) => amount.negated(),
+        (AccountSide::Debit, LineMutation::Add) | (AccountSide::Credit, LineMutation::Remove) => {
+            amount
+        }
+        (AccountSide::Credit, LineMutation::Add) | (AccountSide::Debit, LineMutation::Remove) => {
+            amount.negated()
+        }
     }
 }
 
@@ -442,13 +505,25 @@ fn accumulate_line_mutation(
     mutation: LineMutation,
 ) -> Result<(), Status> {
     let signed_amount = signed_line_amount(line.side, line.amount, mutation);
-    let side_amount = if matches!(mutation, LineMutation::Remove) { line.amount.negated() } else { line.amount };
+    let side_amount = if matches!(mutation, LineMutation::Remove) {
+        line.amount.negated()
+    } else {
+        line.amount
+    };
 
     for (depth, account_id) in account_ids.iter().enumerate() {
-        let account_changes = changes.entry(*account_id).or_insert_with(|| AccountChanges::zero(line.amount.currency()));
+        let account_changes = changes
+            .entry(*account_id)
+            .or_insert_with(|| AccountChanges::zero(line.amount.currency()));
         let (side_total, subaccount_total) = match line.side {
-            AccountSide::Debit => (&mut account_changes.debit, &mut account_changes.subaccount_debit),
-            AccountSide::Credit => (&mut account_changes.credit, &mut account_changes.subaccount_credit),
+            AccountSide::Debit => (
+                &mut account_changes.debit,
+                &mut account_changes.subaccount_debit,
+            ),
+            AccountSide::Credit => (
+                &mut account_changes.credit,
+                &mut account_changes.subaccount_credit,
+            ),
         };
         accumulate_amount(side_total, side_amount)?;
         if depth > 0 {
@@ -508,7 +583,14 @@ async fn transfer_journal_state(
             accumulate_amount(&mut account_changes.to_change, signed_amount)?;
         }
     }
-    for (account_id, JournalStateChanges { from_change, to_change }) in changes {
+    for (
+        account_id,
+        JournalStateChanges {
+            from_change,
+            to_change,
+        },
+    ) in changes
+    {
         post_account_change(
             tx,
             &accounts,
@@ -558,7 +640,8 @@ pub(crate) async fn load_account_paths(
     executor: impl sqlx::PgExecutor<'_>,
     accounts: &super::relations::AccountTrackingRelation,
 ) -> Result<BTreeMap<i64, Vec<String>>, Status> {
-    load_account_full_paths(executor, accounts).await?
+    load_account_full_paths(executor, accounts)
+        .await?
         .into_iter()
         .map(|(id, path)| {
             AccountPath::parse(&path)
@@ -637,9 +720,14 @@ async fn post_account_change(
     .bind(balance)
     .execute(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to update account {column}: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to update account {column}: {error}"))
+    })?;
     if updated.rows_affected() != 1 {
-        return Err(crate::i18n::status(tonic::Code::NotFound, "server-17f450c97ece"));
+        return Err(crate::i18n::status(
+            tonic::Code::NotFound,
+            "server-17f450c97ece",
+        ));
     }
     Ok(())
 }
@@ -656,14 +744,16 @@ fn quote_identifier(identifier: &str) -> String {
 mod tests {
     use std::collections::BTreeMap;
 
-    use rust_decimal::Decimal;
     use crate::column_types::money::IsoMoney;
+    use rust_decimal::Decimal;
 
-    fn amount(value: i64) -> IsoMoney { IsoMoney::from_decimal(Decimal::from(value), rusty_money::iso::EUR) }
+    fn amount(value: i64) -> IsoMoney {
+        IsoMoney::from_decimal(Decimal::from(value), rusty_money::iso::EUR)
+    }
 
     use super::{
-        AccountChanges, AccountSide, JournalState, LineMutation, TrackedLine, accumulate_line_mutation,
-        signed_line_amount,
+        AccountChanges, AccountSide, JournalState, LineMutation, TrackedLine,
+        accumulate_line_mutation, signed_line_amount,
     };
 
     #[test]
@@ -758,7 +848,13 @@ mod tests {
         accumulate_line_mutation(&mut changes, &[2, 1], &line, LineMutation::Add).unwrap();
         let mut posted = BTreeMap::new();
         for (account_id, change) in changes {
-            posted.insert(account_id, change.into_columns().into_iter().collect::<BTreeMap<_, _>>());
+            posted.insert(
+                account_id,
+                change
+                    .into_columns()
+                    .into_iter()
+                    .collect::<BTreeMap<_, _>>(),
+            );
         }
         for account_id in [2, 1] {
             let columns = &posted[&account_id];
@@ -766,7 +862,10 @@ mod tests {
             assert_eq!(columns["debit"], amount(0));
             assert_eq!(columns["credit"], amount(40));
             assert_eq!(columns["subaccount_debit"], amount(0));
-            assert_eq!(columns["subaccount_credit"], amount(if account_id == 1 { 40 } else { 0 }));
+            assert_eq!(
+                columns["subaccount_credit"],
+                amount(if account_id == 1 { 40 } else { 0 })
+            );
             assert_eq!(columns["open"], amount(0));
             assert_eq!(columns["closed"], amount(-40));
             assert_eq!(columns["total"], amount(-40));
@@ -781,7 +880,10 @@ mod tests {
 
     #[test]
     fn account_tracking_rejects_precision_loss_and_currency_mismatch() {
-        let mut total = IsoMoney::from_decimal(Decimal::from_str_exact("792281625142643375935439503.35").unwrap(), rusty_money::iso::EUR);
+        let mut total = IsoMoney::from_decimal(
+            Decimal::from_str_exact("792281625142643375935439503.35").unwrap(),
+            rusty_money::iso::EUR,
+        );
         let original = total;
         let cent = IsoMoney::from_decimal(Decimal::new(1, 2), rusty_money::iso::EUR);
         assert!(super::accumulate_amount(&mut total, cent).is_err());
@@ -790,5 +892,4 @@ mod tests {
         assert!(super::accumulate_amount(&mut total, usd).is_err());
         assert_eq!(total, original);
     }
-
 }

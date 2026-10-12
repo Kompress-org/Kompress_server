@@ -1,4 +1,3 @@
-use server::db::DatabaseContext;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
@@ -8,13 +7,14 @@ use common::proto::komp_ac::tables_data::{
 };
 use prost_types::Value;
 use prost_types::value::Kind;
+use server::db::DatabaseContext;
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
 use server::table_script::post_table_script;
+use server::tables_data::archive_table_data;
 use server::tables_data::get_table_data;
 use server::tables_data::post_table_data;
 use server::tables_data::put_table_data;
-use server::tables_data::archive_table_data;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 
@@ -75,7 +75,9 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
             accounting_currency: String::new(),
             profile_name: profile.to_string(),
             table_name: "item".to_string(),
-            columns: vec![ColumnDefinition { linked_value: None, required: false,
+            columns: vec![ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 name: "price".to_string(),
@@ -98,15 +100,19 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
             profile_name: profile.to_string(),
             table_name: "invoice_line".to_string(),
             columns: vec![
-            ColumnDefinition { linked_value: None, required: false,
-                name: "item".into(),
-                field_type: "link(item)".into(),
-                rounding: 0,
-                quantity_ledger: false,
-                boolean_ledger: 0,
-                currency: String::new(),
-            },
-            ColumnDefinition { linked_value: None, required: false,
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
+                    name: "item".into(),
+                    field_type: "link(item)".into(),
+                    rounding: 0,
+                    quantity_ledger: false,
+                    boolean_ledger: 0,
+                    currency: String::new(),
+                },
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
                     name: "quantity".to_string(),
@@ -114,7 +120,9 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
                     rounding: MoneyRounding::None.into(),
                     currency: String::new(),
                 },
-                ColumnDefinition { linked_value: None, required: false,
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
                     name: "total".to_string(),
@@ -122,7 +130,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
                     rounding: MoneyRounding::None.into(),
                     currency: String::new(),
                 },
-        ],
+            ],
             ..Default::default()
         },
     )

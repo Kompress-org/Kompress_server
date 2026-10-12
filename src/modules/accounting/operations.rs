@@ -26,7 +26,11 @@ pub(super) async fn execute(
         crate::auth::rbac::action::UPDATE,
     )?;
     let input: JournalInput = serde_json::from_value(input.clone()).map_err(|error| {
-        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-9df9b16ece5d", &[("detail0", format!("{}", error))])
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-9df9b16ece5d",
+            &[("detail0", format!("{}", error))],
+        )
     })?;
     match operation {
         "close_journal" => {
@@ -50,7 +54,12 @@ pub(super) async fn execute(
             )
             .await?
         }
-        _ => return Err(crate::i18n::status(tonic::Code::NotFound, "server-1d95639a0b30")),
+        _ => {
+            return Err(crate::i18n::status(
+                tonic::Code::NotFound,
+                "server-1d95639a0b30",
+            ));
+        }
     }
     Ok(json!({"journal_id": input.journal_id}))
 }

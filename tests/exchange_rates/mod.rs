@@ -80,7 +80,11 @@ async fn profile_keeps_multiple_sources_and_append_only_default_history() {
     .await
     .unwrap();
 
-    let settings = server::modules::exchange_rates::application::settings_read::get_profile_settings(&pool, &profile_name)
+    let settings =
+        server::modules::exchange_rates::application::settings_read::get_profile_settings(
+            &pool,
+            &profile_name,
+        )
         .await
         .unwrap();
     assert_eq!(settings.enabled_source_ids, ["ecb", "monthly-test"]);

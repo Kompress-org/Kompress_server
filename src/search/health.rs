@@ -1,8 +1,11 @@
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use common::proto::komp_ac::common::Empty;
-use common::proto::komp_ac::search::{SearchHealthResponse, SearchIndexError};
 use common::proto::komp_ac::search::search_health_server::{SearchHealth, SearchHealthServer};
+use common::proto::komp_ac::search::{SearchHealthResponse, SearchIndexError};
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
@@ -50,9 +53,9 @@ impl SearchHealth for SearchHealthService {
         )
         .fetch_one(&self.db_pool)
         .await
-        .map_err(|error| crate::error::internal(format!(
-            "Failed to inspect search-index queue: {error}"
-        )))?;
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to inspect search-index queue: {error}"))
+        })?;
         let errors = sqlx::query_as::<_, SearchIndexErrorRow>(
             r#"SELECT id, profile_name, table_name, row_id, operation,
                       attempts, last_error
@@ -63,16 +66,17 @@ impl SearchHealth for SearchHealthService {
         )
         .fetch_all(&self.db_pool)
         .await
-        .map_err(|error| crate::error::internal(format!(
-            "Failed to inspect search-index errors: {error}"
-        )))?
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to inspect search-index errors: {error}"))
+        })?
         .into_iter()
         .map(|error| SearchIndexError {
             job_id: error.id,
             profile_name: error.profile_name,
             table_name: error.table_name,
             row_id: error.row_id,
-            operation: common::proto::komp_ac::search::SearchIndexOperation::from(error.operation).into(),
+            operation: common::proto::komp_ac::search::SearchIndexOperation::from(error.operation)
+                .into(),
             attempts: error.attempts,
             last_error: error.last_error.unwrap_or_default(),
         })

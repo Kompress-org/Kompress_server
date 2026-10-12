@@ -56,13 +56,22 @@ impl BlueprintImportContext<'_> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum BlueprintActionKind { Create, Reuse, Add, Enable, Conflict }
+pub(crate) enum BlueprintActionKind {
+    Create,
+    Reuse,
+    Add,
+    Enable,
+    Conflict,
+}
 
 impl BlueprintActionKind {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
-            Self::Create => "create", Self::Reuse => "reuse", Self::Add => "add",
-            Self::Enable => "enable", Self::Conflict => "conflict",
+            Self::Create => "create",
+            Self::Reuse => "reuse",
+            Self::Add => "add",
+            Self::Enable => "enable",
+            Self::Conflict => "conflict",
         }
     }
 }
@@ -77,7 +86,11 @@ pub(crate) struct BlueprintAction {
 pub(crate) trait BlueprintOperation: Serialize + Sync {
     fn phase(&self) -> BlueprintImportPhase;
     fn action(&self) -> BlueprintAction;
-    fn execute(&self, tx: &mut Transaction<'_, Postgres>, context: &BlueprintImportContext<'_>) -> impl std::future::Future<Output = Result<BlueprintApplyResult, Status>> + Send;
+    fn execute(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: &BlueprintImportContext<'_>,
+    ) -> impl std::future::Future<Output = Result<BlueprintApplyResult, Status>> + Send;
 }
 
 #[derive(Serialize)]
@@ -91,15 +104,33 @@ impl<T: BlueprintOperation> BlueprintStep<T> {
     pub(crate) fn action(&self) -> BlueprintAction {
         match self {
             Self::Execute(operation) => operation.action(),
-            Self::Reuse { resource, detail } => BlueprintAction { action: BlueprintActionKind::Reuse, resource: resource.clone(), detail: detail.clone() },
-            Self::Conflict { resource, detail } => BlueprintAction { action: BlueprintActionKind::Conflict, resource: resource.clone(), detail: detail.clone() },
+            Self::Reuse { resource, detail } => BlueprintAction {
+                action: BlueprintActionKind::Reuse,
+                resource: resource.clone(),
+                detail: detail.clone(),
+            },
+            Self::Conflict { resource, detail } => BlueprintAction {
+                action: BlueprintActionKind::Conflict,
+                resource: resource.clone(),
+                detail: detail.clone(),
+            },
         }
     }
 
-    pub(crate) async fn execute(&self, tx: &mut Transaction<'_, Postgres>, phase: BlueprintImportPhase, context: &BlueprintImportContext<'_>) -> Result<BlueprintApplyResult, Status> {
+    pub(crate) async fn execute(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        phase: BlueprintImportPhase,
+        context: &BlueprintImportContext<'_>,
+    ) -> Result<BlueprintApplyResult, Status> {
         match self {
-            Self::Execute(operation) if operation.phase() == phase => operation.execute(tx, context).await,
-            Self::Conflict { .. } => Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-f19009ae151b")),
+            Self::Execute(operation) if operation.phase() == phase => {
+                operation.execute(tx, context).await
+            }
+            Self::Conflict { .. } => Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-f19009ae151b",
+            )),
             _ => Ok(BlueprintApplyResult::default()),
         }
     }
@@ -109,9 +140,19 @@ impl<T: BlueprintOperation> BlueprintStep<T> {
 pub(crate) enum NoBlueprintOperation {}
 
 impl BlueprintOperation for NoBlueprintOperation {
-    fn phase(&self) -> BlueprintImportPhase { match *self {} }
-    fn action(&self) -> BlueprintAction { match *self {} }
-    async fn execute(&self, _tx: &mut Transaction<'_, Postgres>, _context: &BlueprintImportContext<'_>) -> Result<BlueprintApplyResult, Status> { match *self {} }
+    fn phase(&self) -> BlueprintImportPhase {
+        match *self {}
+    }
+    fn action(&self) -> BlueprintAction {
+        match *self {}
+    }
+    async fn execute(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _context: &BlueprintImportContext<'_>,
+    ) -> Result<BlueprintApplyResult, Status> {
+        match *self {}
+    }
 }
 
 /// A module owns the declared fields in the portable profile contract. Only
@@ -120,9 +161,17 @@ pub(crate) trait ProfileBlueprint {
     type ImportOperation: BlueprintOperation;
     fn fields(&self) -> &'static [&'static str];
 
-    fn template_count(&self, _settings: &BlueprintSettings) -> Result<usize, Status> { Ok(0) }
+    fn template_count(&self, _settings: &BlueprintSettings) -> Result<usize, Status> {
+        Ok(0)
+    }
 
-    fn validate_tables(&self, _settings: &BlueprintSettings, _tables: &[super::TableContract]) -> Result<(), Status> { Ok(()) }
+    fn validate_tables(
+        &self,
+        _settings: &BlueprintSettings,
+        _tables: &[super::TableContract],
+    ) -> Result<(), Status> {
+        Ok(())
+    }
 
     fn table_fields(&self) -> &'static [&'static str] {
         &[]
@@ -149,7 +198,10 @@ pub(crate) trait ProfileBlueprint {
     }
 
     /// The accounting currency the settings set; only an accounting engine reports one.
-    fn accounting_currency(&self, _settings: &BlueprintSettings) -> Result<Option<&'static rusty_money::iso::Currency>, Status> {
+    fn accounting_currency(
+        &self,
+        _settings: &BlueprintSettings,
+    ) -> Result<Option<&'static rusty_money::iso::Currency>, Status> {
         Ok(None)
     }
 
@@ -197,12 +249,26 @@ pub(crate) trait ProfileBlueprint {
 
 impl ProfileBlueprint for () {
     type ImportOperation = NoBlueprintOperation;
-    fn fields(&self) -> &'static [&'static str] { &[] }
-    fn validate(&self, _settings: &BlueprintSettings) -> Result<(), Status> { Ok(()) }
-    async fn export(&self, _tx: &mut Transaction<'_, Postgres>, _schema_id: i64, _table_ids: &[i64]) -> Result<BlueprintSettings, Status> {
+    fn fields(&self) -> &'static [&'static str] {
+        &[]
+    }
+    fn validate(&self, _settings: &BlueprintSettings) -> Result<(), Status> {
+        Ok(())
+    }
+    async fn export(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _schema_id: i64,
+        _table_ids: &[i64],
+    ) -> Result<BlueprintSettings, Status> {
         Ok(BlueprintSettings::new())
     }
-    async fn plan(&self, _tx: &mut Transaction<'_, Postgres>, _context: &BlueprintPlanContext<'_>, _settings: &BlueprintSettings) -> Result<Vec<BlueprintStep<Self::ImportOperation>>, Status> {
+    async fn plan(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _context: &BlueprintPlanContext<'_>,
+        _settings: &BlueprintSettings,
+    ) -> Result<Vec<BlueprintStep<Self::ImportOperation>>, Status> {
         Ok(Vec::new())
     }
 }

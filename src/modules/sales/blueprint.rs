@@ -27,9 +27,20 @@ struct PortableLine {
 
 impl PortableBinding {
     fn business_columns(&self) -> Result<(&str, &str), Status> {
-        match (self.customer_column.as_deref(), self.total_column.as_deref()) {
-            (Some(customer), Some(total)) if !customer.trim().is_empty() && !total.trim().is_empty() => Ok((customer, total)),
-            _ => Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-7ce563d49a6e", &[("v0", format!("{}", self.table))])),
+        match (
+            self.customer_column.as_deref(),
+            self.total_column.as_deref(),
+        ) {
+            (Some(customer), Some(total))
+                if !customer.trim().is_empty() && !total.trim().is_empty() =>
+            {
+                Ok((customer, total))
+            }
+            _ => Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-7ce563d49a6e",
+                &[("v0", format!("{}", self.table))],
+            )),
         }
     }
 }
@@ -39,7 +50,11 @@ fn decode(settings: &BlueprintSettings) -> Result<Vec<PortableBinding>, Status> 
         .get("sales_bindings")
         .map(|value| {
             serde_json::from_value(value.clone()).map_err(|error| {
-                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4530915b60b8", &[("detail0", format!("{}", error))])
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-4530915b60b8",
+                    &[("detail0", format!("{}", error))],
+                )
             })
         })
         .transpose()?
@@ -51,14 +66,20 @@ fn decode(settings: &BlueprintSettings) -> Result<Vec<PortableBinding>, Status> 
             || binding.state_column.trim().is_empty()
             || !tables.insert(common::alias::canonical_table_name(&binding.table))
         {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f80387174977"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-f80387174977",
+            ));
         }
         for line in &binding.lines {
             if line.table.trim().is_empty()
                 || line.parent_column.trim().is_empty()
                 || !tables.insert(common::alias::canonical_table_name(&line.table))
             {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6072ec9ea8d1"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-6072ec9ea8d1",
+                ));
             }
         }
     }
@@ -92,9 +113,18 @@ async fn capture(
             .bind(table_id).bind(model::id(&binding.state_column_id)?).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         let mut business_columns = Vec::new();
         for id in [&binding.customer_column_id, &binding.total_column_id] {
-            business_columns.push(if id.is_empty() { None } else {
-                Some(sqlx::query_scalar::<_, String>("SELECT display_name FROM table_definition_columns WHERE id = $1")
-                    .bind(model::id(id)?).fetch_one(&mut **tx).await.map_err(crate::error::internal)?)
+            business_columns.push(if id.is_empty() {
+                None
+            } else {
+                Some(
+                    sqlx::query_scalar::<_, String>(
+                        "SELECT display_name FROM table_definition_columns WHERE id = $1",
+                    )
+                    .bind(model::id(id)?)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(crate::error::internal)?,
+                )
             });
         }
         let mut lines = Vec::new();
@@ -134,7 +164,10 @@ async fn resolve(
         crate::catalog::shared::table_resolution::resolve_visible_table(&mut **tx, profile, table)
             .await?;
     if table.is_global {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-09566761e928"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-09566761e928",
+        ));
     }
     let columns: Vec<(i64, String)> = sqlx::query_as(
         "SELECT id, display_name FROM table_definition_columns WHERE table_definition_id = $1",
@@ -198,7 +231,10 @@ async fn apply(
             {
                 continue;
             }
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-89c878ce0ee7"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-89c878ce0ee7",
+            ));
         }
         storage::validate_binding(&mut *tx, profile, schema, &binding).await?;
         storage::save(&mut *tx, profile, &binding).await?;
@@ -221,23 +257,82 @@ impl ProfileBlueprint for SalesBlueprint {
     ) -> Result<(), Status> {
         for binding in decode(settings)? {
             let (customer, total) = binding.business_columns()?;
-            let table = tables.iter().find(|table| !table.global && common::alias::canonical_table_name(&table.name) == common::alias::canonical_table_name(&binding.table))
-                .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-e15dedebc1d2"))?;
-            let find_column = |alias: &str| table.columns.iter().find(|column| common::alias::canonical_alias(&column.display_name) == common::alias::canonical_alias(alias))
-                .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-efca4d61b784", &[("v0", format!("{}", binding.table)), ("v1", format!("{}", alias))]));
+            let table = tables
+                .iter()
+                .find(|table| {
+                    !table.global
+                        && common::alias::canonical_table_name(&table.name)
+                            == common::alias::canonical_table_name(&binding.table)
+                })
+                .ok_or_else(|| {
+                    crate::i18n::status(tonic::Code::InvalidArgument, "server-e15dedebc1d2")
+                })?;
+            let find_column = |alias: &str| {
+                table
+                    .columns
+                    .iter()
+                    .find(|column| {
+                        common::alias::canonical_alias(&column.display_name)
+                            == common::alias::canonical_alias(alias)
+                    })
+                    .ok_or_else(|| {
+                        crate::i18n::status_args(
+                            tonic::Code::InvalidArgument,
+                            "server-template-efca4d61b784",
+                            &[
+                                ("v0", format!("{}", binding.table)),
+                                ("v1", format!("{}", alias)),
+                            ],
+                        )
+                    })
+            };
             let customer = find_column(customer)?;
             let total = find_column(total)?;
-            if !table.links.iter().any(|link| link.physical_column == customer.physical_name) {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1a4391284f6e"));
+            if !table
+                .links
+                .iter()
+                .any(|link| link.physical_column == customer.physical_name)
+            {
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-1a4391284f6e",
+                ));
             }
-            let required = table.validations.iter().find(|validation| validation.data_key == customer.physical_name)
-                .map(|validation| crate::table_validation::config::deserialize_field_validation(customer.display_name.clone(), validation.config.clone()))
-                .transpose().map_err(|error| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-16bdc2e52f2b", &[("detail0", format!("{}", error))]))?.is_some_and(|validation| validation.required);
-            if !required { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0d14baa95caf")); }
+            let required = table
+                .validations
+                .iter()
+                .find(|validation| validation.data_key == customer.physical_name)
+                .map(|validation| {
+                    crate::table_validation::config::deserialize_field_validation(
+                        customer.display_name.clone(),
+                        validation.config.clone(),
+                    )
+                })
+                .transpose()
+                .map_err(|error| {
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-16bdc2e52f2b",
+                        &[("detail0", format!("{}", error))],
+                    )
+                })?
+                .is_some_and(|validation| validation.required);
+            if !required {
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-0d14baa95caf",
+                ));
+            }
             if !total.field_type.eq_ignore_ascii_case("money") {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3410aabf302c"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-3410aabf302c",
+                ));
             }
-            crate::column_types::money::require_iso_currency_code(total.currency.as_deref().unwrap_or_default()).map_err(Status::invalid_argument)?;
+            crate::column_types::money::require_iso_currency_code(
+                total.currency.as_deref().unwrap_or_default(),
+            )
+            .map_err(Status::invalid_argument)?;
             for (name, column, header) in
                 std::iter::once((&binding.table, &binding.state_column, true)).chain(
                     binding
@@ -267,7 +362,10 @@ impl ProfileBlueprint for SalesBlueprint {
                         crate::i18n::status(tonic::Code::InvalidArgument, "server-8996b3a1170d")
                     })?;
                 if header && !column.field_type.eq_ignore_ascii_case("text") {
-                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b16a85f75b65"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-b16a85f75b65",
+                    ));
                 }
                 if !header
                     && !table.links.iter().any(|link| {
@@ -277,7 +375,10 @@ impl ProfileBlueprint for SalesBlueprint {
                                 == common::alias::canonical_table_name(&binding.table)
                     })
                 {
-                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-deb1be004d64"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-deb1be004d64",
+                    ));
                 }
             }
         }
@@ -445,7 +546,11 @@ mod tests {
     #[test]
     fn legacy_bindings_preserve_contents_and_explain_the_required_mapping() {
         let value = json!([{"table":"quotes","state_column":"state","kind":"Quote","lines":[]}]);
-        let bindings = decode(&BlueprintSettings::from([("sales_bindings".into(), value.clone())])).unwrap();
+        let bindings = decode(&BlueprintSettings::from([(
+            "sales_bindings".into(),
+            value.clone(),
+        )]))
+        .unwrap();
         assert_eq!(serde_json::to_value(&bindings).unwrap(), value);
         let error = bindings[0].business_columns().unwrap_err();
         assert!(error.message().contains("customer_column and total_column"));

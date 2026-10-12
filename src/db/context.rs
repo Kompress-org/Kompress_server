@@ -1,7 +1,7 @@
 use crate::catalog::shared::read_plan_cache::DatabaseReadPlans;
 use futures::{future::BoxFuture, stream::BoxStream};
-use sqlx::{Describe, Either, Error, Execute, Executor, PgPool, Postgres, SqlStr};
 use sqlx::postgres::{PgQueryResult, PgRow, PgStatement, PgTypeInfo};
+use sqlx::{Describe, Either, Error, Execute, Executor, PgPool, Postgres, SqlStr};
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -15,12 +15,18 @@ pub struct DatabaseContext {
 
 impl DatabaseContext {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool, read_plans: Arc::new(DatabaseReadPlans::new(true)) }
+        Self {
+            pool,
+            read_plans: Arc::new(DatabaseReadPlans::new(true)),
+        }
     }
 
     /// For callers that change metadata outside the guarded operation APIs.
     pub fn uncached(pool: PgPool) -> Self {
-        Self { pool, read_plans: Arc::new(DatabaseReadPlans::new(false)) }
+        Self {
+            pool,
+            read_plans: Arc::new(DatabaseReadPlans::new(false)),
+        }
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -30,7 +36,10 @@ impl DatabaseContext {
 
 impl std::fmt::Debug for DatabaseContext {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("DatabaseContext").field("pool", &self.pool).finish_non_exhaustive()
+        formatter
+            .debug_struct("DatabaseContext")
+            .field("pool", &self.pool)
+            .finish_non_exhaustive()
     }
 }
 
@@ -45,7 +54,10 @@ impl Deref for DatabaseContext {
 impl<'c> Executor<'c> for &'c DatabaseContext {
     type Database = Postgres;
 
-    fn fetch_many<'e, 'q: 'e, E>(self, query: E) -> BoxStream<'e, Result<Either<PgQueryResult, PgRow>, Error>>
+    fn fetch_many<'e, 'q: 'e, E>(
+        self,
+        query: E,
+    ) -> BoxStream<'e, Result<Either<PgQueryResult, PgRow>, Error>>
     where
         'c: 'e,
         E: 'q + Execute<'q, Postgres>,
@@ -61,7 +73,11 @@ impl<'c> Executor<'c> for &'c DatabaseContext {
         (&self.pool).fetch_optional(query)
     }
 
-    fn prepare_with<'e>(self, sql: SqlStr, parameters: &'e [PgTypeInfo]) -> BoxFuture<'e, Result<PgStatement, Error>>
+    fn prepare_with<'e>(
+        self,
+        sql: SqlStr,
+        parameters: &'e [PgTypeInfo],
+    ) -> BoxFuture<'e, Result<PgStatement, Error>>
     where
         'c: 'e,
     {

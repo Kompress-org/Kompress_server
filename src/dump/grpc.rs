@@ -1,18 +1,19 @@
 use crate::auth::rbac;
 use crate::db::{DatabaseConfig, DatabaseMode};
-use crate::dump::{self, DumpConfig};
 use crate::dump::pgbackrest::{PgBackRestConfig, Settings};
 use crate::dump::process::{self, ProcessOutput};
+use crate::dump::{self, DumpConfig};
 use common::proto::komp_ac::{
     backup::{
         BackupInfoResponse, BackupOperationResponse, BackupType, CreateDatabaseRequest,
         DatabaseDumpInfo, DatabaseInfo, DatabaseRequest, GetOperationStatusRequest,
         ListDatabaseDumpsResponse, ListDatabasesResponse, OperationKind, OperationStatus,
-        RestoreDatabaseRequest, StartBackupRequest, PgBackRestSettings,
+        PgBackRestSettings, RestoreDatabaseRequest, StartBackupRequest,
         backup_service_server::BackupService,
     },
     common::Empty,
 };
+use sqlx::PgPool;
 use std::{
     collections::HashMap,
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -22,7 +23,6 @@ use std::{
 use tokio::sync::Mutex;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
-use sqlx::PgPool;
 
 #[derive(Clone, Debug)]
 pub struct BackupServiceImpl {
@@ -150,12 +150,11 @@ async fn inspect_database_storage(
     pool: &PgPool,
     config: &DatabaseConfig,
 ) -> DatabaseStorageDiagnostics {
-    let data_directory = sqlx::query_scalar::<_, String>(
-        "SELECT current_setting('data_directory')",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap_or_else(|error| format!("Unavailable: {error}"));
+    let data_directory =
+        sqlx::query_scalar::<_, String>("SELECT current_setting('data_directory')")
+            .fetch_one(pool)
+            .await
+            .unwrap_or_else(|error| format!("Unavailable: {error}"));
     let access = sqlx::query_as::<_, (String, String, bool, bool, bool, String)>(
         r#"SELECT session_user::text,
                   pg_get_userbyid(database.datdba)::text,
@@ -170,18 +169,24 @@ async fn inspect_database_storage(
     )
     .fetch_optional(pool)
     .await;
-    let (user, owner, user_owns_database, user_can_connect, user_can_create_database, default_tablespace) =
-        match access {
-            Ok(Some(access)) => access,
-            _ => (
-                config.username.clone(),
-                String::new(),
-                false,
-                false,
-                false,
-                String::new(),
-            ),
-        };
+    let (
+        user,
+        owner,
+        user_owns_database,
+        user_can_connect,
+        user_can_create_database,
+        default_tablespace,
+    ) = match access {
+        Ok(Some(access)) => access,
+        _ => (
+            config.username.clone(),
+            String::new(),
+            false,
+            false,
+            false,
+            String::new(),
+        ),
+    };
 
     DatabaseStorageDiagnostics {
         data_directory,
@@ -214,7 +219,10 @@ impl BackupService for BackupServiceImpl {
             BackupType::Diff => "diff",
             BackupType::Incr => "incr",
             BackupType::Unspecified => {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6d744029d9f2"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-6d744029d9f2",
+                ));
             }
         };
 
@@ -269,9 +277,18 @@ impl BackupService for BackupServiceImpl {
         let connected: String = sqlx::query_scalar("SELECT current_database()")
             .fetch_one(&self.db_pool)
             .await
-            .map_err(|error| crate::error::internal(format!("failed to identify database: {error}")))?;
+            .map_err(|error| {
+                crate::error::internal(format!("failed to identify database: {error}"))
+            })?;
         if connected != self.state.database.database_name {
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7e751cc3ab43", &[("v0", format!("{}", self.state.database.database_name)), ("v1", format!("{}", connected))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-7e751cc3ab43",
+                &[
+                    ("v0", format!("{}", self.state.database.database_name)),
+                    ("v1", format!("{}", connected)),
+                ],
+            ));
         }
 
         let operation = self
@@ -311,9 +328,21 @@ impl BackupService for BackupServiceImpl {
         let (ecb_healthy, ecb_status) = match ecb {
             Ok(status) => (
                 status.healthy,
-                crate::i18n::text_args("server-detail-cd72f7c26a35", &[("label0", format!("{}", status
-                        .verified_through_date
-                        .map_or_else(|| "never".to_string(), |date| date.to_string()))), ("v1", format!("{}", status.days_behind))]),
+                crate::i18n::text_args(
+                    "server-detail-cd72f7c26a35",
+                    &[
+                        (
+                            "label0",
+                            format!(
+                                "{}",
+                                status
+                                    .verified_through_date
+                                    .map_or_else(|| "never".to_string(), |date| date.to_string())
+                            ),
+                        ),
+                        ("v1", format!("{}", status.days_behind)),
+                    ],
+                ),
             ),
             Err(error) => (false, error.to_string()),
         };
@@ -323,25 +352,58 @@ impl BackupService for BackupServiceImpl {
             pgbackrest_enabled: config.settings.enabled,
             pgbackrest_settings: can_manage_backup.then(|| config.settings.response()),
             success,
-            output: if can_manage_backup { output } else { String::new() },
+            output: if can_manage_backup {
+                output
+            } else {
+                String::new()
+            },
             server_version: env!("CARGO_PKG_VERSION").to_string(),
             database_name: self.state.database.database_name.clone(),
             database_healthy,
             ecb_healthy,
             ecb_status,
-            dump_directory: if can_manage_backup { dump_directory.path } else { String::new() },
+            dump_directory: if can_manage_backup {
+                dump_directory.path
+            } else {
+                String::new()
+            },
             dump_directory_exists: can_manage_backup && dump_directory.exists,
             dump_directory_readable: can_manage_backup && dump_directory.readable,
             dump_directory_writable: can_manage_backup && dump_directory.writable,
-            dump_directory_permissions: if can_manage_backup { dump_directory.permissions } else { String::new() },
-            dump_directory_owner: if can_manage_backup { dump_directory.owner } else { String::new() },
-            postgres_data_directory: if can_manage_backup { database_storage.data_directory } else { String::new() },
-            database_user: if can_manage_backup { database_storage.user } else { String::new() },
-            database_owner: if can_manage_backup { database_storage.owner } else { String::new() },
+            dump_directory_permissions: if can_manage_backup {
+                dump_directory.permissions
+            } else {
+                String::new()
+            },
+            dump_directory_owner: if can_manage_backup {
+                dump_directory.owner
+            } else {
+                String::new()
+            },
+            postgres_data_directory: if can_manage_backup {
+                database_storage.data_directory
+            } else {
+                String::new()
+            },
+            database_user: if can_manage_backup {
+                database_storage.user
+            } else {
+                String::new()
+            },
+            database_owner: if can_manage_backup {
+                database_storage.owner
+            } else {
+                String::new()
+            },
             database_user_owns_database: can_manage_backup && database_storage.user_owns_database,
             database_user_can_connect: can_manage_backup && database_storage.user_can_connect,
-            database_user_can_create_database: can_manage_backup && database_storage.user_can_create_database,
-            database_default_tablespace: if can_manage_backup { database_storage.default_tablespace } else { String::new() },
+            database_user_can_create_database: can_manage_backup
+                && database_storage.user_can_create_database,
+            database_default_tablespace: if can_manage_backup {
+                database_storage.default_tablespace
+            } else {
+                String::new()
+            },
         }))
     }
 
@@ -353,7 +415,10 @@ impl BackupService for BackupServiceImpl {
         let mut config = self.state.config.lock().await;
         let running = self.state.running_operation.lock().await;
         if running.is_some() {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-7652708a3c54"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-7652708a3c54",
+            ));
         }
         let mut settings = config.settings.clone();
         settings.enabled = false;
@@ -370,20 +435,30 @@ impl BackupService for BackupServiceImpl {
         settings.enabled = false;
         let mut config = self.state.config.lock().await;
         if config.settings.enabled {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2e2ef201f509"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-2e2ef201f509",
+            ));
         }
         {
             let running = self.state.running_operation.lock().await;
             if running.is_some() {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-7652708a3c54"));
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-7652708a3c54",
+                ));
             }
             config.save(settings).await?;
         }
-        let operation = self.start_operation(
-            OperationKind::Setup,
-            OperationJob::PgBackRestSetup { pool: self.db_pool.clone() },
-            &crate::i18n::text("server-backup-setup-start"),
-        ).await?;
+        let operation = self
+            .start_operation(
+                OperationKind::Setup,
+                OperationJob::PgBackRestSetup {
+                    pool: self.db_pool.clone(),
+                },
+                &crate::i18n::text("server-backup-setup-start"),
+            )
+            .await?;
         Ok(Response::new(operation))
     }
 
@@ -394,7 +469,10 @@ impl BackupService for BackupServiceImpl {
         authorize_backup(&self.db_pool, &request).await?;
         let operation_id = request.into_inner().operation_id;
         if operation_id.is_empty() {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-23a5bc8a0f0d"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-23a5bc8a0f0d",
+            ));
         }
 
         let operations = self.state.operations.lock().await;
@@ -441,12 +519,8 @@ impl BackupService for BackupServiceImpl {
         let _database_admin_operation = self.state.database_admin_operation.lock().await;
         let name = request.into_inner().database_name;
         Ok(Response::new(
-            crate::database_admin::run_migrations(
-                &self.db_pool,
-                &self.state.database,
-                &name,
-            )
-            .await?,
+            crate::database_admin::run_migrations(&self.db_pool, &self.state.database, &name)
+                .await?,
         ))
     }
 
@@ -478,26 +552,30 @@ impl BackupService for BackupServiceImpl {
         authorize_backup(&self.db_pool, &request).await?;
         let _database_admin_operation = self.state.database_admin_operation.lock().await;
         let payload = request.into_inner();
-        let database_name = crate::database_admin::validate_database_name(&payload.database_name)?
-            .to_string();
+        let database_name =
+            crate::database_admin::validate_database_name(&payload.database_name)?.to_string();
 
         let reservation = format!("restore-{}", Uuid::new_v4());
         {
             let mut running = self.state.running_operation.lock().await;
             if running.is_some() {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-79589fd9b80b"));
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-79589fd9b80b",
+                ));
             }
             *running = Some(reservation.clone());
         }
 
-        let result = self.restore_from_server_dump(&database_name, &payload.dump_file_name).await;
+        let result = self
+            .restore_from_server_dump(&database_name, &payload.dump_file_name)
+            .await;
         let mut running = self.state.running_operation.lock().await;
         if running.as_deref() == Some(reservation.as_str()) {
             *running = None;
         }
         result.map(Response::new)
     }
-
 }
 
 impl BackupServiceImpl {
@@ -515,20 +593,23 @@ impl BackupServiceImpl {
             database_name,
         )
         .await?;
-        let pool = crate::db::create_pool(&target)
-            .await
-            .map_err(|error| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-33452c37f15e", &[("v0", format!("{}", database_name)), ("detail1", format!("{}", error))]))?;
+        let pool = crate::db::create_pool(&target).await.map_err(|error| {
+            crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-33452c37f15e",
+                &[
+                    ("v0", format!("{}", database_name)),
+                    ("detail1", format!("{}", error)),
+                ],
+            )
+        })?;
         let restored = dump::restore(&self.state.dump_config, &target, &pool, &archive).await;
         pool.close().await;
         restored.map_err(Status::failed_precondition)?;
 
         crate::database_admin::ensure_owned_by_current_user(&self.db_pool, database_name).await?;
-        crate::database_admin::inspect_named_database(
-            &self.state.database,
-            database_name,
-            false,
-        )
-        .await
+        crate::database_admin::inspect_named_database(&self.state.database, database_name, false)
+            .await
     }
 
     fn pgbackrest_job(config: &PgBackRestConfig, args: Vec<String>) -> OperationJob {
@@ -546,7 +627,10 @@ impl BackupServiceImpl {
     ) -> Result<BackupOperationResponse, Status> {
         let mut running = self.state.running_operation.lock().await;
         if running.is_some() {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-7652708a3c54"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-7652708a3c54",
+            ));
         }
 
         let operation_id = Uuid::new_v4().to_string();
@@ -575,18 +659,28 @@ impl BackupServiceImpl {
         let noun = operation_noun(kind);
         tokio::spawn(async move {
             let outcome = match job {
-                OperationJob::PgBackRest { binary, args } => run_pgbackrest(&binary, args, &state.database.password)
-                    .await
-                    .map(OperationOutcome::from_process),
+                OperationJob::PgBackRest { binary, args } => {
+                    run_pgbackrest(&binary, args, &state.database.password)
+                        .await
+                        .map(OperationOutcome::from_process)
+                }
                 OperationJob::PgBackRestSetup { pool } => {
                     let _database_admin = state.database_admin_operation.lock().await;
                     let mut config = state.config.lock().await.clone();
                     Ok(match config.setup(&pool, &state.database).await {
                         Ok(output) => {
                             *state.config.lock().await = config;
-                            OperationOutcome { success: true, output, artifact: None }
+                            OperationOutcome {
+                                success: true,
+                                output,
+                                artifact: None,
+                            }
                         }
-                        Err(output) => OperationOutcome { success: false, output, artifact: None },
+                        Err(output) => OperationOutcome {
+                            success: false,
+                            output,
+                            artifact: None,
+                        },
                     })
                 }
                 // A dump reports its own failures as text, which the operation
@@ -612,7 +706,10 @@ impl BackupServiceImpl {
                 match outcome {
                     Ok(outcome) if outcome.success => {
                         operation.status = OperationStatus::Succeeded as i32;
-                        operation.message = crate::i18n::text_args("server-operation-succeeded", &[("label", noun.to_string())]);
+                        operation.message = crate::i18n::text_args(
+                            "server-operation-succeeded",
+                            &[("label", noun.to_string())],
+                        );
                         operation.output = outcome.output;
                         // Where the operator can find what the operation wrote.
                         if let Some(artifact) = outcome.artifact {
@@ -622,12 +719,18 @@ impl BackupServiceImpl {
                     }
                     Ok(outcome) => {
                         operation.status = OperationStatus::Failed as i32;
-                        operation.message = crate::i18n::text_args("server-operation-failed", &[("label", noun.to_string())]);
+                        operation.message = crate::i18n::text_args(
+                            "server-operation-failed",
+                            &[("label", noun.to_string())],
+                        );
                         operation.output = outcome.output;
                     }
                     Err(error) => {
                         operation.status = OperationStatus::Failed as i32;
-                        operation.message = crate::i18n::text_args("server-operation-start-failed", &[("label", noun.to_string())]);
+                        operation.message = crate::i18n::text_args(
+                            "server-operation-start-failed",
+                            &[("label", noun.to_string())],
+                        );
                         operation.output = error.to_string();
                     }
                 }
@@ -668,7 +771,11 @@ impl OperationOutcome {
     }
 }
 
-async fn run_pgbackrest(binary: &str, args: Vec<String>, password: &str) -> Result<ProcessOutput, Status> {
+async fn run_pgbackrest(
+    binary: &str,
+    args: Vec<String>,
+    password: &str,
+) -> Result<ProcessOutput, Status> {
     process::run(binary, args, &[("PGPASSWORD", password)])
         .await
         .map_err(crate::error::internal)

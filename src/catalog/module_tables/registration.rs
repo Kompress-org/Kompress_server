@@ -20,7 +20,11 @@ pub async fn register_exposed(
          JOIN pg_class relation ON relation.oid = profile.tableoid
          JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
          WHERE profile.id = $1",
-    ).bind(schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    )
+    .bind(schema_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
     let spec = exposure.resolve(&mut **tx, profile_name, &control).await?;
     register(tx, owner_module, schema_id, profile_name, &spec).await
 }
@@ -37,7 +41,10 @@ pub async fn register(
     let selected = crate::capabilities::for_profile_on(&mut **tx, profile_name).await?;
     let owner = crate::capabilities::runtime::TableOwner::try_from(owner_module)?;
     if !selected.permits_table_owner(owner) {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-47842b38d83c"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-47842b38d83c",
+        ));
     }
     register_storage(tx, owner_module, schema_id, profile_name, spec).await
 }
@@ -53,12 +60,19 @@ pub(crate) async fn register_global_exposed(
          JOIN pg_class relation ON relation.oid = profile.tableoid
          JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
          WHERE profile.name = $1",
-    ).bind(profile).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    )
+    .bind(profile)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
     let spec = exposure.resolve(&mut **tx, profile, &control).await?;
     if spec.storage.catalog_managed()
         || !matches!(&spec.storage.row_scope, super::table_spec::RowScope::All)
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-cb1797c9568f"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-cb1797c9568f",
+        ));
     }
     register_storage(tx, owner, schema_id, profile, &spec).await
 }
@@ -79,13 +93,19 @@ async fn register_storage(
         .await
         .map_err(crate::error::internal)?;
     if owner != profile_name {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0c99d5cdbd41"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-0c99d5cdbd41",
+        ));
     }
     if spec.storage.catalog_managed()
         && spec.storage.schema != profile_name
         && matches!(&spec.storage.row_scope, super::table_spec::RowScope::All)
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e424714b21af"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-e424714b21af",
+        ));
     }
     super::storage_contract::provision_lifecycle(&mut **tx, spec).await?;
     super::storage_contract::validate(&mut **tx, spec).await?;
@@ -108,15 +128,24 @@ async fn register_storage(
     let mut saved_columns = Vec::new();
     let mut display_override: Option<Vec<String>> = None;
     if let Some(row) = &existing {
-        let module: Option<String> = row.try_get("owner_module").map_err(crate::error::internal)?;
+        let module: Option<String> = row
+            .try_get("owner_module")
+            .map_err(crate::error::internal)?;
         if module.as_deref() == Some(owner_module) {
-            saved_columns = super::processing::load_column_settings(tx, row.try_get("id").map_err(crate::error::internal)?).await?;
+            saved_columns = super::processing::load_column_settings(
+                tx,
+                row.try_get("id").map_err(crate::error::internal)?,
+            )
+            .await?;
             if spec.storage.catalog_managed() {
-                display_override = row.try_get("module_row_display_columns_override").map_err(crate::error::internal)?;
+                display_override = row
+                    .try_get("module_row_display_columns_override")
+                    .map_err(crate::error::internal)?;
             }
         }
     }
-    let configuration = super::processing::configure(spec, &saved_columns, display_override.as_deref())?;
+    let configuration =
+        super::processing::configure(spec, &saved_columns, display_override.as_deref())?;
     if let Some(row) = &existing {
         let table_id: i64 = row.try_get("id").map_err(crate::error::internal)?;
         let hidden: Vec<String> = sqlx::query_scalar(
@@ -124,9 +153,21 @@ async fn register_storage(
         ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         for column in &configuration.columns {
             if hidden.contains(&column.storage.physical_name)
-                && (column.required || display_override.as_ref().unwrap_or(&spec.defaults.row_display_columns).contains(&column.storage.physical_name))
+                && (column.required
+                    || display_override
+                        .as_ref()
+                        .unwrap_or(&spec.defaults.row_display_columns)
+                        .contains(&column.storage.physical_name))
             {
-                return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-12bfe79879ce", &[("v0", format!("{}", profile_name)), ("v1", format!("{}", spec.name)), ("v2", format!("{}", column.display_name))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::FailedPrecondition,
+                    "server-template-12bfe79879ce",
+                    &[
+                        ("v0", format!("{}", profile_name)),
+                        ("v1", format!("{}", spec.name)),
+                        ("v2", format!("{}", column.display_name)),
+                    ],
+                ));
             }
         }
     }
@@ -167,7 +208,8 @@ async fn register_storage(
             super::storage_contract::validate_navigation(&mut **tx, spec, id).await?;
             if installed_search_tracking {
                 crate::search::enqueue_table_search_reindex(tx, profile_name, &spec.name)
-                    .await.map_err(crate::error::internal)?;
+                    .await
+                    .map_err(crate::error::internal)?;
             }
             super::processing::register(tx, id, spec, &link_targets, &configuration).await?;
             return Ok(id);
@@ -180,7 +222,10 @@ async fn register_storage(
         .bind(profile_name == crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME)
         .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if collision {
-        return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-d57c662e2218"));
+        return Err(crate::i18n::status(
+            tonic::Code::AlreadyExists,
+            "server-d57c662e2218",
+        ));
     }
     let table_id = if let Some(existing) = existing {
         let previous: Option<String> = existing
@@ -190,7 +235,10 @@ async fn register_storage(
             .try_get("deleted")
             .map_err(crate::error::internal)?;
         if previous.is_none() || (previous.as_deref() != Some(owner_module) && !deleted) {
-            return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-1f205b365877"));
+            return Err(crate::i18n::status(
+                tonic::Code::AlreadyExists,
+                "server-1f205b365877",
+            ));
         }
         let id: i64 = existing.try_get("id").map_err(crate::error::internal)?;
         if previous.as_deref() != Some(owner_module) {
@@ -199,7 +247,10 @@ async fn register_storage(
             sqlx::query("UPDATE table_definitions SET module_row_display_columns_override = NULL WHERE id = $1")
                 .bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
-        if let Some(previous) = existing.try_get::<Option<serde_json::Value>, _>("storage").map_err(crate::error::internal)? {
+        if let Some(previous) = existing
+            .try_get::<Option<serde_json::Value>, _>("storage")
+            .map_err(crate::error::internal)?
+        {
             let previous = serde_json::from_value(previous).map_err(crate::error::internal)?;
             super::processing::validate_change(tx, id, &previous, &spec.storage).await?;
             super::processing::reconcile_required_validations(tx, id, spec, &configuration).await?;
@@ -218,9 +269,13 @@ async fn register_storage(
             "SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND NOT (physical_name = ANY($2))",
         ).bind(id).bind(&names).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         if !removed.is_empty() {
-            crate::capabilities::registry().remove_columns(
-                tx, id, &removed.iter().map(String::as_str).collect::<Vec<_>>(),
-            ).await?;
+            crate::capabilities::registry()
+                .remove_columns(
+                    tx,
+                    id,
+                    &removed.iter().map(String::as_str).collect::<Vec<_>>(),
+                )
+                .await?;
             crate::catalog::shared::entries::remove_catalog_columns(tx, id, &removed).await?;
         }
         crate::catalog::shared::aliasing::stage_column_presentation(tx, id).await?;
@@ -261,7 +316,9 @@ async fn register_storage(
                     boolean_ledger: 0,
                     generated_from_physical_column: None,
                     generated_role: None,
-                    hidden_from_forms: false, invoice_template_managed: false, option_aliases: Vec::new(),
+                    hidden_from_forms: false,
+                    invoice_template_managed: false,
+                    option_aliases: Vec::new(),
                 })
                 .collect(),
             indexes: Vec::new(),
@@ -294,19 +351,42 @@ async fn install_search_tracking(
          JOIN pg_class relation ON relation.oid = profile.tableoid
          JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
          WHERE profile.id = $1",
-    ).bind(schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    let relation = crate::catalog::shared::schema_qualifier::qualified_table_name(&spec.storage.schema, &spec.storage.relation);
+    )
+    .bind(schema_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let relation = crate::catalog::shared::schema_qualifier::qualified_table_name(
+        &spec.storage.schema,
+        &spec.storage.relation,
+    );
     let mut changed = false;
     for (name, events, kind, trigger_type) in [
-        ("track_exposed_search_rows", "AFTER INSERT OR UPDATE OR DELETE", "ROW", 29_i16),
-        ("track_exposed_search_truncate", "BEFORE TRUNCATE", "STATEMENT", 34_i16),
+        (
+            "track_exposed_search_rows",
+            "AFTER INSERT OR UPDATE OR DELETE",
+            "ROW",
+            29_i16,
+        ),
+        (
+            "track_exposed_search_truncate",
+            "BEFORE TRUNCATE",
+            "STATEMENT",
+            34_i16,
+        ),
     ] {
         let installed: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass($1)
              AND tgname = $2 AND tgenabled = 'O' AND tgtype = $4
              AND tgfoid = 'public.track_exposed_table_search'::regproc AND tgargs = $3)",
-        ).bind(&relation).bind(name).bind(format!("{control}\0").into_bytes()).bind(trigger_type)
-            .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        )
+        .bind(&relation)
+        .bind(name)
+        .bind(format!("{control}\0").into_bytes())
+        .bind(trigger_type)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
         if !installed {
             changed = true;
             let sql = format!(
@@ -314,7 +394,10 @@ async fn install_search_tracking(
                  EXECUTE FUNCTION public.track_exposed_table_search('{}')",
                 control.replace('\'', "''"),
             );
-            sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&mut **tx).await.map_err(crate::error::internal)?;
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&mut **tx)
+                .await
+                .map_err(crate::error::internal)?;
         }
     }
     Ok(changed)
@@ -355,7 +438,10 @@ async fn validate_column_changes(
          OR EXISTS (SELECT 1 FROM table_definition_link_projections WHERE source_column_id = ANY($2))",
     ).bind(table_id).bind(&changed).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if depended_on {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-8731f2becd38"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-8731f2becd38",
+        ));
     }
     Ok(())
 }
@@ -396,7 +482,10 @@ pub(crate) async fn validate_deactivation(
              OR EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = $1)",
         ).bind(id).bind(&ids).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if has_rows || linked {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-1ba8150efb19"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-1ba8150efb19",
+            ));
         }
     }
     Ok(())

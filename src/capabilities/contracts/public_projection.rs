@@ -43,12 +43,16 @@ impl<T: PublicProjection> PublicProjections<T> {
     }
 
     pub(crate) fn row_display_columns(&self, columns: &[String]) -> Vec<String> {
-        self.values.iter().fold(columns.to_vec(), |columns, projection| {
-            projection.row_display_columns(&columns).unwrap_or(columns)
-        })
+        self.values
+            .iter()
+            .fold(columns.to_vec(), |columns, projection| {
+                projection.row_display_columns(&columns).unwrap_or(columns)
+            })
     }
 }
 
 impl<T> Default for PublicProjections<T> {
-    fn default() -> Self { Self { values: Vec::new() } }
+    fn default() -> Self {
+        Self { values: Vec::new() }
+    }
 }

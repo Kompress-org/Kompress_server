@@ -1,6 +1,6 @@
-mod trial_balance;
-mod statements;
 pub mod grpc;
+mod statements;
+mod trial_balance;
 
 pub use trial_balance::get_trial_balance;
 
@@ -36,7 +36,9 @@ impl Capability for ReportsCapability {
     }
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
-        Some(sqlx::migrate!("./migrations/modules/financial_reports_basic"))
+        Some(sqlx::migrate!(
+            "./migrations/modules/financial_reports_basic"
+        ))
     }
 
     async fn activate(
@@ -45,7 +47,10 @@ impl Capability for ReportsCapability {
         context: ModuleContext<'_>,
     ) -> Result<(), Status> {
         if context.global {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6bbde40bbfc4"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-6bbde40bbfc4",
+            ));
         }
         Ok(())
     }

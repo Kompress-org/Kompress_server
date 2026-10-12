@@ -61,9 +61,11 @@ pub(crate) async fn provision_currency(
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-        let tracking = crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
-            &mut **tx, profile,
-        ).await?;
+        let tracking =
+            crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
+                &mut **tx, profile,
+            )
+            .await?;
         let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE {profile}.{table} account_catalogue

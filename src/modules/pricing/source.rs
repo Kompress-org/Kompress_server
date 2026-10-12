@@ -21,7 +21,11 @@ pub(super) struct SourceColumn {
 impl SourceColumn {
     pub(super) fn require_link(&self) -> Result<i64, Status> {
         self.target_table.ok_or_else(|| {
-            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-ebd7ed9d6e82", &[("v0", format!("{}", self.alias))])
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-ebd7ed9d6e82",
+                &[("v0", format!("{}", self.alias))],
+            )
         })
     }
 
@@ -32,7 +36,14 @@ impl SourceColumn {
         {
             Ok(())
         } else {
-            Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-1baa03e84500", &[("v0", format!("{}", self.alias)), ("v1", format!("{}", expected.join(" or ")))]))
+            Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-1baa03e84500",
+                &[
+                    ("v0", format!("{}", self.alias)),
+                    ("v1", format!("{}", expected.join(" or "))),
+                ],
+            ))
         }
     }
 }
@@ -78,9 +89,7 @@ pub(super) fn column(columns: &[SourceColumn], id: i64) -> Result<SourceColumn, 
         .iter()
         .find(|column| column.id == id)
         .cloned()
-        .ok_or_else(|| {
-            crate::i18n::status(tonic::Code::InvalidArgument, "server-cf3e907b131a")
-        })
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-cf3e907b131a"))
 }
 
 #[derive(Clone, Debug)]
@@ -128,7 +137,10 @@ impl PriceSource {
             .map_err(crate::error::internal)?;
         let table = table_source::load(&mut *connection, table_id).await?;
         if table.schema_id != schema_id {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4001d117b794"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-4001d117b794",
+            ));
         }
         let columns = columns(&mut *connection, table_id).await?;
         let required = |name: &str| -> Result<SourceColumn, Status> {
@@ -161,7 +173,10 @@ impl PriceSource {
         .await
         .map_err(crate::error::internal)?;
         if source.list.require_link()? != list_table {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-acea195499cc"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-acea195499cc",
+            ));
         }
         source.item.require_link()?;
         if let Some(customer) = &source.customer {
@@ -195,7 +210,10 @@ impl PriceSource {
                 .as_ref()
                 .is_some_and(|customer| required_ids.contains(&customer.id))
         {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0823c66e591a"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-0823c66e591a",
+            ));
         }
         Ok(source)
     }
@@ -239,36 +257,37 @@ impl PriceSource {
             .map_err(crate::error::internal)?;
         let mut entries = Vec::with_capacity(rows.len());
         for row in &rows {
-                let customer_id: Option<i64> =
-                    row.try_get("customer_id").map_err(crate::error::internal)?;
-                let mut entry = PriceEntry {
-                    id: row.try_get("id").map_err(crate::error::internal)?,
-                    item: RecordIdentity::new(
-                        item_table,
-                        row.try_get("item_id").map_err(crate::error::internal)?,
-                    )?,
-                    customer: customer_id
-                        .map(|id| {
-                            RecordIdentity::new(
-                                customer_table.ok_or_else(|| {
-                                    crate::i18n::status(tonic::Code::DataLoss, "server-1e0f51c19c0d")
-                                })?,
-                                id,
-                            )
-                        })
-                        .transpose()?,
-                    minimum_quantity: stored_decimal::read(row, "minimum_quantity")
-                        .map_err(crate::error::internal)?,
-                    unit_price: stored_money::read_money(row, "unit_price", currency)?,
-                    validity: Validity {
-                        from: read_date(row, "valid_from")?,
-                        until: read_date(row, "valid_until")?,
-                    },
-                };
-                if let Some(customer) = entry.customer {
-                    entry.customer = Some(super::identity::canonical(&mut *connection, customer).await?);
-                }
-                entries.push(entry);
+            let customer_id: Option<i64> =
+                row.try_get("customer_id").map_err(crate::error::internal)?;
+            let mut entry = PriceEntry {
+                id: row.try_get("id").map_err(crate::error::internal)?,
+                item: RecordIdentity::new(
+                    item_table,
+                    row.try_get("item_id").map_err(crate::error::internal)?,
+                )?,
+                customer: customer_id
+                    .map(|id| {
+                        RecordIdentity::new(
+                            customer_table.ok_or_else(|| {
+                                crate::i18n::status(tonic::Code::DataLoss, "server-1e0f51c19c0d")
+                            })?,
+                            id,
+                        )
+                    })
+                    .transpose()?,
+                minimum_quantity: stored_decimal::read(row, "minimum_quantity")
+                    .map_err(crate::error::internal)?,
+                unit_price: stored_money::read_money(row, "unit_price", currency)?,
+                validity: Validity {
+                    from: read_date(row, "valid_from")?,
+                    until: read_date(row, "valid_until")?,
+                },
+            };
+            if let Some(customer) = entry.customer {
+                entry.customer =
+                    Some(super::identity::canonical(&mut *connection, customer).await?);
+            }
+            entries.push(entry);
         }
         Ok(entries)
     }

@@ -8,16 +8,16 @@ use super::*;
 use crate::catalog::shared::row_data::ColumnNames;
 
 use crate::modules::accounting::capability::AccountingCapability;
-use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
-use crate::modules::documents_typst::TypstCapability;
-use crate::modules::documents_text::TextCapability;
-use crate::modules::financial_reports_basic::ReportsCapability;
-use crate::modules::posting_templates::PostingTemplatesCapability;
 use crate::modules::bank_reconciliation::BankReconciliationCapability;
-use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
 use crate::modules::companies::CompaniesCapability;
+use crate::modules::documents_text::TextCapability;
+use crate::modules::documents_typst::TypstCapability;
+use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
+use crate::modules::financial_reports_basic::ReportsCapability;
 use crate::modules::inventory_valuation::InventoryValuationCapability;
+use crate::modules::posting_templates::PostingTemplatesCapability;
 use crate::modules::pricing::PricingCapability;
+use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
 
 use std::sync::Arc;
 
@@ -28,7 +28,9 @@ pub(crate) struct ValueBindings {
 
 impl ValueBindings {
     pub(crate) fn new(values: Vec<super::ModuleValueBinding>) -> Self {
-        Self { values: values.into() }
+        Self {
+            values: values.into(),
+        }
     }
 
     pub(crate) fn add_input_names(&self, names: &mut ColumnNames) -> Result<(), Status> {
@@ -39,7 +41,10 @@ impl ValueBindings {
     }
 
     pub(crate) fn import_bindings(&self) -> Vec<ImportBinding<'_>> {
-        self.values.iter().filter_map(ModuleValueBinding::import_binding).collect()
+        self.values
+            .iter()
+            .filter_map(ModuleValueBinding::import_binding)
+            .collect()
     }
 
     pub(crate) fn expose_name<'a>(&'a self, name: &'a str) -> &'a str {
@@ -393,11 +398,16 @@ impl CapabilityRegistry {
         connection: &mut PgConnection,
         table_definition_id: i64,
     ) -> Result<super::ValueBindings, Status> {
-        let selected = super::selection::for_table_on(&mut *connection, table_definition_id).await?;
+        let selected =
+            super::selection::for_table_on(&mut *connection, table_definition_id).await?;
         selected.validate()?;
         let mut values = Vec::new();
         for entry in &selected.entries {
-            values.extend(entry.value_bindings(connection, table_definition_id).await?);
+            values.extend(
+                entry
+                    .value_bindings(connection, table_definition_id)
+                    .await?,
+            );
         }
         Ok(super::ValueBindings::new(values))
     }
@@ -410,6 +420,7 @@ impl CapabilityRegistry {
         let mut connection = pool.acquire().await.map_err(|error| {
             crate::error::internal(format!("Failed to load value bindings: {error}"))
         })?;
-        self.value_bindings(&mut connection, table_definition_id).await
+        self.value_bindings(&mut connection, table_definition_id)
+            .await
     }
 }

@@ -36,10 +36,16 @@ impl Capability for PricingCapability {
         tables::declarations()
     }
 
-    fn profile_blueprint(&self) -> Option<Self::ProfileBlueprint> { Some(super::blueprint::PricingBlueprint) }
+    fn profile_blueprint(&self) -> Option<Self::ProfileBlueprint> {
+        Some(super::blueprint::PricingBlueprint)
+    }
 
-    async fn profile_copy(&self, tx: &mut Transaction<'_, Postgres>, phase: crate::capabilities::contracts::ProfileCopyPhase,
-        context: &crate::capabilities::contracts::ProfileCopyContext<'_>) -> Result<(), Status> {
+    async fn profile_copy(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        phase: crate::capabilities::contracts::ProfileCopyPhase,
+        context: &crate::capabilities::contracts::ProfileCopyContext<'_>,
+    ) -> Result<(), Status> {
         super::blueprint::copy(tx, phase, context).await
     }
 
@@ -73,7 +79,10 @@ impl Capability for PricingCapability {
         context: ModuleContext<'_>,
     ) -> Result<(), Status> {
         if context.global {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f9a6f1aefc2b"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-f9a6f1aefc2b",
+            ));
         }
         Ok(())
     }
@@ -119,7 +128,10 @@ impl Capability for PricingCapability {
                      OR EXISTS (SELECT 1 FROM pricing_decisions WHERE sale_table_id = $1)",
             ).bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if used || !referenced_columns(&mut **tx, table_id).await?.is_empty() {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-acc2f6db09f5"));
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-acc2f6db09f5",
+                ));
             }
         }
         if phase == DefinitionPhase::AfterChange {
@@ -160,7 +172,10 @@ impl Capability for PricingCapability {
                  OR EXISTS (SELECT 1 FROM pricing_list_revisions WHERE schema_id = $1 AND withdrawn_at IS NULL)",
         ).bind(context.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if used {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-e22762e65046"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-e22762e65046",
+            ));
         }
         Ok(())
     }
@@ -170,10 +185,18 @@ impl Capability for PricingCapability {
         tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
     ) -> Result<(), Status> {
-        let history: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pricing_decisions WHERE schema_id = $1)")
-            .bind(schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        let history: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pricing_decisions WHERE schema_id = $1)",
+        )
+        .bind(schema_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
         if history {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-ebbe1d9f81cc"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-ebbe1d9f81cc",
+            ));
         }
         for table in [
             tables::DECISIONS,

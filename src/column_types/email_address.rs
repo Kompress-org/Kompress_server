@@ -21,11 +21,19 @@ pub fn validate_email_address_values(
             }
             Some(Kind::StringValue(email_address)) if EmailAddress::is_valid(email_address) => {}
             Some(Kind::StringValue(_)) => {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-0c44194e3368", &[("v0", format!("{}", column_name))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-0c44194e3368",
+                    &[("v0", format!("{}", column_name))],
+                ));
             }
             Some(Kind::NullValue(_)) | None => {}
             _ => {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d7246f4f14eb", &[("v0", format!("{}", column_name))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-d7246f4f14eb",
+                    &[("v0", format!("{}", column_name))],
+                ));
             }
         }
     }

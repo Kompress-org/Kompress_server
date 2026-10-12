@@ -1,20 +1,19 @@
 // src/search/structured/grpc.rs
+use crate::auth::rbac;
 use crate::catalog::shared::column_mapping::{
     TableColumnMapping, display_to_physical_map, load_internal_column_names,
-    load_table_column_mappings, physical_to_display_map,
-    remap_row_json_to_display_names,
+    load_table_column_mappings, physical_to_display_map, remap_row_json_to_display_names,
 };
-use common::system_column::{is_internal_column, is_system_column};
-use common::alias::canonical_alias;
 use crate::catalog::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::column_types::temporal::{TemporalType, read_temporal_text};
 use crate::table_definition::models::map_field_type;
+use common::alias::canonical_alias;
 use common::proto::komp_ac::search2::{
     ColumnFilter, FilterType, Search2Request, Search2Response, search2_response::Hit,
     search2_server::Search2,
 };
 use common::proto::komp_ac::table_definition::ColumnDefinition;
-use crate::auth::rbac;
+use common::system_column::{is_internal_column, is_system_column};
 use sqlx::PgPool;
 use sqlx::Row;
 use tonic::{Request, Response, Status};
@@ -30,23 +29,34 @@ impl Search2 for Search2Service {
         request: Request<Search2Request>,
     ) -> Result<Response<Search2Response>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        if !crate::capabilities::registry().authorize_structured_search(
-            &self.db_pool, &role, &request.get_ref().profile_name, &request.get_ref().table_name,
-        ).await? {
+        if !crate::capabilities::registry()
+            .authorize_structured_search(
+                &self.db_pool,
+                &role,
+                &request.get_ref().profile_name,
+                &request.get_ref().table_name,
+            )
+            .await?
+        {
             rbac::authorize_table_for_role(
                 &self.db_pool,
                 &role,
                 &request.get_ref().profile_name,
                 &request.get_ref().table_name,
                 rbac::action::READ,
-            ).await?;
+            )
+            .await?;
         }
         let req = request.into_inner();
 
         let (sql, bind_values, count_sql, column_mappings, row_display_columns) =
-            build_search_query(&self.db_pool, &req)
-                .await
-                .map_err(|e| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-0f790b3396f1", &[("detail0", format!("{}", e))]))?;
+            build_search_query(&self.db_pool, &req).await.map_err(|e| {
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-0f790b3396f1",
+                    &[("detail0", format!("{}", e))],
+                )
+            })?;
 
         let rows = execute_query(
             &self.db_pool,
@@ -107,7 +117,12 @@ async fn build_search_query(
 
     let qualified_table = qualify_table_name_for_data(db_pool, profile_name, &request.table_name)
         .await
-        .map_err(|e| crate::i18n::text_args("server-detail-f176a2f7f30c", &[("detail0", format!("{}", e))]))?;
+        .map_err(|e| {
+            crate::i18n::text_args(
+                "server-detail-f176a2f7f30c",
+                &[("detail0", format!("{}", e))],
+            )
+        })?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         db_pool,
         profile_name,
@@ -126,7 +141,12 @@ async fn build_search_query(
     .fetch_optional(db_pool)
     .await
     .map_err(|e| format!("Table lookup error: {}", e))?
-    .ok_or_else(|| crate::i18n::text_args("server-detail-5820f1762ac5", &[("v0", format!("{}", request.table_name))]))?;
+    .ok_or_else(|| {
+        crate::i18n::text_args(
+            "server-detail-5820f1762ac5",
+            &[("v0", format!("{}", request.table_name))],
+        )
+    })?;
     let table_definition_id: i64 = table_def
         .try_get("id")
         .map_err(|e| format!("Table id read error: {}", e))?;
@@ -155,12 +175,10 @@ async fn build_search_query(
                 .map_err(|error| error.to_string())
         })
         .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
-    let option_aliases = crate::catalog::shared::option_aliases::load_output_aliases(
-        db_pool,
-        table_definition_id,
-    )
-    .await
-    .map_err(|error| error.to_string())?;
+    let option_aliases =
+        crate::catalog::shared::option_aliases::load_output_aliases(db_pool, table_definition_id)
+            .await
+            .map_err(|error| error.to_string())?;
 
     let mut conditions = vec!["deleted = FALSE".to_string()];
     let mut bind_values = Vec::new();
@@ -193,7 +211,8 @@ async fn build_search_query(
     if let Some(text_query) = &request.text_query {
         if !text_query.trim().is_empty() {
             bind_values.push(format!("%{}%", text_query.to_lowercase()));
-            if let Some(column) = crate::capabilities::registry().search_text_column(&request.table_name)
+            if let Some(column) = crate::capabilities::registry()
+                .search_text_column(&request.table_name)
                 .map_err(|error| error.message().to_string())?
             {
                 conditions.push(format!(
@@ -294,7 +313,12 @@ fn build_filter_condition(
             "created_at" => Some("TIMESTAMPTZ"),
             _ => None,
         })
-        .ok_or_else(|| crate::i18n::text_args("server-detail-6f24c5ecdfd8", &[("v0", format!("{}", filter.column_name))]))?;
+        .ok_or_else(|| {
+            crate::i18n::text_args(
+                "server-detail-6f24c5ecdfd8",
+                &[("v0", format!("{}", filter.column_name))],
+            )
+        })?;
     let parameter = |index: usize| format!("(${}::TEXT)::{}", index, sql_type);
 
     // TODO this needs further check
@@ -360,7 +384,9 @@ fn resolve_public_column(
     let canonical = canonical_alias(public_name);
     let mut names = crate::catalog::shared::row_data::ColumnNames::default();
     for (alias, physical) in display_to_physical {
-        names.insert(alias, physical).map_err(|error| error.to_string())?;
+        names
+            .insert(alias, physical)
+            .map_err(|error| error.to_string())?;
     }
     if let Ok(physical) = names.physical(public_name) {
         return Ok(physical.to_string());
@@ -369,12 +395,18 @@ fn resolve_public_column(
         .values()
         .any(|physical_name| physical_name == public_name)
     {
-        return Err(crate::i18n::text_args("server-template-bc294fec3d82", &[("v0", format!("{}", public_name))]));
+        return Err(crate::i18n::text_args(
+            "server-template-bc294fec3d82",
+            &[("v0", format!("{}", public_name))],
+        ));
     }
     if is_system_column(&canonical) && !is_internal_column(&canonical) {
         return Ok(canonical);
     }
-    Err(crate::i18n::text_args("server-template-bc294fec3d82", &[("v0", format!("{}", public_name))]))
+    Err(crate::i18n::text_args(
+        "server-template-bc294fec3d82",
+        &[("v0", format!("{}", public_name))],
+    ))
 }
 
 async fn execute_query(
@@ -387,14 +419,16 @@ async fn execute_query(
     row_display_columns: &[String],
 ) -> Result<Vec<QueryRow>, Status> {
     let physical_to_display = physical_to_display_map(column_mappings);
-    let projections = crate::capabilities::registry().public_projections(
-        pool,
-        &crate::capabilities::PublicProjectionContext {
-            profile_name,
-            table_name,
-            physical_to_display: &physical_to_display,
-        },
-    ).await?;
+    let projections = crate::capabilities::registry()
+        .public_projections(
+            pool,
+            &crate::capabilities::PublicProjectionContext {
+                profile_name,
+                table_name,
+                physical_to_display: &physical_to_display,
+            },
+        )
+        .await?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         pool,
         profile_name,
@@ -406,7 +440,8 @@ async fn execute_query(
         resolved.table_definition_id,
     )
     .await?;
-    let column_visibility = crate::capabilities::for_profile(pool, profile_name).await?
+    let column_visibility = crate::capabilities::for_profile(pool, profile_name)
+        .await?
         .column_visibility(&resolved.table_name, column_mappings)?;
     let mut row_display_columns = projections.row_display_columns(row_display_columns);
     row_display_columns.retain(|column| column_visibility.is_visible(column));
@@ -426,12 +461,17 @@ async fn execute_query(
         .map(|row| -> Result<QueryRow, Status> {
             let mut raw_json = row
                 .try_get::<serde_json::Value, _>("data")
-                .map_err(|error| crate::error::internal(format!("Search row read failed: {}", error)))?;
+                .map_err(|error| {
+                    crate::error::internal(format!("Search row read failed: {}", error))
+                })?;
             if let Some(object) = raw_json.as_object_mut() {
                 let created_at = row
                     .try_get::<Option<jiff_sqlx::Timestamp>, _>("__system_created_at")
                     .map_err(|error| {
-                        crate::error::internal(format!("Search creation time read failed: {}", error))
+                        crate::error::internal(format!(
+                            "Search creation time read failed: {}",
+                            error
+                        ))
                     })?;
                 object.insert(
                     "created_at".to_string(),
@@ -523,7 +563,10 @@ mod tests {
     fn rejects_account_id_when_account_is_its_public_alias() {
         let mappings = HashMap::from([("account".to_string(), "account_id".to_string())]);
         assert!(resolve_public_column("account_id", &mappings).is_err());
-        assert_eq!(resolve_public_column("account", &mappings).unwrap(), "account_id");
+        assert_eq!(
+            resolve_public_column("account", &mappings).unwrap(),
+            "account_id"
+        );
     }
 
     #[test]

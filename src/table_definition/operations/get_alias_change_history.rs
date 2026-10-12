@@ -1,3 +1,4 @@
+use crate::catalog::shared::alias_history::AliasKind;
 use common::proto::komp_ac::table_definition::{
     AliasChangeHistoryEntry, AliasChangeKind, GetAliasChangeHistoryRequest,
     GetAliasChangeHistoryResponse,
@@ -5,7 +6,6 @@ use common::proto::komp_ac::table_definition::{
 use sqlx::{FromRow, PgPool};
 use tonic::Status;
 use uuid::Uuid;
-use crate::catalog::shared::alias_history::AliasKind;
 
 use crate::table_definition::operations::post_table_definition::validate_profile_scope;
 
@@ -34,22 +34,37 @@ pub async fn get_alias_change_history(
 ) -> Result<GetAliasChangeHistoryResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if request.table_definition_id.is_some_and(|id| id <= 0) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3a253a8548d3"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-3a253a8548d3",
+        ));
     }
     if request.column_id.is_some_and(|id| id <= 0) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9892ed1c55d4"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-9892ed1c55d4",
+        ));
     }
     let alias_kind = match AliasChangeKind::try_from(request.alias_kind) {
         Ok(AliasChangeKind::Unspecified) => None,
         Ok(AliasChangeKind::Column) => Some(AliasKind::Column),
         Ok(AliasChangeKind::Option) => Some(AliasKind::Option),
-        Err(_) => return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7d08e7cf9dac")),
+        Err(_) => {
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-7d08e7cf9dac",
+            ));
+        }
     };
-    let option_value = request.option_value
+    let option_value = request
+        .option_value
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
     if alias_kind == Some(AliasKind::Column) && option_value.is_some() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-baa4672da71b"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-baa4672da71b",
+        ));
     }
     let limit = match request.limit {
         0 => 200_i64,
@@ -84,35 +99,38 @@ pub async fn get_alias_change_history(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to fetch alias history: {error}")))?;
 
-    let entries = rows.into_iter().map(|mut row| {
-        if row.current_alias.is_some() {
-            if row.old_alias == row.option_value {
-                row.old_alias = None;
+    let entries = rows
+        .into_iter()
+        .map(|mut row| {
+            if row.current_alias.is_some() {
+                if row.old_alias == row.option_value {
+                    row.old_alias = None;
+                }
+                if row.new_alias == row.option_value {
+                    row.new_alias = None;
+                }
             }
-            if row.new_alias == row.option_value {
-                row.new_alias = None;
+            AliasChangeHistoryEntry {
+                id: row.id,
+                change_set_id: row.change_set_id.to_string(),
+                alias_kind: match row.alias_kind {
+                    AliasKind::Column => AliasChangeKind::Column as i32,
+                    AliasKind::Option => AliasChangeKind::Option as i32,
+                },
+                profile_name: row.profile_name,
+                table_definition_id: row.table_definition_id,
+                table_name: row.table_name,
+                column_id: row.column_id,
+                column_name: row.column_name,
+                option_value: row.current_alias.or(row.option_value),
+                old_alias: row.old_alias,
+                new_alias: row.new_alias,
+                changed_by_user_id: row.changed_by_user_id.map(|id| id.to_string()),
+                changed_by_user_name: row.changed_by_user_name,
+                changed_at: row.changed_at.to_jiff().to_string(),
             }
-        }
-        AliasChangeHistoryEntry {
-            id: row.id,
-            change_set_id: row.change_set_id.to_string(),
-            alias_kind: match row.alias_kind {
-                AliasKind::Column => AliasChangeKind::Column as i32,
-                AliasKind::Option => AliasChangeKind::Option as i32,
-            },
-            profile_name: row.profile_name,
-            table_definition_id: row.table_definition_id,
-            table_name: row.table_name,
-            column_id: row.column_id,
-            column_name: row.column_name,
-            option_value: row.current_alias.or(row.option_value),
-            old_alias: row.old_alias,
-            new_alias: row.new_alias,
-            changed_by_user_id: row.changed_by_user_id.map(|id| id.to_string()),
-            changed_by_user_name: row.changed_by_user_name,
-            changed_at: row.changed_at.to_jiff().to_string(),
-        }
-    }).collect();
+        })
+        .collect();
 
     Ok(GetAliasChangeHistoryResponse {
         profile_name,

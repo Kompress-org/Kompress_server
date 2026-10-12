@@ -36,7 +36,10 @@ pub(crate) fn validate(reports: &[ReportContract]) -> Result<(), Status> {
         .map(|report| report.id)
         .collect::<HashSet<_>>();
     if ids.len() != reports.len() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-33f9b10d105a"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-33f9b10d105a",
+        ));
     }
     for report in reports {
         reporting::validate_draft(&report.definition).map_err(Status::invalid_argument)?;
@@ -46,7 +49,10 @@ pub(crate) fn validate(reports: &[ReportContract]) -> Result<(), Status> {
                     .iter()
                     .any(|id| !dashboard.queries.iter().any(|query| query.key == *id))
             {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-bc7457ea8952"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-bc7457ea8952",
+                ));
             }
             for panel in &dashboard.panels {
                 for action in &panel.actions {
@@ -59,7 +65,10 @@ pub(crate) fn validate(reports: &[ReportContract]) -> Result<(), Status> {
                                     Some(report_definition::Content::Dashboard(_))
                                 )
                         }) {
-                            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a2976f26d8f9"));
+                            return Err(crate::i18n::status(
+                                tonic::Code::InvalidArgument,
+                                "server-a2976f26d8f9",
+                            ));
                         }
                     }
                 }
@@ -111,7 +120,14 @@ pub(crate) async fn export(
                 let Some(report_definition::Content::Dataset(dataset)) =
                     dataset.and_then(|definition| definition.0.content)
                 else {
-                    return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-58d9d8257503", &[("v0", format!("{}", dashboard.title)), ("v1", format!("{}", key))]));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::FailedPrecondition,
+                        "server-template-58d9d8257503",
+                        &[
+                            ("v0", format!("{}", dashboard.title)),
+                            ("v1", format!("{}", key)),
+                        ],
+                    ));
                 };
                 dashboard.queries.push(ReportQuery {
                     key,
@@ -195,7 +211,13 @@ pub(crate) async fn plan(
             {
                 (
                     BlueprintActionKind::Reuse,
-                    crate::i18n::text_args("server-detail-aa2c32a5d4a5", &[("v0", format!("{}", revision)), ("v1", format!("{}", published))]),
+                    crate::i18n::text_args(
+                        "server-detail-aa2c32a5d4a5",
+                        &[
+                            ("v0", format!("{}", revision)),
+                            ("v1", format!("{}", published)),
+                        ],
+                    ),
                 )
             }
             Some(_) => (

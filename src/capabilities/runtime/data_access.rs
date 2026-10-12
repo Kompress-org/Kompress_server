@@ -6,8 +6,8 @@ use common::proto::komp_ac::table_definition::{
 use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 
-use super::{CapabilityRegistry, Module, registry};
 use super::data_exports::ExportRegistry;
+use super::{CapabilityRegistry, Module, registry};
 use crate::capabilities::contracts::DataExportId;
 
 pub(crate) struct AccessUpdate {
@@ -26,8 +26,10 @@ struct StoredGrant {
 
 impl StoredGrant {
     fn matches(&self, requester: &str, export: DataExportId) -> bool {
-        self.requesting_module == requester && self.providing_module == export.provider()
-            && self.export_name == export.name() && self.export_version == i64::from(export.version())
+        self.requesting_module == requester
+            && self.providing_module == export.provider()
+            && self.export_name == export.name()
+            && self.export_version == i64::from(export.version())
     }
 }
 
@@ -46,32 +48,54 @@ pub(crate) fn parse_updates(
                 .iter()
                 .find(|module| module.id() == update.requesting_module)
                 .copied()
-                .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7e40dcf6e81f"))?;
-            let export = exports.resolve(update.export_id.as_ref()
-                .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-8ae4f58819b1"))?)?.id();
+                .ok_or_else(|| {
+                    crate::i18n::status(tonic::Code::InvalidArgument, "server-7e40dcf6e81f")
+                })?;
+            let export = exports
+                .resolve(update.export_id.as_ref().ok_or_else(|| {
+                    crate::i18n::status(tonic::Code::InvalidArgument, "server-8ae4f58819b1")
+                })?)?
+                .id();
             if !exports.requested_by(requester.id(), export) {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9120bec11888"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-9120bec11888",
+                ));
             }
             if !seen.insert((requester.id(), export)) {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d52d7b012a7c"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-d52d7b012a7c",
+                ));
             }
-            let decision = ModuleDataAccessDecision::try_from(update.decision)
-                .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-4b5cdd8fd551"))?;
+            let decision = ModuleDataAccessDecision::try_from(update.decision).map_err(|_| {
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-4b5cdd8fd551")
+            })?;
             match decision {
                 ModuleDataAccessDecision::Allow => {
                     selected.require_modules(&[requester.id(), export.provider()])?
                 }
                 ModuleDataAccessDecision::Revoke => {}
                 ModuleDataAccessDecision::Unspecified => {
-                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e8a64b08efc5"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-e8a64b08efc5",
+                    ));
                 }
             }
-            Ok(AccessUpdate { requester, export_id: export, decision })
+            Ok(AccessUpdate {
+                requester,
+                export_id: export,
+                decision,
+            })
         })
         .collect()
 }
 
-async fn load_grants(connection: &mut PgConnection, schema_id: i64) -> Result<Vec<StoredGrant>, Status> {
+async fn load_grants(
+    connection: &mut PgConnection,
+    schema_id: i64,
+) -> Result<Vec<StoredGrant>, Status> {
     sqlx::query_as(
         "SELECT requesting_module, providing_module, export_name, export_version FROM module_data_grants WHERE schema_id = $1",
     ).bind(schema_id).fetch_all(connection).await.map_err(crate::error::internal)
@@ -107,18 +131,35 @@ pub(crate) async fn apply_updates(
     selected: &CapabilityRegistry,
     updates: &[AccessUpdate],
 ) -> Result<(), Status> {
-    let retained = selected.entries.iter().flat_map(|module| {
-        module.requested_data().iter().filter(|id| selected.contains(id.provider()))
-            .map(|id| (module.id(), *id)).collect::<Vec<_>>()
-    }).collect::<Vec<_>>();
+    let retained = selected
+        .entries
+        .iter()
+        .flat_map(|module| {
+            module
+                .requested_data()
+                .iter()
+                .filter(|id| selected.contains(id.provider()))
+                .map(|id| (module.id(), *id))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
     for grant in load_grants(&mut **tx, schema_id).await? {
-        if !retained.iter().any(|(requester, export)| grant.matches(requester, *export)) {
+        if !retained
+            .iter()
+            .any(|(requester, export)| grant.matches(requester, *export))
+        {
             sqlx::query(
                 "DELETE FROM module_data_grants WHERE schema_id = $1 AND requesting_module = $2
                  AND providing_module = $3 AND export_name = $4 AND export_version = $5",
-            ).bind(schema_id).bind(grant.requesting_module).bind(grant.providing_module)
-                .bind(grant.export_name).bind(grant.export_version)
-                .execute(&mut **tx).await.map_err(crate::error::internal)?;
+            )
+            .bind(schema_id)
+            .bind(grant.requesting_module)
+            .bind(grant.providing_module)
+            .bind(grant.export_name)
+            .bind(grant.export_version)
+            .execute(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?;
         }
     }
     for update in updates {
@@ -135,11 +176,20 @@ pub(crate) async fn apply_updates(
                 sqlx::query(
                     "DELETE FROM module_data_grants WHERE schema_id = $1 AND requesting_module = $2
                      AND providing_module = $3 AND export_name = $4 AND export_version = $5",
-                ).bind(schema_id).bind(update.requester.id()).bind(id.provider()).bind(id.name()).bind(i64::from(id.version()))
-                    .execute(&mut **tx).await.map_err(crate::error::internal)?;
+                )
+                .bind(schema_id)
+                .bind(update.requester.id())
+                .bind(id.provider())
+                .bind(id.name())
+                .bind(i64::from(id.version()))
+                .execute(&mut **tx)
+                .await
+                .map_err(crate::error::internal)?;
             }
             ModuleDataAccessDecision::Unspecified => {
-                return Err(crate::error::internal("Unvalidated module data access decision"));
+                return Err(crate::error::internal(
+                    "Unvalidated module data access decision",
+                ));
             }
         }
     }
@@ -157,7 +207,10 @@ pub(crate) async fn require_on(
     let selected = super::selection::for_profile_on(connection, profile_name).await?;
     selected.require_modules(&[requester.id(), export_id.provider()])?;
     if !exports.requested_by(requester.id(), export_id) {
-        return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-9120bec11888"));
+        return Err(crate::i18n::status(
+            tonic::Code::PermissionDenied,
+            "server-9120bec11888",
+        ));
     }
     let granted: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM module_data_grants grant_entry JOIN schemas profile ON profile.id = grant_entry.schema_id
@@ -166,7 +219,16 @@ pub(crate) async fn require_on(
     ).bind(profile_name).bind(requester.id()).bind(export_id.provider()).bind(export_id.name()).bind(i64::from(export_id.version()))
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if !granted {
-        return Err(crate::i18n::status_args(tonic::Code::PermissionDenied, "server-template-b6fe882c48e3", &[("v0", format!("{}", requester.id())), ("v1", format!("{}", export.description())), ("v2", format!("{}", export_id.provider())), ("v3", format!("{}", profile_name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::PermissionDenied,
+            "server-template-b6fe882c48e3",
+            &[
+                ("v0", format!("{}", requester.id())),
+                ("v1", format!("{}", export.description())),
+                ("v2", format!("{}", export_id.provider())),
+                ("v3", format!("{}", profile_name)),
+            ],
+        ));
     }
     Ok(())
 }

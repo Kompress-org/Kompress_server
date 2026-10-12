@@ -20,15 +20,27 @@ pub(super) struct ReplacementPlan {
     order: Vec<Column>,
 }
 
-pub(super) fn new_columns(definition: &EmptyTableDefinition) -> Result<Vec<ColumnDefinition>, Status> {
-    definition.columns.iter().filter_map(|entry| match &entry.column {
-        Some(Column::NewColumn(column)) => Some(Ok(column.clone())),
-        Some(Column::ExistingColumnId(id)) if *id > 0 => None,
-        _ => Some(Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-551d0b4c1288"))),
-    }).collect()
+pub(super) fn new_columns(
+    definition: &EmptyTableDefinition,
+) -> Result<Vec<ColumnDefinition>, Status> {
+    definition
+        .columns
+        .iter()
+        .filter_map(|entry| match &entry.column {
+            Some(Column::NewColumn(column)) => Some(Ok(column.clone())),
+            Some(Column::ExistingColumnId(id)) if *id > 0 => None,
+            _ => Some(Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-551d0b4c1288",
+            ))),
+        })
+        .collect()
 }
 
-async fn columns(tx: &mut Transaction<'_, Postgres>, table_id: i64) -> Result<Vec<CatalogColumn>, Status> {
+async fn columns(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+) -> Result<Vec<CatalogColumn>, Status> {
     sqlx::query_as::<_, CatalogColumn>(
         r#"SELECT column_meta.id, column_meta.physical_name, column_meta.display_name,
                   column_meta.generated_from_physical_column
@@ -49,7 +61,11 @@ fn append_group<'a>(
     ordered: &mut Vec<&'a CatalogColumn>,
 ) -> Result<(), Status> {
     if !selected.insert(root.id) {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c2920dfad6f2", &[("v0", format!("{}", root.display_name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-c2920dfad6f2",
+            &[("v0", format!("{}", root.display_name))],
+        ));
     }
     ordered.push(root);
     for child in columns.iter().filter(|column| {
@@ -70,20 +86,37 @@ pub(super) async fn prepare(
     let mut order = Vec::new();
     let mut ordered = Vec::new();
     for entry in definition.columns {
-        let entry = entry.column.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-fa79de43694d"))?;
+        let entry = entry.column.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-fa79de43694d")
+        })?;
         if let Column::ExistingColumnId(id) = &entry {
-            let column = columns.iter().find(|column| column.id == *id)
-                .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-04954e93567a", &[("v0", format!("{}", id))]))?;
+            let column = columns
+                .iter()
+                .find(|column| column.id == *id)
+                .ok_or_else(|| {
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-04954e93567a",
+                        &[("v0", format!("{}", id))],
+                    )
+                })?;
             if column.generated_from_physical_column.is_some() {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-1947971e5a41", &[("v0", format!("{}", column.display_name))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-1947971e5a41",
+                    &[("v0", format!("{}", column.display_name))],
+                ));
             }
             append_group(column, &columns, &mut retained, &mut ordered)?;
         }
         order.push(entry);
     }
     Ok(ReplacementPlan {
-        removed_column_ids: columns.iter().filter(|column| !retained.contains(&column.id))
-            .map(|column| column.id).collect(),
+        removed_column_ids: columns
+            .iter()
+            .filter(|column| !retained.contains(&column.id))
+            .map(|column| column.id)
+            .collect(),
         order,
     })
 }
@@ -101,33 +134,66 @@ pub(super) async fn apply_order(
             Column::ExistingColumnId(id) => columns.iter().find(|column| column.id == id),
             Column::NewColumn(definition) => {
                 let alias = canonical_alias(&definition.name);
-                columns.iter().find(|column| canonical_alias(&column.display_name) == alias)
+                columns
+                    .iter()
+                    .find(|column| canonical_alias(&column.display_name) == alias)
             }
-        }.ok_or_else(|| crate::error::internal("Replacement column was not saved"))?;
+        }
+        .ok_or_else(|| crate::error::internal("Replacement column was not saved"))?;
         append_group(column, &columns, &mut selected, &mut ordered)?;
     }
     if selected.len() != columns.len() {
-        return Err(crate::error::internal("Replacement order does not cover every stored column"));
+        return Err(crate::error::internal(
+            "Replacement order does not cover every stored column",
+        ));
     }
-    let stored = sqlx::query_scalar::<_, serde_json::Value>("SELECT columns FROM table_definitions WHERE id = $1")
-        .bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    let definitions: Vec<ColumnDefinition> = serde_json::from_value(stored).map_err(crate::error::internal)?;
-    let mut by_alias = definitions.into_iter().map(|column| (column.name.clone(), column)).collect::<HashMap<_, _>>();
+    let stored = sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT columns FROM table_definitions WHERE id = $1",
+    )
+    .bind(table_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let definitions: Vec<ColumnDefinition> =
+        serde_json::from_value(stored).map_err(crate::error::internal)?;
+    let mut by_alias = definitions
+        .into_iter()
+        .map(|column| (column.name.clone(), column))
+        .collect::<HashMap<_, _>>();
     let mut definitions = Vec::new();
-    sqlx::query("UPDATE table_definition_columns SET ordinal = -ordinal WHERE table_definition_id = $1")
-        .bind(table_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    sqlx::query(
+        "UPDATE table_definition_columns SET ordinal = -ordinal WHERE table_definition_id = $1",
+    )
+    .bind(table_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
     for (index, column) in ordered.iter().enumerate() {
-        definitions.push(by_alias.remove(&column.display_name)
-            .ok_or_else(|| crate::error::internal("Stored column definition is missing"))?);
-        let ordinal = i32::try_from(index + 1).map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-f0cf4e4433c2"))?;
+        definitions.push(
+            by_alias
+                .remove(&column.display_name)
+                .ok_or_else(|| crate::error::internal("Stored column definition is missing"))?,
+        );
+        let ordinal = i32::try_from(index + 1).map_err(|_| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-f0cf4e4433c2")
+        })?;
         sqlx::query("UPDATE table_definition_columns SET ordinal = $1 WHERE id = $2")
-            .bind(ordinal).bind(column.id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+            .bind(ordinal)
+            .bind(column.id)
+            .execute(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?;
     }
     if !by_alias.is_empty() {
-        return Err(crate::error::internal("Stored definition contains unexpected columns"));
+        return Err(crate::error::internal(
+            "Stored definition contains unexpected columns",
+        ));
     }
     sqlx::query("UPDATE table_definitions SET columns = $1 WHERE id = $2")
         .bind(serde_json::to_value(definitions).map_err(crate::error::internal)?)
-        .bind(table_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        .bind(table_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
     Ok(())
 }

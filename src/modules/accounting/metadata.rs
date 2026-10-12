@@ -1,30 +1,46 @@
 use sqlx::PgPool;
 use tonic::Status;
 
-use crate::capabilities::contracts::{ColumnPresentation, ColumnPresentationContext, SystemTablePolicy};
+use crate::capabilities::contracts::{
+    ColumnPresentation, ColumnPresentationContext, SystemTablePolicy,
+};
 use crate::table_definition::models::ColumnSemantics;
 
 pub(super) const SYSTEM_TABLES: &[SystemTablePolicy] = &[
     SystemTablePolicy {
-        blocks_deactivation: true, name: super::cash_rounding::ACCOUNTS, user_maintained: true,
-        write_error: None, delete_error: None,
+        blocks_deactivation: true,
+        name: super::cash_rounding::ACCOUNTS,
+        user_maintained: true,
+        write_error: None,
+        delete_error: None,
     },
     SystemTablePolicy {
-        blocks_deactivation: true, name: super::cash_rounding::RULES, user_maintained: true,
-        write_error: None, delete_error: None,
+        blocks_deactivation: true,
+        name: super::cash_rounding::RULES,
+        user_maintained: true,
+        write_error: None,
+        delete_error: None,
     },
     SystemTablePolicy {
-        blocks_deactivation: true, name: super::transfer_policy::LEGACY_TABLE, user_maintained: false,
+        blocks_deactivation: true,
+        name: super::transfer_policy::LEGACY_TABLE,
+        user_maintained: false,
         write_error: Some("The old transfer policy is read-only; use Settings > Accounting"),
         delete_error: Some("Historical transfer policies cannot be deleted"),
     },
     SystemTablePolicy {
-        blocks_deactivation: true, name: super::periods::profit_loss::CLOSING_ACCOUNTS, user_maintained: true,
-        write_error: None, delete_error: None,
+        blocks_deactivation: true,
+        name: super::periods::profit_loss::CLOSING_ACCOUNTS,
+        user_maintained: true,
+        write_error: None,
+        delete_error: None,
     },
     SystemTablePolicy {
-        blocks_deactivation: true, name: super::transfer_policy::TABLE, user_maintained: true,
-        write_error: None, delete_error: Some("Change the accounting transfer policy instead of deleting it"),
+        blocks_deactivation: true,
+        name: super::transfer_policy::TABLE,
+        user_maintained: true,
+        write_error: None,
+        delete_error: Some("Change the accounting transfer policy instead of deleting it"),
     },
     SystemTablePolicy {
         blocks_deactivation: true,
@@ -37,9 +53,7 @@ pub(super) const SYSTEM_TABLES: &[SystemTablePolicy] = &[
         blocks_deactivation: true,
         name: super::LEDGER_ACCOUNTS_TABLE_NAME,
         user_maintained: false,
-        write_error: Some(
-            "Accounts are generated from saved ACCOUNT table rows",
-        ),
+        write_error: Some("Accounts are generated from saved ACCOUNT table rows"),
         delete_error: Some("Account rows cannot be deleted"),
     },
     SystemTablePolicy {
@@ -50,16 +64,25 @@ pub(super) const SYSTEM_TABLES: &[SystemTablePolicy] = &[
         delete_error: None,
     },
     SystemTablePolicy {
-        blocks_deactivation: true, name: super::periods::balance_carry_forward::CARRY_FORWARD_TRANSFERS, user_maintained: true,
-        write_error: None, delete_error: None,
+        blocks_deactivation: true,
+        name: super::periods::balance_carry_forward::CARRY_FORWARD_TRANSFERS,
+        user_maintained: true,
+        write_error: None,
+        delete_error: None,
     },
     SystemTablePolicy {
-        blocks_deactivation: true, name: super::periods::balance_carry_forward::CARRY_FORWARD_LINES, user_maintained: true,
-        write_error: None, delete_error: None,
+        blocks_deactivation: true,
+        name: super::periods::balance_carry_forward::CARRY_FORWARD_LINES,
+        user_maintained: true,
+        write_error: None,
+        delete_error: None,
     },
     SystemTablePolicy {
-        blocks_deactivation: true, name: super::periods::balance_carry_forward::CARRY_FORWARD_CONDITIONS, user_maintained: true,
-        write_error: None, delete_error: None,
+        blocks_deactivation: true,
+        name: super::periods::balance_carry_forward::CARRY_FORWARD_CONDITIONS,
+        user_maintained: true,
+        write_error: None,
+        delete_error: None,
     },
 ];
 
@@ -71,23 +94,51 @@ pub(super) fn column_presentation(context: &ColumnPresentationContext<'_>) -> Co
             field_type.eq_ignore_ascii_case(super::schema::ACCOUNT_FIELD_TYPE)
         });
     let requires_conversion = match context.table_name {
-        super::JOURNAL_LINES_TABLE_NAME => matches!(context.physical_name,
-            "original_amount" | "original_currency" | "conversion_evidence_id" | "conversion_table_definition_id"),
-        super::LEDGER_ACCOUNTS_TABLE_NAME => matches!(context.physical_name,
-            "denomination_currency" | "denomination_balance"),
-        super::periods::revaluation_setup::TABLE => matches!(context.physical_name,
-            "account" | "mode" | "reason" | "adjustment_account" | "gain_account" | "loss_account" | "policy" | "rate_source" | "period"),
+        super::JOURNAL_LINES_TABLE_NAME => matches!(
+            context.physical_name,
+            "original_amount"
+                | "original_currency"
+                | "conversion_evidence_id"
+                | "conversion_table_definition_id"
+        ),
+        super::LEDGER_ACCOUNTS_TABLE_NAME => matches!(
+            context.physical_name,
+            "denomination_currency" | "denomination_balance"
+        ),
+        super::periods::revaluation_setup::TABLE => matches!(
+            context.physical_name,
+            "account"
+                | "mode"
+                | "reason"
+                | "adjustment_account"
+                | "gain_account"
+                | "loss_account"
+                | "policy"
+                | "rate_source"
+                | "period"
+        ),
         _ => false,
-    } || context.logical_type.is_some_and(|field_type| matches!(field_type.to_ascii_lowercase().as_str(),
-        "account_currency" | "account_revaluation_mode" | "account_revaluation_adjustment"
-            | "account_revaluation_gain" | "account_revaluation_loss" | "account_revaluation_policy"
-            | "account_revaluation_source" | "account_revaluation_period"));
+    } || context.logical_type.is_some_and(|field_type| {
+        matches!(
+            field_type.to_ascii_lowercase().as_str(),
+            "account_currency"
+                | "account_revaluation_mode"
+                | "account_revaluation_adjustment"
+                | "account_revaluation_gain"
+                | "account_revaluation_loss"
+                | "account_revaluation_policy"
+                | "account_revaluation_source"
+                | "account_revaluation_period"
+        )
+    });
     ColumnPresentation {
-        required_capability: requires_conversion.then_some(crate::capabilities::contracts::ColumnCapability::CurrencyConversion),
+        required_capability: requires_conversion
+            .then_some(crate::capabilities::contracts::ColumnCapability::CurrencyConversion),
         data_type: text.then_some("TEXT"),
         read_only: context.table_name == super::transfer_policy::LEGACY_TABLE
             || context.table_name == super::LEDGER_ACCOUNTS_TABLE_NAME
-            || context.table_name == super::periods::balance_carry_forward::CARRY_FORWARD_ALLOCATIONS,
+            || context.table_name
+                == super::periods::balance_carry_forward::CARRY_FORWARD_ALLOCATIONS,
     }
 }
 
@@ -219,28 +270,77 @@ mod tests {
     fn conversion_column_visibility_uses_physical_names_and_domain_types() {
         let installed = crate::capabilities::registry();
         let accounting = installed.selected(&["accounting".into()]).unwrap();
-        let with_exchange = installed.selected(&["accounting".into(), "exchange_rates".into()]).unwrap();
+        let with_exchange = installed
+            .selected(&["accounting".into(), "exchange_rates".into()])
+            .unwrap();
         for (table_name, physical_name, public_name, logical_type, requires_conversion) in [
-            ("journal_lines", "original_amount", "Renamed amount", "NUMERIC", true),
-            ("journal_lines", "original_currency", "Denomination", "TEXT", true),
-            ("journal_lines", "conversion_evidence_id", "Evidence", "BIGINT", true),
-            ("journal_lines", "conversion_table_definition_id", "Evidence table", "BIGINT", true),
-            ("journal_lines", "amount", "original_amount", "NUMERIC", false),
+            (
+                "journal_lines",
+                "original_amount",
+                "Renamed amount",
+                "NUMERIC",
+                true,
+            ),
+            (
+                "journal_lines",
+                "original_currency",
+                "Denomination",
+                "TEXT",
+                true,
+            ),
+            (
+                "journal_lines",
+                "conversion_evidence_id",
+                "Evidence",
+                "BIGINT",
+                true,
+            ),
+            (
+                "journal_lines",
+                "conversion_table_definition_id",
+                "Evidence table",
+                "BIGINT",
+                true,
+            ),
+            (
+                "journal_lines",
+                "amount",
+                "original_amount",
+                "NUMERIC",
+                false,
+            ),
             ("general_ledger", "currency", "Currency", "TEXT", false),
-            ("ledger_accounts", "denomination_balance", "Foreign balance", "NUMERIC", true),
+            (
+                "ledger_accounts",
+                "denomination_balance",
+                "Foreign balance",
+                "NUMERIC",
+                true,
+            ),
             ("ledger_accounts", "debit", "Debit", "NUMERIC", false),
             ("accounts", "7", "Denomination", "ACCOUNT_CURRENCY", true),
             ("accounts", "8", "Code", "ACCOUNT", false),
-            ("currency_revaluation_rules", "gain_account", "Gain", "LINK(ledger_accounts)", true),
+            (
+                "currency_revaluation_rules",
+                "gain_account",
+                "Gain",
+                "LINK(ledger_accounts)",
+                true,
+            ),
             ("notes", "original_amount", "original_amount", "TEXT", false),
             ("notes", "7", "Account currency", "TEXT", false),
         ] {
             let context = ColumnPresentationContext {
-                table_name, physical_name, public_name, logical_type: Some(logical_type),
+                table_name,
+                physical_name,
+                public_name,
+                logical_type: Some(logical_type),
             };
-            assert_eq!(accounting.column_visible(&context).unwrap(), !requires_conversion);
+            assert_eq!(
+                accounting.column_visible(&context).unwrap(),
+                !requires_conversion
+            );
             assert!(with_exchange.column_visible(&context).unwrap());
         }
     }
-
 }

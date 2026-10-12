@@ -8,11 +8,11 @@ use sqlx::FromRow;
 use tonic::Status;
 use uuid::Uuid;
 
+use super::post_table_definition::{
+    TableIdentifierKind, is_reserved_schema, validate_profile_scope, validate_table_identifier,
+};
 use crate::catalog::module_tables::table_spec::TableDefaults;
 use crate::db::DatabaseContext;
-use super::post_table_definition::{
-    is_reserved_schema, validate_profile_scope, validate_table_identifier, TableIdentifierKind,
-};
 
 #[derive(FromRow)]
 struct ResetColumn {
@@ -24,18 +24,28 @@ struct ResetColumn {
 
 fn validate_selection(request: &ResetModuleDefaultsRequest) -> Result<(), Status> {
     if request.expected_row_version < 1 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4329f0cb8921"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-4329f0cb8921",
+        ));
     }
-    if request.column_alias_ids.is_empty() && request.column_required_ids.is_empty()
+    if request.column_alias_ids.is_empty()
+        && request.column_required_ids.is_empty()
         && !request.reset_row_display_columns
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3ce8f702cf82"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-3ce8f702cf82",
+        ));
     }
     for ids in [&request.column_alias_ids, &request.column_required_ids] {
         let mut seen = HashSet::new();
         for id in ids {
             if *id < 1 || !seen.insert(*id) {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-fbe29a25bb3f"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-fbe29a25bb3f",
+                ));
             }
         }
     }
@@ -57,25 +67,45 @@ pub(crate) async fn reset_module_defaults_for_actor(
     validate_selection(&request)?;
     let profile = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d00d91ff597c"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-d00d91ff597c",
+        ));
     }
     let table_name = validate_table_identifier(
-        &request.table_name, TableIdentifierKind::Reference { label: "Table name" },
+        &request.table_name,
+        TableIdentifierKind::Reference {
+            label: "Table name",
+        },
     )?;
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db).await;
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
-        &mut *tx, &profile, &table_name,
-    ).await?;
+        &mut *tx,
+        &profile,
+        &table_name,
+    )
+    .await?;
     let table_id = resolved.table_definition_id;
     let (mut row_version, display_override): (i64, Option<Vec<String>>) = sqlx::query_as(
         "SELECT row_revision, module_row_display_columns_override
          FROM table_definitions WHERE id = $1 FOR UPDATE",
-    ).bind(table_id).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
+    )
+    .bind(table_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(crate::error::internal)?;
     let policy = crate::catalog::shared::features::load(&mut *tx, table_id).await?;
     policy.require(CatalogFeature::ResetModuleDefaults)?;
     if row_version != request.expected_row_version {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7354ec7031c8", &[("v0", format!("{}", request.expected_row_version)), ("v1", format!("{}", row_version))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-7354ec7031c8",
+            &[
+                ("v0", format!("{}", request.expected_row_version)),
+                ("v1", format!("{}", row_version)),
+            ],
+        ));
     }
     if !request.column_alias_ids.is_empty() {
         policy.require(CatalogFeature::ColumnPresentation)?;
@@ -88,67 +118,146 @@ pub(crate) async fn reset_module_defaults_for_actor(
     }
     let defaults: serde_json::Value = sqlx::query_scalar(
         "SELECT defaults FROM table_storage_bindings WHERE table_definition_id = $1",
-    ).bind(table_id).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
-    let defaults: TableDefaults = serde_json::from_value(defaults).map_err(crate::error::internal)?;
+    )
+    .bind(table_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let defaults: TableDefaults =
+        serde_json::from_value(defaults).map_err(crate::error::internal)?;
     let source = crate::catalog::shared::table_source::load(&mut *tx, table_id).await?;
-    let storage = source.storage.as_ref().ok_or_else(|| crate::error::internal("Module storage binding is missing"))?;
+    let storage = source
+        .storage
+        .as_ref()
+        .ok_or_else(|| crate::error::internal("Module storage binding is missing"))?;
     let columns = sqlx::query_as::<_, ResetColumn>(
         "SELECT id, physical_name, display_name, module_required_override
          FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
-    ).bind(table_id).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
-    for id in request.column_alias_ids.iter().chain(&request.column_required_ids) {
-        let column = columns.iter().find(|column| column.id == *id)
-            .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c8b750b6228c", &[("v0", format!("{}", id))]))?;
-        if !defaults.columns.iter().any(|default| default.physical_name == column.physical_name)
-            || !storage.columns.iter().any(|stored| stored.physical_name == column.physical_name)
+    )
+    .bind(table_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(crate::error::internal)?;
+    for id in request
+        .column_alias_ids
+        .iter()
+        .chain(&request.column_required_ids)
+    {
+        let column = columns
+            .iter()
+            .find(|column| column.id == *id)
+            .ok_or_else(|| {
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-c8b750b6228c",
+                    &[("v0", format!("{}", id))],
+                )
+            })?;
+        if !defaults
+            .columns
+            .iter()
+            .any(|default| default.physical_name == column.physical_name)
+            || !storage
+                .columns
+                .iter()
+                .any(|stored| stored.physical_name == column.physical_name)
         {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-e9ac9b3ae948", &[("v0", format!("{}", id))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-e9ac9b3ae948",
+                &[("v0", format!("{}", id))],
+            ));
         }
     }
 
     let alias_ids: HashSet<i64> = request.column_alias_ids.iter().copied().collect();
-    if columns.iter().any(|column| alias_ids.contains(&column.id) && defaults.columns.iter().any(|default| {
-        default.physical_name == column.physical_name && default.display_name != column.display_name
-    })) {
-        let presentation = columns.iter().map(|column| {
-            let alias = if alias_ids.contains(&column.id) {
-                &defaults.columns.iter().find(|default| default.physical_name == column.physical_name)
-                    .ok_or_else(|| crate::error::internal("Column defaults are missing"))?.display_name
-            } else {
-                &column.display_name
-            };
-            Ok(ColumnPresentation { column_id: column.id, alias: alias.clone() })
-        }).collect::<Result<Vec<_>, Status>>()?;
+    if columns.iter().any(|column| {
+        alias_ids.contains(&column.id)
+            && defaults.columns.iter().any(|default| {
+                default.physical_name == column.physical_name
+                    && default.display_name != column.display_name
+            })
+    }) {
+        let presentation = columns
+            .iter()
+            .map(|column| {
+                let alias = if alias_ids.contains(&column.id) {
+                    &defaults
+                        .columns
+                        .iter()
+                        .find(|default| default.physical_name == column.physical_name)
+                        .ok_or_else(|| crate::error::internal("Column defaults are missing"))?
+                        .display_name
+                } else {
+                    &column.display_name
+                };
+                Ok(ColumnPresentation {
+                    column_id: column.id,
+                    alias: alias.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, Status>>()?;
         row_version = super::set_column_presentation::execute_set_column_presentation(
-            &mut tx, &resolved.schema_name, &resolved.table_name, row_version, presentation, actor_id,
-        ).await?.row_version;
+            &mut tx,
+            &resolved.schema_name,
+            &resolved.table_name,
+            row_version,
+            presentation,
+            actor_id,
+        )
+        .await?
+        .row_version;
     }
     for id in &request.column_required_ids {
-        let column = columns.iter().find(|column| column.id == *id)
+        let column = columns
+            .iter()
+            .find(|column| column.id == *id)
             .ok_or_else(|| crate::error::internal("Reset column is missing"))?;
         if column.module_required_override.is_none() {
             continue;
         }
-        let default = defaults.columns.iter().find(|default| default.physical_name == column.physical_name)
+        let default = defaults
+            .columns
+            .iter()
+            .find(|default| default.physical_name == column.physical_name)
             .ok_or_else(|| crate::error::internal("Column defaults are missing"))?;
-        let stored = storage.columns.iter().find(|stored| stored.physical_name == column.physical_name)
+        let stored = storage
+            .columns
+            .iter()
+            .find(|stored| stored.physical_name == column.physical_name)
             .ok_or_else(|| crate::error::internal("Storage column is missing"))?;
         row_version = super::set_column_required::execute_set_column_required(
             &mut tx,
             SetColumnRequiredRequest {
-                profile_name: resolved.schema_name.clone(), table_name: resolved.table_name.clone(),
-                column_id: *id, required: stored.not_null || default.required, expected_row_version: row_version,
+                profile_name: resolved.schema_name.clone(),
+                table_name: resolved.table_name.clone(),
+                column_id: *id,
+                required: stored.not_null || default.required,
+                expected_row_version: row_version,
             },
             crate::table_validation::repo::RequiredSettingSource::Reset,
-        ).await?.row_version;
+        )
+        .await?
+        .row_version;
     }
     if request.reset_row_display_columns && display_override.is_some() {
         row_version = super::set_row_display_columns::store_row_display_columns(
-            &mut tx, table_id, defaults.row_display_columns, true,
-        ).await?.row_version;
+            &mut tx,
+            table_id,
+            defaults.row_display_columns,
+            true,
+        )
+        .await?
+        .row_version;
     }
-    schema_change.commit(tx).await.map_err(crate::error::internal)?;
-    Ok(ResetModuleDefaultsResponse { success: true, row_version })
+    schema_change
+        .commit(tx)
+        .await
+        .map_err(crate::error::internal)?;
+    Ok(ResetModuleDefaultsResponse {
+        success: true,
+        row_version,
+    })
 }
 
 #[cfg(test)]
@@ -157,7 +266,10 @@ mod tests {
 
     #[test]
     fn reset_requires_an_explicit_valid_selection() {
-        let mut request = ResetModuleDefaultsRequest { expected_row_version: 1, ..Default::default() };
+        let mut request = ResetModuleDefaultsRequest {
+            expected_row_version: 1,
+            ..Default::default()
+        };
         assert!(validate_selection(&request).is_err());
         request.reset_row_display_columns = true;
         assert!(validate_selection(&request).is_ok());

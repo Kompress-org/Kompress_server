@@ -1,8 +1,8 @@
 use server::db::DatabaseContext;
 
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, EmptyTableColumn, EmptyTableDefinition, PostTableDefinitionRequest, PutTableDefinitionRequest,
-    empty_table_column::Column,
+    ColumnDefinition, EmptyTableColumn, EmptyTableDefinition, PostTableDefinitionRequest,
+    PutTableDefinitionRequest, empty_table_column::Column,
 };
 use server::table_definition::{post_table_definition, put_table_definition};
 use tonic::Code;
@@ -10,11 +10,7 @@ use tonic::Code;
 use crate::common::setup_isolated_db;
 
 fn unique_profile_name(prefix: &str) -> String {
-    format!(
-        "{}_{}",
-        prefix,
-        jiff::Timestamp::now().as_nanosecond()
-    )
+    format!("{}_{}", prefix, jiff::Timestamp::now().as_nanosecond())
 }
 
 fn text_column(name: &str) -> ColumnDefinition {
@@ -84,7 +80,9 @@ async fn put_atomically_removes_and_adds_columns_on_an_empty_table() {
             expected_row_version: 1,
             ..Default::default()
         },
-    ).await.expect_err("an empty destination name must be rejected");
+    )
+    .await
+    .expect_err("an empty destination name must be rejected");
     assert_eq!(error.code(), Code::InvalidArgument);
 
     let response = put_table_definition(
@@ -317,11 +315,15 @@ async fn put_rejects_a_stale_definition_revision() {
 }
 
 fn retain(id: i64) -> EmptyTableColumn {
-    EmptyTableColumn { column: Some(Column::ExistingColumnId(id)) }
+    EmptyTableColumn {
+        column: Some(Column::ExistingColumnId(id)),
+    }
 }
 
 fn new(column: ColumnDefinition) -> EmptyTableColumn {
-    EmptyTableColumn { column: Some(Column::NewColumn(column)) }
+    EmptyTableColumn {
+        column: Some(Column::NewColumn(column)),
+    }
 }
 
 async fn replacement_request(
@@ -330,8 +332,12 @@ async fn replacement_request(
     table_id: i64,
     columns: Vec<EmptyTableColumn>,
 ) -> PutTableDefinitionRequest {
-    let expected_row_version = sqlx::query_scalar::<_, i64>("SELECT row_revision FROM table_definitions WHERE id = $1")
-        .bind(table_id).fetch_one(pool).await.unwrap();
+    let expected_row_version =
+        sqlx::query_scalar::<_, i64>("SELECT row_revision FROM table_definitions WHERE id = $1")
+            .bind(table_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
     PutTableDefinitionRequest {
         profile_name: profile.to_string(),
         table_name: "orders".to_string(),
@@ -377,57 +383,127 @@ async fn replacement_changes_ordinals_and_preserves_physical_columns_aliases_and
     let b = column(&pool, table_id, "obsolete").await;
     let relation = format!(r#""{profile}"."orders""#);
     let oid_before = sqlx::query_scalar::<_, i64>("SELECT $1::regclass::oid::bigint")
-        .bind(&relation).fetch_one(&pool).await.unwrap();
+        .bind(&relation)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     let index_before = sqlx::query_scalar::<_, String>(
         "SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND tablename = 'orders' AND indexdef LIKE $2",
     ).bind(&profile).bind(format!("% (\"{}\")", b.1)).fetch_one(&pool).await.unwrap();
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"ALTER TABLE {relation} ALTER COLUMN "{}" SET DEFAULT 'kept'"#, b.1,
-    ))).execute(&pool).await.unwrap();
+        r#"ALTER TABLE {relation} ALTER COLUMN "{}" SET DEFAULT 'kept'"#,
+        b.1,
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"ALTER TABLE {relation} ALTER COLUMN "{}" SET NOT NULL"#, b.1,
-    ))).execute(&pool).await.unwrap();
+        r#"ALTER TABLE {relation} ALTER COLUMN "{}" SET NOT NULL"#,
+        b.1,
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"ALTER TABLE {relation} ADD CONSTRAINT keep_b CHECK ("{}" <> 'forbidden')"#, b.1,
-    ))).execute(&pool).await.unwrap();
+        r#"ALTER TABLE {relation} ADD CONSTRAINT keep_b CHECK ("{}" <> 'forbidden')"#,
+        b.1,
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     let attributes_before = physical_attributes(&pool, &profile).await;
-    let mut request = replacement_request(&pool, &profile, table_id,
-        vec![retain(a.0), new(text_column("middle")), retain(b.0)]).await;
+    let mut request = replacement_request(
+        &pool,
+        &profile,
+        table_id,
+        vec![retain(a.0), new(text_column("middle")), retain(b.0)],
+    )
+    .await;
     request.add_indexes = vec!["middle".into()];
     let response = put_table_definition(&pool, request).await.unwrap();
     assert!(response.success);
     assert!(response.removed_column_ids.is_empty());
-    assert_eq!(catalog_alias_order(&pool, table_id).await, ["number", "middle", "obsolete"]);
-    assert_eq!(physical_alias_order(&pool, &profile, table_id).await, ["number", "obsolete", "middle"]);
+    assert_eq!(
+        catalog_alias_order(&pool, table_id).await,
+        ["number", "middle", "obsolete"]
+    );
+    assert_eq!(
+        physical_alias_order(&pool, &profile, table_id).await,
+        ["number", "obsolete", "middle"]
+    );
     let attributes_after = physical_attributes(&pool, &profile).await;
-    assert_eq!(&attributes_after[..attributes_before.len()], attributes_before.as_slice());
+    assert_eq!(
+        &attributes_after[..attributes_before.len()],
+        attributes_before.as_slice()
+    );
     assert_eq!(attributes_after.len(), attributes_before.len() + 1);
     assert_eq!(column(&pool, table_id, "number").await, a);
     assert_eq!(column(&pool, table_id, "obsolete").await, b);
     let oid_after = sqlx::query_scalar::<_, i64>("SELECT $1::regclass::oid::bigint")
-        .bind(&relation).fetch_one(&pool).await.unwrap();
+        .bind(&relation)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(oid_before, oid_after);
-    let indexes = sqlx::query_scalar::<_, String>("SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND tablename = 'orders'")
-        .bind(&profile).fetch_all(&pool).await.unwrap();
+    let indexes = sqlx::query_scalar::<_, String>(
+        "SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND tablename = 'orders'",
+    )
+    .bind(&profile)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
     assert!(indexes.contains(&index_before));
     let middle = column(&pool, table_id, "middle").await;
-    assert!(indexes.iter().any(|sql| sql.ends_with(&format!("(\"{}\")", middle.1))));
-    let stored: serde_json::Value = sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = $1")
-        .bind(table_id).fetch_one(&pool).await.unwrap();
-    assert_eq!(stored.as_array().unwrap().iter().map(|column| column["name"].as_str().unwrap()).collect::<Vec<_>>(),
-        ["number", "middle", "obsolete"]);
+    assert!(
+        indexes
+            .iter()
+            .any(|sql| sql.ends_with(&format!("(\"{}\")", middle.1)))
+    );
+    let stored: serde_json::Value =
+        sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = $1")
+            .bind(table_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        stored
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|column| column["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["number", "middle", "obsolete"]
+    );
     let saved: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO {relation} DEFAULT VALUES RETURNING "{}""#, b.1,
-    ))).fetch_one(&pool).await.unwrap();
+        r#"INSERT INTO {relation} DEFAULT VALUES RETURNING "{}""#,
+        b.1,
+    )))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(saved, "kept");
     let error = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO {relation} ("{}") VALUES (NULL)"#, b.1,
-    ))).execute(&pool).await.unwrap_err();
-    assert_eq!(error.as_database_error().unwrap().code().as_deref(), Some("23502"));
+        r#"INSERT INTO {relation} ("{}") VALUES (NULL)"#,
+        b.1,
+    )))
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.as_database_error().unwrap().code().as_deref(),
+        Some("23502")
+    );
     let error = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO {relation} ("{}") VALUES ('forbidden')"#, b.1,
-    ))).execute(&pool).await.unwrap_err();
-    assert_eq!(error.as_database_error().unwrap().code().as_deref(), Some("23514"));
+        r#"INSERT INTO {relation} ("{}") VALUES ('forbidden')"#,
+        b.1,
+    )))
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.as_database_error().unwrap().code().as_deref(),
+        Some("23514")
+    );
 }
 
 #[tokio::test]
@@ -435,22 +511,50 @@ async fn replacement_changes_ordinals_and_preserves_physical_columns_aliases_and
 async fn replacement_preserves_incoming_and_outgoing_managed_foreign_keys() {
     let pool = setup_isolated_db().await;
     let profile = unique_profile_name("replace_links");
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: profile.clone(), table_name: "partners".into(),
-        columns: vec![text_column("name")], ..Default::default()
-    }).await.unwrap();
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: profile.clone(), table_name: "orders".into(),
-        columns: vec![text_column("number"), ColumnDefinition {
-            name: "partner".into(), field_type: "link(partners)".into(), ..Default::default()
-        }], ..Default::default()
-    }).await.unwrap();
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: profile.clone(), table_name: "children".into(),
-        columns: vec![ColumnDefinition {
-            name: "order".into(), field_type: "link(orders)".into(), ..Default::default()
-        }], ..Default::default()
-    }).await.unwrap();
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.clone(),
+            table_name: "partners".into(),
+            columns: vec![text_column("name")],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.clone(),
+            table_name: "orders".into(),
+            columns: vec![
+                text_column("number"),
+                ColumnDefinition {
+                    name: "partner".into(),
+                    field_type: "link(partners)".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.clone(),
+            table_name: "children".into(),
+            columns: vec![ColumnDefinition {
+                name: "order".into(),
+                field_type: "link(orders)".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     let table_id = sqlx::query_scalar::<_, i64>(
         "SELECT definition.id FROM table_definitions definition JOIN schemas schema ON schema.id = definition.schema_id WHERE schema.name = $1 AND definition.table_name = 'orders'",
     ).bind(&profile).fetch_one(&pool).await.unwrap();
@@ -459,8 +563,13 @@ async fn replacement_preserves_incoming_and_outgoing_managed_foreign_keys() {
     let link_before = sqlx::query_as::<_, (i64, String)>(
         "SELECT linked_table_id, version_column_name FROM table_definition_links WHERE column_id = $1",
     ).bind(b.0).fetch_one(&pool).await.unwrap();
-    let request = replacement_request(&pool, &profile, table_id,
-        vec![retain(a.0), new(text_column("middle")), retain(b.0)]).await;
+    let request = replacement_request(
+        &pool,
+        &profile,
+        table_id,
+        vec![retain(a.0), new(text_column("middle")), retain(b.0)],
+    )
+    .await;
     put_table_definition(&pool, request).await.unwrap();
     assert_eq!(column(&pool, table_id, "partner").await, b);
     let link_after = sqlx::query_as::<_, (i64, String)>(
@@ -469,21 +578,54 @@ async fn replacement_preserves_incoming_and_outgoing_managed_foreign_keys() {
     assert_eq!(link_before, link_after);
     let partner_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{profile}"."partners" DEFAULT VALUES RETURNING id"#,
-    ))).fetch_one(&pool).await.unwrap();
+    )))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let order_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO "{profile}"."orders" ("{}") VALUES ($1) RETURNING id"#, b.1,
-    ))).bind(partner_id).fetch_one(&pool).await.unwrap();
+        r#"INSERT INTO "{profile}"."orders" ("{}") VALUES ($1) RETURNING id"#,
+        b.1,
+    )))
+    .bind(partner_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{profile}"."children" ("1") VALUES ($1)"#,
-    ))).bind(order_id).execute(&pool).await.unwrap();
+    )))
+    .bind(order_id)
+    .execute(&pool)
+    .await
+    .unwrap();
     let outgoing_error = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO "{profile}"."orders" ("{}") VALUES (-1)"#, b.1,
-    ))).execute(&pool).await.unwrap_err();
-    assert_eq!(outgoing_error.as_database_error().unwrap().code().as_deref(), Some("23503"));
+        r#"INSERT INTO "{profile}"."orders" ("{}") VALUES (-1)"#,
+        b.1,
+    )))
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        outgoing_error
+            .as_database_error()
+            .unwrap()
+            .code()
+            .as_deref(),
+        Some("23503")
+    );
     let incoming_error = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{profile}"."children" ("1") VALUES (-1)"#,
-    ))).execute(&pool).await.unwrap_err();
-    assert_eq!(incoming_error.as_database_error().unwrap().code().as_deref(), Some("23503"));
+    )))
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        incoming_error
+            .as_database_error()
+            .unwrap()
+            .code()
+            .as_deref(),
+        Some("23503")
+    );
 }
 
 #[tokio::test]
@@ -495,34 +637,66 @@ async fn replacement_blocks_referenced_removal_but_allows_ordinal_changes() {
     let a = column(&pool, table_id, "number").await;
     let b = column(&pool, table_id, "obsolete").await;
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"ALTER TABLE "{profile}"."orders" ADD CONSTRAINT referenced_key UNIQUE ("{}")"#, b.1,
-    ))).execute(&pool).await.unwrap();
+        r#"ALTER TABLE "{profile}"."orders" ADD CONSTRAINT referenced_key UNIQUE ("{}")"#,
+        b.1,
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"CREATE TABLE "{profile}"."external_link" (value TEXT CONSTRAINT external_fk REFERENCES "{profile}"."orders" ("{}"))"#, b.1,
     ))).execute(&pool).await.unwrap();
-    let request = replacement_request(&pool, &profile, table_id,
-        vec![retain(a.0), new(text_column("replacement"))]).await;
+    let request = replacement_request(
+        &pool,
+        &profile,
+        table_id,
+        vec![retain(a.0), new(text_column("replacement"))],
+    )
+    .await;
     let error = put_table_definition(&pool, request).await.unwrap_err();
     assert_eq!(error.code(), Code::FailedPrecondition);
     assert!(error.message().contains("external_fk"));
     assert!(error.message().contains("type 'text'"));
     assert!(error.message().contains("redirect"));
-    assert_eq!(physical_alias_order(&pool, &profile, table_id).await, ["number", "obsolete"]);
+    assert_eq!(
+        physical_alias_order(&pool, &profile, table_id).await,
+        ["number", "obsolete"]
+    );
     assert_eq!(column(&pool, table_id, "obsolete").await, b);
 
-    let request = replacement_request(&pool, &profile, table_id,
-        vec![retain(a.0), new(text_column("middle")), retain(b.0)]).await;
+    let request = replacement_request(
+        &pool,
+        &profile,
+        table_id,
+        vec![retain(a.0), new(text_column("middle")), retain(b.0)],
+    )
+    .await;
     let revision = request.expected_row_version;
     put_table_definition(&pool, request).await.unwrap();
-    assert_eq!(catalog_alias_order(&pool, table_id).await, ["number", "middle", "obsolete"]);
-    assert_eq!(physical_alias_order(&pool, &profile, table_id).await, ["number", "obsolete", "middle"]);
+    assert_eq!(
+        catalog_alias_order(&pool, table_id).await,
+        ["number", "middle", "obsolete"]
+    );
+    assert_eq!(
+        physical_alias_order(&pool, &profile, table_id).await,
+        ["number", "obsolete", "middle"]
+    );
     let after: i64 = sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
-        .bind(table_id).fetch_one(&pool).await.unwrap();
+        .bind(table_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert!(after > revision);
     let error = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{profile}"."external_link" (value) VALUES ('missing')"#,
-    ))).execute(&pool).await.unwrap_err();
-    assert_eq!(error.as_database_error().unwrap().code().as_deref(), Some("23503"));
+    )))
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.as_database_error().unwrap().code().as_deref(),
+        Some("23503")
+    );
 }
 
 #[tokio::test]
@@ -534,18 +708,35 @@ async fn replacement_reorders_ordinals_without_rebuilding_dependent_views() {
     let a = column(&pool, table_id, "number").await;
     let b = column(&pool, table_id, "obsolete").await;
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"CREATE VIEW "{profile}"."dependent_view" AS SELECT "{}" FROM "{profile}"."orders""#, b.1,
-    ))).execute(&pool).await.unwrap();
-    let request = replacement_request(&pool, &profile, table_id,
-        vec![retain(b.0), retain(a.0)]).await;
+        r#"CREATE VIEW "{profile}"."dependent_view" AS SELECT "{}" FROM "{profile}"."orders""#,
+        b.1,
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let request =
+        replacement_request(&pool, &profile, table_id, vec![retain(b.0), retain(a.0)]).await;
     let attributes_before = physical_attributes(&pool, &profile).await;
     let response = put_table_definition(&pool, request).await.unwrap();
     assert!(response.sql.is_empty());
-    assert_eq!(catalog_alias_order(&pool, table_id).await, ["obsolete", "number"]);
-    assert_eq!(physical_attributes(&pool, &profile).await, attributes_before);
-    assert_eq!(physical_alias_order(&pool, &profile, table_id).await, ["number", "obsolete"]);
-    sqlx::query(sqlx::AssertSqlSafe(format!(r#"SELECT * FROM "{profile}"."dependent_view""#)))
-        .fetch_all(&pool).await.unwrap();
+    assert_eq!(
+        catalog_alias_order(&pool, table_id).await,
+        ["obsolete", "number"]
+    );
+    assert_eq!(
+        physical_attributes(&pool, &profile).await,
+        attributes_before
+    );
+    assert_eq!(
+        physical_alias_order(&pool, &profile, table_id).await,
+        ["number", "obsolete"]
+    );
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT * FROM "{profile}"."dependent_view""#
+    )))
+    .fetch_all(&pool)
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -556,15 +747,32 @@ async fn replacement_can_remove_and_change_an_unreferenced_column_type() {
     let table_id = create_table(&pool, &profile).await;
     let a = column(&pool, table_id, "number").await;
     let b = column(&pool, table_id, "obsolete").await;
-    let request = replacement_request(&pool, &profile, table_id, vec![new(ColumnDefinition {
-        name: "obsolete".into(), field_type: "int".into(), ..Default::default()
-    }), retain(a.0)]).await;
+    let request = replacement_request(
+        &pool,
+        &profile,
+        table_id,
+        vec![
+            new(ColumnDefinition {
+                name: "obsolete".into(),
+                field_type: "int".into(),
+                ..Default::default()
+            }),
+            retain(a.0),
+        ],
+    )
+    .await;
     let response = put_table_definition(&pool, request).await.unwrap();
     assert_eq!(response.removed_column_ids, [b.0]);
     let replacement = column(&pool, table_id, "obsolete").await;
     assert_ne!(replacement.0, b.0);
-    assert_eq!(catalog_alias_order(&pool, table_id).await, ["obsolete", "number"]);
-    assert_eq!(physical_alias_order(&pool, &profile, table_id).await, ["number", "obsolete"]);
+    assert_eq!(
+        catalog_alias_order(&pool, table_id).await,
+        ["obsolete", "number"]
+    );
+    assert_eq!(
+        physical_alias_order(&pool, &profile, table_id).await,
+        ["number", "obsolete"]
+    );
     let data_type: String = sqlx::query_scalar(
         "SELECT data_type FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'orders' AND column_name = $2",
     ).bind(&profile).bind(&replacement.1).fetch_one(&pool).await.unwrap();
@@ -584,58 +792,130 @@ async fn replacement_validates_ids_aliases_stale_versions_and_physical_rows() {
         vec![retain(a.0), retain(i64::MAX)],
         vec![retain(0)],
         vec![EmptyTableColumn { column: None }],
-        vec![retain(a.0), retain(b.0), new(text_column("NEW")), new(text_column("new"))],
-        vec![retain(a.0), retain(b.0), new(ColumnDefinition {
-            name: "unknown".into(), field_type: "unknown_type".into(), ..Default::default()
-        })],
+        vec![
+            retain(a.0),
+            retain(b.0),
+            new(text_column("NEW")),
+            new(text_column("new")),
+        ],
+        vec![
+            retain(a.0),
+            retain(b.0),
+            new(ColumnDefinition {
+                name: "unknown".into(),
+                field_type: "unknown_type".into(),
+                ..Default::default()
+            }),
+        ],
     ] {
         let request = replacement_request(&pool, &profile, table_id, entries).await;
         let error = put_table_definition(&pool, request).await.unwrap_err();
         assert_eq!(error.code(), Code::InvalidArgument);
-        assert_eq!(physical_alias_order(&pool, &profile, table_id).await, ["number", "obsolete"]);
+        assert_eq!(
+            physical_alias_order(&pool, &profile, table_id).await,
+            ["number", "obsolete"]
+        );
     }
-    let mut request = replacement_request(&pool, &profile, table_id, vec![retain(a.0), retain(b.0)]).await;
+    let mut request =
+        replacement_request(&pool, &profile, table_id, vec![retain(a.0), retain(b.0)]).await;
     request.add_columns = vec![text_column("mixed")];
-    assert_eq!(put_table_definition(&pool, request).await.unwrap_err().code(), Code::InvalidArgument);
-    let request = replacement_request(&pool, &profile, table_id, vec![retain(b.0), retain(a.0)]).await;
+    assert_eq!(
+        put_table_definition(&pool, request)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::InvalidArgument
+    );
+    let request =
+        replacement_request(&pool, &profile, table_id, vec![retain(b.0), retain(a.0)]).await;
     sqlx::query("UPDATE table_definitions SET columns = columns WHERE id = $1")
-        .bind(table_id).execute(&pool).await.unwrap();
-    assert_eq!(put_table_definition(&pool, request).await.unwrap_err().code(), Code::FailedPrecondition);
-    sqlx::query(sqlx::AssertSqlSafe(format!(r#"INSERT INTO "{profile}"."orders" (deleted) VALUES (TRUE)"#)))
-        .execute(&pool).await.unwrap();
-    let request = replacement_request(&pool, &profile, table_id, vec![retain(b.0), retain(a.0)]).await;
-    assert_eq!(put_table_definition(&pool, request).await.unwrap_err().code(), Code::FailedPrecondition);
-    assert_eq!(physical_alias_order(&pool, &profile, table_id).await, ["number", "obsolete"]);
+        .bind(table_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        put_table_definition(&pool, request)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "{profile}"."orders" (deleted) VALUES (TRUE)"#
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let request =
+        replacement_request(&pool, &profile, table_id, vec![retain(b.0), retain(a.0)]).await;
+    assert_eq!(
+        put_table_definition(&pool, request)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
+    assert_eq!(
+        physical_alias_order(&pool, &profile, table_id).await,
+        ["number", "obsolete"]
+    );
 }
 
 #[tokio::test]
 #[parallel(db)]
 async fn replacement_keeps_renamed_and_physical_looking_aliases_separate_from_ids() {
-    use common::proto::komp_ac::table_definition::{ColumnPresentation, SetColumnPresentationRequest};
+    use common::proto::komp_ac::table_definition::{
+        ColumnPresentation, SetColumnPresentationRequest,
+    };
     let pool = setup_isolated_db().await;
     let profile = unique_profile_name("replace_aliases");
     let table_id = create_table(&pool, &profile).await;
     let a = column(&pool, table_id, "number").await;
     let b = column(&pool, table_id, "obsolete").await;
-    server::table_definition::set_column_presentation(&pool, SetColumnPresentationRequest {
-        profile_name: profile.clone(), table_name: "orders".into(), expected_row_version: 1,
-        columns: vec![
-            ColumnPresentation { column_id: b.0, alias: "Renamed".into() },
-            ColumnPresentation { column_id: a.0, alias: b.1.clone() },
-        ],
-    }).await.unwrap();
-    let request = replacement_request(&pool, &profile, table_id,
-        vec![retain(a.0), new(text_column(&a.1)), retain(b.0)]).await;
+    server::table_definition::set_column_presentation(
+        &pool,
+        SetColumnPresentationRequest {
+            profile_name: profile.clone(),
+            table_name: "orders".into(),
+            expected_row_version: 1,
+            columns: vec![
+                ColumnPresentation {
+                    column_id: b.0,
+                    alias: "Renamed".into(),
+                },
+                ColumnPresentation {
+                    column_id: a.0,
+                    alias: b.1.clone(),
+                },
+            ],
+        },
+    )
+    .await
+    .unwrap();
+    let request = replacement_request(
+        &pool,
+        &profile,
+        table_id,
+        vec![retain(a.0), new(text_column(&a.1)), retain(b.0)],
+    )
+    .await;
     put_table_definition(&pool, request).await.unwrap();
-    assert_eq!(catalog_alias_order(&pool, table_id).await,
-        [b.1.clone(), a.1.clone(), "Renamed".into()]);
-    assert_eq!(physical_alias_order(&pool, &profile, table_id).await,
-        [b.1.clone(), "Renamed".into(), a.1.clone()]);
+    assert_eq!(
+        catalog_alias_order(&pool, table_id).await,
+        [b.1.clone(), a.1.clone(), "Renamed".into()]
+    );
+    assert_eq!(
+        physical_alias_order(&pool, &profile, table_id).await,
+        [b.1.clone(), "Renamed".into(), a.1.clone()]
+    );
     let mappings: Vec<(i64, i32, String, String, String)> = sqlx::query_as(
         "SELECT id, ordinal, physical_name, display_name, canonical_display_name FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
     ).bind(table_id).fetch_all(&pool).await.unwrap();
     assert_eq!(mappings[0], (a.0, 1, a.1.clone(), b.1.clone(), b.1.clone()));
-    assert_eq!(mappings[2], (b.0, 3, b.1.clone(), "Renamed".into(), "renamed".into()));
+    assert_eq!(
+        mappings[2],
+        (b.0, 3, b.1.clone(), "Renamed".into(), "renamed".into())
+    );
     assert_eq!(column(&pool, table_id, &b.1).await, a);
     assert_eq!(column(&pool, table_id, "Renamed").await, b);
     assert_ne!(column(&pool, table_id, &a.1).await.1, a.1);
@@ -649,9 +929,21 @@ async fn replacement_retains_generated_companions_with_their_parent() {
     let table_id = create_table(&pool, &profile).await;
     let a = column(&pool, table_id, "number").await;
     let b = column(&pool, table_id, "obsolete").await;
-    let request = replacement_request(&pool, &profile, table_id, vec![retain(a.0), new(ColumnDefinition {
-        name: "phone".into(), field_type: "phone".into(), ..Default::default()
-    }), retain(b.0)]).await;
+    let request = replacement_request(
+        &pool,
+        &profile,
+        table_id,
+        vec![
+            retain(a.0),
+            new(ColumnDefinition {
+                name: "phone".into(),
+                field_type: "phone".into(),
+                ..Default::default()
+            }),
+            retain(b.0),
+        ],
+    )
+    .await;
     put_table_definition(&pool, request).await.unwrap();
     let phone = column(&pool, table_id, "phone").await;
     let companions = sqlx::query_as::<_, (i64, String, String)>(
@@ -659,8 +951,13 @@ async fn replacement_retains_generated_companions_with_their_parent() {
     ).bind(table_id).bind(&phone.1).fetch_all(&pool).await.unwrap();
     assert!(!companions.is_empty());
     let attributes_before = physical_attributes(&pool, &profile).await;
-    let request = replacement_request(&pool, &profile, table_id,
-        vec![retain(phone.0), retain(b.0), retain(a.0)]).await;
+    let request = replacement_request(
+        &pool,
+        &profile,
+        table_id,
+        vec![retain(phone.0), retain(b.0), retain(a.0)],
+    )
+    .await;
     put_table_definition(&pool, request).await.unwrap();
     let after = sqlx::query_as::<_, (i64, String, String)>(
         "SELECT id, physical_name, display_name FROM table_definition_columns WHERE table_definition_id = $1 AND generated_from_physical_column = $2 ORDER BY ordinal",
@@ -670,8 +967,27 @@ async fn replacement_retains_generated_companions_with_their_parent() {
     expected.extend(companions.iter().map(|column| column.2.clone()));
     expected.extend(["obsolete".to_string(), "number".to_string()]);
     assert_eq!(catalog_alias_order(&pool, table_id).await, expected);
-    assert_eq!(physical_attributes(&pool, &profile).await, attributes_before);
-    let request = replacement_request(&pool, &profile, table_id,
-        vec![retain(phone.0), retain(companions[0].0), retain(b.0), retain(a.0)]).await;
-    assert_eq!(put_table_definition(&pool, request).await.unwrap_err().code(), Code::InvalidArgument);
+    assert_eq!(
+        physical_attributes(&pool, &profile).await,
+        attributes_before
+    );
+    let request = replacement_request(
+        &pool,
+        &profile,
+        table_id,
+        vec![
+            retain(phone.0),
+            retain(companions[0].0),
+            retain(b.0),
+            retain(a.0),
+        ],
+    )
+    .await;
+    assert_eq!(
+        put_table_definition(&pool, request)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::InvalidArgument
+    );
 }

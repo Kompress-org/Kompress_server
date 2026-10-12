@@ -8,28 +8,27 @@ use crate::auth::handlers::{
     login::{authorization_snapshot, login},
     password::{change_password, reset_user_password},
     register::register,
-    sessions::{logout, revoke_user_sessions},
     roles::{
         add_role, grant_permission, list_grantable_objects, list_role_permissions, list_roles,
         remove_role, revoke_permission,
     },
+    sessions::{logout, revoke_user_sessions},
     timezone::set_timezone as save_timezone,
     users::{assign_user_role, list_users},
 };
-use crate::auth::middleware::authenticate;
 use crate::auth::identity::rate_limit;
+use crate::auth::middleware::authenticate;
 use crate::diagnostics::grpc::{get_internal_error, list_internal_errors};
 use common::proto::komp_ac::auth::{
     AddRoleRequest, AssignUserRoleRequest, AuthResponse, AuthorizationSnapshot,
     ChangePasswordRequest, GetAuthorizationRequest, GetInternalErrorRequest,
-    GetServerIdentityRequest, GrantPermissionRequest,
-    InternalError, ListGrantableObjectsRequest, ListGrantableObjectsResponse,
-    ListInternalErrorsRequest, ListInternalErrorsResponse, ListRolePermissionsRequest,
-    ListRolesRequest, ListRolesResponse, ListUsersRequest, ListUsersResponse, LoginRequest,
-    LoginResponse, LogoutRequest, LogoutResponse, PasswordOperationResponse, RegisterRequest,
-    RemoveRoleRequest, ResetUserPasswordRequest, RevokePermissionRequest,
-    RevokeUserSessionsRequest, RevokeUserSessionsResponse, Role, RolePermissions,
-    ServerIdentity, SetTimezoneRequest, UserPreferences, UserSummary,
+    GetServerIdentityRequest, GrantPermissionRequest, InternalError, ListGrantableObjectsRequest,
+    ListGrantableObjectsResponse, ListInternalErrorsRequest, ListInternalErrorsResponse,
+    ListRolePermissionsRequest, ListRolesRequest, ListRolesResponse, ListUsersRequest,
+    ListUsersResponse, LoginRequest, LoginResponse, LogoutRequest, LogoutResponse,
+    PasswordOperationResponse, RegisterRequest, RemoveRoleRequest, ResetUserPasswordRequest,
+    RevokePermissionRequest, RevokeUserSessionsRequest, RevokeUserSessionsResponse, Role,
+    RolePermissions, ServerIdentity, SetTimezoneRequest, UserPreferences, UserSummary,
     auth_service_server::AuthService,
 };
 use sqlx::PgPool;
@@ -51,7 +50,9 @@ impl AuthService for AuthServiceImpl {
         )
         .fetch_optional(&self.db_pool)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to read server identity: {error}")))?
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to read server identity: {error}"))
+        })?
         .ok_or_else(|| crate::error::internal("Server identity is missing"))?;
         Ok(Response::new(ServerIdentity {
             instance_id: instance_id.to_string(),
@@ -126,7 +127,10 @@ impl AuthService for AuthServiceImpl {
         list_roles(&self.db_pool, request).await
     }
 
-    async fn add_role(&self, mut request: Request<AddRoleRequest>) -> Result<Response<Role>, Status> {
+    async fn add_role(
+        &self,
+        mut request: Request<AddRoleRequest>,
+    ) -> Result<Response<Role>, Status> {
         authenticate(&self.db_pool, &mut request).await?;
         crate::auth::security_policy::require(&self.db_pool, &request).await?;
         add_role(&self.db_pool, request).await

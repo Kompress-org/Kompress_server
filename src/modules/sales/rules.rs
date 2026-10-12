@@ -8,7 +8,10 @@ use tonic::Status;
 fn text(value: &Value) -> Result<&str, Status> {
     match value.kind.as_ref() {
         Some(Kind::StringValue(value)) => Ok(value),
-        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ec4da3fcc6d9")),
+        _ => Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-ec4da3fcc6d9",
+        )),
     }
 }
 
@@ -28,7 +31,10 @@ pub(super) fn parent_id(value: &Value) -> Result<i64, Status> {
         {
             Ok(*value as i64)
         }
-        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6fdafa400b0c")),
+        _ => Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-6fdafa400b0c",
+        )),
     }
 }
 
@@ -55,17 +61,21 @@ pub(super) async fn guard(
         let configured = if let (Some(customer), Some(total)) = (customer, total) {
             storage::business_columns(&mut **tx, table, customer, total).await?;
             true
-        } else { false };
+        } else {
+            false
+        };
         let kind = model::kind(kind)?;
         let changes = context.changes;
         let supplied = changes.and_then(|row| row.get(&state_column));
         if context.mutation == RowMutation::Insert {
-            let state =
-                model::state(text(supplied.ok_or_else(|| {
-                    crate::i18n::status(tonic::Code::InvalidArgument, "server-4ce506371e54")
-                })?)?)?;
+            let state = model::state(text(supplied.ok_or_else(|| {
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-4ce506371e54")
+            })?)?)?;
             if state != SaleState::Draft {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-da030b8e32f5"));
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-da030b8e32f5",
+                ));
             }
             return Ok(());
         }
@@ -82,17 +92,18 @@ pub(super) async fn guard(
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-        let from = model::state(
-            current
-                .as_deref()
-                .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-b86b1a21520c"))?,
-        )?;
+        let from = model::state(current.as_deref().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-b86b1a21520c")
+        })?)?;
         model::validate_state(kind, from)?;
         if context.mutation == RowMutation::Delete {
             return if from == SaleState::Draft {
                 Ok(())
             } else {
-                Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9fb9d1640def"))
+                Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-9fb9d1640def",
+                ))
             };
         }
         let to = supplied
@@ -101,11 +112,17 @@ pub(super) async fn guard(
             .unwrap_or(from);
         model::transition(kind, from, to)?;
         if !configured && to != from {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2b13cef25abc"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-2b13cef25abc",
+            ));
         }
         let other_fields = changes.is_some_and(|row| row.keys().any(|key| key != &state_column));
         if (from != SaleState::Draft || to != from) && other_fields {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-bfa7fe33634d"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-bfa7fe33634d",
+            ));
         }
         return Ok(());
     }
@@ -141,15 +158,17 @@ pub(super) async fn guard(
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-        parents.insert(
-            previous
-                .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-a67d661d57e4"))?,
-        );
+        parents.insert(previous.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-a67d661d57e4")
+        })?);
     }
     if let Some(value) = context.changes.and_then(|row| row.get(&link)) {
         parents.insert(parent_id(value)?);
     } else if context.mutation == RowMutation::Insert {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6fdafa400b0c"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-6fdafa400b0c",
+        ));
     }
     let source = storage::ordinary(&mut *tx, context.table.schema_id, document_table).await?;
     for parent in parents {
@@ -164,11 +183,14 @@ pub(super) async fn guard(
         .fetch_optional(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-        let value = value
-            .flatten()
-            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-3c239c844aa1"))?;
+        let value = value.flatten().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-3c239c844aa1")
+        })?;
         if model::state(&value)? != SaleState::Draft {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-6f8bb169a952"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-6f8bb169a952",
+            ));
         }
     }
     Ok(())

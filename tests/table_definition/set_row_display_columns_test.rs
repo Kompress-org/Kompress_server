@@ -1,15 +1,15 @@
-use server::db::DatabaseContext;
 use crate::common::{setup_isolated_db, superadmin_request, unique_profile_name};
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, GetProfileDetailsRequest, PostTableDefinitionRequest,
     SetRowDisplayColumnsRequest,
 };
+use common::proto::komp_ac::tables_data::GetTableDataRequest;
+use server::db::DatabaseContext;
 use server::table_definition::{
     get_profile_details, post_table_definition, set_row_display_columns,
 };
-use tonic::Code;
-use common::proto::komp_ac::tables_data::GetTableDataRequest;
 use server::tables_data::get_table_data;
+use tonic::Code;
 
 async fn create_table(pool: &DatabaseContext, profile_name: &str) {
     post_table_definition(
@@ -50,7 +50,8 @@ async fn changes_row_display_columns_after_rows_have_been_stored() {
                 server::auth::rbac::SUPERADMIN,
                 server::auth::rbac::area::TABLE,
                 server::auth::rbac::MANAGE,
-            ).expect("RBAC must be initialized before reading profile details"),
+            )
+            .expect("RBAC must be initialized before reading profile details"),
             "Superadmin must manage table definitions after RBAC initialization: {error}",
         );
     }

@@ -147,7 +147,10 @@ pub(super) async fn fields(
             .transpose()
             .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-8a44d44ddaec"))?
             .is_some_and(|kind| kind != td::BooleanLedgerOperator::Unspecified);
-        let quantity_ledger = definitions.iter().find(|column| column.name == name).is_some_and(|column| column.quantity_ledger);
+        let quantity_ledger = definitions
+            .iter()
+            .find(|column| column.name == name)
+            .is_some_and(|column| column.quantity_ledger);
         fields.push(api::DocumentField {
             id: row
                 .try_get::<i64, _>("id")
@@ -271,7 +274,10 @@ pub(super) async fn save(
         let (profile, table, previous, id): (String, String, Vec<u8>, Option<i64>) = sqlx::query_as("SELECT profile_name, table_name, request_hash, inserted_id FROM table_data_post_idempotency WHERE actor_id = $1 AND idempotency_key = $2")
             .bind(context.actor_id).bind(key).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
         if profile != context.profile_name || table != tables::BINDINGS || previous != hash {
-            return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-980f674b0edb"));
+            return Err(crate::i18n::status(
+                tonic::Code::AlreadyExists,
+                "server-980f674b0edb",
+            ));
         }
         let result = read(
             &mut tx,
@@ -287,7 +293,10 @@ pub(super) async fn save(
         .bind(schema).bind(tables::BINDINGS).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
     let mut query = if mutation == RowMutation::Insert {
         if !input.revision.is_empty() {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a7aaaf903233"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-a7aaaf903233",
+            ));
         }
         let mut query = QueryBuilder::<Postgres>::new(
             "INSERT INTO inventory_bindings (schema_id, name, source_table_id, header_table_id, effect, posting_trigger, amount_semantics, ownership, base_unit, input_unit, unit_numerator, unit_denominator, enabled",

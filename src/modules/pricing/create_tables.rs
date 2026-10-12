@@ -22,7 +22,10 @@ async fn target(
     let visible =
         table_resolution::resolve_visible_table(&mut **tx, profile, &table.relation).await?;
     if visible.table_definition_id != id {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2137778ec8d7"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-2137778ec8d7",
+        ));
     }
     Ok(table.relation)
 }
@@ -44,7 +47,10 @@ pub(super) async fn create(
     crate::column_types::money::require_iso_currency_code(&input.currency)
         .map_err(Status::invalid_argument)?;
     if input.assignment_table_name.is_some() && input.customer_table_id.is_none() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-49c6dd17680a"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-49c6dd17680a",
+        ));
     }
     let schema_change = read_plan_cache::begin_schema_change(database).await;
     let mut tx = database.begin().await.map_err(crate::error::internal)?;
@@ -112,8 +118,9 @@ pub(super) async fn create(
         }
     }
     if let Some(name) = &input.assignment_table_name {
-        let customer =
-            customer.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7f40652960d8"))?;
+        let customer = customer.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-7f40652960d8")
+        })?;
         let definition = PostTableDefinitionRequest {
             profile_name: profile.clone(),
             table_name: name.clone(),
@@ -152,13 +159,20 @@ pub(super) async fn create(
                 .insert(field.into(), column.id.to_string());
         }
     }
-    let sources_table = table_resolution::resolve_visible_table(&mut *tx, &profile, tables::SOURCES).await?;
+    let sources_table =
+        table_resolution::resolve_visible_table(&mut *tx, &profile, tables::SOURCES).await?;
     let source_columns = source::columns(&mut tx, sources_table.table_definition_id).await?;
-    result.source_values = result.source_values.into_iter().map(|(physical, value)| {
-        let column = source_columns.iter().find(|column| column.physical == physical)
-            .ok_or_else(|| crate::i18n::status(tonic::Code::Internal, "server-2f54ff781406"))?;
-        Ok((column.alias.clone(), value))
-    }).collect::<Result<HashMap<_, _>, Status>>()?;
+    result.source_values = result
+        .source_values
+        .into_iter()
+        .map(|(physical, value)| {
+            let column = source_columns
+                .iter()
+                .find(|column| column.physical == physical)
+                .ok_or_else(|| crate::i18n::status(tonic::Code::Internal, "server-2f54ff781406"))?;
+            Ok((column.alias.clone(), value))
+        })
+        .collect::<Result<HashMap<_, _>, Status>>()?;
     schema_change
         .commit(tx)
         .await

@@ -47,15 +47,16 @@ pub async fn resolve_visible_table(
     })
 }
 
-pub async fn require_data_scope(executor: impl PgExecutor<'_>, profile_name: &str) -> Result<i64, Status> {
-    sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM schemas WHERE name = $1",
-    )
-    .bind(profile_name)
-    .fetch_optional(executor)
-    .await
-    .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?
-    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))
+pub async fn require_data_scope(
+    executor: impl PgExecutor<'_>,
+    profile_name: &str,
+) -> Result<i64, Status> {
+    sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
+        .bind(profile_name)
+        .fetch_optional(executor)
+        .await
+        .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))
 }
 
 fn row_error(error: sqlx::Error) -> Status {

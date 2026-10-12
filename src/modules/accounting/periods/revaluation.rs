@@ -11,15 +11,15 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
+use crate::catalog::shared::row_data::PhysicalRow;
+use crate::column_types::money::{IsoMoney, add_money, money_from_decimal, subtract_money};
+use crate::currency_conversion::{
+    ClosingRatePolicy, ConversionContext, ConversionPurpose, ConversionRequest, ConversionTarget,
+};
 use crate::modules::accounting::accounts::tracking::{
     load_account_paths, resolve_account_path_id, resolve_account_tracking_relation,
 };
 use crate::modules::accounting::relations::AccountingRelations;
-use crate::catalog::shared::row_data::PhysicalRow;
-use crate::column_types::money::{
-    IsoMoney, add_money, money_from_decimal, subtract_money,
-};
-use crate::currency_conversion::{ClosingRatePolicy, ConversionContext, ConversionPurpose, ConversionRequest, ConversionTarget};
 
 pub(crate) const CONFIG_TYPES: [&str; 7] = [
     "account_currency",
@@ -121,7 +121,11 @@ pub(crate) async fn config_columns(
     let mut columns = BTreeMap::new();
     for (kind, physical) in rows {
         if columns.insert(kind.clone(), physical).is_some() {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c52e39f20133", &[("v0", format!("{}", kind))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-c52e39f20133",
+                &[("v0", format!("{}", kind))],
+            ));
         }
     }
     Ok(columns)
@@ -143,14 +147,20 @@ pub(crate) async fn input_currency(
         Some(Kind::StringValue(value)) if value.is_empty() => fallback.to_string(),
         Some(Kind::StringValue(value)) => value.clone(),
         _ => {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-21a7d0868413"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-21a7d0868413",
+            ));
         }
     };
     let currency = crate::column_types::money::normalize_currency_code(&currency)?;
     if let Some(column) = columns.get("account_currency") {
-        data.insert(column.clone(), Value {
-            kind: Some(Kind::StringValue(currency.clone())),
-        });
+        data.insert(
+            column.clone(),
+            Value {
+                kind: Some(Kind::StringValue(currency.clone())),
+            },
+        );
     }
     Ok(currency)
 }
@@ -179,7 +189,10 @@ pub(crate) async fn guard_config_creation(
         .await
         .map_err(db)?;
         if closed {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-494175a2096f"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-494175a2096f",
+            ));
         }
     }
     Ok(())
@@ -191,12 +204,17 @@ pub(crate) async fn ensure_account_not_configured(
     account_id: i64,
 ) -> Result<(), Status> {
     let relations =
-        crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(tx, profile)
-            .await?;
+        crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(
+            tx, profile,
+        )
+        .await?;
     super::lifecycle::lock_schema_periods_exclusive(tx, relations.schema_id()).await?;
     let rules = crate::catalog::shared::schema_qualifier::qualify_table_name_for_data(
-        &mut **tx, profile, super::revaluation_setup::TABLE,
-    ).await?;
+        &mut **tx,
+        profile,
+        super::revaluation_setup::TABLE,
+    )
+    .await?;
     let referenced = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
         r#"SELECT EXISTS (
                SELECT 1
@@ -205,37 +223,64 @@ pub(crate) async fn ensure_account_not_configured(
                  AND $1 IN (account, adjustment_account, gain_account, loss_account)
            )"#,
         rules,
-    ))).bind(account_id).fetch_one(&mut **tx).await.map_err(db)?;
+    )))
+    .bind(account_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
     if referenced {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-881a71abea08"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-881a71abea08",
+        ));
     }
     Ok(())
 }
 
-async fn rules_table_schema(tx: &mut Transaction<'_, Postgres>, table_id: i64) -> Result<Option<i64>, Status> {
-    sqlx::query_scalar::<_, i64>(r#"SELECT schema_id
+async fn rules_table_schema(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+) -> Result<Option<i64>, Status> {
+    sqlx::query_scalar::<_, i64>(
+        r#"SELECT schema_id
            FROM table_definitions
            WHERE id = $1
              AND table_name = $2
-             AND table_kind = 'system'"#)
-        .bind(table_id).bind(super::revaluation_setup::TABLE)
-        .fetch_optional(&mut **tx).await.map_err(db)
+             AND table_kind = 'system'"#,
+    )
+    .bind(table_id)
+    .bind(super::revaluation_setup::TABLE)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)
 }
 
-async fn guard_rules_mutation(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<(), Status> {
+async fn guard_rules_mutation(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+) -> Result<(), Status> {
     super::lifecycle::lock_schema_periods_exclusive(tx, schema_id).await?;
     super::lifecycle::ensure_profile_unapproved(tx, schema_id, "reconfigured").await?;
     let closed = sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE schema_id = $1 AND status = 'closed')")
         .bind(schema_id).fetch_one(&mut **tx).await.map_err(db)?;
     if closed {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-e733145f3c7f"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-e733145f3c7f",
+        ));
     }
     Ok(())
 }
 
-pub(crate) async fn guard_rule_delete(tx: &mut Transaction<'_, Postgres>, table_id: i64) -> Result<(), Status> {
+pub(crate) async fn guard_rule_delete(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+) -> Result<(), Status> {
     if rules_table_schema(tx, table_id).await?.is_some() {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-418d623d8d33"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-418d623d8d33",
+        ));
     }
     Ok(())
 }
@@ -248,20 +293,44 @@ pub(crate) async fn guard_config_edit(
 ) -> Result<(), Status> {
     if let Some(schema_id) = rules_table_schema(tx, table_id).await? {
         guard_rules_mutation(tx, schema_id).await?;
-        let previous_account = previous.get("account").map(String::as_str).unwrap_or_default();
-        if next.get("account").is_some_and(|value| config_link(value).as_deref() != Some(previous_account)) {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-c31213e87e4f"));
+        let previous_account = previous
+            .get("account")
+            .map(String::as_str)
+            .unwrap_or_default();
+        if next
+            .get("account")
+            .is_some_and(|value| config_link(value).as_deref() != Some(previous_account))
+        {
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-c31213e87e4f",
+            ));
         }
-        let old = previous.get("adjustment_account").map(String::as_str).unwrap_or_default();
-        let changes_mapping = next.get("adjustment_account").is_some_and(|value| config_link(value).as_deref() != Some(old))
-            || next.get("mode").is_some_and(|value| config_text(Some(value)) != Some("automatic"));
+        let old = previous
+            .get("adjustment_account")
+            .map(String::as_str)
+            .unwrap_or_default();
+        let changes_mapping = next
+            .get("adjustment_account")
+            .is_some_and(|value| config_link(value).as_deref() != Some(old))
+            || next
+                .get("mode")
+                .is_some_and(|value| config_text(Some(value)) != Some("automatic"));
         if !old.is_empty() && changes_mapping {
-            let id = old.parse::<i64>().map_err(|_| crate::error::internal("Invalid stored adjustment account link"))?;
+            let id = old
+                .parse::<i64>()
+                .map_err(|_| crate::error::internal("Invalid stored adjustment account link"))?;
             let profile = sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE id = $1")
-                .bind(schema_id).fetch_one(&mut **tx).await.map_err(db)?;
+                .bind(schema_id)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(db)?;
             let tracking = resolve_account_tracking_relation(&mut **tx, &profile).await?;
             let paths = load_account_paths(&mut **tx, &tracking).await?;
-            let path = paths.get(&id).ok_or_else(|| crate::error::internal("Adjustment account is missing"))?.join("/");
+            let path = paths
+                .get(&id)
+                .ok_or_else(|| crate::error::internal("Adjustment account is missing"))?
+                .join("/");
             ensure_adjustment_empty(tx, schema_id, &path).await?;
         }
         return Ok(());
@@ -269,12 +338,8 @@ pub(crate) async fn guard_config_edit(
     let columns = config_columns(tx, table_id).await?;
     let config_changed = columns.values().any(|column| {
         next.get(column).is_some_and(|value| {
-            Some(
-                previous
-                    .get(column)
-                    .map(String::as_str)
-                    .unwrap_or_default(),
-            ) != config_text(Some(value))
+            Some(previous.get(column).map(String::as_str).unwrap_or_default())
+                != config_text(Some(value))
         })
     });
     if !config_changed {
@@ -287,9 +352,7 @@ pub(crate) async fn guard_config_edit(
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?
-    .ok_or_else(|| {
-        crate::i18n::status(tonic::Code::InvalidArgument, "server-aa2931a9da2f")
-    })?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-aa2931a9da2f"))?;
     super::lifecycle::lock_schema_periods_exclusive(tx, schema_id).await?;
     super::lifecycle::ensure_profile_unapproved(tx, schema_id, "reconfigured").await?;
     let closed = sqlx::query_scalar::<_, bool>(
@@ -300,7 +363,10 @@ pub(crate) async fn guard_config_edit(
     .await
     .map_err(db)?;
     if closed {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-7a30fe778bcf"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-7a30fe778bcf",
+        ));
     }
     if let Some(column) = columns.get("account_revaluation_adjustment") {
         let old = previous.get(column).map(String::as_str).unwrap_or_default();
@@ -325,12 +391,15 @@ async fn ensure_adjustment_empty(
         .fetch_one(&mut **tx)
         .await
         .map_err(db)?;
-    let relations = crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(
-        tx, &profile,
-    )
-    .await?;
-    let currency = crate::modules::accounting::relations::accounting_currency(tx, &relations).await?;
-    let path = crate::modules::accounting::AccountPath::parse(account).map_err(Status::invalid_argument)?;
+    let relations =
+        crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(
+            tx, &profile,
+        )
+        .await?;
+    let currency =
+        crate::modules::accounting::relations::accounting_currency(tx, &relations).await?;
+    let path = crate::modules::accounting::AccountPath::parse(account)
+        .map_err(Status::invalid_argument)?;
     let id = resolve_account_path_id(tx, &relations, &path, &currency).await?;
     let tracking = resolve_account_tracking_relation(&mut **tx, &profile).await?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -355,8 +424,14 @@ async fn ensure_adjustment_empty(
                 &relations,
                 first.try_get("id").map_err(db)?,
                 schema_id,
-                first.try_get::<jiff_sqlx::Date, _>("period_start").map_err(db)?.to_jiff(),
-                first.try_get::<jiff_sqlx::Date, _>("period_end").map_err(db)?.to_jiff(),
+                first
+                    .try_get::<jiff_sqlx::Date, _>("period_start")
+                    .map_err(db)?
+                    .to_jiff(),
+                first
+                    .try_get::<jiff_sqlx::Date, _>("period_end")
+                    .map_err(db)?
+                    .to_jiff(),
                 previous,
                 &currency,
                 super::balances::JournalScope::Posted,
@@ -372,7 +447,10 @@ async fn ensure_adjustment_empty(
         }
     }
     if !balance.is_zero() {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-6f7bb97c3d0d"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-6f7bb97c3d0d",
+        ));
     }
     Ok(())
 }
@@ -381,7 +459,9 @@ fn config_link(value: &Value) -> Option<String> {
     match value.kind.as_ref() {
         None | Some(Kind::NullValue(_)) => Some(String::new()),
         Some(Kind::StringValue(value)) => Some(value.clone()),
-        Some(Kind::NumberValue(value)) if value.is_finite() && value.fract() == 0.0 => Some(format!("{value:.0}")),
+        Some(Kind::NumberValue(value)) if value.is_finite() && value.fract() == 0.0 => {
+            Some(format!("{value:.0}"))
+        }
         _ => None,
     }
 }
@@ -415,13 +495,22 @@ pub(crate) async fn guard_config_removal(
     super::lifecycle::ensure_profile_unapproved(tx, profile.0, "reconfigured").await?;
     let closed = sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE schema_id = $1 AND status = 'closed')")
         .bind(profile.0).fetch_one(&mut **tx).await.map_err(db)?;
-    let relations = crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(
-        tx, &profile.1,
-    )
-    .await?;
-    let currency = crate::modules::accounting::relations::accounting_currency(tx, &relations).await?;
-    if closed || !load_rules(tx, &relations, &currency, false).await?.is_empty() {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-98795cc635e2"));
+    let relations =
+        crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(
+            tx, &profile.1,
+        )
+        .await?;
+    let currency =
+        crate::modules::accounting::relations::accounting_currency(tx, &relations).await?;
+    if closed
+        || !load_rules(tx, &relations, &currency, false)
+            .await?
+            .is_empty()
+    {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-98795cc635e2",
+        ));
     }
     Ok(())
 }
@@ -433,8 +522,13 @@ pub(crate) async fn validate_catalogue(
 ) -> Result<(), Status> {
     if let Some(schema_id) = rules_table_schema(tx, table_id).await? {
         guard_rules_mutation(tx, schema_id).await?;
-        let relations = crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(tx, profile).await?;
-        let currency = crate::modules::accounting::relations::accounting_currency(tx, &relations).await?;
+        let relations =
+            crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(
+                tx, profile,
+            )
+            .await?;
+        let currency =
+            crate::modules::accounting::relations::accounting_currency(tx, &relations).await?;
         load_rules(tx, &relations, &currency, false).await?;
         return Ok(());
     }
@@ -447,7 +541,10 @@ pub(crate) async fn validate_catalogue(
     .map_err(db)?;
     let Some(schema_id) = schema_id else {
         if !config_columns(tx, table_id).await?.is_empty() {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-aa2931a9da2f"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-aa2931a9da2f",
+            ));
         }
         return Ok(());
     };
@@ -460,7 +557,11 @@ pub(crate) async fn validate_catalogue(
            JOIN table_definition_columns account_column
              ON account_column.id = account_catalogue.account_column_id
            WHERE account_catalogue.table_definition_id = $1"#,
-    ).bind(table_id).fetch_one(&mut **tx).await.map_err(db)?;
+    )
+    .bind(table_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
     let tracking = resolve_account_tracking_relation(&mut **tx, profile).await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT to_jsonb(source) AS settings, ledger.denomination_currency
@@ -468,25 +569,40 @@ pub(crate) async fn validate_catalogue(
            JOIN {} ledger
              ON ledger.id = source.{}
            WHERE source.deleted = FALSE"#,
-        quote(profile), quote(&metadata.0), tracking.table(), quote(&metadata.1),
-    ))).fetch_all(&mut **tx).await.map_err(db)?;
+        quote(profile),
+        quote(&metadata.0),
+        tracking.table(),
+        quote(&metadata.1),
+    )))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
     for row in rows {
         let settings: serde_json::Value = row.try_get("settings").map_err(db)?;
         let currency: String = row.try_get("denomination_currency").map_err(db)?;
         for (kind, column) in &columns {
-            let value = settings.get(column).and_then(serde_json::Value::as_str).unwrap_or_default();
+            let value = settings
+                .get(column)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
             if kind == "account_currency" {
                 if !value.is_empty() && value != currency {
-                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-f26ac57e8377"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::FailedPrecondition,
+                        "server-f26ac57e8377",
+                    ));
                 }
             }
         }
     }
     super::lifecycle::lock_schema_periods_exclusive(tx, schema_id).await?;
     let relations =
-        crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(tx, profile)
-            .await?;
-    let currency = crate::modules::accounting::relations::accounting_currency(tx, &relations).await?;
+        crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(
+            tx, profile,
+        )
+        .await?;
+    let currency =
+        crate::modules::accounting::relations::accounting_currency(tx, &relations).await?;
     load_rules(tx, &relations, &currency, false).await?;
     Ok(())
 }
@@ -500,8 +616,11 @@ async fn load_rules(
     let tracking = resolve_account_tracking_relation(&mut **tx, relations.profile_name()).await?;
     let paths = load_account_paths(&mut **tx, &tracking).await?;
     let rules = crate::catalog::shared::schema_qualifier::qualify_table_name_for_data(
-        &mut **tx, relations.profile_name(), super::revaluation_setup::TABLE,
-    ).await?;
+        &mut **tx,
+        relations.profile_name(),
+        super::revaluation_setup::TABLE,
+    )
+    .await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT ledger.id AS account_id,
                   ledger.denomination_currency,
@@ -525,41 +644,91 @@ async fn load_rules(
     for row in rows {
         let id: i64 = row.try_get("account_id").map_err(db)?;
         if !seen.insert(id) {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0fda8e3228d4"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-0fda8e3228d4",
+            ));
         }
         let currency: String = row.try_get("denomination_currency").map_err(db)?;
         let settings: serde_json::Value = row.try_get("settings").map_err(db)?;
-        let segments = paths.get(&id).ok_or_else(|| crate::error::internal("Account path is missing"))?;
+        let segments = paths
+            .get(&id)
+            .ok_or_else(|| crate::error::internal("Account path is missing"))?;
         let account = segments.join("/");
         if settings.is_null() {
-            if currency != book_currency { missing.push(account); }
+            if currency != book_currency {
+                missing.push(account);
+            }
             continue;
         }
         if currency == book_currency {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-0fcb13eef7c7", &[("v0", format!("{}", account))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-0fcb13eef7c7",
+                &[("v0", format!("{}", account))],
+            ));
         }
         let value = |column: &str| -> Result<String, Status> {
             match settings.get(column) {
                 None | Some(serde_json::Value::Null) => Ok(String::new()),
                 Some(serde_json::Value::String(value)) => Ok(value.clone()),
-                _ => Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-f392198c4c52", &[("v0", format!("{}", column))])),
+                _ => Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-f392198c4c52",
+                    &[("v0", format!("{}", column))],
+                )),
             }
         };
         let mode = value("mode")?;
         let reason = value("reason")?;
         let mode = validate_mode(&mode, &reason)?;
         if mode != RevaluationMode::Automatic {
-            if ["adjustment_account", "gain_account", "loss_account", "policy", "rate_source", "period"].iter()
-                .any(|column| settings.get(column).is_some_and(|value| !value.is_null() && value.as_str() != Some(""))) {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c6d344a4b5f9", &[("v0", format!("{}", account))]));
+            if [
+                "adjustment_account",
+                "gain_account",
+                "loss_account",
+                "policy",
+                "rate_source",
+                "period",
+            ]
+            .iter()
+            .any(|column| {
+                settings
+                    .get(column)
+                    .is_some_and(|value| !value.is_null() && value.as_str() != Some(""))
+            }) {
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-c6d344a4b5f9",
+                    &[("v0", format!("{}", account))],
+                ));
             }
             continue;
         }
         let linked_path = |column: &str| -> Result<String, Status> {
-            let id = settings.get(column).and_then(serde_json::Value::as_i64)
-                .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-303a4cbfec4c", &[("v0", format!("{}", account)), ("v1", format!("{}", column))]))?;
-            paths.get(&id).map(|path| path.join("/"))
-                .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-83e2976179e6", &[("v0", format!("{}", account)), ("v1", format!("{}", column))]))
+            let id = settings
+                .get(column)
+                .and_then(serde_json::Value::as_i64)
+                .ok_or_else(|| {
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-extra-303a4cbfec4c",
+                        &[
+                            ("v0", format!("{}", account)),
+                            ("v1", format!("{}", column)),
+                        ],
+                    )
+                })?;
+            paths.get(&id).map(|path| path.join("/")).ok_or_else(|| {
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-83e2976179e6",
+                    &[
+                        ("v0", format!("{}", account)),
+                        ("v1", format!("{}", column)),
+                    ],
+                )
+            })
         };
         let rule = Rule {
             account: account.clone(),
@@ -573,13 +742,19 @@ async fn load_rules(
         };
         validate_rule(&rule, book_currency)?;
         if !adjustment_accounts.insert(rule.adjustment_account.clone()) {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-fdc899ec88cf"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-fdc899ec88cf",
+            ));
         }
         if paths
             .values()
             .any(|path| path.len() > segments.len() && path.starts_with(segments))
         {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-8533f804ef51"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-8533f804ef51",
+            ));
         }
         for account in [
             &rule.adjustment_account,
@@ -590,25 +765,39 @@ async fn load_rules(
                 .map_err(Status::invalid_argument)?;
             resolve_account_path_id(tx, relations, &path, book_currency).await?;
             if paths.values().any(|candidate| {
-                candidate.len() > path.segments().len()
-                    && candidate.starts_with(path.segments())
+                candidate.len() > path.segments().len() && candidate.starts_with(path.segments())
             }) {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-df4eea0243e8"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-df4eea0243e8",
+                ));
             }
         }
         if !rule.rate_source.is_empty() {
-            crate::currency_conversion::validate_source(tx, relations.profile_name(), &rule.rate_source).await?;
+            crate::currency_conversion::validate_source(
+                tx,
+                relations.profile_name(),
+                &rule.rate_source,
+            )
+            .await?;
         }
         rules.push(rule);
     }
     if require_complete && !missing.is_empty() {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-dd9b14293c7d", &[("v0", format!("{}", missing.join(", ")))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-dd9b14293c7d",
+            &[("v0", format!("{}", missing.join(", ")))],
+        ));
     }
     for rule in &rules {
         if adjustment_accounts.contains(&rule.gain_account)
             || adjustment_accounts.contains(&rule.loss_account)
         {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-80e153981311"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-80e153981311",
+            ));
         }
     }
     Ok(rules)
@@ -619,26 +808,41 @@ fn validate_mode(mode: &str, reason: &str) -> Result<RevaluationMode, Status> {
         "manual" => Ok(RevaluationMode::Manual),
         "automatic" => Ok(RevaluationMode::Automatic),
         "not_applicable" if !reason.trim().is_empty() => Ok(RevaluationMode::NotApplicable),
-        "not_applicable" => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4486813d063a")),
-        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d53c47a697d7")),
+        "not_applicable" => Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-4486813d063a",
+        )),
+        _ => Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-d53c47a697d7",
+        )),
     }
 }
 
 fn validate_rule(rule: &Rule, book_currency: &str) -> Result<(), Status> {
     if rule.currency == book_currency {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ffe8fef4501f"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-ffe8fef4501f",
+        ));
     }
     if rule.adjustment_account.is_empty()
         || rule.gain_account.is_empty()
         || rule.loss_account.is_empty()
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-dc6bfc6994e3"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-dc6bfc6994e3",
+        ));
     }
     if rule.adjustment_account == rule.gain_account
         || rule.adjustment_account == rule.loss_account
         || rule.gain_account == rule.loss_account
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7f59e19680bf"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-7f59e19680bf",
+        ));
     }
     Ok(())
 }
@@ -653,17 +857,23 @@ pub(crate) async fn calculate(
     currency: &str,
     actor: Option<Uuid>,
 ) -> Result<Vec<Valuation>, Status> {
-    let (period_type, financial_year_id) = sqlx::query_as::<_, (String, Option<i64>)>("SELECT period_type, financial_year_id FROM accounting_periods WHERE id = $1")
-        .bind(period_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(db)?;
+    let (period_type, financial_year_id) = sqlx::query_as::<_, (String, Option<i64>)>(
+        "SELECT period_type, financial_year_id FROM accounting_periods WHERE id = $1",
+    )
+    .bind(period_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
     let period_type = super::lifecycle::parse_stored_period_type(&period_type)?;
     let rules = load_rules(tx, relations, currency, true)
         .await?
         .into_iter()
-        .filter(|rule| rule.period == RevaluationPeriod::Period
-            || (financial_year_id.is_none() && period_type == common::proto::komp_ac::accounting::AccountingPeriodType::Year))
+        .filter(|rule| {
+            rule.period == RevaluationPeriod::Period
+                || (financial_year_id.is_none()
+                    && period_type
+                        == common::proto::komp_ac::accounting::AccountingPeriodType::Year)
+        })
         .collect::<Vec<_>>();
     if rules.is_empty() {
         return Ok(Vec::new());
@@ -690,12 +900,12 @@ pub(crate) async fn calculate(
         .into_iter()
         .map(|row| (row.account_segments.join("/"), row.closing))
         .collect();
-    let zero_book = money_from_decimal(Decimal::ZERO, currency).map_err(Status::invalid_argument)?;
+    let zero_book =
+        money_from_decimal(Decimal::ZERO, currency).map_err(Status::invalid_argument)?;
     let mut valuations = Vec::new();
     for rule in rules {
         let quantity = quantities.get(&rule.account).copied().unwrap_or(
-            money_from_decimal(Decimal::ZERO, &rule.currency)
-                .map_err(Status::invalid_argument)?,
+            money_from_decimal(Decimal::ZERO, &rule.currency).map_err(Status::invalid_argument)?,
         );
         let previous_book = add_money(
             *book.get(&rule.account).unwrap_or(&zero_book),
@@ -731,17 +941,50 @@ pub(crate) async fn calculate(
             };
             let reference = format!("{period_id}:{}", valuation.rule.account);
             let conversion = if let Some(actor) = actor {
-                crate::currency_conversion::convert(tx, &request, ConversionContext {
-                    actor,
-                    target: ConversionTarget::Operation { name: "accounting_period_close".into(), reference },
-                }).await.map(|receipt| receipt.conversion)
+                crate::currency_conversion::convert(
+                    tx,
+                    &request,
+                    ConversionContext {
+                        actor,
+                        target: ConversionTarget::Operation {
+                            name: "accounting_period_close".into(),
+                            reference,
+                        },
+                    },
+                )
+                .await
+                .map(|receipt| receipt.conversion)
             } else {
                 crate::currency_conversion::preview(tx, &request).await
-            }.map_err(|error| Status::new(error.code(), crate::i18n::text_args("server-detail-6ac2619b5c41", &[("v0", format!("{}", valuation.rule.account)), ("v1", format!("{}", error.message()))])))?;
-            valuation.rate_date = conversion.details.rate_date.map(|date| date.to_string()).unwrap_or_default();
+            }
+            .map_err(|error| {
+                Status::new(
+                    error.code(),
+                    crate::i18n::text_args(
+                        "server-detail-6ac2619b5c41",
+                        &[
+                            ("v0", format!("{}", valuation.rule.account)),
+                            ("v1", format!("{}", error.message())),
+                        ],
+                    ),
+                )
+            })?;
+            valuation.rate_date = conversion
+                .details
+                .rate_date
+                .map(|date| date.to_string())
+                .unwrap_or_default();
             valuation.rate_source = conversion.details.source_id.clone();
-            valuation.accounting_units = conversion.details.target_units.map(|value| value.to_string()).unwrap_or_default();
-            valuation.foreign_units = conversion.details.source_units.map(|value| value.to_string()).unwrap_or_default();
+            valuation.accounting_units = conversion
+                .details
+                .target_units
+                .map(|value| value.to_string())
+                .unwrap_or_default();
+            valuation.foreign_units = conversion
+                .details
+                .source_units
+                .map(|value| value.to_string())
+                .unwrap_or_default();
             valuation.rate_evidence = serde_json::json!({
                 "module_id": conversion.module_id,
                 "evidence": conversion.details.evidence,
@@ -762,7 +1005,10 @@ fn closing_conversion_purpose(rule: &Rule) -> ConversionPurpose {
             RevaluationPolicy::SavedCustom => ClosingRatePolicy::Saved,
         },
         source_id: (!rule.rate_source.is_empty()).then(|| rule.rate_source.clone()),
-        reason: crate::i18n::text_args("server-detail-0c4a619aebe6", &[("v0", format!("{}", rule.account))]),
+        reason: crate::i18n::text_args(
+            "server-detail-0c4a619aebe6",
+            &[("v0", format!("{}", rule.account))],
+        ),
     }
 }
 
@@ -798,17 +1044,23 @@ pub(crate) async fn preview(pool: &sqlx::PgPool, period_id: i64) -> Result<Strin
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
-    let relations = crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(
-        &mut tx, &profile,
-    )
-    .await?;
-    let currency = crate::modules::accounting::relations::accounting_currency(&mut tx, &relations).await?;
+    let relations =
+        crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(
+            &mut tx, &profile,
+        )
+        .await?;
+    let currency =
+        crate::modules::accounting::relations::accounting_currency(&mut tx, &relations).await?;
     let values = calculate(
         &mut tx,
         &relations,
         period_id,
-        row.try_get::<jiff_sqlx::Date, _>("period_start").map_err(db)?.to_jiff(),
-        row.try_get::<jiff_sqlx::Date, _>("period_end").map_err(db)?.to_jiff(),
+        row.try_get::<jiff_sqlx::Date, _>("period_start")
+            .map_err(db)?
+            .to_jiff(),
+        row.try_get::<jiff_sqlx::Date, _>("period_end")
+            .map_err(db)?
+            .to_jiff(),
         row.try_get("previous_period_id").map_err(db)?,
         &currency,
         None,
@@ -873,12 +1125,13 @@ pub(crate) async fn reverse_on_reopen(
     };
     let run_id: i64 = row.try_get("id").map_err(db)?;
     let valuations: Vec<Valuation> = serde_json::from_value(row.try_get("evidence").map_err(db)?)
-        .map_err(|error| crate::error::internal(format!("Invalid revaluation evidence: {error}")))?;
+        .map_err(|error| {
+        crate::error::internal(format!("Invalid revaluation evidence: {error}"))
+    })?;
     let journal = if let Some(first) = valuations.first() {
-        let end: Date = first
-            .basis_date
-            .parse()
-            .map_err(|error| crate::error::internal(format!("Invalid revaluation date: {error}")))?;
+        let end: Date = first.basis_date.parse().map_err(|error| {
+            crate::error::internal(format!("Invalid revaluation date: {error}"))
+        })?;
         post_adjustments(
             tx,
             relations,
@@ -935,7 +1188,8 @@ async fn post_adjustments(
             (&valuation.rule.adjustment_account, adjustment_side),
             (offset, offset_side),
         ] {
-            let path = crate::modules::accounting::AccountPath::parse(account).map_err(Status::invalid_argument)?;
+            let path = crate::modules::accounting::AccountPath::parse(account)
+                .map_err(Status::invalid_argument)?;
             let id = resolve_account_path_id(tx, relations, &path, currency).await?;
             lines.push((
                 id,
@@ -958,7 +1212,8 @@ async fn post_adjustments(
         if reverse { "R" } else { "V" },
         &Uuid::new_v4().simple().to_string()[..9]
     );
-    let period_id = super::lifecycle::lookup_accounting_period(tx, relations.schema_id(), date).await?;
+    let period_id =
+        super::lifecycle::lookup_accounting_period(tx, relations.schema_id(), date).await?;
     let journal = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO {} (schema_id, journal_name, currency, description, accounting_period_id) VALUES ({profile_id}, $1, $2, $3, $4) RETURNING id",
         relations.general_ledger_storage(),
@@ -995,7 +1250,10 @@ async fn post_adjustments(
         ids.push(id);
     }
     crate::modules::accounting::posting::refresh_journal_totals(tx, relations, journal).await?;
-    crate::modules::accounting::accounts::tracking::record_inserted_journal_lines(tx, relations, &ids).await?;
+    crate::modules::accounting::accounts::tracking::record_inserted_journal_lines(
+        tx, relations, &ids,
+    )
+    .await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {} SET closed_at = CURRENT_TIMESTAMP, closed_by = $2 WHERE schema_id = {profile_id} AND id = $1",
         relations.general_ledger_storage(),
@@ -1006,7 +1264,8 @@ async fn post_adjustments(
     .execute(&mut **tx)
     .await
     .map_err(db)?;
-    crate::modules::accounting::accounts::tracking::record_journal_closed(tx, relations, journal).await?;
+    crate::modules::accounting::accounts::tracking::record_journal_closed(tx, relations, journal)
+        .await?;
     crate::search::enqueue_search_index_job(
         tx,
         relations.profile_name(),
@@ -1033,7 +1292,10 @@ pub(crate) async fn ensure_not_generated(
     .await
     .map_err(db)?;
     if generated {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-cb87708067ff"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-cb87708067ff",
+        ));
     }
     Ok(())
 }
@@ -1082,13 +1344,7 @@ mod tests {
                 .amount(),
             dec!(-2)
         );
-        assert!(
-            difference(
-                eur(dec!(1)),
-                money_from_decimal(dec!(1), "CZK").unwrap()
-            )
-            .is_err()
-        );
+        assert!(difference(eur(dec!(1)), money_from_decimal(dec!(1), "CZK").unwrap()).is_err());
     }
 
     #[test]
@@ -1105,10 +1361,33 @@ mod tests {
 
     #[test]
     fn account_links_compare_both_api_integer_encodings() {
-        assert_eq!(config_link(&Value { kind: Some(Kind::StringValue("123".into())) }).as_deref(), Some("123"));
-        assert_eq!(config_link(&Value { kind: Some(Kind::NumberValue(123.0)) }).as_deref(), Some("123"));
-        assert_eq!(config_link(&Value { kind: Some(Kind::NullValue(0)) }).as_deref(), Some(""));
-        assert!(config_link(&Value { kind: Some(Kind::NumberValue(1.5)) }).is_none());
+        assert_eq!(
+            config_link(&Value {
+                kind: Some(Kind::StringValue("123".into()))
+            })
+            .as_deref(),
+            Some("123")
+        );
+        assert_eq!(
+            config_link(&Value {
+                kind: Some(Kind::NumberValue(123.0))
+            })
+            .as_deref(),
+            Some("123")
+        );
+        assert_eq!(
+            config_link(&Value {
+                kind: Some(Kind::NullValue(0))
+            })
+            .as_deref(),
+            Some("")
+        );
+        assert!(
+            config_link(&Value {
+                kind: Some(Kind::NumberValue(1.5))
+            })
+            .is_none()
+        );
     }
 
     #[test]
@@ -1124,18 +1403,24 @@ mod tests {
             period: RevaluationPeriod::Year,
         };
         assert!(validate_rule(&rule, "EUR").is_ok());
-        assert_eq!(closing_conversion_purpose(&rule), ConversionPurpose::ClosingValuation {
-            policy: ClosingRatePolicy::Published,
-            source_id: None,
-            reason: "Configured closing revaluation for bank/czk".into(),
-        });
+        assert_eq!(
+            closing_conversion_purpose(&rule),
+            ConversionPurpose::ClosingValuation {
+                policy: ClosingRatePolicy::Published,
+                source_id: None,
+                reason: "Configured closing revaluation for bank/czk".into(),
+            }
+        );
         rule.policy = RevaluationPolicy::SavedCustom;
         rule.rate_source = "treasury".into();
-        assert_eq!(closing_conversion_purpose(&rule), ConversionPurpose::ClosingValuation {
-            policy: ClosingRatePolicy::Saved,
-            source_id: Some("treasury".into()),
-            reason: "Configured closing revaluation for bank/czk".into(),
-        });
+        assert_eq!(
+            closing_conversion_purpose(&rule),
+            ConversionPurpose::ClosingValuation {
+                policy: ClosingRatePolicy::Saved,
+                source_id: Some("treasury".into()),
+                reason: "Configured closing revaluation for bank/czk".into(),
+            }
+        );
         rule.currency = "EUR".into();
         assert!(validate_rule(&rule, "EUR").is_err());
         rule.currency = "CZK".into();

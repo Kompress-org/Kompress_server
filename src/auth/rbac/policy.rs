@@ -10,9 +10,8 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::auth::error::AuthError;
 use crate::auth::rbac::objects::{
-    ALL_DATA, ALL_EXCHANGE_RATES, ALL_JOURNALS, MANAGE,
-    STRUCTURAL_ACTIONS, action, area, is_grantable_object, is_grantable_action,
-    INTERNAL_ERROR_DETAILS, internal_error_object,
+    ALL_DATA, ALL_EXCHANGE_RATES, ALL_JOURNALS, INTERNAL_ERROR_DETAILS, MANAGE, STRUCTURAL_ACTIONS,
+    action, area, internal_error_object, is_grantable_action, is_grantable_object,
 };
 use crate::auth::rbac::roles::{ADMIN, RoleKind, SUPERADMIN, is_structural, kind_of};
 
@@ -183,7 +182,8 @@ async fn build(pool: &PgPool) -> Result<Policy, AuthError> {
         // Defence in depth: the grant API rejects these, and so does loading,
         // so a row written directly to the database still cannot break the
         // "structural roles never write data" invariant.
-        if !is_grantable_object(&grant.object) || !is_grantable_action(&grant.object, &grant.action) {
+        if !is_grantable_object(&grant.object) || !is_grantable_action(&grant.object, &grant.action)
+        {
             tracing::warn!(
                 role = grant.role,
                 object = grant.object,
@@ -271,13 +271,24 @@ pub fn may_lookup_internal_error(role: &str, reference_id: uuid::Uuid) -> Result
     internal_error_access(&policy()?.enforcer, role, reference_id)
 }
 
-fn internal_error_access(enforcer: &Enforcer, role: &str, reference_id: uuid::Uuid) -> Result<bool, AuthError> {
+fn internal_error_access(
+    enforcer: &Enforcer,
+    role: &str,
+    reference_id: uuid::Uuid,
+) -> Result<bool, AuthError> {
     if is_structural(role) {
         return Ok(true);
     }
     let object = internal_error_object(reference_id);
-    let denied = enforcer.enforce((role, INTERNAL_ERROR_DETAILS, action::DENY_READ))
-        .and_then(|all| if all { Ok(true) } else { enforcer.enforce((role, object.as_str(), action::DENY_READ)) })
+    let denied = enforcer
+        .enforce((role, INTERNAL_ERROR_DETAILS, action::DENY_READ))
+        .and_then(|all| {
+            if all {
+                Ok(true)
+            } else {
+                enforcer.enforce((role, object.as_str(), action::DENY_READ))
+            }
+        })
         .map_err(|error| AuthError::ConfigError(format!("RBAC enforce error: {error}")))?;
     Ok(!denied)
 }
@@ -354,8 +365,14 @@ mod tests {
         let e = enforcer_with(&[], &[]).await;
         assert!(e.enforce((ADMIN, area::TABLE, MANAGE)).unwrap());
         assert!(e.enforce((ADMIN, area::ROLE, MANAGE)).unwrap());
-        assert!(e.enforce((ADMIN, ALL_EXCHANGE_RATES, action::READ)).unwrap());
-        assert!(e.enforce((ADMIN, "data:acme/invoices", action::READ)).unwrap());
+        assert!(
+            e.enforce((ADMIN, ALL_EXCHANGE_RATES, action::READ))
+                .unwrap()
+        );
+        assert!(
+            e.enforce((ADMIN, "data:acme/invoices", action::READ))
+                .unwrap()
+        );
         assert!(
             !e.enforce((ADMIN, "data:acme/invoices", action::INSERT))
                 .unwrap()
@@ -367,7 +384,11 @@ mod tests {
         let reference = uuid::Uuid::new_v4();
         let other = uuid::Uuid::new_v4();
         let object = internal_error_object(reference);
-        let e = enforcer_with(&[("accountant", object.as_str(), action::DENY_READ)], &[("junior", "accountant")]).await;
+        let e = enforcer_with(
+            &[("accountant", object.as_str(), action::DENY_READ)],
+            &[("junior", "accountant")],
+        )
+        .await;
         assert!(!internal_error_access(&e, "accountant", reference).unwrap());
         assert!(!internal_error_access(&e, "junior", reference).unwrap());
         assert!(internal_error_access(&e, "accountant", other).unwrap());
@@ -375,7 +396,11 @@ mod tests {
         for role in [GUEST, ADMIN, SUPERADMIN, "unrestricted"] {
             assert!(internal_error_access(&e, role, reference).unwrap());
         }
-        let e = enforcer_with(&[("accountant", INTERNAL_ERROR_DETAILS, action::DENY_READ)], &[("junior", "accountant")]).await;
+        let e = enforcer_with(
+            &[("accountant", INTERNAL_ERROR_DETAILS, action::DENY_READ)],
+            &[("junior", "accountant")],
+        )
+        .await;
         for reference in [reference, other] {
             assert!(!internal_error_access(&e, "accountant", reference).unwrap());
             assert!(!internal_error_access(&e, "junior", reference).unwrap());
@@ -394,7 +419,10 @@ mod tests {
     async fn an_import_grant_opens_the_bulk_load_and_no_row_action() {
         let e = enforcer_with(&[(ADMIN, "data:acme/*", action::IMPORT)], &[]).await;
 
-        assert!(e.enforce((ADMIN, "data:acme/invoices", action::IMPORT)).unwrap());
+        assert!(
+            e.enforce((ADMIN, "data:acme/invoices", action::IMPORT))
+                .unwrap()
+        );
         // The grant is scoped: another profile is untouched.
         assert!(
             !e.enforce((ADMIN, "data:other/invoices", action::IMPORT))
@@ -415,14 +443,20 @@ mod tests {
     #[tokio::test]
     async fn import_and_insert_do_not_imply_each_other_for_a_data_role() {
         let e = enforcer_with(&[(GUEST, "data:acme/*", action::IMPORT)], &[]).await;
-        assert!(e.enforce((GUEST, "data:acme/invoices", action::IMPORT)).unwrap());
+        assert!(
+            e.enforce((GUEST, "data:acme/invoices", action::IMPORT))
+                .unwrap()
+        );
         assert!(
             !e.enforce((GUEST, "data:acme/invoices", action::INSERT))
                 .unwrap()
         );
 
         let e = enforcer_with(&[(GUEST, "data:acme/*", action::INSERT)], &[]).await;
-        assert!(e.enforce((GUEST, "data:acme/invoices", action::INSERT)).unwrap());
+        assert!(
+            e.enforce((GUEST, "data:acme/invoices", action::INSERT))
+                .unwrap()
+        );
         assert!(
             !e.enforce((GUEST, "data:acme/invoices", action::IMPORT))
                 .unwrap()
@@ -457,13 +491,15 @@ mod tests {
         for action in [action::EXPORT, action::IMPORT] {
             assert!(reject_structural_write(SUPERADMIN, action).is_ok());
             assert!(
-                e.enforce((SUPERADMIN, "data:acme/invoices", action)).unwrap(),
+                e.enforce((SUPERADMIN, "data:acme/invoices", action))
+                    .unwrap(),
                 "superadmin may {action}"
             );
         }
         for action in [action::UPDATE, action::DELETE] {
             assert!(
-                !e.enforce((SUPERADMIN, "data:acme/invoices", action)).unwrap(),
+                !e.enforce((SUPERADMIN, "data:acme/invoices", action))
+                    .unwrap(),
                 "superadmin may not {action} row data"
             );
             assert!(reject_structural_write(SUPERADMIN, action).is_err());
@@ -535,7 +571,10 @@ mod tests {
     #[tokio::test]
     async fn journals_are_not_covered_by_table_grants() {
         let e = enforcer_with(&[("clerk", ALL_DATA, action::READ)], &[]).await;
-        assert!(e.enforce(("clerk", "data:acme/invoices", action::READ)).unwrap());
+        assert!(
+            e.enforce(("clerk", "data:acme/invoices", action::READ))
+                .unwrap()
+        );
         assert!(!e.enforce(("clerk", "journal:acme", action::READ)).unwrap());
     }
 
@@ -553,13 +592,27 @@ mod tests {
 
         // A role with the run of every table still cannot see rate conversions,
         // so an admin excludes them simply by not granting them.
-        assert!(!e.enforce(("clerk", "exchange-rates:acme", action::READ)).unwrap());
+        assert!(
+            !e.enforce(("clerk", "exchange-rates:acme", action::READ))
+                .unwrap()
+        );
 
         let granted = enforcer_with(&[("analyst", "exchange-rates:acme", action::READ)], &[]).await;
-        assert!(granted.enforce(("analyst", "exchange-rates:acme", action::READ)).unwrap());
-        assert!(!granted.enforce(("analyst", "exchange-rates:other", action::READ)).unwrap());
+        assert!(
+            granted
+                .enforce(("analyst", "exchange-rates:acme", action::READ))
+                .unwrap()
+        );
+        assert!(
+            !granted
+                .enforce(("analyst", "exchange-rates:other", action::READ))
+                .unwrap()
+        );
 
         // superadmin reads it everywhere, like the rest of the data plane.
-        assert!(e.enforce((SUPERADMIN, "exchange-rates:acme", action::READ)).unwrap());
+        assert!(
+            e.enforce((SUPERADMIN, "exchange-rates:acme", action::READ))
+                .unwrap()
+        );
     }
 }

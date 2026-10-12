@@ -9,14 +9,20 @@ pub use claims::Claims;
 pub use keys::init_jwt;
 
 use crate::auth::error::AuthError;
-use jsonwebtoken::{Header, Validation, decode, encode};
 use jiff::Timestamp;
+use jsonwebtoken::{Header, Validation, decode, encode};
 use uuid::Uuid;
 
 /// Mints an access token for `user_id`, stamped with the session `epoch` the
 /// user's row carries right now. The token stops being accepted as soon as that
 /// epoch is incremented; see [`crate::auth::sessions`].
-pub fn generate_token(user_id: Uuid, epoch: i32, session: Uuid, server: Uuid, expires: i64) -> Result<String, AuthError> {
+pub fn generate_token(
+    user_id: Uuid,
+    epoch: i32,
+    session: Uuid,
+    server: Uuid,
+    expires: i64,
+) -> Result<String, AuthError> {
     let keys = keys::keys()?;
 
     let issued_at = Timestamp::now();
@@ -27,7 +33,11 @@ pub fn generate_token(user_id: Uuid, epoch: i32, session: Uuid, server: Uuid, ex
         epoch,
     };
 
-    let claims = SessionClaims { claims, sid: session, aud: server };
+    let claims = SessionClaims {
+        claims,
+        sid: session,
+        aud: server,
+    };
     encode(&Header::default(), &claims, &keys.encoding)
         .map_err(|e| AuthError::JwtError(e.to_string()))
 }

@@ -55,7 +55,10 @@ impl FixedWindowLimiter {
             };
         }
         if window.attempts >= self.maximum {
-            return Err(crate::i18n::status(tonic::Code::ResourceExhausted, "server-10ad7be0503b"));
+            return Err(crate::i18n::status(
+                tonic::Code::ResourceExhausted,
+                "server-10ad7be0503b",
+            ));
         }
 
         window.attempts += 1;

@@ -42,7 +42,9 @@ async fn pool_with_preexisting_table(#[future] pool: DatabaseContext) -> Databas
         accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "customers".into(),
-        columns: vec![ColumnDefinition { linked_value: None, required: false,
+        columns: vec![ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -192,7 +194,9 @@ async fn test_create_table_success(#[future] pool: DatabaseContext) {
         profile_name: test_profile_name(&pool).await,
         table_name: "invoices".into(),
         columns: vec![
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -200,7 +204,9 @@ async fn test_create_table_success(#[future] pool: DatabaseContext) {
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -258,7 +264,6 @@ async fn test_create_table_success(#[future] pool: DatabaseContext) {
     .await;
 }
 
-
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
@@ -273,16 +278,16 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: Data
         accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "orders".into(),
-        columns: vec![
-        ColumnDefinition { linked_value: None, required: false,
+        columns: vec![ColumnDefinition {
+            linked_value: None,
+            required: false,
             name: "customers".into(),
             field_type: "link(customers)".into(),
             rounding: 0,
             quantity_ledger: false,
             boolean_ledger: 0,
             currency: String::new(),
-        },
-    ],
+        }],
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -296,11 +301,7 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: Data
         "CONSTRAINT \"fk_1\" FOREIGN KEY (\"1\") REFERENCES \"{}\".\"customers\"(id)",
         test_profile_name(&pool).await
     )));
-    assert!(
-        response
-            .sql
-            .contains("CREATE INDEX \"idx_orders_1_fk\"")
-    );
+    assert!(response.sql.contains("CREATE INDEX \"idx_orders_1_fk\""));
 
     // Verify actual DB state - FIXED: Added schema parameter
     assert_table_structure_is_correct(
@@ -381,7 +382,9 @@ async fn test_fail_on_invalid_column_type(#[future] pool: DatabaseContext) {
         accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "bad_col_type".into(),
-        columns: vec![ColumnDefinition { linked_value: None, required: false,
+        columns: vec![ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -414,7 +417,9 @@ async fn test_fail_on_index_for_nonexistent_column(#[future] pool: DatabaseConte
         accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "bad_index".into(),
-        columns: vec![ColumnDefinition { linked_value: None, required: false,
+        columns: vec![ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -449,7 +454,9 @@ async fn test_fail_on_link_to_nonexistent_table(#[future] pool: DatabaseContext)
         accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "bad_link".into(),
-        columns: vec![ColumnDefinition { linked_value: None, required: false,
+        columns: vec![ColumnDefinition {
+            linked_value: None,
+            required: false,
             name: "missing".into(),
             field_type: "link(i_do_not_exist)".into(),
             rounding: 0,
@@ -510,7 +517,9 @@ async fn test_fail_on_invalid_column_names(#[future] pool: DatabaseContext) {
             accounting_currency: String::new(),
             profile_name: test_profile_name(&pool).await,
             table_name: "tbl_invalid_cols".into(),
-            columns: vec![ColumnDefinition { linked_value: None, required: false,
+            columns: vec![ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -539,7 +548,9 @@ async fn test_fail_on_system_column_name(#[future] pool: DatabaseContext) {
         accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "valid_table".into(), // FIXED: Use valid table name
-        columns: vec![ColumnDefinition { linked_value: None, required: false,
+        columns: vec![ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -553,7 +564,11 @@ async fn test_fail_on_system_column_name(#[future] pool: DatabaseContext) {
     let result = post_table_definition(&pool, request).await;
     assert!(result.is_err());
     if let Err(status) = result {
-        assert!(status.message().contains("Column alias cannot be a system column name"));
+        assert!(
+            status
+                .message()
+                .contains("Column alias cannot be a system column name")
+        );
     }
 }
 
@@ -571,7 +586,9 @@ async fn accounting_table_rejects_user_account_column(#[future] pool: DatabaseCo
         profile_name: test_profile_name(&pool).await,
         table_name: "account_alias_collision".into(),
         columns: vec![
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -579,7 +596,9 @@ async fn accounting_table_rejects_user_account_column(#[future] pool: DatabaseCo
                 field_type: "accounting".into(),
                 currency: "EUR".into(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -613,7 +632,9 @@ async fn test_invalid_characters_are_rejected(#[future] pool: DatabaseContext) {
         accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "My-Table!".into(), // Invalid characters
-        columns: vec![ColumnDefinition { linked_value: None, required: false,
+        columns: vec![ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -649,7 +670,9 @@ async fn test_unicode_characters_are_rejected(#[future] pool: DatabaseContext) {
         accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "produits_😂".into(), // Invalid unicode
-        columns: vec![ColumnDefinition { linked_value: None, required: false,
+        columns: vec![ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -684,7 +707,9 @@ async fn test_sql_injection_attempts_are_rejected(#[future] pool: DatabaseContex
         accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "users; DROP TABLE users;".into(), // SQL injection attempt
-        columns: vec![ColumnDefinition { linked_value: None, required: false,
+        columns: vec![ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -759,9 +784,7 @@ async fn concurrent_local_and_global_creation_cannot_claim_the_same_name(
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn accounting_system_tables_are_registered_on_activation(
-    #[future] pool: DatabaseContext,
-) {
+async fn accounting_system_tables_are_registered_on_activation(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let profile_name = unique_profile_name();
     let unconfigured_profile_error = create_custom_exchange_rates_table(
@@ -773,17 +796,24 @@ async fn accounting_system_tables_are_registered_on_activation(
     .await
     .unwrap_err();
     assert_eq!(unconfigured_profile_error.code(), Code::FailedPrecondition);
-    assert!(unconfigured_profile_error.message().contains("exchange_rates"));
-    let profile_exists = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)",
-    )
-    .bind(&profile_name)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(!profile_exists, "rejected custom-rate creation must not create a profile");
+    assert!(
+        unconfigured_profile_error
+            .message()
+            .contains("exchange_rates")
+    );
+    let profile_exists =
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)")
+            .bind(&profile_name)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        !profile_exists,
+        "rejected custom-rate creation must not create a profile"
+    );
 
-    crate::common::enable_profile_modules(&pool, &profile_name, &["accounting", "exchange_rates"]).await;
+    crate::common::enable_profile_modules(&pool, &profile_name, &["accounting", "exchange_rates"])
+        .await;
     assert_eq!(accounting_system_table_count(&pool, &profile_name).await, 4);
     assert_eq!(quantity_ledger_table_count(&pool, &profile_name).await, 1);
 
@@ -863,12 +893,36 @@ async fn accounting_system_tables_are_registered_on_activation(
             profile_name: profile_name.clone(),
             table_name: "custom_exchange_rates".into(),
             columns: vec![
-                ColumnDefinition { name: "rate_date".into(), field_type: "date".into(), ..Default::default() },
-                ColumnDefinition { name: "accounting_currency".into(), field_type: "text".into(), ..Default::default() },
-                ColumnDefinition { name: "accounting_units".into(), field_type: "numeric".into(), ..Default::default() },
-                ColumnDefinition { name: "foreign_currency".into(), field_type: "text".into(), ..Default::default() },
-                ColumnDefinition { name: "foreign_units".into(), field_type: "numeric".into(), ..Default::default() },
-                ColumnDefinition { name: "note".into(), field_type: "text".into(), ..Default::default() },
+                ColumnDefinition {
+                    name: "rate_date".into(),
+                    field_type: "date".into(),
+                    ..Default::default()
+                },
+                ColumnDefinition {
+                    name: "accounting_currency".into(),
+                    field_type: "text".into(),
+                    ..Default::default()
+                },
+                ColumnDefinition {
+                    name: "accounting_units".into(),
+                    field_type: "numeric".into(),
+                    ..Default::default()
+                },
+                ColumnDefinition {
+                    name: "foreign_currency".into(),
+                    field_type: "text".into(),
+                    ..Default::default()
+                },
+                ColumnDefinition {
+                    name: "foreign_units".into(),
+                    field_type: "numeric".into(),
+                    ..Default::default()
+                },
+                ColumnDefinition {
+                    name: "note".into(),
+                    field_type: "text".into(),
+                    ..Default::default()
+                },
             ],
             ..Default::default()
         },
@@ -890,8 +944,12 @@ async fn accounting_system_tables_are_registered_on_activation(
 
     let repeated = create_custom_exchange_rates_table(
         &pool,
-        CreateCustomExchangeRatesTableRequest { profile_name: profile_name.clone() },
-    ).await.unwrap();
+        CreateCustomExchangeRatesTableRequest {
+            profile_name: profile_name.clone(),
+        },
+    )
+    .await
+    .unwrap();
     assert!(!repeated.created);
     assert_eq!(repeated.table_definition_id, creation.table_definition_id);
 
@@ -915,11 +973,16 @@ async fn fixture_module_activation_provisions_profiles_and_preserves_existing_me
     for existing in [true, false] {
         let profile_name = unique_profile_name();
         if existing {
-            post_table_definition(&pool, PostTableDefinitionRequest {
-                profile_name: profile_name.clone(),
-                table_name: "ordinary_rows".into(),
-                ..Default::default()
-            }).await.expect("ordinary profile must be created without modules");
+            post_table_definition(
+                &pool,
+                PostTableDefinitionRequest {
+                    profile_name: profile_name.clone(),
+                    table_name: "ordinary_rows".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("ordinary profile must be created without modules");
         }
         let profile_before = sqlx::query_as::<_, (i64, Option<String>)>(
             "SELECT id, accounting_currency FROM schemas WHERE name = $1",
@@ -969,7 +1032,10 @@ async fn fixture_module_activation_provisions_profiles_and_preserves_existing_me
         .fetch_all(&pool)
         .await
         .expect("activated exchange-rate storage must be registered");
-        assert_eq!(tables, vec!["currency_conversion_metadata", "currency_conversions"]);
+        assert_eq!(
+            tables,
+            vec!["currency_conversion_metadata", "currency_conversions"]
+        );
     }
 }
 
@@ -977,7 +1043,6 @@ include!("post_table_definition_test2.rs");
 include!("post_table_definition_test3.rs");
 include!("post_table_definition_test4.rs");
 include!("post_table_definition_test5.rs");
-
 
 #[tokio::test]
 #[parallel(db)]
@@ -990,24 +1055,45 @@ async fn money_columns_inherit_table_then_profile_currency() {
         ("foreign_money", "USD", "USD"),
         ("profile_money", "", "EUR"),
     ] {
-        post_table_definition(&pool, PostTableDefinitionRequest {
-            profile_name: profile_name.clone(),
-            table_name: table_name.into(),
-            accounting_currency: default_currency.into(),
-            columns: vec![
-                ColumnDefinition { name: "inherited".into(), field_type: "money".into(), ..Default::default() },
-                ColumnDefinition { name: "explicit".into(), field_type: "money".into(), currency: "GBP".into(), ..Default::default() },
-            ],
-            ..Default::default()
-        }).await.expect("table currency should not change the profile currency");
-        server::table_definition::add_table_columns(&pool,
+        post_table_definition(
+            &pool,
+            PostTableDefinitionRequest {
+                profile_name: profile_name.clone(),
+                table_name: table_name.into(),
+                accounting_currency: default_currency.into(),
+                columns: vec![
+                    ColumnDefinition {
+                        name: "inherited".into(),
+                        field_type: "money".into(),
+                        ..Default::default()
+                    },
+                    ColumnDefinition {
+                        name: "explicit".into(),
+                        field_type: "money".into(),
+                        currency: "GBP".into(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("table currency should not change the profile currency");
+        server::table_definition::add_table_columns(
+            &pool,
             common::proto::komp_ac::table_definition::AddTableColumnsRequest {
                 profile_name: profile_name.clone(),
                 table_name: table_name.into(),
-                columns: vec![ColumnDefinition { name: "added".into(), field_type: "money".into(), ..Default::default() }],
+                columns: vec![ColumnDefinition {
+                    name: "added".into(),
+                    field_type: "money".into(),
+                    ..Default::default()
+                }],
                 ..Default::default()
             },
-        ).await.expect("added money column should inherit the saved table default");
+        )
+        .await
+        .expect("added money column should inherit the saved table default");
         let columns: Vec<(String, String)> = sqlx::query_as(
             "SELECT column_meta.display_name, column_meta.currency
              FROM table_definition_columns column_meta
@@ -1015,12 +1101,20 @@ async fn money_columns_inherit_table_then_profile_currency() {
              JOIN schemas profile ON profile.id = definition.schema_id
              WHERE profile.name = $1 AND definition.table_name = $2
                AND LOWER(column_meta.field_type) = 'money' ORDER BY column_meta.display_name",
-        ).bind(&profile_name).bind(table_name).fetch_all(&pool).await.unwrap();
-        assert_eq!(columns, vec![
-            ("added".into(), expected_currency.into()),
-            ("explicit".into(), "GBP".into()),
-            ("inherited".into(), expected_currency.into()),
-        ]);
+        )
+        .bind(&profile_name)
+        .bind(table_name)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            columns,
+            vec![
+                ("added".into(), expected_currency.into()),
+                ("explicit".into(), "GBP".into()),
+                ("inherited".into(), expected_currency.into()),
+            ]
+        );
         let saved: (String, String) = sqlx::query_as(
             "SELECT profile.accounting_currency, definition.default_currency
              FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
@@ -1028,14 +1122,27 @@ async fn money_columns_inherit_table_then_profile_currency() {
         ).bind(&profile_name).bind(table_name).fetch_one(&pool).await.unwrap();
         assert_eq!(saved, ("EUR".into(), expected_currency.into()));
     }
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: profile_name.clone(),
-        table_name: "accounts_with_table_default".into(),
-        accounting_currency: "USD".into(),
-        columns: vec![ColumnDefinition { name: "account".into(), field_type: "account".into(), ..Default::default() }],
-        ..Default::default()
-    }).await.expect("account provisioning must use the profile currency, not the table default");
-    let currency: String = sqlx::query_scalar("SELECT accounting_currency FROM schemas WHERE name = $1")
-        .bind(&profile_name).fetch_one(&pool).await.unwrap();
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile_name.clone(),
+            table_name: "accounts_with_table_default".into(),
+            accounting_currency: "USD".into(),
+            columns: vec![ColumnDefinition {
+                name: "account".into(),
+                field_type: "account".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("account provisioning must use the profile currency, not the table default");
+    let currency: String =
+        sqlx::query_scalar("SELECT accounting_currency FROM schemas WHERE name = $1")
+            .bind(&profile_name)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(currency, "EUR");
 }

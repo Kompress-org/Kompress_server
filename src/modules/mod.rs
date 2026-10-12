@@ -1,15 +1,15 @@
 pub mod accounting;
-pub mod single_entry_accounting;
+pub mod bank_reconciliation;
 pub mod companies;
 pub mod companies_sk_cz;
-pub mod exchange_rates;
-pub mod documents_typst;
 pub mod documents_text;
+pub mod documents_typst;
+pub mod exchange_rates;
 pub mod financial_reports_basic;
-pub mod pricing;
-pub mod posting_templates;
 pub mod inventory_valuation;
-pub mod bank_reconciliation;
+pub mod posting_templates;
+pub mod pricing;
+pub mod single_entry_accounting;
 
 pub mod sales;
 
@@ -33,6 +33,8 @@ pub mod eshop {
         type WriteOutput = ();
         type RowOptions = ();
 
-        fn id(&self) -> &'static str { "eshop" }
+        fn id(&self) -> &'static str {
+            "eshop"
+        }
     }
 }

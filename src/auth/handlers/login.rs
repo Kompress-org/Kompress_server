@@ -40,7 +40,11 @@ pub async fn login(
     // Every refusal below is audited before it is returned. The identifier is
     // recorded as it was presented: on a failed login it is the only thing
     // known about whoever sent it.
-    let refused = |detail: &'static str| AuthEventRecord::new().actor_name(identifier.as_str()).detail(detail);
+    let refused = |detail: &'static str| {
+        AuthEventRecord::new()
+            .actor_name(identifier.as_str())
+            .detail(detail)
+    };
 
     let mut users = sqlx::query_as::<_, LoginUser>(
         r#"
@@ -62,12 +66,23 @@ pub async fn login(
         )
         .await;
         tracing::error!(identifier, "ambiguous username/email login identifier");
-        return Err(crate::i18n::status(tonic::Code::Unauthenticated, "server-7ec371a97f3b"));
+        return Err(crate::i18n::status(
+            tonic::Code::Unauthenticated,
+            "server-7ec371a97f3b",
+        ));
     }
 
     let Some(user) = users.pop() else {
-        audit::failed(pool, AuthEvent::LoginFailed, refused("No such username or email")).await;
-        return Err(crate::i18n::status(tonic::Code::Unauthenticated, "server-7ec371a97f3b"));
+        audit::failed(
+            pool,
+            AuthEvent::LoginFailed,
+            refused("No such username or email"),
+        )
+        .await;
+        return Err(crate::i18n::status(
+            tonic::Code::Unauthenticated,
+            "server-7ec371a97f3b",
+        ));
     };
 
     let password_matches = match user.password_hash.as_deref() {
@@ -89,21 +104,55 @@ pub async fn login(
             refused("Wrong password").subject_user(user.id, user.username.as_str()),
         )
         .await;
-        return Err(crate::i18n::status(tonic::Code::Unauthenticated, "server-7ec371a97f3b"));
+        return Err(crate::i18n::status(
+            tonic::Code::Unauthenticated,
+            "server-7ec371a97f3b",
+        ));
     }
 
     let mut tx = pool.begin().await.map_err(crate::error::internal)?;
-    let current: (i32, Option<String>) = sqlx::query_as("SELECT token_epoch, password_hash FROM users WHERE id = $1 FOR UPDATE")
-        .bind(user.id).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
+    let current: (i32, Option<String>) =
+        sqlx::query_as("SELECT token_epoch, password_hash FROM users WHERE id = $1 FOR UPDATE")
+            .bind(user.id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(crate::error::internal)?;
     if current != (user.token_epoch, user.password_hash.clone()) {
-        return Err(crate::i18n::status(tonic::Code::Unauthenticated, "server-47aac78f78ca"));
+        return Err(crate::i18n::status(
+            tonic::Code::Unauthenticated,
+            "server-47aac78f78ca",
+        ));
     }
-    if let Some(second_factor) = crate::auth::totp::begin_login_on(&mut tx, user.id, user.token_epoch, request.client.clone(), None).await? {
+    if let Some(second_factor) = crate::auth::totp::begin_login_on(
+        &mut tx,
+        user.id,
+        user.token_epoch,
+        request.client.clone(),
+        None,
+    )
+    .await?
+    {
         tx.commit().await.map_err(crate::error::internal)?;
-        return Ok(Response::new(LoginResponse { second_factor: Some(second_factor), ..Default::default() }));
+        return Ok(Response::new(LoginResponse {
+            second_factor: Some(second_factor),
+            ..Default::default()
+        }));
     }
-    let mut session = crate::connection_management::sessions::issue_on(&mut tx, user.id, user.token_epoch, request.client).await?;
-    crate::connection_management::sessions::authenticated_on(&mut tx, user.id, user.token_epoch, &mut session, None).await?;
+    let mut session = crate::connection_management::sessions::issue_on(
+        &mut tx,
+        user.id,
+        user.token_epoch,
+        request.client,
+    )
+    .await?;
+    crate::connection_management::sessions::authenticated_on(
+        &mut tx,
+        user.id,
+        user.token_epoch,
+        &mut session,
+        None,
+    )
+    .await?;
     tx.commit().await.map_err(crate::error::internal)?;
     let token = session.access_token.clone();
 
@@ -122,7 +171,9 @@ pub async fn login(
     Ok(Response::new(LoginResponse {
         access_token: token,
         token_type: "Bearer".to_string(),
-        expires_in: (session.access_expires_at_unix_seconds - crate::connection_management::sessions::now()).max(0) as i32,
+        expires_in: (session.access_expires_at_unix_seconds
+            - crate::connection_management::sessions::now())
+        .max(0) as i32,
         user_id: user.id.to_string(),
         role: user.role,
         username: user.username,
@@ -182,12 +233,7 @@ mod tests {
             (rbac::ADMIN, rbac::GUEST),
             ("someone", rbac::GUEST),
         ] {
-            assert!(!passwordless_builtin_matches(
-                username,
-                role,
-                None,
-                ""
-            ));
+            assert!(!passwordless_builtin_matches(username, role, None, ""));
         }
     }
 }

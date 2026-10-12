@@ -69,7 +69,8 @@ where
         row.try_get("schema_name").map_err(crate::error::internal)?,
         row.try_get("table_name").map_err(crate::error::internal)?,
         row.try_get("storage").map_err(crate::error::internal)?,
-    )?.read_sql())
+    )?
+    .read_sql())
 }
 
 pub(crate) fn qualified_table_name(schema_name: &str, table_name: &str) -> String {

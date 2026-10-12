@@ -16,5 +16,6 @@ pub use rates::{
     CUSTOM_EXCHANGE_RATES_TABLE_NAME, ConversionRate, CurrencyCode, CustomRateObservation,
     DirectConversion, DirectConversionContext, DirectQuote, DirectRateRequest, DirectRateSource,
     ExchangeRateError, ManualRateObservation, OfficialRateObservation,
-    ResolvedExchangeRateSelection, install_sources, resolve_exchange_rate_selection, source, source_ids,
+    ResolvedExchangeRateSelection, install_sources, resolve_exchange_rate_selection, source,
+    source_ids,
 };

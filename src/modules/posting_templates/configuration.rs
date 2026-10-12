@@ -56,7 +56,8 @@ pub(super) async fn row<O>(
         if !exists {
             continue;
         }
-        let template = storage::load(&mut **tx, schema, template_id, storage::Scripts::Validate).await?;
+        let template =
+            storage::load(&mut **tx, schema, template_id, storage::Scripts::Validate).await?;
         if template.active {
             template.validate_complete()?;
             evaluate::check_scripts(&template).await?;

@@ -1,5 +1,5 @@
-use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::db::DatabaseContext;
+use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use common::alias::canonical_alias;
 use common::proto::komp_ac::table_definition::{
     OptionValueAlias, SetColumnOptionAliasesRequest, SetColumnOptionAliasesResponse,
@@ -23,13 +23,21 @@ pub(crate) async fn set_column_option_aliases_for_actor(
 ) -> Result<SetColumnOptionAliasesResponse, Status> {
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
-    let response = execute_set_column_option_aliases(&mut tx, request, actor_id, OptionValueNaming::Public).await?;
-    schema_change.commit(tx).await.map_err(crate::error::internal)?;
+    let response =
+        execute_set_column_option_aliases(&mut tx, request, actor_id, OptionValueNaming::Public)
+            .await?;
+    schema_change
+        .commit(tx)
+        .await
+        .map_err(crate::error::internal)?;
     Ok(response)
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum OptionValueNaming { Public, Stored }
+pub(crate) enum OptionValueNaming {
+    Public,
+    Stored,
+}
 
 pub(crate) async fn execute_set_column_option_aliases(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -43,7 +51,10 @@ pub(crate) async fn execute_set_column_option_aliases(
         TableIdentifierKind::UserTable,
     )?;
     if request.expected_row_version < 1 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4329f0cb8921"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-4329f0cb8921",
+        ));
     }
 
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
@@ -59,10 +70,21 @@ pub(crate) async fn execute_set_column_option_aliases(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?;
-    crate::catalog::shared::features::require(&mut **tx, resolved.table_definition_id,
-        common::proto::komp_ac::table_definition::CatalogFeature::ColumnOptionAliases).await?;
+    crate::catalog::shared::features::require(
+        &mut **tx,
+        resolved.table_definition_id,
+        common::proto::komp_ac::table_definition::CatalogFeature::ColumnOptionAliases,
+    )
+    .await?;
     if row_version != request.expected_row_version {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7354ec7031c8", &[("v0", format!("{}", request.expected_row_version)), ("v1", format!("{}", row_version))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-7354ec7031c8",
+            &[
+                ("v0", format!("{}", request.expected_row_version)),
+                ("v1", format!("{}", row_version)),
+            ],
+        ));
     }
 
     let column = sqlx::query(
@@ -99,9 +121,7 @@ pub(crate) async fn execute_set_column_option_aliases(
         &physical_name,
         config,
     )?
-    .ok_or_else(|| {
-        crate::i18n::status(tonic::Code::FailedPrecondition, "server-0280a03725e5")
-    })?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-0280a03725e5"))?;
     let old_override_rows = sqlx::query(
         r#"SELECT canonical_value, display_alias
            FROM column_option_value_aliases
@@ -110,8 +130,11 @@ pub(crate) async fn execute_set_column_option_aliases(
     .bind(request.column_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load current option aliases: {error}")))?;
-    let old_overrides = old_override_rows.into_iter()
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to load current option aliases: {error}"))
+    })?;
+    let old_overrides = old_override_rows
+        .into_iter()
         .map(|row| {
             Ok((
                 row.try_get::<String, _>("canonical_value")?,
@@ -119,9 +142,12 @@ pub(crate) async fn execute_set_column_option_aliases(
             ))
         })
         .collect::<Result<HashMap<_, _>, sqlx::Error>>()
-        .map_err(|error| crate::error::internal(format!("Invalid current option alias: {error}")))?;
+        .map_err(|error| {
+            crate::error::internal(format!("Invalid current option alias: {error}"))
+        })?;
 
-    let canonical_values = vocabulary.values
+    let canonical_values = vocabulary
+        .values
         .iter()
         .map(|value| canonical_alias(value))
         .collect::<HashSet<_>>();
@@ -130,23 +156,43 @@ pub(crate) async fn execute_set_column_option_aliases(
     let mut aliases = Vec::with_capacity(request.aliases.len());
     for requested in request.aliases {
         let requested_value = requested.value.trim();
-        let value_from_alias = old_overrides.iter().filter(|_| matches!(naming, OptionValueNaming::Public)).find(|(_, alias)| {
-            canonical_alias(alias) == canonical_alias(requested_value)
-        }).map(|(value, _)| value.clone());
-        let value = value_from_alias.or_else(|| vocabulary.values.iter().find(|value| {
-            if matches!(naming, OptionValueNaming::Public) && old_overrides.contains_key(*value) {
-                return false;
-            }
-            if vocabulary.case_insensitive {
-                value.eq_ignore_ascii_case(requested_value)
-            } else {
-                value.as_str() == requested_value
-            }
-        }).cloned()).ok_or_else(|| {
-            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-f981c9637b3b", &[("v0", format!("{}", requested.value))])
-        })?;
+        let value_from_alias = old_overrides
+            .iter()
+            .filter(|_| matches!(naming, OptionValueNaming::Public))
+            .find(|(_, alias)| canonical_alias(alias) == canonical_alias(requested_value))
+            .map(|(value, _)| value.clone());
+        let value = value_from_alias
+            .or_else(|| {
+                vocabulary
+                    .values
+                    .iter()
+                    .find(|value| {
+                        if matches!(naming, OptionValueNaming::Public)
+                            && old_overrides.contains_key(*value)
+                        {
+                            return false;
+                        }
+                        if vocabulary.case_insensitive {
+                            value.eq_ignore_ascii_case(requested_value)
+                        } else {
+                            value.as_str() == requested_value
+                        }
+                    })
+                    .cloned()
+            })
+            .ok_or_else(|| {
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-f981c9637b3b",
+                    &[("v0", format!("{}", requested.value))],
+                )
+            })?;
         if !seen_values.insert(value.clone()) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4a5dc9d64ec9", &[("v0", format!("{}", value))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-4a5dc9d64ec9",
+                &[("v0", format!("{}", value))],
+            ));
         }
         let alias = crate::catalog::shared::aliasing::validate_visible_alias(
             &requested.alias,
@@ -157,10 +203,18 @@ pub(crate) async fn execute_set_column_option_aliases(
         }
         let canonical = canonical_alias(&alias);
         if canonical_values.contains(&canonical) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-43dcfc824fb5", &[("v0", format!("{}", alias))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-43dcfc824fb5",
+                &[("v0", format!("{}", alias))],
+            ));
         }
         if !seen_aliases.insert(canonical) {
-            return Err(crate::i18n::status_args(tonic::Code::AlreadyExists, "server-template-bd23f0e3bc52", &[("v0", format!("{}", alias))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::AlreadyExists,
+                "server-template-bd23f0e3bc52",
+                &[("v0", format!("{}", alias))],
+            ));
         }
         aliases.push(OptionValueAlias { value, alias });
     }
@@ -169,7 +223,9 @@ pub(crate) async fn execute_set_column_option_aliases(
         .bind(request.column_id)
         .execute(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to replace option aliases: {error}")))?;
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to replace option aliases: {error}"))
+        })?;
     for alias in &aliases {
         sqlx::query(
             r#"INSERT INTO column_option_value_aliases
@@ -182,30 +238,34 @@ pub(crate) async fn execute_set_column_option_aliases(
         .bind(canonical_alias(&alias.alias))
         .execute(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to store option alias: {error}")))?;
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to store option alias: {error}"))
+        })?;
     }
 
-    let overrides = aliases.iter()
+    let overrides = aliases
+        .iter()
         .map(|alias| (alias.value.clone(), alias.alias.clone()))
         .collect::<HashMap<_, _>>();
     let old_effective = crate::catalog::shared::option_aliases::effective_aliases(
         &vocabulary.values,
         &old_overrides,
     );
-    let effective_aliases = crate::catalog::shared::option_aliases::effective_aliases(
-        &vocabulary.values,
-        &overrides,
-    );
-    let changes = old_effective.iter().zip(&effective_aliases).map(|(old, new)| {
-        crate::catalog::shared::alias_history::AliasChange {
-            kind: crate::catalog::shared::alias_history::AliasKind::Option,
-            column_id: request.column_id,
-            column_name: column_name.clone(),
-            option_value: Some(new.value.clone()),
-            old_alias: Some(old.alias.clone()),
-            new_alias: Some(new.alias.clone()),
-        }
-    });
+    let effective_aliases =
+        crate::catalog::shared::option_aliases::effective_aliases(&vocabulary.values, &overrides);
+    let changes = old_effective
+        .iter()
+        .zip(&effective_aliases)
+        .map(
+            |(old, new)| crate::catalog::shared::alias_history::AliasChange {
+                kind: crate::catalog::shared::alias_history::AliasKind::Option,
+                column_id: request.column_id,
+                column_name: column_name.clone(),
+                option_value: Some(new.value.clone()),
+                old_alias: Some(old.alias.clone()),
+                new_alias: Some(new.alias.clone()),
+            },
+        );
     crate::catalog::shared::alias_history::record_alias_changes(
         tx,
         crate::catalog::shared::alias_history::AliasChangeContext {
@@ -227,7 +287,13 @@ pub(crate) async fn execute_set_column_option_aliases(
     .map_err(|error| crate::error::internal(format!("Failed to update table revision: {error}")))?;
     Ok(SetColumnOptionAliasesResponse {
         success: true,
-        message: crate::i18n::text_args("server-final-f1feb5c48516", &[("v0", format!("{}", profile_name)), ("v1", format!("{}", table_name))]),
+        message: crate::i18n::text_args(
+            "server-final-f1feb5c48516",
+            &[
+                ("v0", format!("{}", profile_name)),
+                ("v1", format!("{}", table_name)),
+            ],
+        ),
         column_id: request.column_id,
         aliases: crate::catalog::shared::option_aliases::public_aliases(
             &vocabulary.values,
@@ -237,23 +303,39 @@ pub(crate) async fn execute_set_column_option_aliases(
     })
 }
 
-
 pub(crate) async fn restore_option_aliases(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     table_id: i64,
     physical: &str,
     aliases: &[crate::capabilities::OptionAliasContract],
 ) -> Result<(), Status> {
-    if aliases.is_empty() { return Ok(()); }
+    if aliases.is_empty() {
+        return Ok(());
+    }
     let (profile_name, table_name, column_id, expected_row_version) = sqlx::query_as::<_, (String, String, i64, i64)>(
         "SELECT profile.name, definition.table_name, column_meta.id, definition.row_revision
          FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
          JOIN table_definition_columns column_meta ON column_meta.table_definition_id = definition.id
          WHERE definition.id = $1 AND column_meta.physical_name = $2",
     ).bind(table_id).bind(physical).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    execute_set_column_option_aliases(tx, SetColumnOptionAliasesRequest {
-        profile_name, table_name, column_id, expected_row_version,
-        aliases: aliases.iter().map(|alias| OptionValueAlias { value: alias.canonical_value.clone(), alias: alias.display_alias.clone() }).collect(),
-    }, None, OptionValueNaming::Stored).await?;
+    execute_set_column_option_aliases(
+        tx,
+        SetColumnOptionAliasesRequest {
+            profile_name,
+            table_name,
+            column_id,
+            expected_row_version,
+            aliases: aliases
+                .iter()
+                .map(|alias| OptionValueAlias {
+                    value: alias.canonical_value.clone(),
+                    alias: alias.display_alias.clone(),
+                })
+                .collect(),
+        },
+        None,
+        OptionValueNaming::Stored,
+    )
+    .await?;
     Ok(())
 }

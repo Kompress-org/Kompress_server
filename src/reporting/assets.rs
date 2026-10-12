@@ -25,7 +25,9 @@ impl ReportingServiceImpl {
         for id in ids {
             if let Some(query) = dashboard.queries.iter().find(|query| query.key == id) {
                 snapshots.push(ReportDatasetSnapshot {
-                    dataset_id: query.key.clone(), version: 0, definition: query.definition.clone(),
+                    dataset_id: query.key.clone(),
+                    version: 0,
+                    definition: query.definition.clone(),
                 });
                 continue;
             }
@@ -49,21 +51,39 @@ impl ReportingServiceImpl {
                 if !strict {
                     continue;
                 }
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2dc026ead7ee"));
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-2dc026ead7ee",
+                ));
             }
-            let selected_version = dashboard.dataset_versions.iter()
+            let selected_version = dashboard
+                .dataset_versions
+                .iter()
                 .find(|reference| reference.dataset_id == id)
                 .map(|reference| reference.version)
                 .filter(|version| *version != 0)
                 .unwrap_or(asset.published_version as u64);
             let version = match store::version(&self.pool, &asset, selected_version).await {
-                Err(error) if !strict && matches!(error.code(), tonic::Code::NotFound | tonic::Code::InvalidArgument) => continue,
+                Err(error)
+                    if !strict
+                        && matches!(
+                            error.code(),
+                            tonic::Code::NotFound | tonic::Code::InvalidArgument
+                        ) =>
+                {
+                    continue;
+                }
                 other => other?,
             };
             let Some(report_definition::Content::Dataset(dataset)) = version.definition.0.content
             else {
-                if !strict { continue; }
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-987fcde3e328"));
+                if !strict {
+                    continue;
+                }
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-987fcde3e328",
+                ));
             };
             snapshots.push(ReportDatasetSnapshot {
                 dataset_id: id.into(),
@@ -111,9 +131,24 @@ impl ReportingServiceImpl {
         let mut assets = vec![];
         for row in rows {
             if !actor.manage && row.created_by != actor.id {
-                match self.require_source_access(actor, &request.profile_name, &row.definition, &row.datasets).await {
+                match self
+                    .require_source_access(
+                        actor,
+                        &request.profile_name,
+                        &row.definition,
+                        &row.datasets,
+                    )
+                    .await
+                {
                     Ok(()) => (),
-                    Err(error) if matches!(error.code(), tonic::Code::PermissionDenied | tonic::Code::FailedPrecondition) => continue,
+                    Err(error)
+                        if matches!(
+                            error.code(),
+                            tonic::Code::PermissionDenied | tonic::Code::FailedPrecondition
+                        ) =>
+                    {
+                        continue;
+                    }
                     Err(error) => return Err(error),
                 }
             }
@@ -141,9 +176,9 @@ impl ReportingServiceImpl {
         actor: &Actor,
         request: GetReportAssetRequest,
     ) -> Result<ReportAsset, Status> {
-        let reference = request
-            .asset
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8"))?;
+        let reference = request.asset.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8")
+        })?;
         let mode: ReportReadMode =
             enum_value(request.mode, "report read mode").map_err(Status::invalid_argument)?;
         let asset = store::load(&self.pool, &reference).await?;
@@ -163,7 +198,9 @@ impl ReportingServiceImpl {
                 )
             }
             ReportReadMode::Published => {
-                let version = self.published_report(actor, &reference.profile_name, &asset).await?;
+                let version = self
+                    .published_report(actor, &reference.profile_name, &asset)
+                    .await?;
                 store::document(
                     &asset,
                     version.definition.0,
@@ -185,9 +222,10 @@ impl ReportingServiceImpl {
                     request.version,
                 )
             }
-            ReportReadMode::Unspecified => {
-                Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4e87ee2dc48d"))
-            }
+            ReportReadMode::Unspecified => Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-4e87ee2dc48d",
+            )),
         }
     }
 
@@ -196,12 +234,12 @@ impl ReportingServiceImpl {
         actor: &Actor,
         request: SaveReportDraftRequest,
     ) -> Result<ReportAsset, Status> {
-        let mut reference = request
-            .asset
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8"))?;
-        let definition = request
-            .definition
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-2ae644f095a6"))?;
+        let mut reference = request.asset.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8")
+        })?;
+        let definition = request.definition.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-2ae644f095a6")
+        })?;
         reporting::validate_draft(&definition).map_err(Status::invalid_argument)?;
         let kind = reporting::asset_kind(&definition).map_err(Status::invalid_argument)?;
         let schema_id = store::profile_id(&self.pool, &reference.profile_name).await?;
@@ -242,14 +280,17 @@ impl ReportingServiceImpl {
         actor: &Actor,
         request: ValidateReportRequest,
     ) -> Result<ReportAsset, Status> {
-        let reference = request
-            .asset
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8"))?;
+        let reference = request.asset.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8")
+        })?;
         let original = store::load(&self.pool, &reference).await?;
         actor.require_edit(&original)?;
         store::check_revision(&original, request.expected_revision)?;
         if original.archived {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-8a7ecb3ec888"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-8a7ecb3ec888",
+            ));
         }
         reporting::validate_definition(&original.draft).map_err(Status::invalid_argument)?;
         parameters::validate_defaults(&original.draft, actor.today)?;
@@ -258,7 +299,14 @@ impl ReportingServiceImpl {
             .await?;
         self.validate_publication(actor, &reference.profile_name, &original.draft, &snapshots)
             .await?;
-        store::document(&original, original.draft.0.clone(), snapshots, actor, reference.profile_name, 0)
+        store::document(
+            &original,
+            original.draft.0.clone(),
+            snapshots,
+            actor,
+            reference.profile_name,
+            0,
+        )
     }
 
     pub(super) async fn publish(
@@ -267,13 +315,16 @@ impl ReportingServiceImpl {
         request: PublishReportRequest,
     ) -> Result<ReportAsset, Status> {
         actor.require_manage()?;
-        let reference = request
-            .asset
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8"))?;
+        let reference = request.asset.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8")
+        })?;
         let original = store::load(&self.pool, &reference).await?;
         store::check_revision(&original, request.expected_revision)?;
         if original.archived {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-8a7ecb3ec888"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-8a7ecb3ec888",
+            ));
         }
         reporting::validate_definition(&original.draft).map_err(Status::invalid_argument)?;
         parameters::validate_defaults(&original.draft, actor.today)?;
@@ -285,10 +336,9 @@ impl ReportingServiceImpl {
         let mut tx = self.pool.begin().await.map_err(store::database_error)?;
         let asset = store::lock(&mut tx, &reference).await?;
         store::check_revision(&asset, request.expected_revision)?;
-        let next_version = asset
-            .published_version
-            .checked_add(1)
-            .ok_or_else(|| crate::i18n::status(tonic::Code::ResourceExhausted, "server-8005f570c34e"))?;
+        let next_version = asset.published_version.checked_add(1).ok_or_else(|| {
+            crate::i18n::status(tonic::Code::ResourceExhausted, "server-8005f570c34e")
+        })?;
         sqlx::query("INSERT INTO analytics_report_versions (asset_id, version, definition, datasets, created_by) VALUES ($1, $2, $3, $4, $5)")
             .bind(asset.id).bind(next_version).bind(&asset.draft).bind(Json(snapshots)).bind(actor.id)
             .execute(&mut *tx).await.map_err(store::database_error)?;
@@ -343,18 +393,29 @@ impl ReportingServiceImpl {
         actor: &Actor,
         request: RestoreReportDraftRequest,
     ) -> Result<ReportAsset, Status> {
-        let reference = request
-            .asset
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8"))?;
+        let reference = request.asset.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8")
+        })?;
         let asset = store::load(&self.pool, &reference).await?;
         actor.require_edit(&asset)?;
         let version = store::version(&self.pool, &asset, request.version).await?;
         let mut definition = version.definition.0;
         if let Some(report_definition::Content::Dashboard(dashboard)) = &mut definition.content {
-            dashboard.dataset_versions = version.datasets.0.into_iter()
-                .filter(|snapshot| !dashboard.queries.iter().any(|query| query.key == snapshot.dataset_id)).map(|snapshot| {
-                ReportDatasetVersionRef { dataset_id: snapshot.dataset_id, version: snapshot.version }
-            }).collect();
+            dashboard.dataset_versions = version
+                .datasets
+                .0
+                .into_iter()
+                .filter(|snapshot| {
+                    !dashboard
+                        .queries
+                        .iter()
+                        .any(|query| query.key == snapshot.dataset_id)
+                })
+                .map(|snapshot| ReportDatasetVersionRef {
+                    dataset_id: snapshot.dataset_id,
+                    version: snapshot.version,
+                })
+                .collect();
         }
         self.save_draft(
             actor,
@@ -372,8 +433,9 @@ impl ReportingServiceImpl {
         actor: &Actor,
         request: DeleteReportAssetRequest,
     ) -> Result<ReportMutationResult, Status> {
-        let reference = request.asset
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8"))?;
+        let reference = request.asset.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8")
+        })?;
         let asset = store::load(&self.pool, &reference).await?;
         actor.require_edit(&asset)?;
         let deleted = sqlx::query(
@@ -391,9 +453,9 @@ impl ReportingServiceImpl {
         actor: &Actor,
         request: SetReportArchivedRequest,
     ) -> Result<ReportAsset, Status> {
-        let reference = request
-            .asset
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8"))?;
+        let reference = request.asset.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8")
+        })?;
         actor.require_edit(&store::load(&self.pool, &reference).await?)?;
         let schema_id = store::profile_id(&self.pool, &reference.profile_name).await?;
         let changed = sqlx::query(
@@ -423,6 +485,9 @@ impl ReportingServiceImpl {
         _definition: &ReportDefinition,
         _snapshots: &[ReportDatasetSnapshot],
     ) -> Result<(), Status> {
-        Err(crate::i18n::status(tonic::Code::Unimplemented, "server-ce8cde581e13"))
+        Err(crate::i18n::status(
+            tonic::Code::Unimplemented,
+            "server-ce8cde581e13",
+        ))
     }
 }

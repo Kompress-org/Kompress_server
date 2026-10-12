@@ -7,13 +7,23 @@ use crate::column_types::money::IsoMoney;
 use crate::modules::accounting;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "module", content = "value", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "module",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub(crate) enum InventoryAccountingRule {
     Accounting(accounting::inventory_rules::Rule),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "module", content = "value", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "module",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub(crate) enum InventoryDocumentPosting {
     Accounting(accounting::inventory::DocumentPosting),
 }

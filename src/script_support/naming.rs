@@ -23,12 +23,12 @@
 
 use std::collections::HashMap;
 
+use crate::catalog::shared::row_data::ColumnNames;
 use sqlx::{Postgres, Row, Transaction};
 use steel::compiler::passes::VisitorMutUnitRef;
 use steel::parser::ast::{ExprKind, List, Quote};
 use steel::parser::parser::Parser;
 use tonic::Status;
-use crate::catalog::shared::row_data::ColumnNames;
 
 use crate::script_support::database_calls::{ArgumentRole, nested_expressions_start_at, roles_of};
 use crate::script_support::link_resolution::LinkResolver;
@@ -60,7 +60,9 @@ impl ScriptNaming {
         .bind(schema_id)
         .fetch_all(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to load column names: {}", error)))?;
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to load column names: {}", error))
+        })?;
 
         let mut by_table: HashMap<String, ColumnNames> = HashMap::new();
         for row in rows {
@@ -94,7 +96,11 @@ impl ScriptNaming {
             .and_then(|columns| columns.physical(alias).ok())
             .map(str::to_string)
             .ok_or_else(|| {
-                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-82dba91f7063", &[("v0", format!("{}", table)), ("v1", format!("{}", alias))])
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-82dba91f7063",
+                    &[("v0", format!("{}", table)), ("v1", format!("{}", alias))],
+                )
             })
     }
 
@@ -169,7 +175,11 @@ impl ScriptNaming {
 
     fn rewrite(&self, script: &str, direction: Direction) -> Result<String, Status> {
         let expressions = Parser::parse(script).map_err(|error| {
-            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-feee6d9dd0c0", &[("detail0", format!("{}", error))])
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-feee6d9dd0c0",
+                &[("detail0", format!("{}", error))],
+            )
         })?;
 
         let mut collector = EditCollector {
@@ -254,7 +264,9 @@ impl<'a> VisitorMutUnitRef<'a> for EditCollector<'_> {
         if self.error.is_some() {
             return;
         }
-        if let Some(function) = list.first_ident().map(|identifier| identifier.resolve().to_string())
+        if let Some(function) = list
+            .first_ident()
+            .map(|identifier| identifier.resolve().to_string())
         {
             if let Some(first_nested) = nested_expressions_start_at(&function) {
                 self.note_call(list, &function);
@@ -304,9 +316,7 @@ fn literal_at(list: &List, index: usize) -> Result<(String, (usize, usize)), Sta
         Status::invalid_argument(crate::i18n::text("server-extra-80c6de87ddaa").to_string())
     })?;
     let written = argument.to_string_literal().ok_or_else(|| {
-        Status::invalid_argument(
-            crate::i18n::text("server-extra-440218e966cb").to_string(),
-        )
+        Status::invalid_argument(crate::i18n::text("server-extra-440218e966cb").to_string())
     })?;
     let ExprKind::Atom(atom) = argument else {
         return Err(crate::error::internal("A string literal is not an atom"));
@@ -389,10 +399,16 @@ mod tests {
         assert_eq!(stored, r#"(has-var? "3")"#);
         assert_eq!(names.to_alias(&stored).unwrap(), public);
         let present = crate::steel::builtins::functions::SteelContext::new(
-            HashMap::new(), HashMap::new(), std::collections::HashSet::from(["3".to_string()]), None,
+            HashMap::new(),
+            HashMap::new(),
+            std::collections::HashSet::from(["3".to_string()]),
+            None,
         );
         let absent = crate::steel::builtins::functions::SteelContext::new(
-            HashMap::new(), HashMap::new(), std::collections::HashSet::new(), None,
+            HashMap::new(),
+            HashMap::new(),
+            std::collections::HashSet::new(),
+            None,
         );
         assert!(present.has_variable("3"));
         assert!(!absent.has_variable("3"));
@@ -401,9 +417,21 @@ mod tests {
             assert!(names.to_display(&script).is_err());
             assert!(names.to_stored(&script).is_err());
         }
-        assert!(names.to_stored(r#"(has-var? (string-append "to" "tal"))"#).is_err());
-        names.by_table.get_mut("faktura").unwrap().insert("3", "4").unwrap();
-        assert_eq!(names.to_stored(r#"(has-var? "3")"#).unwrap(), r#"(has-var? "4")"#);
+        assert!(
+            names
+                .to_stored(r#"(has-var? (string-append "to" "tal"))"#)
+                .is_err()
+        );
+        names
+            .by_table
+            .get_mut("faktura")
+            .unwrap()
+            .insert("3", "4")
+            .unwrap();
+        assert_eq!(
+            names.to_stored(r#"(has-var? "3")"#).unwrap(),
+            r#"(has-var? "4")"#
+        );
     }
 
     #[test]
@@ -474,7 +502,10 @@ mod tests {
         ] {
             let stored = naming.to_stored(written).expect("stores");
             let shown = naming.to_alias(&stored).expect("shows");
-            assert_eq!(shown, written, "a stored script has to read back as written");
+            assert_eq!(
+                shown, written,
+                "a stored script has to read back as written"
+            );
         }
     }
 
@@ -491,7 +522,8 @@ mod tests {
     /// like a call is not one.
     #[test]
     fn a_line_comment_is_never_touched() {
-        let script = "; (steel_get_column \"nesmysl\" \"nic\")\n(steel_get_column \"dodavatel\" \"meno\")";
+        let script =
+            "; (steel_get_column \"nesmysl\" \"nic\")\n(steel_get_column \"dodavatel\" \"meno\")";
 
         let stored = naming()
             .to_stored(script)

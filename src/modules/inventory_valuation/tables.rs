@@ -107,23 +107,50 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
     vec![
         settings,
         bindings,
-        ExposedTable::shared(RESULT_BINDINGS).columns([
-            "name", "source_table_id", "result_column_id", "posting_column_id",
-        ]).catalog_managed().display_by("name")
+        ExposedTable::shared(RESULT_BINDINGS)
+            .columns([
+                "name",
+                "source_table_id",
+                "result_column_id",
+                "posting_column_id",
+            ])
+            .catalog_managed()
+            .display_by("name")
             .logical_type("source_table_id", "inventory_table_ref")
             .logical_type("result_column_id", "inventory_column_ref")
             .logical_type("posting_column_id", "inventory_column_ref"),
         ExposedTable::shared(RESULT_USES).columns([
-            "binding_id", "result_id", "table_id", "record_id", "source_revision", "actor_id",
+            "binding_id",
+            "result_id",
+            "table_id",
+            "record_id",
+            "source_revision",
+            "actor_id",
         ]),
-        ExposedTable::shared(RESULTS).columns([
-            "operation_id", "calculation_id", "pool_id", "event_id", "previous_result_id", "kind",
-            "effective_date", "effective_instant", "quantity_change", "acquisition_change", "carrying_change",
-            "currency", "unit", "provisional", "source_table_id", "source_row_id", "source_revision",
-            "document_number", "reason", "actor_id",
-        ]).display_by("document_number"),
-
-
+        ExposedTable::shared(RESULTS)
+            .columns([
+                "operation_id",
+                "calculation_id",
+                "pool_id",
+                "event_id",
+                "previous_result_id",
+                "kind",
+                "effective_date",
+                "effective_instant",
+                "quantity_change",
+                "acquisition_change",
+                "carrying_change",
+                "currency",
+                "unit",
+                "provisional",
+                "source_table_id",
+                "source_row_id",
+                "source_revision",
+                "document_number",
+                "reason",
+                "actor_id",
+            ])
+            .display_by("document_number"),
         ExposedTable::shared(POLICIES).columns([
             "settings_id",
             "source_revision",
@@ -145,10 +172,19 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
             "generation",
             "active_calculation_id",
         ]),
-        ExposedTable::shared(OPERATIONS).columns(["actor_id", "operation_kind", "state", "applied_at"]),
-        ExposedTable::shared(MOVEMENT_REVISIONS).columns(["pool_id", "event_id", "operation_id", "calculation_id", "actor_id"]),
-
-
+        ExposedTable::shared(OPERATIONS).columns([
+            "actor_id",
+            "operation_kind",
+            "state",
+            "applied_at",
+        ]),
+        ExposedTable::shared(MOVEMENT_REVISIONS).columns([
+            "pool_id",
+            "event_id",
+            "operation_id",
+            "calculation_id",
+            "actor_id",
+        ]),
         ExposedTable::shared(EVENTS).columns([
             "pool_id",
             "operation_id",
@@ -204,6 +240,5 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
             "currency",
             "reverses_id",
         ]),
-
     ]
 }

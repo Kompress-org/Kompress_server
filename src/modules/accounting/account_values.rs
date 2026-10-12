@@ -2,7 +2,9 @@ use prost_types::{Value, value::Kind};
 use std::collections::HashMap;
 use tonic::Status;
 
-use crate::modules::accounting::schema::{ACCOUNT_BALANCE_SIDE_FIELD_TYPE, ACCOUNT_GROUP_FIELD_TYPE, ACCOUNT_STATEMENT_CLASS_FIELD_TYPE};
+use crate::modules::accounting::schema::{
+    ACCOUNT_BALANCE_SIDE_FIELD_TYPE, ACCOUNT_GROUP_FIELD_TYPE, ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AccountBalanceSide {
@@ -52,11 +54,13 @@ pub(crate) fn apply_account_balance_side_defaults(
         if !field_type.eq_ignore_ascii_case(ACCOUNT_BALANCE_SIDE_FIELD_TYPE) {
             continue;
         }
-        let missing_or_empty = data.get(column_name).is_none_or(|value| match value.kind.as_ref() {
-            None | Some(Kind::NullValue(_)) => true,
-            Some(Kind::StringValue(value)) => value.trim().is_empty(),
-            _ => false,
-        });
+        let missing_or_empty =
+            data.get(column_name)
+                .is_none_or(|value| match value.kind.as_ref() {
+                    None | Some(Kind::NullValue(_)) => true,
+                    Some(Kind::StringValue(value)) => value.trim().is_empty(),
+                    _ => false,
+                });
         if missing_or_empty {
             data.insert(
                 column_name.clone(),
@@ -138,13 +142,21 @@ fn normalize_statement_class(
                 return Ok(());
             }
             let class = StatementClass::parse(&normalized).ok_or_else(|| {
-                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-7977cf237f4d", &[("v0", format!("{}", column_name))])
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-7977cf237f4d",
+                    &[("v0", format!("{}", column_name))],
+                )
             })?;
             data.insert(column_name.to_string(), string_value(class.as_str()));
             Ok(())
         }
         Kind::NullValue(_) => Ok(()),
-        _ => Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-ca52d752e39a", &[("v0", format!("{}", column_name))])),
+        _ => Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-ca52d752e39a",
+            &[("v0", format!("{}", column_name))],
+        )),
     }
 }
 
@@ -163,7 +175,11 @@ fn normalize_group(column_name: &str, data: &mut HashMap<String, Value>) -> Resu
             Ok(())
         }
         Kind::NullValue(_) => Ok(()),
-        _ => Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c69b65ec54e5", &[("v0", format!("{}", column_name))])),
+        _ => Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-c69b65ec54e5",
+            &[("v0", format!("{}", column_name))],
+        )),
     }
 }
 
@@ -179,13 +195,21 @@ fn normalize_side(column_name: &str, data: &mut HashMap<String, Value>) -> Resul
                 return Ok(());
             }
             let side = AccountBalanceSide::parse(&normalized).ok_or_else(|| {
-                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-2f19efaea676", &[("v0", format!("{}", column_name))])
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-2f19efaea676",
+                    &[("v0", format!("{}", column_name))],
+                )
             })?;
             data.insert(column_name.to_string(), string_value(side.as_str()));
             Ok(())
         }
         Kind::NullValue(_) => Ok(()),
-        _ => Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-588bc7b1317b", &[("v0", format!("{}", column_name))])),
+        _ => Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-588bc7b1317b",
+            &[("v0", format!("{}", column_name))],
+        )),
     }
 }
 
@@ -215,16 +239,15 @@ mod tests {
             "group".to_string(),
             value("  Obe\u{017e}n\u{00fd} majetok  "),
         )]);
-        let types = HashMap::from([(
-            "group".to_string(),
-            ACCOUNT_GROUP_FIELD_TYPE.to_string(),
-        )]);
+        let types = HashMap::from([("group".to_string(), ACCOUNT_GROUP_FIELD_TYPE.to_string())]);
 
         validate_account_group_values(&mut data, &types).unwrap();
 
         assert_eq!(
             data["group"].kind,
-            Some(Kind::StringValue("Obe\u{017e}n\u{00fd} majetok".to_string()))
+            Some(Kind::StringValue(
+                "Obe\u{017e}n\u{00fd} majetok".to_string()
+            ))
         );
     }
 
@@ -322,10 +345,7 @@ mod tests {
 
         validate_account_group_values(&mut data, &types).unwrap();
 
-        assert_eq!(
-            data["class"].kind,
-            Some(Kind::StringValue("V".to_string()))
-        );
+        assert_eq!(data["class"].kind, Some(Kind::StringValue("V".to_string())));
     }
 
     #[test]

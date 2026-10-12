@@ -32,10 +32,23 @@ pub fn required_publication_date(
             publication_date,
         } => {
             if !is_target_business_day(publication_date) {
-                return Err(ExchangeRateError::InvalidRateSelection(crate::i18n::text_args("server-final-e3a5892c9b61", &[("v0", format!("{}", publication_date))])));
+                return Err(ExchangeRateError::InvalidRateSelection(
+                    crate::i18n::text_args(
+                        "server-final-e3a5892c9b61",
+                        &[("v0", format!("{}", publication_date))],
+                    ),
+                ));
             }
             if publication_date > basis_date {
-                return Err(ExchangeRateError::InvalidRateSelection(crate::i18n::text_args("server-final-26ebae37df73", &[("v0", format!("{}", publication_date)), ("v1", format!("{}", basis_date))])));
+                return Err(ExchangeRateError::InvalidRateSelection(
+                    crate::i18n::text_args(
+                        "server-final-26ebae37df73",
+                        &[
+                            ("v0", format!("{}", publication_date)),
+                            ("v1", format!("{}", basis_date)),
+                        ],
+                    ),
+                ));
             }
             Ok(publication_date)
         }
@@ -44,7 +57,15 @@ pub fn required_publication_date(
             rate_date,
         } => {
             if rate_date > basis_date {
-                return Err(ExchangeRateError::InvalidRateSelection(crate::i18n::text_args("server-final-1648dc694336", &[("v0", format!("{}", rate_date)), ("v1", format!("{}", basis_date))])));
+                return Err(ExchangeRateError::InvalidRateSelection(
+                    crate::i18n::text_args(
+                        "server-final-1648dc694336",
+                        &[
+                            ("v0", format!("{}", rate_date)),
+                            ("v1", format!("{}", basis_date)),
+                        ],
+                    ),
+                ));
             }
             Ok(rate_date)
         }

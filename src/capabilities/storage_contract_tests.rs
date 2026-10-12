@@ -31,7 +31,10 @@ async fn check_catalog(pool: &PgPool, module_id: &str, profile: &str) -> Vec<(i6
     .unwrap()
     .into_iter()
     .collect();
-    assert_eq!(registered, declared, "{module_id} must register every declaration for {profile}");
+    assert_eq!(
+        registered, declared,
+        "{module_id} must register every declaration for {profile}"
+    );
 
     let tables: Vec<(i64, String)> = sqlx::query_as(
         "SELECT definition.id, definition.table_name
@@ -54,21 +57,33 @@ async fn check_catalog(pool: &PgPool, module_id: &str, profile: &str) -> Vec<(i6
         )))
         .fetch_all(pool)
         .await
-        .unwrap_or_else(|error| panic!("{module_id}: catalog read for {profile}/{name} failed: {error}"));
+        .unwrap_or_else(|error| {
+            panic!("{module_id}: catalog read for {profile}/{name} failed: {error}")
+        });
     }
     tables
 }
 
 async fn check_module(pool: PgPool, module_id: &str) {
-    crate::db::migrate(&pool).await.expect("Core migrations must succeed on an empty database");
+    crate::db::migrate(&pool)
+        .await
+        .expect("Core migrations must succeed on an empty database");
     sqlx::query("INSERT INTO schemas (name) VALUES ('contract_first'), ('contract_unused')")
         .execute(&pool)
         .await
         .unwrap();
     let db = DatabaseContext::uncached(pool.clone());
     let selected = registry().selected(&[module_id.to_string()]).unwrap();
-    let enabled_modules = std::iter::once(module_id.to_string()).chain(selected.entries[0].requested_data().iter()
-        .map(|export| export.provider().to_string())).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+    let enabled_modules = std::iter::once(module_id.to_string())
+        .chain(
+            selected.entries[0]
+                .requested_data()
+                .iter()
+                .map(|export| export.provider().to_string()),
+        )
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
     let mut catalogs = Vec::new();
     for profile in ["contract_first", "contract_second"] {
         if profile == "contract_second" {
@@ -90,7 +105,9 @@ async fn check_module(pool: PgPool, module_id: &str) {
             },
         )
         .await
-        .unwrap_or_else(|error| panic!("{module_id}: migration or activation for {profile} failed: {error:?}"));
+        .unwrap_or_else(|error| {
+            panic!("{module_id}: migration or activation for {profile} failed: {error:?}")
+        });
         catalogs.push((profile, check_catalog(&pool, module_id, profile).await));
     }
 
@@ -112,7 +129,10 @@ async fn check_module(pool: PgPool, module_id: &str) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(unused_tables, 0, "{module_id} must not provision an unselected profile");
+    assert_eq!(
+        unused_tables, 0,
+        "{module_id} must not provision an unselected profile"
+    );
 }
 
 macro_rules! module_storage_contract_tests {
@@ -134,19 +154,54 @@ macro_rules! module_storage_contract_tests {
 }
 
 #[cfg(not(feature = "custom_eshop"))]
-module_storage_contract_tests!(accounting, single_entry_accounting, exchange_rates, documents_typst, documents_text, financial_reports_basic, companies, companies_sk_cz, pricing, bank_reconciliation, inventory_valuation, sales, posting_templates);
+module_storage_contract_tests!(
+    accounting,
+    single_entry_accounting,
+    exchange_rates,
+    documents_typst,
+    documents_text,
+    financial_reports_basic,
+    companies,
+    companies_sk_cz,
+    pricing,
+    bank_reconciliation,
+    inventory_valuation,
+    sales,
+    posting_templates
+);
 #[cfg(feature = "custom_eshop")]
-module_storage_contract_tests!(eshop, accounting, single_entry_accounting, exchange_rates, documents_typst, documents_text, financial_reports_basic, companies, companies_sk_cz, pricing, bank_reconciliation, inventory_valuation, sales, posting_templates);
+module_storage_contract_tests!(
+    eshop,
+    accounting,
+    single_entry_accounting,
+    exchange_rates,
+    documents_typst,
+    documents_text,
+    financial_reports_basic,
+    companies,
+    companies_sk_cz,
+    pricing,
+    bank_reconciliation,
+    inventory_valuation,
+    sales,
+    posting_templates
+);
 
 #[sqlx::test(migrations = false)]
 async fn inventory_integration_tables_follow_both_module_selections(pool: PgPool) {
     sqlx::migrate!().run(&pool).await.unwrap();
-    let inventory_storage_exists: bool = sqlx::query_scalar(
-        "SELECT to_regclass('public.inventory_accounting_rules') IS NOT NULL",
-    ).fetch_one(&pool).await.unwrap();
+    let inventory_storage_exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.inventory_accounting_rules') IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert!(!inventory_storage_exists);
-    let schema_id: i64 = sqlx::query_scalar("INSERT INTO schemas (name) VALUES ('integration_contract') RETURNING id")
-        .fetch_one(&pool).await.unwrap();
+    let schema_id: i64 = sqlx::query_scalar(
+        "INSERT INTO schemas (name) VALUES ('integration_contract') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let db = DatabaseContext::uncached(pool.clone());
     let mut first_id = None;
     for (enabled, visible) in [
@@ -155,15 +210,29 @@ async fn inventory_integration_tables_follow_both_module_selections(pool: PgPool
         (vec!["accounting"], false),
         (vec!["accounting", "inventory_valuation"], true),
     ] {
-        configuration::set_configuration(&db, SetModuleConfigurationRequest {
-            scope: Some(ModuleScope { target: Some(module_scope::Target::ProfileName("integration_contract".into())) }),
-            enabled_modules: enabled.into_iter().map(str::to_string).collect(),
-            accounting_currency: String::new(), data_access_updates: Vec::new(),
-        }).await.unwrap();
+        configuration::set_configuration(
+            &db,
+            SetModuleConfigurationRequest {
+                scope: Some(ModuleScope {
+                    target: Some(module_scope::Target::ProfileName(
+                        "integration_contract".into(),
+                    )),
+                }),
+                enabled_modules: enabled.into_iter().map(str::to_string).collect(),
+                accounting_currency: String::new(),
+                data_access_updates: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
         let mut tx = pool.begin().await.unwrap();
         crate::modules::accounting::provision_accounts_system_table(
-            &mut tx, schema_id, "integration_contract",
-        ).await.unwrap();
+            &mut tx,
+            schema_id,
+            "integration_contract",
+        )
+        .await
+        .unwrap();
         tx.commit().await.unwrap();
         let row: Option<(i64, String)> = sqlx::query_as(
             "SELECT definition.id, binding.owner_module FROM table_definitions definition
@@ -175,7 +244,9 @@ async fn inventory_integration_tables_follow_both_module_selections(pool: PgPool
         assert_eq!(row.is_some(), visible);
         if let Some((id, owner)) = row {
             assert_eq!(owner, "accounting");
-            if let Some(previous) = first_id { assert_eq!(previous, id); }
+            if let Some(previous) = first_id {
+                assert_eq!(previous, id);
+            }
             first_id = Some(id);
         }
     }

@@ -1,5 +1,5 @@
-use common::money::MoneyRounding;
 use crate::catalog::shared::object_naming::foreign_key_physical_column;
+use common::money::MoneyRounding;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::system_column::{internal_column_names, is_internal_column, is_system_column};
 use sqlx::{PgExecutor, Row};
@@ -40,8 +40,10 @@ pub struct CompanionColumns {
 
 impl CompanionColumns {
     pub fn from_mappings(mappings: &[TableColumnMapping]) -> Self {
-        let physical_columns = mappings.iter()
-            .map(|mapping| mapping.physical_name.as_str()).collect::<HashSet<_>>();
+        let physical_columns = mappings
+            .iter()
+            .map(|mapping| mapping.physical_name.as_str())
+            .collect::<HashSet<_>>();
 
         let relationships = mappings
             .iter()
@@ -65,7 +67,9 @@ impl CompanionColumns {
 
         let mut by_parent_and_role: HashMap<String, HashMap<String, String>> = HashMap::new();
         for (parent, role, companion) in &relationships {
-            by_parent_and_role.entry(parent.clone()).or_default()
+            by_parent_and_role
+                .entry(parent.clone())
+                .or_default()
                 .insert(role.clone(), companion.clone());
         }
         let parent_by_companion = relationships
@@ -89,9 +93,7 @@ impl CompanionColumns {
 
     /// The physical column that generated `companion`.
     pub fn parent_of(&self, companion: &str) -> Option<&str> {
-        self.parent_by_companion
-            .get(companion)
-            .map(String::as_str)
+        self.parent_by_companion.get(companion).map(String::as_str)
     }
 
     /// Every companion of `parent`, whatever its role.
@@ -200,7 +202,9 @@ where
     .bind(table_definition_id)
     .fetch_all(executor)
     .await?;
-    let mut internal = internal_column_names().map(str::to_string).collect::<HashSet<_>>();
+    let mut internal = internal_column_names()
+        .map(str::to_string)
+        .collect::<HashSet<_>>();
     internal.extend(columns);
     Ok(internal)
 }
@@ -286,14 +290,16 @@ pub fn dangling_link_status(
         None => return None,
     };
 
-    Some(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-f682a4e7518e", &[("v0", format!("{}", alias))]))
+    Some(crate::i18n::status_args(
+        tonic::Code::InvalidArgument,
+        "server-template-f682a4e7518e",
+        &[("v0", format!("{}", alias))],
+    ))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CompanionColumns, TableColumnMapping, remap_row_json_to_display_names,
-    };
+    use super::{CompanionColumns, TableColumnMapping, remap_row_json_to_display_names};
 
     fn mapping(physical_name: &str, display_name: &str) -> TableColumnMapping {
         TableColumnMapping {

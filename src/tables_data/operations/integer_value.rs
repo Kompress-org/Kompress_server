@@ -87,34 +87,58 @@ mod tests {
 
     #[test]
     fn bigint_numbers_stop_at_the_exact_f64_range() {
-        assert_eq!(exact_bigint(&number(MAX_EXACT_NUMBER)), Ok(9_007_199_254_740_991));
-        assert_eq!(exact_bigint(&number(-MAX_EXACT_NUMBER)), Ok(-9_007_199_254_740_991));
+        assert_eq!(
+            exact_bigint(&number(MAX_EXACT_NUMBER)),
+            Ok(9_007_199_254_740_991)
+        );
+        assert_eq!(
+            exact_bigint(&number(-MAX_EXACT_NUMBER)),
+            Ok(-9_007_199_254_740_991)
+        );
         assert_eq!(
             exact_bigint(&number(9_007_199_254_740_992.0)),
             Err(BigintError::BeyondExactNumber)
         );
         assert_eq!(exact_bigint(&number(1.5)), Err(BigintError::NotWhole));
         assert_eq!(exact_bigint(&number(f64::NAN)), Err(BigintError::NotWhole));
-        assert_eq!(exact_bigint(&number(f64::INFINITY)), Err(BigintError::NotWhole));
+        assert_eq!(
+            exact_bigint(&number(f64::INFINITY)),
+            Err(BigintError::NotWhole)
+        );
     }
 
     #[test]
     fn bigint_strings_cover_the_full_i64_range() {
-        assert_eq!(exact_bigint(&string("9007199254740993")), Ok(9_007_199_254_740_993));
+        assert_eq!(
+            exact_bigint(&string("9007199254740993")),
+            Ok(9_007_199_254_740_993)
+        );
         assert_eq!(exact_bigint(&string(&i64::MAX.to_string())), Ok(i64::MAX));
         assert_eq!(exact_bigint(&string(&i64::MIN.to_string())), Ok(i64::MIN));
         assert_eq!(
             exact_bigint(&string("9223372036854775808")),
             Err(BigintError::InvalidString)
         );
-        assert_eq!(exact_bigint(&string("1.0")), Err(BigintError::InvalidString));
-        assert_eq!(exact_bigint(&Kind::BoolValue(true)), Err(BigintError::WrongKind));
+        assert_eq!(
+            exact_bigint(&string("1.0")),
+            Err(BigintError::InvalidString)
+        );
+        assert_eq!(
+            exact_bigint(&Kind::BoolValue(true)),
+            Err(BigintError::WrongKind)
+        );
     }
 
     #[test]
     fn integer_numbers_obey_the_i32_range() {
-        assert_eq!(integer_column(&number(f64::from(i32::MAX)), "c").unwrap(), i32::MAX);
-        assert_eq!(integer_column(&number(f64::from(i32::MIN)), "c").unwrap(), i32::MIN);
+        assert_eq!(
+            integer_column(&number(f64::from(i32::MAX)), "c").unwrap(),
+            i32::MAX
+        );
+        assert_eq!(
+            integer_column(&number(f64::from(i32::MIN)), "c").unwrap(),
+            i32::MIN
+        );
         for value in [2_147_483_648.0, -2_147_483_649.0, 0.5, f64::NAN] {
             assert_eq!(
                 integer_column(&number(value), "c").unwrap_err().code(),

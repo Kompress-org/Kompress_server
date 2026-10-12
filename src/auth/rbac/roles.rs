@@ -34,7 +34,9 @@ impl RoleKind {
         match value {
             "structural" => Ok(RoleKind::Structural),
             "data" => Ok(RoleKind::Data),
-            other => Err(AuthError::ConfigError(format!("Unknown role kind '{other}'"))),
+            other => Err(AuthError::ConfigError(format!(
+                "Unknown role kind '{other}'"
+            ))),
         }
     }
 }

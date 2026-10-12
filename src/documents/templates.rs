@@ -53,8 +53,9 @@ pub(crate) async fn require_available(
             .fetch_one(connection)
             .await?;
     if !enabled {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-bef1bc6e8385")
-        .into());
+        return Err(
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-bef1bc6e8385").into(),
+        );
     }
     Ok(())
 }
@@ -76,12 +77,14 @@ pub(crate) async fn register_on(
 ) -> Result<DocumentTemplateVersionRow> {
     let name = input.template_name.trim();
     if name.is_empty() || name.len() > 512 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-20a746a01f96")
-        .into());
+        return Err(
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-20a746a01f96").into(),
+        );
     }
     if input.source_code.is_empty() || input.source_code.len() > 1024 * 1024 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f7ca67248a79")
-        .into());
+        return Err(
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-f7ca67248a79").into(),
+        );
     }
     input.format.fields(&input.source_code)?;
     input.format.validate_renderer(&input.renderer_version)?;
@@ -165,8 +168,9 @@ pub async fn get_document_template_version(
         .as_ref()
         .is_some_and(|version| version.format != context.format)
     {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-009b753047c5")
-        .into());
+        return Err(
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-009b753047c5").into(),
+        );
     }
     tx.commit().await?;
     Ok(version)

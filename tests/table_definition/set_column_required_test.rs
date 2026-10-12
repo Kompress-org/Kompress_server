@@ -1,13 +1,11 @@
-use server::db::DatabaseContext;
 use crate::common::{setup_isolated_db, superadmin_request, unique_profile_name};
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, GetProfileDetailsRequest, PostTableDefinitionRequest,
     SetColumnRequiredRequest,
 };
 use common::proto::komp_ac::table_validation::FieldValidation;
-use server::table_definition::{
-    get_profile_details, post_table_definition, set_column_required,
-};
+use server::db::DatabaseContext;
+use server::table_definition::{get_profile_details, post_table_definition, set_column_required};
 use tonic::Code;
 
 async fn create_table(pool: &DatabaseContext, profile_name: &str) -> i64 {
@@ -59,9 +57,7 @@ async fn required_can_change_on_a_populated_table_when_existing_values_are_prese
     let profile_name = unique_profile_name();
     let code_id = create_table(&pool, &profile_name).await;
 
-    let insert = format!(
-        r#"INSERT INTO "{profile_name}"."records" ("2") VALUES ('First')"#
-    );
+    let insert = format!(r#"INSERT INTO "{profile_name}"."records" ("2") VALUES ('First')"#);
     sqlx::query(sqlx::AssertSqlSafe(insert))
         .execute(&pool)
         .await
@@ -81,9 +77,8 @@ async fn required_can_change_on_a_populated_table_when_existing_values_are_prese
     .expect_err("an existing empty value should prevent enabling required");
     assert_eq!(missing.code(), Code::FailedPrecondition);
 
-    let fill = format!(
-        r#"UPDATE "{profile_name}"."records" SET "1" = 'C-1' WHERE deleted = FALSE"#
-    );
+    let fill =
+        format!(r#"UPDATE "{profile_name}"."records" SET "1" = 'C-1' WHERE deleted = FALSE"#);
     sqlx::query(sqlx::AssertSqlSafe(fill))
         .execute(&pool)
         .await

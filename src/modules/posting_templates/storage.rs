@@ -11,13 +11,21 @@ use super::script::AmountScript;
 
 /// Template edits take this lock exclusively and applications share it, so a
 /// template cannot change between validation and the rows it produces.
-pub(super) async fn lock(tx: &mut Transaction<'_, Postgres>, schema_id: i64, exclusive: bool) -> Result<(), Status> {
+pub(super) async fn lock(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    exclusive: bool,
+) -> Result<(), Status> {
     let query = if exclusive {
         "SELECT pg_advisory_xact_lock(hashtextextended('posting-templates:' || $1::TEXT, 0))"
     } else {
         "SELECT pg_advisory_xact_lock_shared(hashtextextended('posting-templates:' || $1::TEXT, 0))"
     };
-    sqlx::query(query).bind(schema_id.to_string()).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    sqlx::query(query)
+        .bind(schema_id.to_string())
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
     Ok(())
 }
 
@@ -37,9 +45,19 @@ pub(super) async fn target_table(
     .ok_or_else(|| crate::i18n::status(Code::InvalidArgument, "server-d9bfa034aea8"))?;
     let accounting = crate::modules::accounting::accounting_columns(&mut *connection, table_id)
         .await?
-        .ok_or_else(|| crate::i18n::status_args(Code::InvalidArgument, "server-template-12b7437d92cc", &[("v0", name.clone())]))?;
+        .ok_or_else(|| {
+            crate::i18n::status_args(
+                Code::InvalidArgument,
+                "server-template-12b7437d92cc",
+                &[("v0", name.clone())],
+            )
+        })?;
     let currency = accounting.currency.ok_or_else(|| {
-        crate::i18n::status_args(Code::FailedPrecondition, "server-template-06891ffa2bfb", &[("v0", name.clone())])
+        crate::i18n::status_args(
+            Code::FailedPrecondition,
+            "server-template-06891ffa2bfb",
+            &[("v0", name.clone())],
+        )
     })?;
     let columns = sqlx::query(
         "SELECT column_meta.id, column_meta.physical_name, column_meta.display_name, link.linked_table_id
@@ -102,7 +120,8 @@ pub(super) async fn load(
     let target = target_table(
         &mut *connection,
         schema_id,
-        row.try_get("target_table_id").map_err(crate::error::internal)?,
+        row.try_get("target_table_id")
+            .map_err(crate::error::internal)?,
     )
     .await?;
 
@@ -117,13 +136,21 @@ pub(super) async fn load(
     .map_err(crate::error::internal)?
     .iter()
     .map(|row| {
-        let target_column = row.try_get::<Option<i64>, _>("target_column_id").map_err(crate::error::internal)?
+        let target_column = row
+            .try_get::<Option<i64>, _>("target_column_id")
+            .map_err(crate::error::internal)?
             .map(|id| target.column(id).cloned())
             .transpose()?;
         Ok(InputDef {
-            key: InputKey::parse(&row.try_get::<String, _>("key").map_err(crate::error::internal)?)?,
+            key: InputKey::parse(
+                &row.try_get::<String, _>("key")
+                    .map_err(crate::error::internal)?,
+            )?,
             label: row.try_get("label").map_err(crate::error::internal)?,
-            kind: InputKind::parse(&row.try_get::<String, _>("kind").map_err(crate::error::internal)?)?,
+            kind: InputKind::parse(
+                &row.try_get::<String, _>("kind")
+                    .map_err(crate::error::internal)?,
+            )?,
             required: row.try_get("required").map_err(crate::error::internal)?,
             target_column,
         })
@@ -156,7 +183,9 @@ pub(super) async fn load(
     .map(|row| {
         Ok(ConstantValue {
             line: row.try_get("line_id").map_err(crate::error::internal)?,
-            column: target.column(row.try_get("column_id").map_err(crate::error::internal)?)?.clone(),
+            column: target
+                .column(row.try_get("column_id").map_err(crate::error::internal)?)?
+                .clone(),
             value: row.try_get("value").map_err(crate::error::internal)?,
         })
     })
@@ -176,24 +205,40 @@ pub(super) async fn load(
 
 fn line(row: &sqlx::postgres::PgRow, scripts: Scripts) -> Result<LineDef, Status> {
     let text = |name: &str| -> Result<Option<String>, Status> {
-        Ok(row.try_get::<Option<String>, _>(name).map_err(crate::error::internal)?
+        Ok(row
+            .try_get::<Option<String>, _>(name)
+            .map_err(crate::error::internal)?
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty()))
     };
     let account = match (text("account")?, text("account_input")?) {
-        (Some(account), None) => LineAccount::Fixed(AccountPath::parse(&account).map_err(Status::invalid_argument)?),
+        (Some(account), None) => {
+            LineAccount::Fixed(AccountPath::parse(&account).map_err(Status::invalid_argument)?)
+        }
         (None, Some(input)) => LineAccount::Input(InputKey::parse(&input)?),
-        _ => return Err(crate::i18n::status(Code::InvalidArgument, "server-7a2d95caeab2")),
+        _ => {
+            return Err(crate::i18n::status(
+                Code::InvalidArgument,
+                "server-7a2d95caeab2",
+            ));
+        }
     };
     Ok(LineDef {
         id: row.try_get("id").map_err(crate::error::internal)?,
         account,
-        side: parse_side(&row.try_get::<String, _>("side").map_err(crate::error::internal)?)?,
+        side: parse_side(
+            &row.try_get::<String, _>("side")
+                .map_err(crate::error::internal)?,
+        )?,
         amount: match text("amount")? {
-            Some(script) if scripts == Scripts::Validate => LineAmount::Script(AmountScript::parse(&script)?),
+            Some(script) if scripts == Scripts::Validate => {
+                LineAmount::Script(AmountScript::parse(&script)?)
+            }
             Some(script) => LineAmount::Script(AmountScript::stored(&script)?),
             None => LineAmount::Balance,
         },
-        when: text("when_input")?.map(|key| InputKey::parse(&key)).transpose()?,
+        when: text("when_input")?
+            .map(|key| InputKey::parse(&key))
+            .transpose()?,
     })
 }

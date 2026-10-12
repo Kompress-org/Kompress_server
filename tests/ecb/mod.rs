@@ -1,6 +1,8 @@
-use server::modules::exchange_rates::preview_direct_conversion;
-use server::currency_conversion::{self, ConversionContext, ConversionRequest, ConversionTarget, RecordReference};
+use server::currency_conversion::{
+    self, ConversionContext, ConversionRequest, ConversionTarget, RecordReference,
+};
 use server::db::DatabaseContext;
+use server::modules::exchange_rates::preview_direct_conversion;
 mod custom_rate_test;
 
 use common::proto::komp_ac::exchange_rates::{
@@ -9,13 +11,15 @@ use common::proto::komp_ac::exchange_rates::{
 use jiff::civil::{Date, date};
 use jiff_sqlx::ToSqlx;
 use rust_decimal_macros::dec;
+use server::modules::exchange_rates::ecb::{
+    ECB_DATA_ENDPOINT, ecb_pipeline_status, observation_on as ecb_observation_on, parse_ecb_csv,
+    required_publication_date, sha256_hex,
+};
+use server::modules::exchange_rates::list_conversion_evidence;
 use server::modules::exchange_rates::{
-    DirectConversion, DirectConversionContext, CurrencyCode, ExchangeRateError,
+    CurrencyCode, DirectConversion, DirectConversionContext, ExchangeRateError,
     OfficialRateObservation, convert_official,
 };
-use server::modules::exchange_rates::ecb::{ECB_DATA_ENDPOINT, ecb_pipeline_status,
-    observation_on as ecb_observation_on, parse_ecb_csv, required_publication_date, sha256_hex};
-use server::modules::exchange_rates::list_conversion_evidence;
 use sqlx::Row;
 
 use crate::common::{provision_accounting, setup_isolated_db, test_profile_name};
@@ -287,14 +291,37 @@ async fn robust_database_enforces_ecb_append_only_records() {
             selected_by_user_id, rate_source, metadata_id
          ) VALUES ($1, 250, 'CZK', 10, 'EUR',
             (SELECT id FROM users WHERE username = 'superadmin'), 'ecb', $2) RETURNING id",
-    ).bind(schema_id).bind(metadata_id).fetch_one(&pool).await.unwrap();
+    )
+    .bind(schema_id)
+    .bind(metadata_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     for (statement, id) in [
-        ("UPDATE currency_conversions SET converted_amount = 11 WHERE id = $1", evidence_id),
-        ("DELETE FROM currency_conversions WHERE id = $1", evidence_id),
-        ("UPDATE currency_conversion_metadata SET reason = 'changed' WHERE id = $1", metadata_id),
-        ("DELETE FROM currency_conversion_metadata WHERE id = $1", metadata_id),
+        (
+            "UPDATE currency_conversions SET converted_amount = 11 WHERE id = $1",
+            evidence_id,
+        ),
+        (
+            "DELETE FROM currency_conversions WHERE id = $1",
+            evidence_id,
+        ),
+        (
+            "UPDATE currency_conversion_metadata SET reason = 'changed' WHERE id = $1",
+            metadata_id,
+        ),
+        (
+            "DELETE FROM currency_conversion_metadata WHERE id = $1",
+            metadata_id,
+        ),
     ] {
-        assert_ecb_immutability_error(sqlx::query(statement).bind(id).execute(&pool).await.unwrap_err());
+        assert_ecb_immutability_error(
+            sqlx::query(statement)
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap_err(),
+        );
     }
 }
 
@@ -349,12 +376,13 @@ async fn robust_database_allows_only_running_batch_completion() {
     .await
     .unwrap();
 
-    let terminal_update =
-        sqlx::query("UPDATE exchange_rate_import_batches SET error_message = 'tampered' WHERE id = $1")
-            .bind(batch_id)
-            .execute(&pool)
-            .await
-            .unwrap_err();
+    let terminal_update = sqlx::query(
+        "UPDATE exchange_rate_import_batches SET error_message = 'tampered' WHERE id = $1",
+    )
+    .bind(batch_id)
+    .execute(&pool)
+    .await
+    .unwrap_err();
     assert_ecb_immutability_error(terminal_update);
 }
 
@@ -465,7 +493,10 @@ async fn currency_missing_from_expected_fixture_does_not_fall_back() {
     let error = ordinary_rate(&pool, transaction_date, currency("USD"))
         .await
         .unwrap_err();
-    assert!(matches!(error, ExchangeRateError::UnsupportedCurrencyForDate { .. }));
+    assert!(matches!(
+        error,
+        ExchangeRateError::UnsupportedCurrencyForDate { .. }
+    ));
 }
 
 #[tokio::test]
@@ -499,7 +530,10 @@ async fn coverage_gap_from_manual_import_fails_instead_of_serving_stale_rate() {
     let error = ordinary_rate(&pool, transaction_date, currency("USD"))
         .await
         .unwrap_err();
-    assert!(matches!(error, ExchangeRateError::CoverageIncomplete { .. }));
+    assert!(matches!(
+        error,
+        ExchangeRateError::CoverageIncomplete { .. }
+    ));
 }
 
 #[tokio::test]
@@ -556,7 +590,10 @@ async fn eur_amounts_pass_through_untouched_without_coverage() {
     )
     .await
     .unwrap();
-    assert_eq!(*conversion.accounting_money().unwrap().amount(), dec!(123.456));
+    assert_eq!(
+        *conversion.accounting_money().unwrap().amount(),
+        dec!(123.456)
+    );
     assert_eq!(conversion.original_currency().code(), "EUR");
     assert!(conversion.official_observation().is_none());
 }
@@ -573,7 +610,10 @@ async fn missing_coverage_is_reported_before_any_rate_is_used() {
     )
     .await
     .unwrap_err();
-    assert!(matches!(error, ExchangeRateError::CoverageIncomplete { .. }));
+    assert!(matches!(
+        error,
+        ExchangeRateError::CoverageIncomplete { .. }
+    ));
 }
 
 #[tokio::test]
@@ -685,7 +725,10 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
     assert_eq!(response.rate_date.as_deref(), Some("2026-07-03"));
     assert_eq!(response.foreign_units.as_deref(), Some("2"));
     assert_eq!(response.source_endpoint.as_deref(), Some("test"));
-    assert_eq!(response.rounding_method, i32::from(common::money::MoneyRounding::None));
+    assert_eq!(
+        response.rounding_method,
+        i32::from(common::money::MoneyRounding::None)
+    );
     let evidence_count =
         sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
             "SELECT COUNT(*) FROM (SELECT * FROM public.currency_conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}'))",
@@ -744,10 +787,11 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     let expected_observation_hash = observation.get::<String, _>("observation_hash");
     let expected_source_payload_hash = observation.get::<String, _>("source_payload_hash");
 
-    let selected_by_user_id = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let selected_by_user_id =
+        sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     let mut transaction = pool.begin().await.unwrap();
     let target = RecordReference {
         table_definition_id,
@@ -755,34 +799,53 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
         row_revision: 7,
         column_physical_name: "column_0".to_string(),
     };
-    let conversion = currency_conversion::convert(&mut transaction, &ConversionRequest {
-        profile_name: profile_name.clone(),
-        original: server::column_types::IsoMoney::from_decimal(dec!(100), rusty_money::iso::USD),
-        target_currency: rusty_money::iso::EUR,
-        basis_date: monday,
-        rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
-        purpose: server::currency_conversion::ConversionPurpose::Posting,
-        options: None,
-    }, ConversionContext {
-        actor: selected_by_user_id,
-        target: ConversionTarget::Record(target),
-    }).await.unwrap();
+    let conversion = currency_conversion::convert(
+        &mut transaction,
+        &ConversionRequest {
+            profile_name: profile_name.clone(),
+            original: server::column_types::IsoMoney::from_decimal(
+                dec!(100),
+                rusty_money::iso::USD,
+            ),
+            target_currency: rusty_money::iso::EUR,
+            basis_date: monday,
+            rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
+            purpose: server::currency_conversion::ConversionPurpose::Posting,
+            options: None,
+        },
+        ConversionContext {
+            actor: selected_by_user_id,
+            target: ConversionTarget::Record(target),
+        },
+    )
+    .await
+    .unwrap();
     let evidence_id = conversion.evidence_id;
     transaction.commit().await.unwrap();
 
-    let history_table: String = sqlx::query_scalar("SELECT table_name FROM table_definitions WHERE id = $1")
-        .bind(conversion.table_definition_id).fetch_one(&pool).await.unwrap();
+    let history_table: String =
+        sqlx::query_scalar("SELECT table_name FROM table_definitions WHERE id = $1")
+            .bind(conversion.table_definition_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(history_table, "currency_conversions");
     let indexed: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*)
         FROM search_index_outbox
         WHERE profile_name = $1
             AND table_name IN ('currency_conversions', 'currency_conversion_metadata')"#,
-    ).bind(&profile_name).fetch_one(&pool).await.unwrap();
+    )
+    .bind(&profile_name)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(indexed, 2);
 
     sqlx::query("DELETE FROM profile_modules WHERE module_id = 'exchange_rates'")
-        .execute(&pool).await.unwrap();
+        .execute(&pool)
+        .await
+        .unwrap();
 
     let stored = server::tables_data::get_table_data(
         &pool,
@@ -791,7 +854,9 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
             table_name: "currency_conversions".to_string(),
             id: evidence_id,
         },
-    ).await.expect("managed conversions remain readable after provider disable");
+    )
+    .await
+    .expect("managed conversions remain readable after provider disable");
     assert_eq!(stored.data["original_currency"], "USD");
     assert_eq!(stored.data["converted_currency"], "EUR");
     let metadata_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
@@ -804,21 +869,34 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
             table_name: "currency_conversion_metadata".to_string(),
             id: metadata_id,
         },
-    ).await.expect("managed conversion metadata remains readable after provider disable");
+    )
+    .await
+    .expect("managed conversion metadata remains readable after provider disable");
     assert_eq!(metadata.data["module_id"], "exchange_rates");
-    let snapshot: serde_json::Value = serde_json::from_str(&metadata.data["provider_evidence"]).unwrap();
+    let snapshot: serde_json::Value =
+        serde_json::from_str(&metadata.data["provider_evidence"]).unwrap();
     assert_eq!(snapshot["observation_hash"], expected_observation_hash);
 
     let unavailable = list_conversion_evidence(
         &pool,
         ListConversionEvidenceRequest {
-            profile_name: profile_name.clone(), table_name: "invoice".into(), record_id: 42,
-            column_name: "total_eur".into(), ..Default::default()
+            profile_name: profile_name.clone(),
+            table_name: "invoice".into(),
+            record_id: 42,
+            column_name: "total_eur".into(),
+            ..Default::default()
         },
-    ).await.unwrap_err();
+    )
+    .await
+    .unwrap_err();
     assert_eq!(unavailable.code(), tonic::Code::FailedPrecondition);
-    sqlx::query("INSERT INTO profile_modules (scope_name, module_id) VALUES ($1, 'exchange_rates')")
-        .bind(&profile_name).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO profile_modules (scope_name, module_id) VALUES ($1, 'exchange_rates')",
+    )
+    .bind(&profile_name)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let response = list_conversion_evidence(
         &pool,
@@ -839,8 +917,12 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     assert_eq!(response.evidence.len(), 1);
     let evidence = &response.evidence[0];
     assert_eq!(evidence.module_id, "exchange_rates");
-    let provider_evidence: serde_json::Value = serde_json::from_str(&evidence.provider_evidence_json).unwrap();
-    assert_eq!(provider_evidence["observation_hash"], expected_observation_hash);
+    let provider_evidence: serde_json::Value =
+        serde_json::from_str(&evidence.provider_evidence_json).unwrap();
+    assert_eq!(
+        provider_evidence["observation_hash"],
+        expected_observation_hash
+    );
     assert_eq!(evidence.evidence_id, evidence_id);
     assert_eq!(evidence.row_revision, 7);
     assert_eq!(evidence.original_amount, "100");

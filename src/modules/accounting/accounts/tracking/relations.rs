@@ -16,7 +16,9 @@ pub(crate) struct AccountTrackingRelation {
 impl AccountTrackingRelation {
     fn new(schema_id: i64, profile_name: String, control_schema: String) -> Self {
         let storage = format!(
-            "{}.{}", quote_identifier(&control_schema), quote_identifier(LEDGER_ACCOUNTS_TABLE_NAME),
+            "{}.{}",
+            quote_identifier(&control_schema),
+            quote_identifier(LEDGER_ACCOUNTS_TABLE_NAME),
         );
         Self {
             profile_name,
@@ -66,9 +68,17 @@ where
     .await
     .map_err(|error| crate::error::internal(format!("Account tracking lookup failed: {error}")))?
     .ok_or_else(|| {
-        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-51e6b847ab69", &[("v0", format!("{}", profile_name))])
+        crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-51e6b847ab69",
+            &[("v0", format!("{}", profile_name))],
+        )
     })?;
-    Ok(AccountTrackingRelation::new(schema_id, profile_name, control_schema))
+    Ok(AccountTrackingRelation::new(
+        schema_id,
+        profile_name,
+        control_schema,
+    ))
 }
 
 fn quote_identifier(identifier: &str) -> String {

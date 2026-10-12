@@ -23,13 +23,18 @@ pub(crate) async fn load_columns(
          ORDER BY attribute.attnum",
     )
     .bind(&relation).fetch_all(connection).await.map_err(crate::error::internal)?;
-    columns.into_iter().map(|column| {
-        Ok(StorageColumn {
-            name: column.try_get("attname").map_err(crate::error::internal)?,
-            kind: column.try_get("typname").map_err(crate::error::internal)?,
-            required: column.try_get("attnotnull").map_err(crate::error::internal)?,
+    columns
+        .into_iter()
+        .map(|column| {
+            Ok(StorageColumn {
+                name: column.try_get("attname").map_err(crate::error::internal)?,
+                kind: column.try_get("typname").map_err(crate::error::internal)?,
+                required: column
+                    .try_get("attnotnull")
+                    .map_err(crate::error::internal)?,
+            })
         })
-    }).collect()
+        .collect()
 }
 
 pub(crate) async fn validate(
@@ -37,19 +42,28 @@ pub(crate) async fn validate(
     spec: &TableSpec,
 ) -> Result<(), Status> {
     spec.validate()?;
-    let relation =
-        crate::catalog::shared::schema_qualifier::qualified_table_name(&spec.storage.schema, &spec.storage.relation);
+    let relation = crate::catalog::shared::schema_qualifier::qualified_table_name(
+        &spec.storage.schema,
+        &spec.storage.relation,
+    );
     let columns = load_columns(connection, &spec.storage.schema, &spec.storage.relation).await?;
     let require = |name: &str, kind: &str, required: bool| -> Result<(), Status> {
         let column = columns
             .iter()
             .find(|column| column.name == name)
             .ok_or_else(|| {
-                crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-4b40965d24ae", &[("v0", format!("{}", relation)), ("v1", format!("{}", name))])
+                crate::i18n::status_args(
+                    tonic::Code::FailedPrecondition,
+                    "server-template-4b40965d24ae",
+                    &[("v0", format!("{}", relation)), ("v1", format!("{}", name))],
+                )
             })?;
-        if column.kind != kind || (required && !column.required)
-        {
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7b79da4db79d", &[("v0", format!("{}", relation)), ("v1", format!("{}", name))]));
+        if column.kind != kind || (required && !column.required) {
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-7b79da4db79d",
+                &[("v0", format!("{}", relation)), ("v1", format!("{}", name))],
+            ));
         }
         Ok(())
     };
@@ -61,14 +75,24 @@ pub(crate) async fn validate(
            AND stored_index.indnkeyatts = 1 AND stored_index.indkey[0] = column_meta.attnum AND stored_index.indpred IS NULL)",
     ).bind(&relation).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if !unique_id {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5e9694b7f3df"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-5e9694b7f3df",
+        ));
     }
     if spec.storage.catalog_managed() {
         let writable: bool = sqlx::query_scalar(
             "SELECT relkind IN ('r', 'p') FROM pg_class WHERE oid = to_regclass($1)",
-        ).bind(&relation).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        )
+        .bind(&relation)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(crate::error::internal)?;
         if !writable {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-0d432a0791c2"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-0d432a0791c2",
+            ));
         }
         let generated_id: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM pg_attribute column_meta
@@ -77,19 +101,40 @@ pub(crate) async fn validate(
                AND (column_meta.attidentity <> '' OR stored_default.oid IS NOT NULL))",
         ).bind(&relation).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         if !generated_id {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9337324afca5"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-9337324afca5",
+            ));
         }
-        let mut supplied = spec.storage.columns.iter().map(|column| column.physical_name.clone()).collect::<Vec<_>>();
-        supplied.extend(spec.storage.links.iter().map(|link| link.version_column.clone()));
+        let mut supplied = spec
+            .storage
+            .columns
+            .iter()
+            .map(|column| column.physical_name.clone())
+            .collect::<Vec<_>>();
+        supplied.extend(
+            spec.storage
+                .links
+                .iter()
+                .map(|link| link.version_column.clone()),
+        );
         if let RowScope::Profile { column } = &spec.storage.row_scope {
             supplied.push(column.clone());
         }
         let generated: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass($1)
              AND attname = ANY($2) AND (attgenerated <> '' OR attidentity <> ''))",
-        ).bind(&relation).bind(&supplied).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        )
+        .bind(&relation)
+        .bind(&supplied)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(crate::error::internal)?;
         if generated {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-d0f8bf01d7e1"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-d0f8bf01d7e1",
+            ));
         }
         supplied.extend(["deleted", "row_revision", "version", "created_at"].map(str::to_string));
         let missing: Option<String> = sqlx::query_scalar(
@@ -100,7 +145,11 @@ pub(crate) async fn validate(
                AND stored_default.oid IS NULL AND NOT (column_meta.attname = ANY($2)) LIMIT 1",
         ).bind(&relation).bind(&supplied).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
         if let Some(column) = missing {
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-2f63ad91e2b4", &[("v0", format!("{}", column))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-2f63ad91e2b4",
+                &[("v0", format!("{}", column))],
+            ));
         }
     }
     for column in &spec.storage.columns {
@@ -109,16 +158,30 @@ pub(crate) async fn validate(
             column.column_type.postgres_type(),
             column.not_null,
         )?;
-        if columns.iter().any(|stored| stored.name == column.physical_name && stored.required != column.not_null) {
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-0c85bfd9f3fa", &[("v0", format!("{}", column.physical_name))]));
+        if columns
+            .iter()
+            .any(|stored| stored.name == column.physical_name && stored.required != column.not_null)
+        {
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-0c85bfd9f3fa",
+                &[("v0", format!("{}", column.physical_name))],
+            ));
         }
     }
     for link in &spec.storage.links {
         require(&link.version_column, "int8", false)?;
-        let optional_link = columns.iter().any(|column| column.name == link.column && !column.required);
-        let required_version = columns.iter().any(|column| column.name == link.version_column && column.required);
+        let optional_link = columns
+            .iter()
+            .any(|column| column.name == link.column && !column.required);
+        let required_version = columns
+            .iter()
+            .any(|column| column.name == link.version_column && column.required);
         if optional_link && required_version {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-c8d203d7f551"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-c8d203d7f551",
+            ));
         }
     }
     if let RowScope::Profile { column } = &spec.storage.row_scope {
@@ -133,7 +196,9 @@ pub(crate) async fn validate(
     if spec.storage.history == HistoryPolicy::ManagedVersions {
         require("version", "int8", true)?;
     }
-    if spec.storage.history == HistoryPolicy::ManagedVersions || spec.storage.deletion == DeletionPolicy::ManagedSoftDelete {
+    if spec.storage.history == HistoryPolicy::ManagedVersions
+        || spec.storage.deletion == DeletionPolicy::ManagedSoftDelete
+    {
         require("row_revision", "int8", true)?;
     }
     if spec.storage.navigation == NavigationPolicy::Tracked {
@@ -147,7 +212,10 @@ pub(crate) async fn validate(
         .await
         .map_err(crate::error::internal)?;
         if !tracked {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-e0c08a807355"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-e0c08a807355",
+            ));
         }
     }
     Ok(())
@@ -161,8 +229,10 @@ pub(crate) async fn validate_navigation(
     if spec.storage.navigation != NavigationPolicy::Tracked {
         return Ok(());
     }
-    let relation =
-        crate::catalog::shared::schema_qualifier::qualified_table_name(&spec.storage.schema, &spec.storage.relation);
+    let relation = crate::catalog::shared::schema_qualifier::qualified_table_name(
+        &spec.storage.schema,
+        &spec.storage.relation,
+    );
     let tracked: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass($1)
          AND tgname = 'track_table_navigation_visibility' AND tgenabled <> 'D'
@@ -174,20 +244,38 @@ pub(crate) async fn validate_navigation(
     .await
     .map_err(crate::error::internal)?;
     if !tracked {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-61a286b236aa"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-61a286b236aa",
+        ));
     }
     Ok(())
 }
 
-pub(crate) async fn provision_lifecycle(connection: &mut PgConnection, spec: &TableSpec) -> Result<(), Status> {
+pub(crate) async fn provision_lifecycle(
+    connection: &mut PgConnection,
+    spec: &TableSpec,
+) -> Result<(), Status> {
     let versioned = spec.storage.history == HistoryPolicy::ManagedVersions;
     if !versioned && spec.storage.deletion != DeletionPolicy::ManagedSoftDelete {
         return Ok(());
     }
-    let relation = crate::catalog::shared::schema_qualifier::qualified_table_name(&spec.storage.schema, &spec.storage.relation);
-    let columns = load_columns(&mut *connection, &spec.storage.schema, &spec.storage.relation).await?;
+    let relation = crate::catalog::shared::schema_qualifier::qualified_table_name(
+        &spec.storage.schema,
+        &spec.storage.relation,
+    );
+    let columns = load_columns(
+        &mut *connection,
+        &spec.storage.schema,
+        &spec.storage.relation,
+    )
+    .await?;
     if columns.is_empty() {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-0f3d40770d11", &[("v0", format!("{}", relation))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-0f3d40770d11",
+            &[("v0", format!("{}", relation))],
+        ));
     }
     let mut definitions = vec![
         ("deleted", "BOOLEAN NOT NULL DEFAULT FALSE", "FALSE"),
@@ -196,21 +284,41 @@ pub(crate) async fn provision_lifecycle(connection: &mut PgConnection, spec: &Ta
     if versioned {
         definitions.extend([
             ("version", "BIGINT NOT NULL DEFAULT 1", "1"),
-            ("created_at", "TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP", "CURRENT_TIMESTAMP"),
+            (
+                "created_at",
+                "TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP",
+                "CURRENT_TIMESTAMP",
+            ),
         ]);
     }
     for (name, definition, _) in &definitions {
         if !columns.iter().any(|column| column.name == *name) {
-            sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE {relation} ADD COLUMN {name} {definition}")))
-                .execute(&mut *connection).await.map_err(crate::error::internal)?;
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE {relation} ADD COLUMN {name} {definition}"
+            )))
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::error::internal)?;
         }
     }
     validate(&mut *connection, spec).await?;
-    let invalid = if versioned { "row_revision < 1 OR version < 1" } else { "row_revision < 1" };
-    let invalid: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT EXISTS (SELECT 1 FROM {relation} WHERE {invalid})")))
-        .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    let invalid = if versioned {
+        "row_revision < 1 OR version < 1"
+    } else {
+        "row_revision < 1"
+    };
+    let invalid: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM {relation} WHERE {invalid})"
+    )))
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
     if invalid {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-464bd7ed6911", &[("v0", format!("{}", relation))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-464bd7ed6911",
+            &[("v0", format!("{}", relation))],
+        ));
     }
     for (name, _, default) in definitions {
         let existing: Option<String> = sqlx::query_scalar(
@@ -220,18 +328,32 @@ pub(crate) async fn provision_lifecycle(connection: &mut PgConnection, spec: &Ta
              WHERE column_meta.attrelid = to_regclass($1) AND column_meta.attname = $2 AND NOT column_meta.attisdropped",
         ).bind(&relation).bind(name).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         if !existing.is_some_and(|existing| existing.eq_ignore_ascii_case(default)) {
-            sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE {relation} ALTER COLUMN {name} SET DEFAULT {default}")))
-                .execute(&mut *connection).await.map_err(crate::error::internal)?;
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE {relation} ALTER COLUMN {name} SET DEFAULT {default}"
+            )))
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::error::internal)?;
         }
     }
     let trigger: Option<bool> = sqlx::query_scalar(
         "SELECT tgfoid = 'public.bump_row_revision'::regproc AND tgtype = 19 AND tgenabled = 'O'
                 AND tgnargs = 0 AND tgqual IS NULL AND tgattr = ''::int2vector
          FROM pg_trigger WHERE tgrelid = to_regclass($1) AND tgname = 'bump_row_revision'",
-    ).bind(&relation).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
+    )
+    .bind(&relation)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
     match trigger {
         Some(true) => {}
-        Some(false) => return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-dc15c35c13d4", &[("v0", format!("{}", relation))])),
+        Some(false) => {
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-dc15c35c13d4",
+                &[("v0", format!("{}", relation))],
+            ));
+        }
         None => {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "CREATE TRIGGER bump_row_revision BEFORE UPDATE ON {relation} FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision()"

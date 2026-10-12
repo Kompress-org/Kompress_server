@@ -8,18 +8,18 @@ use super::*;
 use crate::table_definition::managed_table::ManagedColumnDefinition;
 
 use crate::modules::accounting::capability::AccountingCapability;
-use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
-use crate::modules::documents_typst::TypstCapability;
-use crate::modules::documents_text::TextCapability;
-use crate::modules::financial_reports_basic::ReportsCapability;
-use crate::modules::posting_templates::PostingTemplatesCapability;
-use crate::modules::eshop::EshopCapability;
 use crate::modules::bank_reconciliation::BankReconciliationCapability;
-use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
-use crate::modules::sales::SalesCapability;
 use crate::modules::companies::CompaniesCapability;
+use crate::modules::documents_text::TextCapability;
+use crate::modules::documents_typst::TypstCapability;
+use crate::modules::eshop::EshopCapability;
+use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
+use crate::modules::financial_reports_basic::ReportsCapability;
 use crate::modules::inventory_valuation::InventoryValuationCapability;
+use crate::modules::posting_templates::PostingTemplatesCapability;
 use crate::modules::pricing::PricingCapability;
+use crate::modules::sales::SalesCapability;
+use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
 
 use std::sync::Arc;
 
@@ -33,7 +33,10 @@ pub(crate) struct RowOptions {
 
 impl RowOptions {
     pub(crate) fn new(values: super::ModuleRowOptions, fingerprint: Vec<u8>) -> Self {
-        Self { values: Arc::new(values), fingerprint }
+        Self {
+            values: Arc::new(values),
+            fingerprint,
+        }
     }
 
     pub(crate) fn values(&self) -> &super::ModuleRowOptions {
@@ -46,19 +49,58 @@ impl RowOptions {
 }
 
 pub(crate) enum ModuleDefinition {
-    Accounting(AccountingCapability, Option<<AccountingCapability as Capability>::DefinitionState>),
-    ExchangeRates(ExchangeRatesCapability, Option<<ExchangeRatesCapability as Capability>::DefinitionState>),
-    DocumentsTypst(TypstCapability, Option<<TypstCapability as Capability>::DefinitionState>),
-    DocumentsText(TextCapability, Option<<TextCapability as Capability>::DefinitionState>),
-    FinancialReports(ReportsCapability, Option<<ReportsCapability as Capability>::DefinitionState>),
-    PostingTemplates(PostingTemplatesCapability, Option<<PostingTemplatesCapability as Capability>::DefinitionState>),
-    Eshop(EshopCapability, Option<<EshopCapability as Capability>::DefinitionState>),
-    BankReconciliation(BankReconciliationCapability, Option<<BankReconciliationCapability as Capability>::DefinitionState>),
-    SingleEntryAccounting(SingleEntryAccountingCapability, Option<<SingleEntryAccountingCapability as Capability>::DefinitionState>),
-    Sales(SalesCapability, Option<<SalesCapability as Capability>::DefinitionState>),
-    Companies(CompaniesCapability, Option<<CompaniesCapability as Capability>::DefinitionState>),
-    InventoryValuation(InventoryValuationCapability, Option<<InventoryValuationCapability as Capability>::DefinitionState>),
-    Pricing(PricingCapability, Option<<PricingCapability as Capability>::DefinitionState>),
+    Accounting(
+        AccountingCapability,
+        Option<<AccountingCapability as Capability>::DefinitionState>,
+    ),
+    ExchangeRates(
+        ExchangeRatesCapability,
+        Option<<ExchangeRatesCapability as Capability>::DefinitionState>,
+    ),
+    DocumentsTypst(
+        TypstCapability,
+        Option<<TypstCapability as Capability>::DefinitionState>,
+    ),
+    DocumentsText(
+        TextCapability,
+        Option<<TextCapability as Capability>::DefinitionState>,
+    ),
+    FinancialReports(
+        ReportsCapability,
+        Option<<ReportsCapability as Capability>::DefinitionState>,
+    ),
+    PostingTemplates(
+        PostingTemplatesCapability,
+        Option<<PostingTemplatesCapability as Capability>::DefinitionState>,
+    ),
+    Eshop(
+        EshopCapability,
+        Option<<EshopCapability as Capability>::DefinitionState>,
+    ),
+    BankReconciliation(
+        BankReconciliationCapability,
+        Option<<BankReconciliationCapability as Capability>::DefinitionState>,
+    ),
+    SingleEntryAccounting(
+        SingleEntryAccountingCapability,
+        Option<<SingleEntryAccountingCapability as Capability>::DefinitionState>,
+    ),
+    Sales(
+        SalesCapability,
+        Option<<SalesCapability as Capability>::DefinitionState>,
+    ),
+    Companies(
+        CompaniesCapability,
+        Option<<CompaniesCapability as Capability>::DefinitionState>,
+    ),
+    InventoryValuation(
+        InventoryValuationCapability,
+        Option<<InventoryValuationCapability as Capability>::DefinitionState>,
+    ),
+    Pricing(
+        PricingCapability,
+        Option<<PricingCapability as Capability>::DefinitionState>,
+    ),
 }
 
 impl std::fmt::Debug for ModuleDefinition {
@@ -82,19 +124,58 @@ impl std::fmt::Debug for ModuleDefinition {
 }
 
 pub(crate) enum ModuleWriteState {
-    Accounting(AccountingCapability, Option<<AccountingCapability as Capability>::WriteState>),
-    ExchangeRates(ExchangeRatesCapability, Option<<ExchangeRatesCapability as Capability>::WriteState>),
-    DocumentsTypst(TypstCapability, Option<<TypstCapability as Capability>::WriteState>),
-    DocumentsText(TextCapability, Option<<TextCapability as Capability>::WriteState>),
-    FinancialReports(ReportsCapability, Option<<ReportsCapability as Capability>::WriteState>),
-    PostingTemplates(PostingTemplatesCapability, Option<<PostingTemplatesCapability as Capability>::WriteState>),
-    Eshop(EshopCapability, Option<<EshopCapability as Capability>::WriteState>),
-    BankReconciliation(BankReconciliationCapability, Option<<BankReconciliationCapability as Capability>::WriteState>),
-    SingleEntryAccounting(SingleEntryAccountingCapability, Option<<SingleEntryAccountingCapability as Capability>::WriteState>),
-    Sales(SalesCapability, Option<<SalesCapability as Capability>::WriteState>),
-    Companies(CompaniesCapability, Option<<CompaniesCapability as Capability>::WriteState>),
-    InventoryValuation(InventoryValuationCapability, Option<<InventoryValuationCapability as Capability>::WriteState>),
-    Pricing(PricingCapability, Option<<PricingCapability as Capability>::WriteState>),
+    Accounting(
+        AccountingCapability,
+        Option<<AccountingCapability as Capability>::WriteState>,
+    ),
+    ExchangeRates(
+        ExchangeRatesCapability,
+        Option<<ExchangeRatesCapability as Capability>::WriteState>,
+    ),
+    DocumentsTypst(
+        TypstCapability,
+        Option<<TypstCapability as Capability>::WriteState>,
+    ),
+    DocumentsText(
+        TextCapability,
+        Option<<TextCapability as Capability>::WriteState>,
+    ),
+    FinancialReports(
+        ReportsCapability,
+        Option<<ReportsCapability as Capability>::WriteState>,
+    ),
+    PostingTemplates(
+        PostingTemplatesCapability,
+        Option<<PostingTemplatesCapability as Capability>::WriteState>,
+    ),
+    Eshop(
+        EshopCapability,
+        Option<<EshopCapability as Capability>::WriteState>,
+    ),
+    BankReconciliation(
+        BankReconciliationCapability,
+        Option<<BankReconciliationCapability as Capability>::WriteState>,
+    ),
+    SingleEntryAccounting(
+        SingleEntryAccountingCapability,
+        Option<<SingleEntryAccountingCapability as Capability>::WriteState>,
+    ),
+    Sales(
+        SalesCapability,
+        Option<<SalesCapability as Capability>::WriteState>,
+    ),
+    Companies(
+        CompaniesCapability,
+        Option<<CompaniesCapability as Capability>::WriteState>,
+    ),
+    InventoryValuation(
+        InventoryValuationCapability,
+        Option<<InventoryValuationCapability as Capability>::WriteState>,
+    ),
+    Pricing(
+        PricingCapability,
+        Option<<PricingCapability as Capability>::WriteState>,
+    ),
 }
 
 impl std::fmt::Debug for ModuleWriteState {
@@ -118,19 +199,55 @@ impl std::fmt::Debug for ModuleWriteState {
 }
 
 pub(crate) enum ModuleWriteOutput {
-    Accounting(AccountingCapability, <AccountingCapability as Capability>::WriteOutput),
-    ExchangeRates(ExchangeRatesCapability, <ExchangeRatesCapability as Capability>::WriteOutput),
-    DocumentsTypst(TypstCapability, <TypstCapability as Capability>::WriteOutput),
+    Accounting(
+        AccountingCapability,
+        <AccountingCapability as Capability>::WriteOutput,
+    ),
+    ExchangeRates(
+        ExchangeRatesCapability,
+        <ExchangeRatesCapability as Capability>::WriteOutput,
+    ),
+    DocumentsTypst(
+        TypstCapability,
+        <TypstCapability as Capability>::WriteOutput,
+    ),
     DocumentsText(TextCapability, <TextCapability as Capability>::WriteOutput),
-    FinancialReports(ReportsCapability, <ReportsCapability as Capability>::WriteOutput),
-    PostingTemplates(PostingTemplatesCapability, <PostingTemplatesCapability as Capability>::WriteOutput),
-    Eshop(EshopCapability, <EshopCapability as Capability>::WriteOutput),
-    BankReconciliation(BankReconciliationCapability, <BankReconciliationCapability as Capability>::WriteOutput),
-    SingleEntryAccounting(SingleEntryAccountingCapability, <SingleEntryAccountingCapability as Capability>::WriteOutput),
-    Sales(SalesCapability, <SalesCapability as Capability>::WriteOutput),
-    Companies(CompaniesCapability, <CompaniesCapability as Capability>::WriteOutput),
-    InventoryValuation(InventoryValuationCapability, <InventoryValuationCapability as Capability>::WriteOutput),
-    Pricing(PricingCapability, <PricingCapability as Capability>::WriteOutput),
+    FinancialReports(
+        ReportsCapability,
+        <ReportsCapability as Capability>::WriteOutput,
+    ),
+    PostingTemplates(
+        PostingTemplatesCapability,
+        <PostingTemplatesCapability as Capability>::WriteOutput,
+    ),
+    Eshop(
+        EshopCapability,
+        <EshopCapability as Capability>::WriteOutput,
+    ),
+    BankReconciliation(
+        BankReconciliationCapability,
+        <BankReconciliationCapability as Capability>::WriteOutput,
+    ),
+    SingleEntryAccounting(
+        SingleEntryAccountingCapability,
+        <SingleEntryAccountingCapability as Capability>::WriteOutput,
+    ),
+    Sales(
+        SalesCapability,
+        <SalesCapability as Capability>::WriteOutput,
+    ),
+    Companies(
+        CompaniesCapability,
+        <CompaniesCapability as Capability>::WriteOutput,
+    ),
+    InventoryValuation(
+        InventoryValuationCapability,
+        <InventoryValuationCapability as Capability>::WriteOutput,
+    ),
+    Pricing(
+        PricingCapability,
+        <PricingCapability as Capability>::WriteOutput,
+    ),
 }
 
 impl std::fmt::Debug for ModuleWriteOutput {
@@ -174,37 +291,85 @@ impl ModuleDefinition {
 
     pub(crate) fn definition_column_names(&self, names: &mut HashSet<String>) {
         match self {
-            Self::Accounting(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
-            Self::ExchangeRates(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
-            Self::DocumentsTypst(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
-            Self::DocumentsText(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
-            Self::FinancialReports(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
-            Self::PostingTemplates(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
-            Self::Eshop(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
-            Self::BankReconciliation(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
-            Self::SingleEntryAccounting(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
-            Self::Sales(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
-            Self::Companies(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
-            Self::InventoryValuation(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
-            Self::Pricing(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
+            Self::Accounting(module, state) => {
+                Capability::definition_column_names(module, state.as_ref(), names)
+            }
+            Self::ExchangeRates(module, state) => {
+                Capability::definition_column_names(module, state.as_ref(), names)
+            }
+            Self::DocumentsTypst(module, state) => {
+                Capability::definition_column_names(module, state.as_ref(), names)
+            }
+            Self::DocumentsText(module, state) => {
+                Capability::definition_column_names(module, state.as_ref(), names)
+            }
+            Self::FinancialReports(module, state) => {
+                Capability::definition_column_names(module, state.as_ref(), names)
+            }
+            Self::PostingTemplates(module, state) => {
+                Capability::definition_column_names(module, state.as_ref(), names)
+            }
+            Self::Eshop(module, state) => {
+                Capability::definition_column_names(module, state.as_ref(), names)
+            }
+            Self::BankReconciliation(module, state) => {
+                Capability::definition_column_names(module, state.as_ref(), names)
+            }
+            Self::SingleEntryAccounting(module, state) => {
+                Capability::definition_column_names(module, state.as_ref(), names)
+            }
+            Self::Sales(module, state) => {
+                Capability::definition_column_names(module, state.as_ref(), names)
+            }
+            Self::Companies(module, state) => {
+                Capability::definition_column_names(module, state.as_ref(), names)
+            }
+            Self::InventoryValuation(module, state) => {
+                Capability::definition_column_names(module, state.as_ref(), names)
+            }
+            Self::Pricing(module, state) => {
+                Capability::definition_column_names(module, state.as_ref(), names)
+            }
         }
     }
 
     pub(crate) fn column_policy(&self, column: &ColumnDefinition) -> Result<ColumnPolicy, Status> {
         match self {
-            Self::Accounting(module, state) => Capability::column_policy(module, column, state.as_ref()),
-            Self::ExchangeRates(module, state) => Capability::column_policy(module, column, state.as_ref()),
-            Self::DocumentsTypst(module, state) => Capability::column_policy(module, column, state.as_ref()),
-            Self::DocumentsText(module, state) => Capability::column_policy(module, column, state.as_ref()),
-            Self::FinancialReports(module, state) => Capability::column_policy(module, column, state.as_ref()),
-            Self::PostingTemplates(module, state) => Capability::column_policy(module, column, state.as_ref()),
+            Self::Accounting(module, state) => {
+                Capability::column_policy(module, column, state.as_ref())
+            }
+            Self::ExchangeRates(module, state) => {
+                Capability::column_policy(module, column, state.as_ref())
+            }
+            Self::DocumentsTypst(module, state) => {
+                Capability::column_policy(module, column, state.as_ref())
+            }
+            Self::DocumentsText(module, state) => {
+                Capability::column_policy(module, column, state.as_ref())
+            }
+            Self::FinancialReports(module, state) => {
+                Capability::column_policy(module, column, state.as_ref())
+            }
+            Self::PostingTemplates(module, state) => {
+                Capability::column_policy(module, column, state.as_ref())
+            }
             Self::Eshop(module, state) => Capability::column_policy(module, column, state.as_ref()),
-            Self::BankReconciliation(module, state) => Capability::column_policy(module, column, state.as_ref()),
-            Self::SingleEntryAccounting(module, state) => Capability::column_policy(module, column, state.as_ref()),
+            Self::BankReconciliation(module, state) => {
+                Capability::column_policy(module, column, state.as_ref())
+            }
+            Self::SingleEntryAccounting(module, state) => {
+                Capability::column_policy(module, column, state.as_ref())
+            }
             Self::Sales(module, state) => Capability::column_policy(module, column, state.as_ref()),
-            Self::Companies(module, state) => Capability::column_policy(module, column, state.as_ref()),
-            Self::InventoryValuation(module, state) => Capability::column_policy(module, column, state.as_ref()),
-            Self::Pricing(module, state) => Capability::column_policy(module, column, state.as_ref()),
+            Self::Companies(module, state) => {
+                Capability::column_policy(module, column, state.as_ref())
+            }
+            Self::InventoryValuation(module, state) => {
+                Capability::column_policy(module, column, state.as_ref())
+            }
+            Self::Pricing(module, state) => {
+                Capability::column_policy(module, column, state.as_ref())
+            }
         }
     }
 
@@ -216,19 +381,45 @@ impl ModuleDefinition {
         columns: &[ManagedColumnDefinition],
     ) -> Result<(), Status> {
         match self {
-            Self::Accounting(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
-            Self::ExchangeRates(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
-            Self::DocumentsTypst(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
-            Self::DocumentsText(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
-            Self::FinancialReports(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
-            Self::PostingTemplates(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
-            Self::Eshop(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
-            Self::BankReconciliation(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
-            Self::SingleEntryAccounting(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
-            Self::Sales(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
-            Self::Companies(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
-            Self::InventoryValuation(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
-            Self::Pricing(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
+            Self::Accounting(module, state) => {
+                Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
+            }
+            Self::ExchangeRates(module, state) => {
+                Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
+            }
+            Self::DocumentsTypst(module, state) => {
+                Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
+            }
+            Self::DocumentsText(module, state) => {
+                Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
+            }
+            Self::FinancialReports(module, state) => {
+                Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
+            }
+            Self::PostingTemplates(module, state) => {
+                Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
+            }
+            Self::Eshop(module, state) => {
+                Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
+            }
+            Self::BankReconciliation(module, state) => {
+                Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
+            }
+            Self::SingleEntryAccounting(module, state) => {
+                Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
+            }
+            Self::Sales(module, state) => {
+                Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
+            }
+            Self::Companies(module, state) => {
+                Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
+            }
+            Self::InventoryValuation(module, state) => {
+                Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
+            }
+            Self::Pricing(module, state) => {
+                Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
+            }
         }
     }
 }
@@ -236,19 +427,41 @@ impl ModuleDefinition {
 impl ModuleWriteState {
     pub(crate) fn storage_error(&self, error: &sqlx::Error) -> Option<Status> {
         match self {
-            Self::Accounting(module, state) => Capability::storage_error(module, error, state.as_ref()),
-            Self::ExchangeRates(module, state) => Capability::storage_error(module, error, state.as_ref()),
-            Self::DocumentsTypst(module, state) => Capability::storage_error(module, error, state.as_ref()),
-            Self::DocumentsText(module, state) => Capability::storage_error(module, error, state.as_ref()),
-            Self::FinancialReports(module, state) => Capability::storage_error(module, error, state.as_ref()),
-            Self::PostingTemplates(module, state) => Capability::storage_error(module, error, state.as_ref()),
+            Self::Accounting(module, state) => {
+                Capability::storage_error(module, error, state.as_ref())
+            }
+            Self::ExchangeRates(module, state) => {
+                Capability::storage_error(module, error, state.as_ref())
+            }
+            Self::DocumentsTypst(module, state) => {
+                Capability::storage_error(module, error, state.as_ref())
+            }
+            Self::DocumentsText(module, state) => {
+                Capability::storage_error(module, error, state.as_ref())
+            }
+            Self::FinancialReports(module, state) => {
+                Capability::storage_error(module, error, state.as_ref())
+            }
+            Self::PostingTemplates(module, state) => {
+                Capability::storage_error(module, error, state.as_ref())
+            }
             Self::Eshop(module, state) => Capability::storage_error(module, error, state.as_ref()),
-            Self::BankReconciliation(module, state) => Capability::storage_error(module, error, state.as_ref()),
-            Self::SingleEntryAccounting(module, state) => Capability::storage_error(module, error, state.as_ref()),
+            Self::BankReconciliation(module, state) => {
+                Capability::storage_error(module, error, state.as_ref())
+            }
+            Self::SingleEntryAccounting(module, state) => {
+                Capability::storage_error(module, error, state.as_ref())
+            }
             Self::Sales(module, state) => Capability::storage_error(module, error, state.as_ref()),
-            Self::Companies(module, state) => Capability::storage_error(module, error, state.as_ref()),
-            Self::InventoryValuation(module, state) => Capability::storage_error(module, error, state.as_ref()),
-            Self::Pricing(module, state) => Capability::storage_error(module, error, state.as_ref()),
+            Self::Companies(module, state) => {
+                Capability::storage_error(module, error, state.as_ref())
+            }
+            Self::InventoryValuation(module, state) => {
+                Capability::storage_error(module, error, state.as_ref())
+            }
+            Self::Pricing(module, state) => {
+                Capability::storage_error(module, error, state.as_ref())
+            }
         }
     }
 }
@@ -256,18 +469,38 @@ impl ModuleWriteState {
 impl ModuleWriteOutput {
     pub(crate) fn decorate_response(&self, response: &mut RowResponse<'_>) {
         match self {
-            Self::Accounting(module, state) => Capability::decorate_response(module, state, response),
-            Self::ExchangeRates(module, state) => Capability::decorate_response(module, state, response),
-            Self::DocumentsTypst(module, state) => Capability::decorate_response(module, state, response),
-            Self::DocumentsText(module, state) => Capability::decorate_response(module, state, response),
-            Self::FinancialReports(module, state) => Capability::decorate_response(module, state, response),
-            Self::PostingTemplates(module, state) => Capability::decorate_response(module, state, response),
+            Self::Accounting(module, state) => {
+                Capability::decorate_response(module, state, response)
+            }
+            Self::ExchangeRates(module, state) => {
+                Capability::decorate_response(module, state, response)
+            }
+            Self::DocumentsTypst(module, state) => {
+                Capability::decorate_response(module, state, response)
+            }
+            Self::DocumentsText(module, state) => {
+                Capability::decorate_response(module, state, response)
+            }
+            Self::FinancialReports(module, state) => {
+                Capability::decorate_response(module, state, response)
+            }
+            Self::PostingTemplates(module, state) => {
+                Capability::decorate_response(module, state, response)
+            }
             Self::Eshop(module, state) => Capability::decorate_response(module, state, response),
-            Self::BankReconciliation(module, state) => Capability::decorate_response(module, state, response),
-            Self::SingleEntryAccounting(module, state) => Capability::decorate_response(module, state, response),
+            Self::BankReconciliation(module, state) => {
+                Capability::decorate_response(module, state, response)
+            }
+            Self::SingleEntryAccounting(module, state) => {
+                Capability::decorate_response(module, state, response)
+            }
             Self::Sales(module, state) => Capability::decorate_response(module, state, response),
-            Self::Companies(module, state) => Capability::decorate_response(module, state, response),
-            Self::InventoryValuation(module, state) => Capability::decorate_response(module, state, response),
+            Self::Companies(module, state) => {
+                Capability::decorate_response(module, state, response)
+            }
+            Self::InventoryValuation(module, state) => {
+                Capability::decorate_response(module, state, response)
+            }
             Self::Pricing(module, state) => Capability::decorate_response(module, state, response),
         }
     }
@@ -282,26 +515,45 @@ pub(crate) struct ModuleRowOptions {
 impl ModuleRowOptions {
     pub(crate) fn module_ids(&self) -> Vec<&'static str> {
         let mut modules = Vec::new();
-        if self.accounting.is_some() { modules.push(AccountingCapability.id()); }
-        if self.pricing.is_some() { modules.push(PricingCapability.id()); }
+        if self.accounting.is_some() {
+            modules.push(AccountingCapability.id());
+        }
+        if self.pricing.is_some() {
+            modules.push(PricingCapability.id());
+        }
         modules
     }
 }
 
 impl std::fmt::Debug for ModuleRowOptions {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("ModuleRowOptions").field("modules", &self.module_ids()).finish()
+        formatter
+            .debug_struct("ModuleRowOptions")
+            .field("modules", &self.module_ids())
+            .finish()
     }
 }
 
 impl RowOptions {
-    pub(crate) fn with_pricing(existing: Option<Self>, options: crate::modules::pricing::SaveOptions) -> Result<Self, Status> {
+    pub(crate) fn with_pricing(
+        existing: Option<Self>,
+        options: crate::modules::pricing::SaveOptions,
+    ) -> Result<Self, Status> {
         let pricing_fingerprint = options.fingerprint()?;
-        let mut values = existing.as_ref().map(|options| options.values().clone()).unwrap_or_default();
+        let mut values = existing
+            .as_ref()
+            .map(|options| options.values().clone())
+            .unwrap_or_default();
         if values.pricing.is_some() {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-db05ee95ec7b"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-db05ee95ec7b",
+            ));
         }
-        let prior = existing.as_ref().map(|options| options.fingerprint()).unwrap_or_default();
+        let prior = existing
+            .as_ref()
+            .map(|options| options.fingerprint())
+            .unwrap_or_default();
         let mut fingerprint = b"record-options:pricing:v1".to_vec();
         fingerprint.extend_from_slice(&(prior.len() as u64).to_be_bytes());
         fingerprint.extend_from_slice(prior);
@@ -326,7 +578,13 @@ impl RowOptionsRequest {
         match self {
             Self::Accounting(selection) => {
                 let (options, fingerprint) = AccountingCapability.row_options(selection);
-                RowOptions::new(ModuleRowOptions { accounting: Some(Arc::new(options)), ..Default::default() }, fingerprint)
+                RowOptions::new(
+                    ModuleRowOptions {
+                        accounting: Some(Arc::new(options)),
+                        ..Default::default()
+                    },
+                    fingerprint,
+                )
             }
         }
     }

@@ -79,8 +79,16 @@ impl Capability for CompaniesCapability {
 
     fn reserved_tables(&self) -> &'static [&'static str] {
         match self.0 {
-            CompanyDirectory::SkCz => &["sk_cz_manual_companies", "sk_cz_registry_companies", "sk_cz_company_selections"],
-            CompanyDirectory::International => &["manual_companies", "registry_companies", "company_selections"],
+            CompanyDirectory::SkCz => &[
+                "sk_cz_manual_companies",
+                "sk_cz_registry_companies",
+                "sk_cz_company_selections",
+            ],
+            CompanyDirectory::International => &[
+                "manual_companies",
+                "registry_companies",
+                "company_selections",
+            ],
             CompanyDirectory::Unspecified => unreachable!(),
         }
     }
@@ -91,7 +99,10 @@ impl Capability for CompaniesCapability {
         context: crate::capabilities::contracts::ModuleContext<'_>,
     ) -> Result<(), Status> {
         if context.global {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1e4352f9a533"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-1e4352f9a533",
+            ));
         }
         Ok(())
     }
@@ -113,18 +124,30 @@ impl Capability for CompaniesCapability {
                 continue;
             }
             let Some(Kind::StringValue(value)) = &value.kind else {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-123ecfbe63e4"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-123ecfbe63e4",
+                ));
             };
             if value.len() > 2048 || value.chars().any(char::is_control) {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f6ad71b61310"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-f6ad71b61310",
+                ));
             }
             if name == "name" && value.trim().is_empty() {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5006e8423f55"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-5006e8423f55",
+                ));
             }
             if name == "country_code"
                 && (value.len() != 2 || !value.bytes().all(|c| c.is_ascii_uppercase()))
             {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c33aa96384c6"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-c33aa96384c6",
+                ));
             }
         }
         Ok(())

@@ -30,20 +30,31 @@ impl fmt::Display for DumpReport {
 /// The dump is written under a `.partial` name, read back, and renamed only
 /// after it verifies. An error returned by the procedure removes its temporary
 /// artifacts, so a file under its final name is always a verified dump.
-pub async fn run(
-    config: &DumpConfig,
-    database: &DatabaseConfig,
-) -> Result<DumpReport, String> {
-    fs::create_dir_all(&config.dump_dir).await.map_err(|error| {
-        crate::i18n::text_args("server-detail-dfb138407770", &[("v0", format!("{}", config.dump_dir.display())), ("detail1", format!("{}", error))])
-    })?;
+pub async fn run(config: &DumpConfig, database: &DatabaseConfig) -> Result<DumpReport, String> {
+    fs::create_dir_all(&config.dump_dir)
+        .await
+        .map_err(|error| {
+            crate::i18n::text_args(
+                "server-detail-dfb138407770",
+                &[
+                    ("v0", format!("{}", config.dump_dir.display())),
+                    ("detail1", format!("{}", error)),
+                ],
+            )
+        })?;
     set_mode(&config.dump_dir, 0o700).await?;
 
     // Report an absolute path. `PG_DUMP_DIR` may be relative, and a relative
     // path in a report tells whoever reads it nothing about where the dump is:
     // it is resolved against the server's working directory, not theirs.
     let dump_dir = fs::canonicalize(&config.dump_dir).await.map_err(|error| {
-        crate::i18n::text_args("server-detail-3915383f99ac", &[("v0", format!("{}", config.dump_dir.display())), ("detail1", format!("{}", error))])
+        crate::i18n::text_args(
+            "server-detail-3915383f99ac",
+            &[
+                ("v0", format!("{}", config.dump_dir.display())),
+                ("detail1", format!("{}", error)),
+            ],
+        )
     })?;
     let config = DumpConfig {
         dump_dir,
@@ -129,7 +140,16 @@ async fn dump_and_verify(
     )
     .await?;
     if !verify.success {
-        return Err(crate::i18n::text_args("server-template-49cffd1148dd", &[("v0", format!("{}", describe_failure(&config.restore_binary, &verify.combined_output)))]));
+        return Err(crate::i18n::text_args(
+            "server-template-49cffd1148dd",
+            &[(
+                "v0",
+                format!(
+                    "{}",
+                    describe_failure(&config.restore_binary, &verify.combined_output)
+                ),
+            )],
+        ));
     }
 
     let sha256 = sha256_file(partial_path).await?;
@@ -137,23 +157,40 @@ async fn dump_and_verify(
     // Publish the checksum first. The dump rename below is the commit point, so
     // a file under its final dump name always has its final checksum beside it.
     create_private_file(partial_checksum_path).await?;
-    fs::write(
-        partial_checksum_path,
-        format!("{sha256}  {file_name}\n"),
-    )
-    .await
-    .map_err(|error| {
-        crate::i18n::text_args("server-detail-c5d8a6e4d62d", &[("v0", format!("{}", partial_checksum_path.display())), ("detail1", format!("{}", error))])
-    })?;
+    fs::write(partial_checksum_path, format!("{sha256}  {file_name}\n"))
+        .await
+        .map_err(|error| {
+            crate::i18n::text_args(
+                "server-detail-c5d8a6e4d62d",
+                &[
+                    ("v0", format!("{}", partial_checksum_path.display())),
+                    ("detail1", format!("{}", error)),
+                ],
+            )
+        })?;
     fs::rename(partial_checksum_path, checksum_path)
         .await
         .map_err(|error| {
-            crate::i18n::text_args("server-detail-21bd58a718fa", &[("v0", format!("{}", checksum_path.display())), ("detail1", format!("{}", error))])
+            crate::i18n::text_args(
+                "server-detail-21bd58a718fa",
+                &[
+                    ("v0", format!("{}", checksum_path.display())),
+                    ("detail1", format!("{}", error)),
+                ],
+            )
         })?;
 
     fs::rename(partial_path, final_path)
         .await
-        .map_err(|error| crate::i18n::text_args("server-detail-bebef5b71661", &[("v0", format!("{}", final_path.display())), ("detail1", format!("{}", error))]))?;
+        .map_err(|error| {
+            crate::i18n::text_args(
+                "server-detail-bebef5b71661",
+                &[
+                    ("v0", format!("{}", final_path.display())),
+                    ("detail1", format!("{}", error)),
+                ],
+            )
+        })?;
 
     Ok(DumpReport {
         path: final_path.to_path_buf(),
@@ -165,7 +202,10 @@ async fn dump_and_verify(
 /// operator can act on, so the failure always names the tool that failed.
 fn describe_failure(binary: &str, output: &str) -> String {
     if output.trim().is_empty() {
-        crate::i18n::text_args("server-detail-d5d5fb09f5df", &[("v0", format!("{}", binary))])
+        crate::i18n::text_args(
+            "server-detail-d5d5fb09f5df",
+            &[("v0", format!("{}", binary))],
+        )
     } else {
         format!("{binary} failed:\n{output}")
     }
@@ -179,7 +219,15 @@ async fn create_private_file(path: &Path) -> Result<(), String> {
         .mode(0o600)
         .open(path)
         .await
-        .map_err(|error| crate::i18n::text_args("server-detail-67de14f24744", &[("v0", format!("{}", path.display())), ("detail1", format!("{}", error))]))?;
+        .map_err(|error| {
+            crate::i18n::text_args(
+                "server-detail-67de14f24744",
+                &[
+                    ("v0", format!("{}", path.display())),
+                    ("detail1", format!("{}", error)),
+                ],
+            )
+        })?;
     Ok(())
 }
 
@@ -187,21 +235,38 @@ async fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
     fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
         .await
         .map_err(|error| {
-            crate::i18n::text_args("server-detail-7a472ca9f06c", &[("v0", format!("{}", path.display())), ("detail1", format!("{}", error))])
+            crate::i18n::text_args(
+                "server-detail-7a472ca9f06c",
+                &[
+                    ("v0", format!("{}", path.display())),
+                    ("detail1", format!("{}", error)),
+                ],
+            )
         })
 }
 
 async fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = fs::File::open(path)
-        .await
-        .map_err(|error| crate::i18n::text_args("server-detail-f330554a2b46", &[("v0", format!("{}", path.display())), ("detail1", format!("{}", error))]))?;
+    let mut file = fs::File::open(path).await.map_err(|error| {
+        crate::i18n::text_args(
+            "server-detail-f330554a2b46",
+            &[
+                ("v0", format!("{}", path.display())),
+                ("detail1", format!("{}", error)),
+            ],
+        )
+    })?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; 64 * 1024];
     loop {
-        let read = file
-            .read(&mut buffer)
-            .await
-            .map_err(|error| crate::i18n::text_args("server-detail-f330554a2b46", &[("v0", format!("{}", path.display())), ("detail1", format!("{}", error))]))?;
+        let read = file.read(&mut buffer).await.map_err(|error| {
+            crate::i18n::text_args(
+                "server-detail-f330554a2b46",
+                &[
+                    ("v0", format!("{}", path.display())),
+                    ("detail1", format!("{}", error)),
+                ],
+            )
+        })?;
         if read == 0 {
             break;
         }
@@ -277,4 +342,3 @@ mod tests {
         assert!(entries(&dir).await.is_empty(), "{:?}", entries(&dir).await);
     }
 }
-

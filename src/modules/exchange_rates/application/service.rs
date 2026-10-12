@@ -3,7 +3,8 @@ use tonic::Status;
 
 use super::capability::ExchangeRatesCapability;
 use crate::currency_conversion::{
-    ConversionDetails, ConversionQuote, ConversionRequest, CurrencyConversion, ConversionContext, ConversionResult, ConversionRecord,
+    ConversionContext, ConversionDetails, ConversionQuote, ConversionRecord, ConversionRequest,
+    ConversionResult, CurrencyConversion,
 };
 
 impl CurrencyConversion for ExchangeRatesCapability {
@@ -15,7 +16,9 @@ impl CurrencyConversion for ExchangeRatesCapability {
         result: &ConversionResult,
     ) -> Result<ConversionRecord, Status> {
         let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
-            .bind(&request.profile_name).fetch_one(&mut **tx).await
+            .bind(&request.profile_name)
+            .fetch_one(&mut **tx)
+            .await
             .map_err(|error| crate::error::internal(error.to_string()))?;
         super::storage::insert(tx, schema_id, request, context, result).await
     }
@@ -26,7 +29,10 @@ impl CurrencyConversion for ExchangeRatesCapability {
         request: &ConversionRequest,
     ) -> Result<ConversionQuote, Status> {
         if request.original.currency() == request.target_currency && request.options.is_some() {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-99478c35ba90"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-99478c35ba90",
+            ));
         }
         self.validate_currency(
             connection,
@@ -54,7 +60,10 @@ impl CurrencyConversion for ExchangeRatesCapability {
         .map_err(error)?;
         let converted = conversion.accounting_money().map_err(error)?;
         if converted.currency() != request.target_currency {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-93894b8ed106"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-93894b8ed106",
+            ));
         }
         let official = conversion.official_observation();
         let custom = conversion.custom_rate();
@@ -105,7 +114,10 @@ impl CurrencyConversion for ExchangeRatesCapability {
 
     async fn validate_source(&self, source_id: &str) -> Result<(), Status> {
         if super::source(source_id).is_none() {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-29ec6b3679c1"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-29ec6b3679c1",
+            ));
         }
         Ok(())
     }

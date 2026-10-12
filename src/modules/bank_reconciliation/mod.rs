@@ -61,7 +61,10 @@ impl Capability for BankReconciliationCapability {
         context: ModuleContext<'_>,
     ) -> Result<(), Status> {
         if context.global {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a4f564661be0"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-a4f564661be0",
+            ));
         }
         Ok(())
     }
@@ -78,7 +81,10 @@ impl Capability for BankReconciliationCapability {
                 .await
                 .map_err(crate::error::internal)?;
         if exists {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-776aa6cf542e"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-776aa6cf542e",
+            ));
         }
         Ok(())
     }
@@ -100,7 +106,10 @@ impl Capability for BankReconciliationCapability {
         .await
         .map_err(crate::error::internal)?;
         if exists {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-00725f9887a2"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-00725f9887a2",
+            ));
         }
         Ok(())
     }
@@ -143,7 +152,10 @@ impl Capability for BankReconciliationCapability {
                 OR EXISTS (SELECT 1 FROM bank_allocations WHERE table_id = $1)")
                 .bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if used {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-51272349adcc"));
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-51272349adcc",
+                ));
             }
         }
         Ok(())
@@ -178,7 +190,10 @@ impl Capability for BankReconciliationCapability {
                 continue;
             }
             if context.mutation == RowMutation::Delete {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-a117a44e6e74"));
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-a117a44e6e74",
+                ));
             }
             let columns = bindings::columns(&mut **tx, context.table.table_definition_id).await?;
             for column in columns.iter().filter(|column| {
@@ -195,7 +210,10 @@ impl Capability for BankReconciliationCapability {
                         .and_then(|previous| previous.get(&column.physical));
                     let unchanged = matches!(&value.kind, Some(prost_types::value::Kind::StringValue(value)) if prior == Some(value));
                     if !unchanged {
-                        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-ef7a112559ad"));
+                        return Err(crate::i18n::status(
+                            tonic::Code::FailedPrecondition,
+                            "server-ef7a112559ad",
+                        ));
                     }
                 }
             }
@@ -215,7 +233,10 @@ impl Capability for BankReconciliationCapability {
                 .await
                 .map_err(crate::error::internal)?;
         if history {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-bc9ae91301b1"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-bc9ae91301b1",
+            ));
         }
         sqlx::query("DELETE FROM bank_audit_events WHERE schema_id = $1")
             .bind(schema)

@@ -1,18 +1,23 @@
-use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
+use crate::catalog::shared::object_naming::{
+    column_index_name, foreign_key_index_name, foreign_key_name,
+};
+use crate::column_types::money::normalize_currency_code;
 use crate::db::DatabaseContext;
 use crate::quantity_ledger::provision_quantity_ledger_system_table;
-use crate::column_types::money::normalize_currency_code;
-use crate::catalog::shared::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
+use crate::table_definition::managed_table::{ManagedTableKind, link_version_column_name};
+use crate::table_definition::models::{
+    GeneratedAliases, expand_generated_columns, link_target, map_field_type,
+    validate_ledger_configuration,
+};
+use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_column_alias, validate_profile_scope, validate_table_identifier,
 };
-use crate::table_definition::models::{GeneratedAliases, expand_generated_columns, link_target, map_field_type, validate_ledger_configuration};
 use crate::table_validation::config::{default_field_validation, serialize_field_validation};
-use crate::table_definition::managed_table::{ManagedTableKind, link_version_column_name};
+use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, MoneyRounding, TableDefinitionResponse,
 };
-use common::alias::{canonical_alias, canonical_table_name};
 use sqlx::{Postgres, Transaction};
 use std::collections::HashSet;
 use tonic::Status;
@@ -91,9 +96,9 @@ async fn save_added_columns(
 
     match execute_add_columns(&mut tx, prepared).await {
         Ok(response) => {
-            schema_change.commit(tx)
-                .await
-                .map_err(|e| crate::error::internal(format!("Failed to commit transaction: {}", e)))?;
+            schema_change.commit(tx).await.map_err(|e| {
+                crate::error::internal(format!("Failed to commit transaction: {}", e))
+            })?;
             Ok(response)
         }
         Err(e) => {
@@ -103,20 +108,30 @@ async fn save_added_columns(
     }
 }
 
-pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddColumns, Status> {
+pub(crate) fn prepare_add_columns(
+    request: AddTableColumnsRequest,
+) -> Result<PreparedAddColumns, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d00d91ff597c"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-d00d91ff597c",
+        ));
     }
 
-    let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
+    let table_name =
+        validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
     if request.columns.is_empty() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7d58b611f867"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-7d58b611f867",
+        ));
     }
     crate::capabilities::registry().validate_column_additions(&request.columns)?;
     let required_modules = crate::capabilities::registry().definition_modules(
         &common::proto::komp_ac::table_definition::PostTableDefinitionRequest {
-            columns: request.columns.clone(), ..Default::default()
+            columns: request.columns.clone(),
+            ..Default::default()
         },
     );
     for column in &request.columns {
@@ -141,14 +156,23 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
         let column = expanded.definition;
         let display_name = validate_column_alias(&column.name)?;
         if !seen_columns.insert(canonical_alias(&display_name)) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-0e4fc6ecaeaf", &[("v0", format!("{}", display_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-0e4fc6ecaeaf",
+                &[("v0", format!("{}", display_name))],
+            ));
         }
 
         let is_money = column.field_type.eq_ignore_ascii_case("money");
-        let rounding = MoneyRounding::try_from(column.rounding)
-            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-67bde3d7060c"))?;
+        let rounding = MoneyRounding::try_from(column.rounding).map_err(|_| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-67bde3d7060c")
+        })?;
         if !is_money && rounding != MoneyRounding::None {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c455f6709a45", &[("v0", format!("{}", display_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-c455f6709a45",
+                &[("v0", format!("{}", display_name))],
+            ));
         }
         let currency = if is_money {
             if column.currency.is_empty() {
@@ -158,7 +182,11 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
             }
         } else {
             if !column.currency.is_empty() {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-87b9f417f08f", &[("v0", format!("{}", display_name))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-87b9f417f08f",
+                    &[("v0", format!("{}", display_name))],
+                ));
             }
             None
         };
@@ -181,10 +209,18 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
     for index in request.indexes {
         let index = validate_column_alias(&index)?;
         if !seen_indexes.insert(index.clone()) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c051a5e1c9b5", &[("v0", format!("{}", index))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-c051a5e1c9b5",
+                &[("v0", format!("{}", index))],
+            ));
         }
         if !requested_column_names.contains(index.as_str()) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-de64ba0281bc", &[("v0", format!("{}", index))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-de64ba0281bc",
+                &[("v0", format!("{}", index))],
+            ));
         }
 
         indexes.push(index);
@@ -217,15 +253,14 @@ pub(crate) async fn execute_add_columns(
             .iter()
             .any(|column| column.quantity_ledger || column.boolean_ledger != 0)
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-dea7d479fa5c"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-dea7d479fa5c",
+        ));
     }
     if prepared.columns.iter().any(|column| column.quantity_ledger) {
-        provision_quantity_ledger_system_table(
-            tx,
-            resolved.schema_id,
-            &resolved.schema_name,
-        )
-        .await?;
+        provision_quantity_ledger_system_table(tx, resolved.schema_id, &resolved.schema_name)
+            .await?;
     }
 
     let table_def = sqlx::query_as::<_, ExistingTableDefinition>(
@@ -246,17 +281,27 @@ pub(crate) async fn execute_add_columns(
         "SELECT COALESCE(definition.default_currency, profile.accounting_currency)
          FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
          WHERE definition.id = $1",
-    ).bind(table_def.id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    )
+    .bind(table_def.id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
     for column in &mut prepared.columns {
         if column.field_type.eq_ignore_ascii_case("money") {
             column.currency = Some(super::post_table_definition::resolve_money_currency(
-                column.currency.as_deref(), default_currency.as_deref(), &column.display_name,
+                column.currency.as_deref(),
+                default_currency.as_deref(),
+                &column.display_name,
             )?);
         }
     }
     let source = crate::catalog::shared::table_source::load(&mut **tx, table_def.id).await?;
-    crate::catalog::shared::features::CatalogFeatures::new(table_def.table_kind, &source.relation, source.storage.as_ref())
-        .require(common::proto::komp_ac::table_definition::CatalogFeature::AddColumns)?;
+    crate::catalog::shared::features::CatalogFeatures::new(
+        table_def.table_kind,
+        &source.relation,
+        source.storage.as_ref(),
+    )
+    .require(common::proto::komp_ac::table_definition::CatalogFeature::AddColumns)?;
     let mut stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
             .map_err(|e| crate::error::internal(format!("Failed to parse table columns: {}", e)))?;
@@ -269,7 +314,14 @@ pub(crate) async fn execute_add_columns(
         .collect::<HashSet<_>>();
     for column in &prepared.columns {
         if existing_columns.contains(&canonical_alias(&column.display_name)) {
-            return Err(crate::i18n::status_args(tonic::Code::AlreadyExists, "server-template-24c7de2a7783", &[("v0", format!("{}", column.display_name)), ("v1", format!("{}", prepared.table_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::AlreadyExists,
+                "server-template-24c7de2a7783",
+                &[
+                    ("v0", format!("{}", column.display_name)),
+                    ("v1", format!("{}", prepared.table_name)),
+                ],
+            ));
         }
     }
 
@@ -289,7 +341,12 @@ pub(crate) async fn execute_add_columns(
 
     let modules = crate::capabilities::for_table_on(&mut **tx, table_def.id).await?;
     modules.require_modules(&prepared.required_modules)?;
-    modules.validate_field_types(prepared.columns.iter().map(|column| column.field_type.as_str()))?;
+    modules.validate_field_types(
+        prepared
+            .columns
+            .iter()
+            .map(|column| column.field_type.as_str()),
+    )?;
 
     let additions = prepared
         .columns
@@ -325,14 +382,20 @@ pub(crate) async fn execute_add_columns(
         };
 
         if prepared.indexes.contains(&column.display_name) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d940677b096e", &[("v0", format!("{}", column.display_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-d940677b096e",
+                &[("v0", format!("{}", column.display_name))],
+            ));
         }
 
         if canonical_table_name(&linked_table) == canonical_table_name(&stored_table_name) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-f59242d48af6", &[("v0", format!("{}", column.display_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-f59242d48af6",
+                &[("v0", format!("{}", column.display_name))],
+            ));
         }
-
-
 
         let linked = sqlx::query_as::<_, (i64, String)>(
             r#"SELECT definition.id, target_schema.name
@@ -350,7 +413,13 @@ pub(crate) async fn execute_add_columns(
         .fetch_optional(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Linked table lookup failed: {}", e)))?
-        .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-fae56fa54aed", &[("v0", format!("{}", linked_table))]))?;
+        .ok_or_else(|| {
+            crate::i18n::status_args(
+                tonic::Code::NotFound,
+                "server-template-fae56fa54aed",
+                &[("v0", format!("{}", linked_table))],
+            )
+        })?;
 
         resolved_links.push((column.physical_name.clone(), linked.0, linked.1));
     }
@@ -523,30 +592,28 @@ pub(crate) async fn execute_add_columns(
             .map_err(|e| crate::error::internal(format!("Index creation failed: {}", e)))?;
     }
 
-    crate::search::enqueue_table_search_reindex(
-        tx,
-        &physical_schema,
-        &stored_table_name,
-    )
-    .await
-    .map_err(|error| crate::error::internal(format!(
-        "Failed to enqueue table search reindex: {error}"
-    )))?;
+    crate::search::enqueue_table_search_reindex(tx, &physical_schema, &stored_table_name)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to enqueue table search reindex: {error}"))
+        })?;
 
-    crate::capabilities::registry().definition(
-        tx,
-        crate::capabilities::DefinitionPhase::AfterChange,
-        crate::capabilities::DefinitionContext {
-            schema_id: resolved.schema_id,
-            profile_name: &physical_schema,
-            table_definition_id: Some(table_def.id),
-            table_name: &stored_table_name,
-            global: resolved.is_global,
-            profile_is_new: false,
-        },
-        &[],
-        None,
-    ).await?;
+    crate::capabilities::registry()
+        .definition(
+            tx,
+            crate::capabilities::DefinitionPhase::AfterChange,
+            crate::capabilities::DefinitionContext {
+                schema_id: resolved.schema_id,
+                profile_name: &physical_schema,
+                table_definition_id: Some(table_def.id),
+                table_name: &stored_table_name,
+                global: resolved.is_global,
+                profile_is_new: false,
+            },
+            &[],
+            None,
+        )
+        .await?;
     Ok(TableDefinitionResponse {
         success: true,
         sql: format!("{}\n{}", alter_sql, index_sql.join("\n")),
@@ -613,7 +680,11 @@ fn generate_index_sql(
                 .iter()
                 .find(|column| &column.display_name == display_name)
                 .ok_or_else(|| {
-                    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-25d8b0f138ea", &[("v0", format!("{}", display_name))])
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-25d8b0f138ea",
+                        &[("v0", format!("{}", display_name))],
+                    )
                 })?;
 
             Ok(format!(

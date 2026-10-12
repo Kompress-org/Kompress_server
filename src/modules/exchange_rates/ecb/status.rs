@@ -138,7 +138,9 @@ pub async fn ecb_pipeline_status(
     };
 
     let batches = load_batches(pool, limit).await?;
-    let import_running = batches.iter().any(|batch| batch.status == ImportBatchStatus::Running);
+    let import_running = batches
+        .iter()
+        .any(|batch| batch.status == ImportBatchStatus::Running);
 
     let covered_currencies = match verified_through_date {
         Some(date) => load_covered_currencies(pool, date).await?,

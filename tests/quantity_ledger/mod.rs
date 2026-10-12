@@ -1,7 +1,7 @@
-use server::db::DatabaseContext;
 use crate::common::{setup_isolated_db, setup_isolated_db_with_max_connections, test_profile_name};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
+use server::db::DatabaseContext;
 use server::quantity_ledger::{
     PostQuantityEntry, QuantityChange, QuantityType, get_current_quantity, post_quantity_entry,
 };
@@ -92,7 +92,11 @@ async fn quantity_entries_keep_running_balance_in_one_system_table() {
          JOIN table_definitions definition ON definition.id = binding.table_definition_id
          JOIN schemas profile ON profile.id = definition.schema_id
          WHERE profile.name = $1 AND definition.table_name = 'quantity_ledger'",
-    ).bind(&profile_name).fetch_one(&pool).await.unwrap();
+    )
+    .bind(&profile_name)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(storage["relation"], "quantity_ledger");
     assert_eq!(storage["row_scope"]["kind"], "profile");
     assert_eq!(storage["row_scope"]["column"], "schema_id");
@@ -165,10 +169,12 @@ async fn concurrent_first_entries_do_not_lose_a_change() {
     let profile_name = test_profile_name(&pool).await;
     let ledger_table = "quantity_ledger";
     let mut blocker = pool.begin().await.unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!("LOCK TABLE {ledger_table} IN SHARE MODE")))
-        .execute(&mut *blocker)
-        .await
-        .expect("ledger inserts must wait until every writer is contending");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "LOCK TABLE {ledger_table} IN SHARE MODE"
+    )))
+    .execute(&mut *blocker)
+    .await
+    .expect("ledger inserts must wait until every writer is contending");
 
     let barrier = Arc::new(Barrier::new(WRITERS));
     let mut tasks = JoinSet::new();
@@ -206,7 +212,9 @@ async fn concurrent_first_entries_do_not_lose_a_change() {
                 break;
             }
             if let Some(result) = tasks.try_join_next() {
-                panic!("quantity writer completed before lock contention was established: {result:?}");
+                panic!(
+                    "quantity writer completed before lock contention was established: {result:?}"
+                );
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -249,16 +257,34 @@ async fn concurrent_first_entries_do_not_lose_a_change() {
 #[serial]
 async fn money_balance_follows_rusty_money_rounding_at_decimal_precision_limit() {
     let (pool, profile_name) = setup_quantity_ledger().await;
-    let initial = post_quantity_entry(&pool, entry(
-        &profile_name, "exact-money", QuantityType::Money, "EUR",
-        QuantityChange::Add(dec!(792281625142643375935439503.35)),
-    )).await.unwrap();
-    let rounded = post_quantity_entry(&pool, entry(
-        &profile_name, "exact-money", QuantityType::Money, "EUR",
-        QuantityChange::Add(dec!(0.01)),
-    )).await.unwrap();
+    let initial = post_quantity_entry(
+        &pool,
+        entry(
+            &profile_name,
+            "exact-money",
+            QuantityType::Money,
+            "EUR",
+            QuantityChange::Add(dec!(792281625142643375935439503.35)),
+        ),
+    )
+    .await
+    .unwrap();
+    let rounded = post_quantity_entry(
+        &pool,
+        entry(
+            &profile_name,
+            "exact-money",
+            QuantityType::Money,
+            "EUR",
+            QuantityChange::Add(dec!(0.01)),
+        ),
+    )
+    .await
+    .unwrap();
     assert_eq!(rounded.balance, dec!(792281625142643375935439503.4));
-    let current = get_current_quantity(&pool, &profile_name, "exact-money").await.unwrap();
+    let current = get_current_quantity(&pool, &profile_name, "exact-money")
+        .await
+        .unwrap();
     assert_ne!(current.id, initial.id);
     assert_eq!(current.id, rounded.id);
     assert_eq!(current.balance, rounded.balance);
@@ -271,21 +297,44 @@ async fn shared_quantity_storage_isolates_profiles_and_search_jobs() {
     let (pool, first_profile) = setup_quantity_ledger().await;
     let second_profile = format!("quantity_other_{}", uuid::Uuid::new_v4().simple());
     server::table_definition::create_profile(&pool, &second_profile, Some("EUR"))
-        .await.unwrap();
+        .await
+        .unwrap();
     for (profile, amount) in [(&first_profile, dec!(10)), (&second_profile, dec!(25))] {
-        post_quantity_entry(&pool, entry(profile, "stock", QuantityType::Integer, "piece", QuantityChange::Add(amount)))
-            .await.unwrap();
+        post_quantity_entry(
+            &pool,
+            entry(
+                profile,
+                "stock",
+                QuantityType::Integer,
+                "piece",
+                QuantityChange::Add(amount),
+            ),
+        )
+        .await
+        .unwrap();
     }
     for (profile, expected) in [(&first_profile, dec!(10)), (&second_profile, dec!(25))] {
-        assert_eq!(get_current_quantity(&pool, profile, "stock").await.unwrap().balance, expected);
+        assert_eq!(
+            get_current_quantity(&pool, profile, "stock")
+                .await
+                .unwrap()
+                .balance,
+            expected
+        );
         let table_id: i64 = sqlx::query_scalar(
             "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
              WHERE profile.name = $1 AND definition.table_name = 'quantity_ledger'",
         ).bind(profile).fetch_one(&pool).await.unwrap();
-        let source = server::catalog::shared::table_source::load(&*pool, table_id).await.unwrap();
+        let source = server::catalog::shared::table_source::load(&*pool, table_id)
+            .await
+            .unwrap();
         let balances: Vec<Decimal> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT balance FROM {} ledger", source.read_sql(),
-        ))).fetch_all(&pool).await.unwrap();
+            "SELECT balance FROM {} ledger",
+            source.read_sql(),
+        )))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
         assert_eq!(balances, vec![expected]);
         let jobs: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM search_index_outbox WHERE profile_name = $1 AND table_name = 'quantity_ledger'",

@@ -52,22 +52,32 @@ impl AssignmentSource {
                 .iter()
                 .any(Option::is_some)
             {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ec295ebbf289"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-ec295ebbf289",
+                ));
             }
             return Ok(None);
         };
         if table_id == source.table_id {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-68608b048c13"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-68608b048c13",
+            ));
         }
         let table = table_source::load(&mut *connection, table_id).await?;
         if table.schema_id != schema_id {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d1bfd9f15167"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-d1bfd9f15167",
+            ));
         }
         let columns = source::columns(&mut *connection, table_id).await?;
         let customer = source::column(
             &columns,
-            customer_id
-                .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-4260f3ca1f85"))?,
+            customer_id.ok_or_else(|| {
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-4260f3ca1f85")
+            })?,
         )?;
         let list = source::column(
             &columns,
@@ -81,10 +91,16 @@ impl AssignmentSource {
             .as_ref()
             .is_some_and(|column| column.target_table != Some(customer_target))
         {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a4bcbe78da6d"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-a4bcbe78da6d",
+            ));
         }
         if list.require_link()? != source.list.require_link()? || customer.id == list.id {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d155aa757c02"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-d155aa757c02",
+            ));
         }
         let valid_from = from_id.map(|id| source::column(&columns, id)).transpose()?;
         let valid_until = until_id
@@ -137,7 +153,10 @@ impl AssignmentSource {
                 .map_err(crate::error::internal)?
                 != Some(source_id)
             {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-59c3adee3b6b"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-59c3adee3b6b",
+                ));
             }
             let customer = RecordIdentity::new(
                 self.customer.require_link()?,
@@ -154,7 +173,10 @@ impl AssignmentSource {
             };
             assignment.validity.validate()?;
             if assignment.id <= 0 || assignment.list_id <= 0 || !ids.insert(assignment.id) {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3aa805ccb1e6"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-3aa805ccb1e6",
+                ));
             }
             assignments.push(assignment);
         }
@@ -178,7 +200,14 @@ pub(super) fn validate(assignments: &[CustomerAssignment]) -> Result<(), Status>
     }
     for pair in sorted.windows(2) {
         if pair[0].customer == pair[1].customer && pair[0].validity.overlaps(pair[1].validity) {
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-6c380557127d", &[("v0", format!("{}", pair[0].id)), ("v1", format!("{}", pair[1].id))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-6c380557127d",
+                &[
+                    ("v0", format!("{}", pair[0].id)),
+                    ("v1", format!("{}", pair[1].id)),
+                ],
+            ));
         }
     }
     Ok(())

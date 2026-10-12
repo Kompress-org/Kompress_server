@@ -21,7 +21,8 @@ pub async fn record(
     .await?;
     if change == RowChange::Upsert {
         let source =
-            crate::catalog::shared::table_source::load(&mut **tx, table.table_definition_id).await?;
+            crate::catalog::shared::table_source::load(&mut **tx, table.table_definition_id)
+                .await?;
         let visible: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM {} changed_row WHERE id = $1)",
             source.read_sql(),
@@ -31,7 +32,10 @@ pub async fn record(
         .await
         .map_err(crate::error::internal)?;
         if !visible {
-            return Err(crate::i18n::status(tonic::Code::NotFound, "server-4f48c00ff555"));
+            return Err(crate::i18n::status(
+                tonic::Code::NotFound,
+                "server-4f48c00ff555",
+            ));
         }
     }
     crate::search::enqueue_search_index_job(

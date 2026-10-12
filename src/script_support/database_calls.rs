@@ -88,7 +88,11 @@ pub fn roles_of(function: &str) -> Option<DatabaseCall> {
 /// Where a call's own arguments stop being names and start being expressions
 /// that may hold further calls.
 pub fn nested_expressions_start_at(function: &str) -> Option<usize> {
-    matches!(function, "quantity-add" | "quantity-subtract" | "boolean-contribute").then_some(3)
+    matches!(
+        function,
+        "quantity-add" | "quantity-subtract" | "boolean-contribute"
+    )
+    .then_some(3)
 }
 
 #[cfg(test)]

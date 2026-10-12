@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, sync::{OnceLock, RwLock}};
+use std::{
+    collections::BTreeMap,
+    sync::{OnceLock, RwLock},
+};
 
 use super::{DirectRateSource, ExchangeRateError};
 
@@ -18,7 +21,12 @@ pub fn install_sources(
                 .iter()
                 .any(|registered| registered.id() == candidate.id())
         {
-            return Err(ExchangeRateError::InvalidConfiguration(crate::i18n::text_args("server-extra-dec04697a3eb", &[("v0", format!("{}", candidate.id()))])));
+            return Err(ExchangeRateError::InvalidConfiguration(
+                crate::i18n::text_args(
+                    "server-extra-dec04697a3eb",
+                    &[("v0", format!("{}", candidate.id()))],
+                ),
+            ));
         }
     }
     let registry = SOURCES.get_or_init(|| RwLock::new(BTreeMap::new()));
@@ -28,7 +36,12 @@ pub fn install_sources(
     for candidate in sources {
         if let Some(registered) = registry.get(candidate.id()) {
             if !std::ptr::eq(*registered, *candidate) {
-                return Err(ExchangeRateError::InvalidConfiguration(crate::i18n::text_args("server-extra-941961ae70c0", &[("v0", format!("{}", candidate.id()))])));
+                return Err(ExchangeRateError::InvalidConfiguration(
+                    crate::i18n::text_args(
+                        "server-extra-941961ae70c0",
+                        &[("v0", format!("{}", candidate.id()))],
+                    ),
+                ));
             }
         } else {
             registry.insert(candidate.id(), *candidate);

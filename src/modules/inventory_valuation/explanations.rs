@@ -62,12 +62,15 @@ pub(super) async fn load(
         let (source, operation, reason, reference) = match saved.remove(&event.id) {
             Some(value) => value,
             None => {
-                let (drafts, operation, reason) = prepared
-                    .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-746e4e9b8230"))?;
+                let (drafts, operation, reason) = prepared.ok_or_else(|| {
+                    crate::i18n::status(tonic::Code::DataLoss, "server-746e4e9b8230")
+                })?;
                 let draft = drafts
                     .iter()
                     .find(|draft| draft.event.id == event.id)
-                    .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-746e4e9b8230"))?;
+                    .ok_or_else(|| {
+                        crate::i18n::status(tonic::Code::DataLoss, "server-746e4e9b8230")
+                    })?;
                 (
                     draft.source.clone(),
                     operation,

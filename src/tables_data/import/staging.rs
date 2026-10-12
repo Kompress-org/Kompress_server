@@ -1,8 +1,8 @@
+use super::ImportStatus;
 use common::proto::komp_ac::tables_data::TableDataImportRow;
 use sqlx::{PgPool, Postgres, QueryBuilder};
 use tonic::Status;
 use uuid::Uuid;
-use super::ImportStatus;
 
 const MAX_STAGE_ROWS: usize = 10_000;
 
@@ -71,13 +71,23 @@ pub(crate) async fn stage(
     rows: Vec<TableDataImportRow>,
 ) -> Result<(i64, i64), Status> {
     if rows.is_empty() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2344271c165d"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-2344271c165d",
+        ));
     }
     if rows.len() > MAX_STAGE_ROWS {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-aea18327d507", &[("v0", format!("{}", MAX_STAGE_ROWS))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-aea18327d507",
+            &[("v0", format!("{}", MAX_STAGE_ROWS))],
+        ));
     }
     if expected_table_revision <= 0 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ea12b4dd2f14"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-ea12b4dd2f14",
+        ));
     }
 
     let staged_rows = i64::try_from(rows.len())
@@ -95,10 +105,16 @@ pub(crate) async fn stage(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to lock import session: {error}")))?;
     let Some((status, profile_name)) = session else {
-        return Err(crate::i18n::status(tonic::Code::NotFound, "server-8336a818d8a7"));
+        return Err(crate::i18n::status(
+            tonic::Code::NotFound,
+            "server-8336a818d8a7",
+        ));
     };
     if status != ImportStatus::Staging {
-        return Err(crate::i18n::status(tonic::Code::NotFound, "server-8336a818d8a7"));
+        return Err(crate::i18n::status(
+            tonic::Code::NotFound,
+            "server-8336a818d8a7",
+        ));
     }
 
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
@@ -113,7 +129,9 @@ pub(crate) async fn stage(
     .bind(resolved.table_definition_id)
     .fetch_optional(&mut *transaction)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to lock import table definition: {error}")))?
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to lock import table definition: {error}"))
+    })?
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-d9f084f222b7"))?;
     if expected_table_revision != current_revision {
         return Err(revision_changed(
@@ -132,9 +150,12 @@ pub(crate) async fn stage(
     .bind(&resolved.table_name)
     .fetch_optional(&mut *transaction)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load staged table definition: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to load staged table definition: {error}"))
+    })?;
     if let Some((table_definition_id, table_revision)) = staged_definition {
-        if table_definition_id != resolved.table_definition_id || table_revision != current_revision {
+        if table_definition_id != resolved.table_definition_id || table_revision != current_revision
+        {
             return Err(revision_changed(
                 &resolved.table_name,
                 table_revision,
@@ -153,34 +174,78 @@ pub(crate) async fn stage(
         .bind(current_revision)
         .execute(&mut *transaction)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to snapshot import table definition: {error}")))?;
+        .map_err(|error| {
+            crate::error::internal(format!(
+                "Failed to snapshot import table definition: {error}"
+            ))
+        })?;
     }
 
     let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
-        &mut *transaction, resolved.table_definition_id, &[],
-    ).await.map_err(|error| crate::error::internal(format!("Failed to load import column names: {error}")))?;
+        &mut *transaction,
+        resolved.table_definition_id,
+        &[],
+    )
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to load import column names: {error}"))
+    })?;
     let mut column_names = crate::catalog::shared::row_data::ColumnNames::from_mappings(&mappings)?;
-    let bindings = crate::capabilities::registry().value_bindings(&mut *transaction, resolved.table_definition_id).await?;
+    let bindings = crate::capabilities::registry()
+        .value_bindings(&mut *transaction, resolved.table_definition_id)
+        .await?;
     bindings.add_input_names(&mut column_names)?;
     let import_bindings = bindings.import_bindings();
-    let rows = rows.into_iter().map(|mut row| {
-        let reference_match = common::proto::komp_ac::tables_data::ImportReferenceMatch::try_from(row.reference_match)
-            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-09801fb056e5"))?;
-        if reference_match == common::proto::komp_ac::tables_data::ImportReferenceMatch::Id
-            && !import_bindings.iter().any(|binding| binding.reference)
-        {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9ebd4c8e4744"));
-        }
-        row.data = crate::catalog::shared::row_data::PhysicalRow::from_public(row.data, &column_names, &["deleted"])?.into_inner();
-        let display_columns = row.link_display_columns.into_iter().map(|name| (name, ())).collect();
-        row.link_display_columns = crate::catalog::shared::row_data::PhysicalRow::from_public(
-            display_columns, &column_names, &[],
-        )?.into_inner().into_keys().collect();
-        if import_bindings.iter().any(|binding| row.link_display_columns.iter().any(|name| name == binding.physical_name)) {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5803dcd12c40"));
-        }
-        Ok(row)
-    }).collect::<Result<Vec<_>, Status>>()?;
+    let rows = rows
+        .into_iter()
+        .map(|mut row| {
+            let reference_match =
+                common::proto::komp_ac::tables_data::ImportReferenceMatch::try_from(
+                    row.reference_match,
+                )
+                .map_err(|_| {
+                    crate::i18n::status(tonic::Code::InvalidArgument, "server-09801fb056e5")
+                })?;
+            if reference_match == common::proto::komp_ac::tables_data::ImportReferenceMatch::Id
+                && !import_bindings.iter().any(|binding| binding.reference)
+            {
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-9ebd4c8e4744",
+                ));
+            }
+            row.data = crate::catalog::shared::row_data::PhysicalRow::from_public(
+                row.data,
+                &column_names,
+                &["deleted"],
+            )?
+            .into_inner();
+            let display_columns = row
+                .link_display_columns
+                .into_iter()
+                .map(|name| (name, ()))
+                .collect();
+            row.link_display_columns = crate::catalog::shared::row_data::PhysicalRow::from_public(
+                display_columns,
+                &column_names,
+                &[],
+            )?
+            .into_inner()
+            .into_keys()
+            .collect();
+            if import_bindings.iter().any(|binding| {
+                row.link_display_columns
+                    .iter()
+                    .any(|name| name == binding.physical_name)
+            }) {
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-5803dcd12c40",
+                ));
+            }
+            Ok(row)
+        })
+        .collect::<Result<Vec<_>, Status>>()?;
 
     let mut insert = QueryBuilder::<Postgres>::new(
         "INSERT INTO table_data_import_staged_rows (import_id, table_name, row_payload) ",
@@ -221,16 +286,17 @@ pub(crate) async fn staged_tables_for_actor(
     import_id: Uuid,
     actor_id: Uuid,
 ) -> Result<(String, Vec<String>, Option<i64>), Status> {
-    let (profile_name, status, inserted_rows) = sqlx::query_as::<_, (String, ImportStatus, Option<i64>)>(
-        r#"SELECT profile_name, status, inserted_rows
+    let (profile_name, status, inserted_rows) =
+        sqlx::query_as::<_, (String, ImportStatus, Option<i64>)>(
+            r#"SELECT profile_name, status, inserted_rows
            FROM table_data_imports WHERE id = $1 AND actor_id = $2"#,
-    )
-    .bind(import_id)
-    .bind(actor_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to load import session: {error}")))?
-    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-8336a818d8a7"))?;
+        )
+        .bind(import_id)
+        .bind(actor_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to load import session: {error}")))?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-8336a818d8a7"))?;
     if status == ImportStatus::Committed {
         return Ok((profile_name, Vec::new(), inserted_rows));
     }
@@ -254,7 +320,15 @@ pub(crate) fn revision_changed(
     expected_revision: i64,
     current_revision: i64,
 ) -> Status {
-    crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-58649b943265", &[("v0", format!("{}", table_name)), ("v1", format!("{}", expected_revision)), ("v2", format!("{}", current_revision))])
+    crate::i18n::status_args(
+        tonic::Code::FailedPrecondition,
+        "server-template-58649b943265",
+        &[
+            ("v0", format!("{}", table_name)),
+            ("v1", format!("{}", expected_revision)),
+            ("v2", format!("{}", current_revision)),
+        ],
+    )
 }
 
 pub(crate) async fn abort(pool: &PgPool, import_id: Uuid, actor_id: Uuid) -> Result<bool, Status> {

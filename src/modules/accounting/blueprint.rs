@@ -9,8 +9,9 @@ use super::{
     require_account_catalog,
 };
 use crate::capabilities::contracts::{
-    BlueprintAction, BlueprintImportContext, BlueprintImportPhase, BlueprintPlanContext,
-    BlueprintSettings, BlueprintTableIds, ProfileBlueprint, TableContract, BlueprintOperation, BlueprintStep, BlueprintApplyResult,
+    BlueprintAction, BlueprintApplyResult, BlueprintImportContext, BlueprintImportPhase,
+    BlueprintOperation, BlueprintPlanContext, BlueprintSettings, BlueprintStep, BlueprintTableIds,
+    ProfileBlueprint, TableContract,
 };
 use crate::table_script::DependencyAnalyzer;
 
@@ -43,7 +44,13 @@ fn decode<T: serde::de::DeserializeOwned>(settings: &BlueprintSettings) -> Resul
     serde_json::from_value(serde_json::to_value(settings).map_err(|error| {
         crate::error::internal(format!("Failed to encode accounting blueprint: {error}"))
     })?)
-    .map_err(|error| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d619b923a684", &[("detail0", format!("{}", error))]))
+    .map_err(|error| {
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-d619b923a684",
+            &[("detail0", format!("{}", error))],
+        )
+    })
 }
 
 fn encode<T: Serialize>(settings: T) -> Result<BlueprintSettings, Status> {
@@ -76,9 +83,17 @@ impl ProfileBlueprint for AccountingBlueprint {
         super::tables::CATALOG_TABLES
     }
 
-    fn accounting_currency(&self, settings: &BlueprintSettings) -> Result<Option<&'static rusty_money::iso::Currency>, Status> {
-        decode::<CurrencySettings>(settings)?.accounting_currency.as_deref()
-            .map(|code| crate::column_types::money::require_iso_currency_code(code).map_err(Status::invalid_argument))
+    fn accounting_currency(
+        &self,
+        settings: &BlueprintSettings,
+    ) -> Result<Option<&'static rusty_money::iso::Currency>, Status> {
+        decode::<CurrencySettings>(settings)?
+            .accounting_currency
+            .as_deref()
+            .map(|code| {
+                crate::column_types::money::require_iso_currency_code(code)
+                    .map_err(Status::invalid_argument)
+            })
             .transpose()
     }
 
@@ -114,7 +129,14 @@ impl ProfileBlueprint for AccountingBlueprint {
                 &accounting.credit,
             ] {
                 if !columns.contains(physical.as_str()) {
-                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-1d920bd01f8e", &[("v0", format!("{}", table.name)), ("v1", format!("{}", physical))]));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-1d920bd01f8e",
+                        &[
+                            ("v0", format!("{}", table.name)),
+                            ("v1", format!("{}", physical)),
+                        ],
+                    ));
                 }
             }
         }
@@ -179,9 +201,20 @@ impl ProfileBlueprint for AccountingBlueprint {
             "SELECT table_definition_id
                 FROM profile_account_definitions
                 WHERE schema_id = $1",
-        ).bind(schema_id).fetch_optional(&mut **tx).await
-            .map_err(internal("Failed to inspect blueprint account catalogue dependency"))?
-            .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-82fd426d89b2", &[("v0", format!("{}", table.name))]))?;
+        )
+        .bind(schema_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(internal(
+            "Failed to inspect blueprint account catalogue dependency",
+        ))?
+        .ok_or_else(|| {
+            crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-82fd426d89b2",
+                &[("v0", format!("{}", table.name))],
+            )
+        })?;
         Ok(vec![(catalog_id, "ACCOUNT catalogue".to_string())])
     }
 
@@ -193,7 +226,6 @@ impl ProfileBlueprint for AccountingBlueprint {
     ) -> Result<Vec<BlueprintStep<AccountingOperation>>, Status> {
         plan(tx, context, settings).await
     }
-
 }
 
 async fn export_table(
@@ -235,8 +267,11 @@ async fn plan(
                 .iter()
                 .any(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE))
     });
-    let installed: bool = sqlx::query_scalar("SELECT to_regclass('profile_account_definitions') IS NOT NULL")
-        .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect accounting storage"))?;
+    let installed: bool =
+        sqlx::query_scalar("SELECT to_regclass('profile_account_definitions') IS NOT NULL")
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(internal("Failed to inspect accounting storage"))?;
     let existing_catalog = match context.target_schema_id {
         Some(schema_id) if installed => sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (
@@ -255,7 +290,13 @@ async fn plan(
         _ => false,
     };
     if !dependents.is_empty() && !imports_catalog && !existing_catalog {
-        operations.push(BlueprintStep::Conflict { resource: format!("profile/{}/account-catalogue", context.target_profile_name), detail: crate::i18n::text_args("server-detail-1adda1af1f24", &[("v0", format!("{}", dependents.join(", ")))]) });
+        operations.push(BlueprintStep::Conflict {
+            resource: format!("profile/{}/account-catalogue", context.target_profile_name),
+            detail: crate::i18n::text_args(
+                "server-detail-1adda1af1f24",
+                &[("v0", format!("{}", dependents.join(", ")))],
+            ),
+        });
     }
     if let Some(schema_id) = context.target_schema_id {
         let target: Option<String> = sqlx::query_scalar(
@@ -268,32 +309,71 @@ async fn plan(
         .await
         .map_err(internal("Failed to inspect destination profile"))?;
         if target.is_none() {
-            operations.push(BlueprintStep::Execute(AccountingOperation::SetCurrency { currency: source.accounting_currency.clone() }));
-        } else if blueprint_requires_accounting(context.tables)? && target != source.accounting_currency {
+            operations.push(BlueprintStep::Execute(AccountingOperation::SetCurrency {
+                currency: source.accounting_currency.clone(),
+            }));
+        } else if blueprint_requires_accounting(context.tables)?
+            && target != source.accounting_currency
+        {
             operations.push(BlueprintStep::Conflict {
-                resource: format!("profile/{}/accounting_currency", context.target_profile_name),
-                detail: crate::i18n::text_args("server-detail-0d19d470ccac", &[("v0", format!("{:?}", source.accounting_currency)), ("v1", format!("{:?}", target))]),
+                resource: format!(
+                    "profile/{}/accounting_currency",
+                    context.target_profile_name
+                ),
+                detail: crate::i18n::text_args(
+                    "server-detail-0d19d470ccac",
+                    &[
+                        ("v0", format!("{:?}", source.accounting_currency)),
+                        ("v1", format!("{:?}", target)),
+                    ],
+                ),
             });
         }
     }
     if context.target_schema_id.is_none() {
-        operations.push(BlueprintStep::Execute(AccountingOperation::SetCurrency { currency: source.accounting_currency.clone() }));
+        operations.push(BlueprintStep::Execute(AccountingOperation::SetCurrency {
+            currency: source.accounting_currency.clone(),
+        }));
     }
-    let copies_catalog = context.tables.iter().any(|table| !table.global && table.create
-        && table.columns.iter().any(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE)));
+    let copies_catalog = context.tables.iter().any(|table| {
+        !table.global
+            && table.create
+            && table
+                .columns
+                .iter()
+                .any(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE))
+    });
     if copies_catalog || blueprint_requires_accounts_system_table(context.tables) {
-        operations.push(BlueprintStep::Execute(AccountingOperation::Provision { currency: source.accounting_currency }));
+        operations.push(BlueprintStep::Execute(AccountingOperation::Provision {
+            currency: source.accounting_currency,
+        }));
     }
     for table in context.created_tables.iter().filter(|table| !table.global) {
-        if let Some(column) = table.columns.iter().find(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE)) {
-            operations.push(BlueprintStep::Execute(AccountingOperation::RegisterCatalog { table: (*table).clone(), column_alias: column.display_name.clone() }));
+        if let Some(column) = table
+            .columns
+            .iter()
+            .find(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE))
+        {
+            operations.push(BlueprintStep::Execute(
+                AccountingOperation::RegisterCatalog {
+                    table: (*table).clone(),
+                    column_alias: column.display_name.clone(),
+                },
+            ));
         }
     }
-    if !dependents.is_empty() { operations.push(BlueprintStep::Execute(AccountingOperation::RequireCatalog)); }
+    if !dependents.is_empty() {
+        operations.push(BlueprintStep::Execute(AccountingOperation::RequireCatalog));
+    }
     for table in context.created_tables {
         let settings = decode_table(&table.settings)?;
         if settings.accounting.is_some() {
-            operations.push(BlueprintStep::Execute(AccountingOperation::RestoreDefinitions { table: (*table).clone(), settings }));
+            operations.push(BlueprintStep::Execute(
+                AccountingOperation::RestoreDefinitions {
+                    table: (*table).clone(),
+                    settings,
+                },
+            ));
         }
     }
     Ok(operations)
@@ -301,57 +381,136 @@ async fn plan(
 
 #[derive(Serialize)]
 pub(crate) enum AccountingOperation {
-    SetCurrency { currency: Option<String> },
-    Provision { currency: Option<String> },
-    RegisterCatalog { table: TableContract, column_alias: String },
+    SetCurrency {
+        currency: Option<String>,
+    },
+    Provision {
+        currency: Option<String>,
+    },
+    RegisterCatalog {
+        table: TableContract,
+        column_alias: String,
+    },
     RequireCatalog,
-    RestoreDefinitions { table: TableContract, settings: TableSettings },
+    RestoreDefinitions {
+        table: TableContract,
+        settings: TableSettings,
+    },
 }
 
 impl BlueprintOperation for AccountingOperation {
     fn phase(&self) -> BlueprintImportPhase {
         match self {
             Self::SetCurrency { .. } | Self::Provision { .. } => BlueprintImportPhase::BeforeTables,
-            Self::RegisterCatalog { .. } | Self::RequireCatalog => BlueprintImportPhase::TablesCreated,
+            Self::RegisterCatalog { .. } | Self::RequireCatalog => {
+                BlueprintImportPhase::TablesCreated
+            }
             Self::RestoreDefinitions { .. } => BlueprintImportPhase::AfterTables,
         }
     }
 
     fn action(&self) -> BlueprintAction {
         match self {
-            Self::SetCurrency { currency } => action(BlueprintActionKind::Add, "profile/accounting_currency", crate::i18n::text_args("server-detail-ccd08f066b95", &[("v0", format!("{:?}", currency))])),
-            Self::Provision { .. } => action(BlueprintActionKind::Add, "profile/accounting-system-tables", "ensure accounting journal and ledger accounts"),
-            Self::RegisterCatalog { table, .. } => action(BlueprintActionKind::Add, format!("table/{}/account-catalogue", table.name), "register the imported ACCOUNT catalogue"),
-            Self::RequireCatalog => action(BlueprintActionKind::Reuse, "profile/account-catalogue", "require the account catalogue used by imported tables"),
-            Self::RestoreDefinitions { table, .. } => action(BlueprintActionKind::Add, format!("table/{}/accounting", table.name), "restore accounting definitions"),
+            Self::SetCurrency { currency } => action(
+                BlueprintActionKind::Add,
+                "profile/accounting_currency",
+                crate::i18n::text_args(
+                    "server-detail-ccd08f066b95",
+                    &[("v0", format!("{:?}", currency))],
+                ),
+            ),
+            Self::Provision { .. } => action(
+                BlueprintActionKind::Add,
+                "profile/accounting-system-tables",
+                "ensure accounting journal and ledger accounts",
+            ),
+            Self::RegisterCatalog { table, .. } => action(
+                BlueprintActionKind::Add,
+                format!("table/{}/account-catalogue", table.name),
+                "register the imported ACCOUNT catalogue",
+            ),
+            Self::RequireCatalog => action(
+                BlueprintActionKind::Reuse,
+                "profile/account-catalogue",
+                "require the account catalogue used by imported tables",
+            ),
+            Self::RestoreDefinitions { table, .. } => action(
+                BlueprintActionKind::Add,
+                format!("table/{}/accounting", table.name),
+                "restore accounting definitions",
+            ),
         }
     }
 
-    async fn execute(&self, tx: &mut Transaction<'_, Postgres>, context: &BlueprintImportContext<'_>) -> Result<BlueprintApplyResult, Status> {
+    async fn execute(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: &BlueprintImportContext<'_>,
+    ) -> Result<BlueprintApplyResult, Status> {
         let mut provisioned = BlueprintTableIds::new();
         match self {
             Self::SetCurrency { currency } => {
                 sqlx::query("UPDATE schemas SET accounting_currency = $2 WHERE id = $1")
-                    .bind(context.target_schema_id).bind(currency).execute(&mut **tx).await.map_err(internal("Failed to import profile currency"))?;
+                    .bind(context.target_schema_id)
+                    .bind(currency)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(internal("Failed to import profile currency"))?;
             }
             Self::Provision { currency } => {
-                provision_journal_system_table(tx, context.target_schema_id, context.target_profile_name, currency.as_deref()).await?;
-                provision_accounts_system_table(tx, context.target_schema_id, context.target_profile_name).await?;
+                provision_journal_system_table(
+                    tx,
+                    context.target_schema_id,
+                    context.target_profile_name,
+                    currency.as_deref(),
+                )
+                .await?;
+                provision_accounts_system_table(
+                    tx,
+                    context.target_schema_id,
+                    context.target_profile_name,
+                )
+                .await?;
                 let id = sqlx::query_scalar::<_, i64>(
                     "SELECT id FROM table_definitions
                      WHERE schema_id = $1 AND canonical_table_name = $2 AND is_global = FALSE AND deleted = FALSE",
                 ).bind(context.target_schema_id).bind(common::alias::canonical_table_name(super::LEDGER_ACCOUNTS_TABLE_NAME))
                     .fetch_optional(&mut **tx).await.map_err(internal("Failed to find provisioned ledger accounts table"))?
                     .ok_or_else(|| crate::error::internal("Provisioned ledger accounts table is missing"))?;
-                provisioned.insert((false, common::alias::canonical_table_name(super::LEDGER_ACCOUNTS_TABLE_NAME)), id);
+                provisioned.insert(
+                    (
+                        false,
+                        common::alias::canonical_table_name(super::LEDGER_ACCOUNTS_TABLE_NAME),
+                    ),
+                    id,
+                );
             }
-            Self::RegisterCatalog { table, column_alias } => {
-                register_account_catalog(tx, context.target_schema_id, context.target_profile_name, context.table_id(table)?, &table.name, column_alias).await?;
+            Self::RegisterCatalog {
+                table,
+                column_alias,
+            } => {
+                register_account_catalog(
+                    tx,
+                    context.target_schema_id,
+                    context.target_profile_name,
+                    context.table_id(table)?,
+                    &table.name,
+                    column_alias,
+                )
+                .await?;
             }
-            Self::RequireCatalog => { require_account_catalog(tx, context.target_schema_id).await?; }
-            Self::RestoreDefinitions { table, settings } => insert_accounting_contracts(tx, context.table_id(table)?, &table.name, settings).await?,
+            Self::RequireCatalog => {
+                require_account_catalog(tx, context.target_schema_id).await?;
+            }
+            Self::RestoreDefinitions { table, settings } => {
+                insert_accounting_contracts(tx, context.table_id(table)?, &table.name, settings)
+                    .await?
+            }
         }
-        Ok(BlueprintApplyResult { table_ids: provisioned, ..Default::default() })
+        Ok(BlueprintApplyResult {
+            table_ids: provisioned,
+            ..Default::default()
+        })
     }
 }
 
@@ -474,11 +633,17 @@ mod tests {
     #[test]
     fn the_currency_setting_is_the_planned_accounting_currency() {
         let currency = |value: serde_json::Value| {
-            AccountingBlueprint.accounting_currency(&BlueprintSettings::from([("accounting_currency".into(), value)]))
+            AccountingBlueprint.accounting_currency(&BlueprintSettings::from([(
+                "accounting_currency".into(),
+                value,
+            )]))
         };
         assert_eq!(currency("CZK".into()).unwrap(), Some(rusty_money::iso::CZK));
         assert_eq!(currency(serde_json::Value::Null).unwrap(), None);
-        assert_eq!(currency("XYZ".into()).unwrap_err().code(), tonic::Code::InvalidArgument);
+        assert_eq!(
+            currency("XYZ".into()).unwrap_err().code(),
+            tonic::Code::InvalidArgument
+        );
     }
 
     #[test]
@@ -494,7 +659,8 @@ mod tests {
                 debit: "8".into(),
                 credit: "5".into(),
             }),
-        }).unwrap();
+        })
+        .unwrap();
         let empty = encode(TableSettings { accounting: None }).unwrap();
         for (role, column) in [
             (AccountingColumnRole::Name, "17"),
@@ -504,8 +670,17 @@ mod tests {
             (AccountingColumnRole::Credit, "5"),
         ] {
             let role = ModuleColumnRole::Accounting(role);
-            assert_eq!(AccountingBlueprint.binding_column(&settings, role).unwrap().as_deref(), Some(column));
-            assert_eq!(AccountingBlueprint.binding_column(&empty, role).unwrap(), None);
+            assert_eq!(
+                AccountingBlueprint
+                    .binding_column(&settings, role)
+                    .unwrap()
+                    .as_deref(),
+                Some(column)
+            );
+            assert_eq!(
+                AccountingBlueprint.binding_column(&empty, role).unwrap(),
+                None
+            );
         }
     }
 
@@ -524,10 +699,7 @@ mod tests {
             projections: Vec::new(),
             validations: Vec::new(),
             scripts: Vec::new(),
-            settings: serde_json::from_value(
-                serde_json::json!({ "accounting": null }),
-            )
-            .unwrap(),
+            settings: serde_json::from_value(serde_json::json!({ "accounting": null })).unwrap(),
         }
     }
 
@@ -553,10 +725,14 @@ mod tests {
             target_table: "LEDGER_ACCOUNTS".into(),
         });
         assert!(table_requires_account_catalog(&source).unwrap());
-        assert!(blueprint_requires_accounts_system_table(std::slice::from_ref(&source)));
+        assert!(blueprint_requires_accounts_system_table(
+            std::slice::from_ref(&source)
+        ));
         source.links[0].target_global = true;
         assert!(!table_requires_account_catalog(&source).unwrap());
-        assert!(!blueprint_requires_accounts_system_table(std::slice::from_ref(&source)));
+        assert!(!blueprint_requires_accounts_system_table(
+            std::slice::from_ref(&source)
+        ));
     }
 
     #[test]

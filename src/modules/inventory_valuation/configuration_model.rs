@@ -46,7 +46,12 @@ impl BindingEffect {
     pub fn requires_amount(self) -> bool {
         matches!(
             self,
-            Self::Opening | Self::Receipt | Self::StockCount | Self::AcquisitionInvoice | Self::SalesInvoice | Self::SalesCredit
+            Self::Opening
+                | Self::Receipt
+                | Self::StockCount
+                | Self::AcquisitionInvoice
+                | Self::SalesInvoice
+                | Self::SalesCredit
         )
     }
 

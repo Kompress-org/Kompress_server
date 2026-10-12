@@ -1,8 +1,7 @@
-use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::db::DatabaseContext;
+use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::table_definition::operations::post_table_definition::{
-    is_reserved_schema, validate_column_alias, validate_profile_scope,
-    validate_table_identifier,
+    is_reserved_schema, validate_column_alias, validate_profile_scope, validate_table_identifier,
 };
 use common::alias::canonical_alias;
 use common::proto::komp_ac::table_definition::{
@@ -43,13 +42,22 @@ pub(crate) async fn set_column_presentation_for_actor(
 ) -> Result<SetColumnPresentationResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d00d91ff597c"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-d00d91ff597c",
+        ));
     }
     let table_name = validate_table_identifier(
-        &request.table_name, TableIdentifierKind::Reference { label: "Table name" },
+        &request.table_name,
+        TableIdentifierKind::Reference {
+            label: "Table name",
+        },
     )?;
     if request.expected_row_version < 1 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4329f0cb8921"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-4329f0cb8921",
+        ));
     }
 
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
@@ -87,8 +95,12 @@ pub(crate) async fn execute_set_column_presentation(
     )
     .await?;
     let table_name = resolved.table_name.as_str();
-    crate::catalog::shared::features::require(&mut **tx, resolved.table_definition_id,
-        common::proto::komp_ac::table_definition::CatalogFeature::ColumnPresentation).await?;
+    crate::catalog::shared::features::require(
+        &mut **tx,
+        resolved.table_definition_id,
+        common::proto::komp_ac::table_definition::CatalogFeature::ColumnPresentation,
+    )
+    .await?;
 
     let table = sqlx::query_as::<_, PresentationTable>(
         r#"SELECT id, row_revision, columns, indexes, row_display_columns
@@ -102,10 +114,19 @@ pub(crate) async fn execute_set_column_presentation(
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
     if table.row_revision != expected_row_version {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7354ec7031c8", &[("v0", format!("{}", expected_row_version)), ("v1", format!("{}", table.row_revision))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-7354ec7031c8",
+            &[
+                ("v0", format!("{}", expected_row_version)),
+                ("v1", format!("{}", table.row_revision)),
+            ],
+        ));
     }
 
-    let restrictions = crate::capabilities::registry().column_restrictions(&mut **tx, table.id).await?;
+    let restrictions = crate::capabilities::registry()
+        .column_restrictions(&mut **tx, table.id)
+        .await?;
 
     let rows = sqlx::query(
         r#"SELECT column_definition.id, column_definition.display_name
@@ -128,7 +149,10 @@ pub(crate) async fn execute_set_column_presentation(
     .map_err(|error| crate::error::internal(format!("Invalid column metadata: {error}")))?;
 
     if requested.len() != rows.len() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-fc573b193dca"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-fc573b193dca",
+        ));
     }
 
     let stored_by_id = rows
@@ -140,17 +164,35 @@ pub(crate) async fn execute_set_column_presentation(
     let mut normalized = Vec::with_capacity(requested.len());
     for column in requested {
         let stored = stored_by_id.get(&column.column_id).ok_or_else(|| {
-            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d6a164bfcda3", &[("v0", format!("{}", column.column_id)), ("v1", format!("{}", table_name))])
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-d6a164bfcda3",
+                &[
+                    ("v0", format!("{}", column.column_id)),
+                    ("v1", format!("{}", table_name)),
+                ],
+            )
         })?;
         if !seen_ids.insert(column.column_id) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-421fa3df26fe", &[("v0", format!("{}", column.column_id))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-421fa3df26fe",
+                &[("v0", format!("{}", column.column_id))],
+            ));
         }
         let alias = validate_column_alias(&column.alias)?;
         if !seen_aliases.insert(canonical_alias(&alias)) {
-            return Err(crate::i18n::status_args(tonic::Code::AlreadyExists, "server-template-289dd398a1ab", &[("v0", format!("{}", alias))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::AlreadyExists,
+                "server-template-289dd398a1ab",
+                &[("v0", format!("{}", alias))],
+            ));
         }
         if stored.display_name != alias {
-            if let Some(message) = restrictions.get(&stored.id).and_then(|policy| policy.rename_error) {
+            if let Some(message) = restrictions
+                .get(&stored.id)
+                .and_then(|policy| policy.rename_error)
+            {
                 return Err(Status::failed_precondition(message));
             }
         }
@@ -190,8 +232,9 @@ pub(crate) async fn execute_set_column_presentation(
     crate::catalog::shared::aliasing::stage_column_presentation(tx, table.id).await?;
 
     for (index, column) in normalized.iter().enumerate() {
-        let ordinal = i32::try_from(index + 1)
-            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-202d1fa010be"))?;
+        let ordinal = i32::try_from(index + 1).map_err(|_| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-202d1fa010be")
+        })?;
         sqlx::query(
             "UPDATE table_definition_columns SET display_name = $1, canonical_display_name = $2, ordinal = $3 WHERE id = $4",
         )
@@ -261,7 +304,13 @@ pub(crate) async fn execute_set_column_presentation(
 
     Ok(SetColumnPresentationResponse {
         success: true,
-        message: crate::i18n::text_args("server-final-2de5e1ddcdac", &[("v0", format!("{}", profile_name)), ("v1", format!("{}", table_name))]),
+        message: crate::i18n::text_args(
+            "server-final-2de5e1ddcdac",
+            &[
+                ("v0", format!("{}", profile_name)),
+                ("v1", format!("{}", table_name)),
+            ],
+        ),
         columns: normalized,
         row_version,
     })

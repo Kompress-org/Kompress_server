@@ -10,8 +10,8 @@ use tonic::{Request, Status};
 use crate::auth::jwt::Claims;
 use crate::auth::middleware::AuthenticatedUser;
 use crate::auth::rbac::objects::{
-    MANAGE, WRITE_ACTIONS, action, exchange_rate_object, journal_object,
-    profile_object, table_object,
+    MANAGE, WRITE_ACTIONS, action, exchange_rate_object, journal_object, profile_object,
+    table_object,
 };
 use crate::auth::rbac::policy::enforce;
 use crate::auth::rbac::roles::{SUPERADMIN, is_structural};
@@ -32,19 +32,31 @@ pub async fn role_of<T>(pool: &PgPool, request: &Request<T>) -> Result<String, S
     if let Some(user) = request.extensions().get::<AuthenticatedUser>() {
         return (user.id == claims.sub)
             .then(|| user.role.clone())
-            .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-f963597ebb8f"));
+            .ok_or_else(|| {
+                crate::i18n::status(tonic::Code::Unauthenticated, "server-f963597ebb8f")
+            });
     }
     let user_id = claims.sub;
     sqlx::query_scalar::<_, String>("SELECT role FROM users WHERE id = $1")
         .bind(user_id)
         .fetch_optional(pool)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to load authenticated user: {error}")))?
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to load authenticated user: {error}"))
+        })?
         .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-bb0bb8377cf2"))
 }
 
 fn denied(role: &str, object: &str, action: &str) -> Status {
-    crate::i18n::status_args(tonic::Code::PermissionDenied, "server-template-f6aa7194180d", &[("v0", format!("{}", role)), ("v1", format!("{}", action)), ("v2", format!("{}", object))])
+    crate::i18n::status_args(
+        tonic::Code::PermissionDenied,
+        "server-template-f6aa7194180d",
+        &[
+            ("v0", format!("{}", role)),
+            ("v1", format!("{}", action)),
+            ("v2", format!("{}", object)),
+        ],
+    )
 }
 
 /// Checks an already-canonical object against the caller's role.
@@ -95,7 +107,11 @@ pub(super) fn reject_structural_write(role: &str, action: &str) -> Result<(), St
         return Ok(());
     }
     if is_structural(role) && WRITE_ACTIONS.contains(&action) {
-        return Err(crate::i18n::status_args(tonic::Code::PermissionDenied, "server-template-6eeb79c61dbb", &[("v0", format!("{}", role))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::PermissionDenied,
+            "server-template-6eeb79c61dbb",
+            &[("v0", format!("{}", role))],
+        ));
     }
     Ok(())
 }
@@ -106,7 +122,11 @@ pub(super) fn reject_structural_write(role: &str, action: &str) -> Result<(), St
 /// avoids -- a masked denial reads as a missing table and sends whoever
 /// investigates after the wrong problem.
 fn unknown_table(profile: &str, table: &str) -> Status {
-    crate::i18n::status_args(tonic::Code::NotFound, "server-template-0445977a74d3", &[("v0", format!("{}", table)), ("v1", format!("{}", profile))])
+    crate::i18n::status_args(
+        tonic::Code::NotFound,
+        "server-template-0445977a74d3",
+        &[("v0", format!("{}", table)), ("v1", format!("{}", profile))],
+    )
 }
 
 async fn table_definition_object<'e>(
@@ -126,7 +146,9 @@ async fn table_definition_object<'e>(
     .fetch_optional(pool)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to resolve table permission object: {error}"))
+        crate::error::internal(format!(
+            "Failed to resolve table permission object: {error}"
+        ))
     })?;
 
     Ok(resolved.map(|(profile, root)| table_object(&profile, &root)))
@@ -192,7 +214,9 @@ pub async fn resolve_table_object(
     .bind(common::alias::canonical_table_name(table))
     .fetch_optional(pool)
     .await
-    .map_err(|e| crate::error::internal(format!("Failed to resolve table permission object: {e}")))?;
+    .map_err(|e| {
+        crate::error::internal(format!("Failed to resolve table permission object: {e}"))
+    })?;
 
     let Some(table_definition_id) = table_definition_id else {
         return Ok(None);
@@ -234,7 +258,9 @@ pub async fn authorize_table_for_role(
                AND storage.storage->>'relation' IN ('accounting_transfer_settings', 'accounting_cash_rounding_rules', 'accounting_cash_rounding_accounts')
                AND NOT definition.deleted)",
         ).bind(profile).bind(common::alias::canonical_table_name(table)).fetch_one(pool).await.map_err(crate::error::internal)?;
-        if configuration { return Ok(()); }
+        if configuration {
+            return Ok(());
+        }
     }
     reject_structural_write(role, action)?;
 
@@ -254,15 +280,16 @@ pub(crate) async fn authorize_table_read_for_role(
     profile: &str,
     table: &str,
 ) -> Result<crate::catalog::shared::table_resolution::ResolvedTable, Status> {
-    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(pool, profile, table)
-        .await
-        .map_err(|error| {
-            if error.code() == tonic::Code::NotFound {
-                unknown_table(profile, table)
-            } else {
-                error
-            }
-        })?;
+    let resolved =
+        crate::catalog::shared::table_resolution::resolve_visible_table(pool, profile, table)
+            .await
+            .map_err(|error| {
+                if error.code() == tonic::Code::NotFound {
+                    unknown_table(profile, table)
+                } else {
+                    error
+                }
+            })?;
     let Some(object) = table_definition_object(pool, resolved.table_definition_id).await? else {
         return Err(unknown_table(profile, table));
     };
@@ -379,7 +406,8 @@ pub(crate) async fn authorize_catalogue_on(
     action: &str,
 ) -> Result<(), Status> {
     reject_structural_write(role, action)?;
-    let object = table_definition_object(connection, id).await?
+    let object = table_definition_object(connection, id)
+        .await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::PermissionDenied, "server-289a253ce037"))?;
     if enforce(role, &object, action).map_err(crate::error::internal)? {
         Ok(())

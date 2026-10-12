@@ -10,29 +10,28 @@ pub(crate) mod contracts;
 pub(crate) mod runtime;
 
 pub(crate) use contracts::{
-    BlueprintAction, BlueprintSettings, ProfileBlueprint, BlueprintPlanContext,
-    BlueprintImportContext, BlueprintImportPhase, BlueprintTableIds, BlueprintApplyResult,
-    TableContract, ColumnContract, OptionAliasContract, LinkContract, ProjectionContract,
-    ValidationContract, ScriptContract, deserialize_blueprint_settings,
-    Capability, ValueBinding, IndexProjection, PublicProjection, PublicProjectionContext,
-    TableContext, RowResponse, RowMutation, RowPhase, DefinitionPhase, OperationContext, ModuleContext,
-    ExpansionContext, ColumnPolicy, DefinitionContext, IndexColumn, IndexContext,
-    ColumnRestrictions, ManualIndexPolicy, IntrinsicOptions, ColumnCapability,
-    ColumnVisibility, ColumnPresentation, ColumnPresentationContext, SystemTablePolicy, ColumnRole,
-    ProfileCopyContext, ProfileCopyPhase,
+    BlueprintAction, BlueprintApplyResult, BlueprintImportContext, BlueprintImportPhase,
+    BlueprintPlanContext, BlueprintSettings, BlueprintTableIds, Capability, ColumnCapability,
+    ColumnContract, ColumnPolicy, ColumnPresentation, ColumnPresentationContext,
+    ColumnRestrictions, ColumnRole, ColumnVisibility, DefinitionContext, DefinitionPhase,
+    ExpansionContext, IndexColumn, IndexContext, IndexProjection, IntrinsicOptions, LinkContract,
+    ManualIndexPolicy, ModuleContext, OperationContext, OptionAliasContract, ProfileBlueprint,
+    ProfileCopyContext, ProfileCopyPhase, ProjectionContract, PublicProjection,
+    PublicProjectionContext, RowMutation, RowPhase, RowResponse, ScriptContract, SystemTablePolicy,
+    TableContext, TableContract, ValidationContract, ValueBinding, deserialize_blueprint_settings,
 };
 pub(crate) use runtime::{
-    registry, CapabilityRegistry, ModuleScope,
-    for_profile, for_profile_on, for_schema, for_schema_on, for_table, for_table_on,
-    ValueBindings, IndexProjections, PublicProjections, RowContext, RowInput, RowOptions,
-    ModuleDefinition, ModuleWriteState, ModuleWriteOutput, ModuleRowOptions, RowOptionsRequest,
+    CapabilityRegistry, IndexProjections, ModuleDefinition, ModuleRowOptions, ModuleScope,
+    ModuleWriteOutput, ModuleWriteState, PublicProjections, RowContext, RowInput, RowOptions,
+    RowOptionsRequest, ValueBindings, for_profile, for_profile_on, for_schema, for_schema_on,
+    for_table, for_table_on, registry,
 };
 
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod storage_contract_tests;
 #[cfg(test)]
 mod blueprint_tests;
 #[cfg(test)]
 mod configuration_tests;
+#[cfg(test)]
+mod storage_contract_tests;
+#[cfg(test)]
+mod tests;

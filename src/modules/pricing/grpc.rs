@@ -62,11 +62,9 @@ impl Pricing for PricingService {
         &self,
         request: Request<PostPricedRecordRequest>,
     ) -> Result<Response<PostTableDataResponse>, Status> {
-        let row = request
-            .get_ref()
-            .row
-            .as_ref()
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-bf832e56a2d8"))?;
+        let row = request.get_ref().row.as_ref().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-bf832e56a2d8")
+        })?;
         let actor = authorize_table_action(
             &self.db_pool,
             &request,
@@ -78,9 +76,9 @@ impl Pricing for PricingService {
         let key = require_post_operation(&request, jiff::Timestamp::now())?;
         let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
         let input = request.into_inner();
-        let row = input
-            .row
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-bf832e56a2d8"))?;
+        let row = input.row.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-bf832e56a2d8")
+        })?;
         let options = super::options::SaveOptions::from_proto(input.choices)?;
         let result = super::record_api::post(
             &self.db_pool,
@@ -101,11 +99,9 @@ impl Pricing for PricingService {
         &self,
         request: Request<PutPricedRecordRequest>,
     ) -> Result<Response<PutTableDataResponse>, Status> {
-        let row = request
-            .get_ref()
-            .row
-            .as_ref()
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-bf832e56a2d8"))?;
+        let row = request.get_ref().row.as_ref().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-bf832e56a2d8")
+        })?;
         let actor = authorize_table_action(
             &self.db_pool,
             &request,
@@ -116,9 +112,9 @@ impl Pricing for PricingService {
         .await?;
         let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
         let input = request.into_inner();
-        let row = input
-            .row
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-bf832e56a2d8"))?;
+        let row = input.row.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-bf832e56a2d8")
+        })?;
         let options = super::options::SaveOptions::from_proto(input.choices)?;
         let result = super::record_api::put(
             &self.db_pool,

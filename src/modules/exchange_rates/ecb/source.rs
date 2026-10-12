@@ -4,7 +4,9 @@ use sqlx::{PgConnection, Row};
 use super::{
     CurrencyCode, ExchangeRateError, ecb_observation_on_connection, required_publication_date,
 };
-use crate::modules::exchange_rates::{DirectRateRequest, DirectRateSource, OfficialRateObservation};
+use crate::modules::exchange_rates::{
+    DirectRateRequest, DirectRateSource, OfficialRateObservation,
+};
 
 pub const ECB_SOURCE_ID: &str = "ecb";
 
@@ -45,7 +47,15 @@ impl DirectRateSource for EcbDirectRateSource {
         request: DirectRateRequest,
     ) -> Result<OfficialRateObservation, ExchangeRateError> {
         if !self.supports_pair(request.accounting_currency, request.foreign_currency) {
-            return Err(ExchangeRateError::InvalidRateSelection(crate::i18n::text_args("server-final-346656ed3f5e", &[("v0", format!("{}", request.foreign_currency)), ("v1", format!("{}", request.accounting_currency))])));
+            return Err(ExchangeRateError::InvalidRateSelection(
+                crate::i18n::text_args(
+                    "server-final-346656ed3f5e",
+                    &[
+                        ("v0", format!("{}", request.foreign_currency)),
+                        ("v1", format!("{}", request.accounting_currency)),
+                    ],
+                ),
+            ));
         }
         let rate_date = required_publication_date(request.context)?;
         let observation = ecb_observation_on_connection(
@@ -93,7 +103,9 @@ impl DirectRateSource for EcbDirectRateSource {
         .fetch_optional(&mut *connection)
         .await?
         .ok_or_else(|| {
-            ExchangeRateError::InvalidEvidence(crate::i18n::text("server-final-508c27dc1cdd").to_string())
+            ExchangeRateError::InvalidEvidence(
+                crate::i18n::text("server-final-508c27dc1cdd").to_string(),
+            )
         })?;
         if row.try_get::<String, _>("source_id")? != observation.source_id
             || row.try_get::<String, _>("accounting_currency")?

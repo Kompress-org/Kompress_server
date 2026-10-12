@@ -153,7 +153,9 @@ async fn test_steel_decimal_literal_operations(
     let pool = setup_isolated_db().await;
     let schema_id = get_test_schema_id(&pool).await;
 
-    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition { linked_value: None, required: false,
+    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
+        linked_value: None,
+        required: false,
         quantity_ledger: false,
         boolean_ledger: 0,
         rounding: 0,
@@ -195,7 +197,9 @@ async fn test_steel_decimal_column_operations(#[case] column_type: &str, #[case]
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -203,7 +207,9 @@ async fn test_steel_decimal_column_operations(#[case] column_type: &str, #[case]
             field_type: column_type.to_string(),
             currency: String::new(),
         },
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -256,7 +262,9 @@ async fn test_complex_financial_calculation(
 
     // Create a realistic financial calculation table
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -264,7 +272,9 @@ async fn test_complex_financial_calculation(
             field_type: "NUMERIC(16, 2)".to_string(),
             currency: String::new(),
         }, // Principal amount
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -272,7 +282,9 @@ async fn test_complex_financial_calculation(
             field_type: "NUMERIC(6, 5)".to_string(),
             currency: String::new(),
         }, // Interest rate
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -280,7 +292,9 @@ async fn test_complex_financial_calculation(
             field_type: "INTEGER".to_string(),
             currency: String::new(),
         }, // Time period
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -288,7 +302,9 @@ async fn test_complex_financial_calculation(
             field_type: "INTEGER".to_string(),
             currency: String::new(),
         }, // Compounding frequency
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -333,7 +349,9 @@ async fn test_scientific_precision_calculations() {
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -341,7 +359,9 @@ async fn test_scientific_precision_calculations() {
             field_type: "NUMERIC(25, 15)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -349,7 +369,9 @@ async fn test_scientific_precision_calculations() {
             field_type: "NUMERIC(25, 15)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -357,7 +379,9 @@ async fn test_scientific_precision_calculations() {
             field_type: "NUMERIC(10, 8)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -404,7 +428,9 @@ async fn test_precision_boundary_conditions(#[case] numeric_type: &str, #[case] 
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -412,7 +438,9 @@ async fn test_precision_boundary_conditions(#[case] numeric_type: &str, #[case] 
             field_type: numeric_type.to_string(),
             currency: String::new(),
         },
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -448,7 +476,9 @@ async fn test_mixed_integer_and_numeric_operations() {
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -456,7 +486,9 @@ async fn test_mixed_integer_and_numeric_operations() {
             field_type: "INTEGER".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -464,7 +496,9 @@ async fn test_mixed_integer_and_numeric_operations() {
             field_type: "NUMERIC(10, 4)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -472,7 +506,9 @@ async fn test_mixed_integer_and_numeric_operations() {
             field_type: "NUMERIC(5, 4)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -521,7 +557,9 @@ async fn test_mathematical_edge_cases(
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -529,7 +567,9 @@ async fn test_mathematical_edge_cases(
             field_type: "NUMERIC(15, 6)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -592,7 +632,9 @@ async fn test_comparison_operations_with_valid_types() {
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -600,7 +642,9 @@ async fn test_comparison_operations_with_valid_types() {
             field_type: "NUMERIC(10, 2)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -608,7 +652,9 @@ async fn test_comparison_operations_with_valid_types() {
             field_type: "INTEGER".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -652,7 +698,9 @@ async fn test_nested_mathematical_expressions() {
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -660,7 +708,9 @@ async fn test_nested_mathematical_expressions() {
             field_type: "NUMERIC(15, 8)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -668,7 +718,9 @@ async fn test_nested_mathematical_expressions() {
             field_type: "NUMERIC(15, 8)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -676,7 +728,9 @@ async fn test_nested_mathematical_expressions() {
             field_type: "INTEGER".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition { linked_value: None, required: false,
+        ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,

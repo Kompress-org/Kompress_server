@@ -302,14 +302,10 @@ async fn persist_successful_batch_in_transaction(
         0
     };
     let observation_count = i32::try_from(payload.observations.len()).map_err(|_| {
-        ExchangeRateError::ProviderData(
-            crate::i18n::text("server-final-a8be288dbec3").to_string(),
-        )
+        ExchangeRateError::ProviderData(crate::i18n::text("server-final-a8be288dbec3").to_string())
     })?;
     let inserted_count = i32::try_from(inserted_observation_count).map_err(|_| {
-        ExchangeRateError::ProviderData(
-            crate::i18n::text("server-final-ffc2bf74c2e2").to_string(),
-        )
+        ExchangeRateError::ProviderData(crate::i18n::text("server-final-ffc2bf74c2e2").to_string())
     })?;
     let stored_inserted_count = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*)::BIGINT FROM official_direct_rate_observations WHERE import_batch_id = $1",
@@ -410,16 +406,40 @@ fn validate_import_payload(
     let mut observations = HashSet::new();
     for observation in &payload.observations {
         if observation.rate_date < from || observation.rate_date > through {
-            return Err(ExchangeRateError::ProviderData(crate::i18n::text_args("server-final-6e32c8991f55", &[("v0", format!("{}", observation.rate_date)), ("v1", format!("{}", observation.currency.code()))])));
+            return Err(ExchangeRateError::ProviderData(crate::i18n::text_args(
+                "server-final-6e32c8991f55",
+                &[
+                    ("v0", format!("{}", observation.rate_date)),
+                    ("v1", format!("{}", observation.currency.code())),
+                ],
+            )));
         }
         if observation.units_per_eur <= rust_decimal::Decimal::ZERO {
-            return Err(ExchangeRateError::ProviderData(crate::i18n::text_args("server-final-1eaebece3987", &[("v0", format!("{}", observation.rate_date)), ("v1", format!("{}", observation.currency.code()))])));
+            return Err(ExchangeRateError::ProviderData(crate::i18n::text_args(
+                "server-final-1eaebece3987",
+                &[
+                    ("v0", format!("{}", observation.rate_date)),
+                    ("v1", format!("{}", observation.currency.code())),
+                ],
+            )));
         }
         if !is_sha256_hex(&observation.observation_hash) {
-            return Err(ExchangeRateError::ProviderData(crate::i18n::text_args("server-final-d49b5d8b8beb", &[("v0", format!("{}", observation.rate_date)), ("v1", format!("{}", observation.currency.code()))])));
+            return Err(ExchangeRateError::ProviderData(crate::i18n::text_args(
+                "server-final-d49b5d8b8beb",
+                &[
+                    ("v0", format!("{}", observation.rate_date)),
+                    ("v1", format!("{}", observation.currency.code())),
+                ],
+            )));
         }
         if !observations.insert((observation.rate_date, observation.currency)) {
-            return Err(ExchangeRateError::ProviderData(crate::i18n::text_args("server-final-30aeb9a128ad", &[("v0", format!("{}", observation.currency.code())), ("v1", format!("{}", observation.rate_date))])));
+            return Err(ExchangeRateError::ProviderData(crate::i18n::text_args(
+                "server-final-30aeb9a128ad",
+                &[
+                    ("v0", format!("{}", observation.currency.code())),
+                    ("v1", format!("{}", observation.rate_date)),
+                ],
+            )));
         }
     }
     Ok(())

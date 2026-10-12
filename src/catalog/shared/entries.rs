@@ -16,8 +16,14 @@ pub(crate) async fn remove_catalog_columns(
     table_id: i64,
     physical_names: &[String],
 ) -> Result<(), Status> {
-    sqlx::query("DELETE FROM table_validation_rules WHERE table_def_id = $1 AND data_key = ANY($2)")
-        .bind(table_id).bind(physical_names).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    sqlx::query(
+        "DELETE FROM table_validation_rules WHERE table_def_id = $1 AND data_key = ANY($2)",
+    )
+    .bind(table_id)
+    .bind(physical_names)
+    .execute(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
     sqlx::query("DELETE FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = ANY($2)")
         .bind(table_id).bind(physical_names).execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(())
@@ -60,7 +66,6 @@ pub(crate) async fn create_catalog_entry(
     attach_catalog_links(tx, table_definition_id, definition, &column_ids).await?;
     Ok(table_definition_id)
 }
-
 
 pub(crate) async fn reserve_catalog_entry(
     tx: &mut Transaction<'_, Postgres>,
@@ -158,12 +163,18 @@ async fn attach_catalog_links(
             .ok_or_else(|| {
                 crate::error::internal(format!("Link '{link_name}' has no physical column"))
             })?;
-        attach_catalog_link(tx, table_definition_id, *column_id, physical_name, *linked_id).await?;
+        attach_catalog_link(
+            tx,
+            table_definition_id,
+            *column_id,
+            physical_name,
+            *linked_id,
+        )
+        .await?;
     }
 
     Ok(())
 }
-
 
 pub(crate) async fn attach_catalog_link(
     tx: &mut Transaction<'_, Postgres>,

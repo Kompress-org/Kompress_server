@@ -52,7 +52,11 @@ impl TemporalKind {
             "time" => Ok(Self::Time),
             "duration" => Ok(Self::Duration),
             "period" => Ok(Self::Period),
-            _ => Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-70bdcc7f23c6", &[("v0", format!("{}", field_type))])),
+            _ => Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-70bdcc7f23c6",
+                &[("v0", format!("{}", field_type))],
+            )),
         }
     }
 
@@ -70,20 +74,36 @@ impl TemporalType {
         let (kind_name, precision) =
             if let Some((kind_name, precision_with_suffix)) = normalized.split_once('(') {
                 let precision = precision_with_suffix.strip_suffix(')').ok_or_else(|| {
-                    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-0afca5079cde", &[("v0", format!("{}", field_type))])
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-0afca5079cde",
+                        &[("v0", format!("{}", field_type))],
+                    )
                 })?;
                 if precision.is_empty()
                     || !precision
                         .chars()
                         .all(|character| character.is_ascii_digit())
                 {
-                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-b6239c17f11a", &[("v0", format!("{}", field_type))]));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-b6239c17f11a",
+                        &[("v0", format!("{}", field_type))],
+                    ));
                 }
                 if precision.len() > 1 && precision.starts_with('0') {
-                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d311bb77cf78", &[("v0", format!("{}", field_type))]));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-d311bb77cf78",
+                        &[("v0", format!("{}", field_type))],
+                    ));
                 }
                 let precision = precision.parse::<u8>().map_err(|_| {
-                    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-b6239c17f11a", &[("v0", format!("{}", field_type))])
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-b6239c17f11a",
+                        &[("v0", format!("{}", field_type))],
+                    )
                 })?;
                 (kind_name, Some(precision))
             } else {
@@ -92,11 +112,19 @@ impl TemporalType {
 
         let kind = TemporalKind::parse(kind_name)?;
         if precision.is_some() && matches!(kind, TemporalKind::Date | TemporalKind::Period) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-2bb6553f3707", &[("v0", format!("{}", kind_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-2bb6553f3707",
+                &[("v0", format!("{}", kind_name))],
+            ));
         }
         let precision = precision.unwrap_or(Self::DEFAULT_PRECISION);
         if precision > Self::MAX_PRECISION {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4f9501dd38d0", &[("v0", format!("{}", precision))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-4f9501dd38d0",
+                &[("v0", format!("{}", precision))],
+            ));
         }
 
         Ok(Self { kind, precision })
@@ -126,11 +154,19 @@ impl TemporalType {
 
 pub fn validate_timezone(timezone: &str) -> Result<TimeZone, Status> {
     if timezone.trim().is_empty() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-349356f3e49b"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-349356f3e49b",
+        ));
     }
 
-    TimeZone::get(timezone)
-        .map_err(|_| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-aeadafbcf069", &[("v0", format!("{}", timezone))]))
+    TimeZone::get(timezone).map_err(|_| {
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-aeadafbcf069",
+            &[("v0", format!("{}", timezone))],
+        )
+    })
 }
 
 pub fn is_temporal_sql_type(sql_type: &str) -> bool {
@@ -151,7 +187,14 @@ fn require_configured_precision(
 ) -> Result<(), Status> {
     let precision_unit = 10_i64.pow(u32::from(9 - precision));
     if nanoseconds % precision_unit != 0 {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d302cf27575e", &[("v0", format!("{}", value_name)), ("v1", format!("{}", precision))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-d302cf27575e",
+            &[
+                ("v0", format!("{}", value_name)),
+                ("v1", format!("{}", precision)),
+            ],
+        ));
     }
     Ok(())
 }
@@ -163,13 +206,28 @@ pub(crate) fn parse_civil_date(value: &str, value_name: &str) -> Result<civil::D
         || value.contains(']')
         || value.contains('+')
     {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-9d13e33f71e9", &[("v0", format!("{}", value_name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-9d13e33f71e9",
+            &[("v0", format!("{}", value_name))],
+        ));
     }
     let date = value.parse::<civil::Date>().map_err(|error| {
-        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-a20d6afb7c2e", &[("v0", format!("{}", value_name.to_lowercase())), ("detail1", format!("{}", error))])
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-extra-a20d6afb7c2e",
+            &[
+                ("v0", format!("{}", value_name.to_lowercase())),
+                ("detail1", format!("{}", error)),
+            ],
+        )
     })?;
     if date.to_string() != value {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-fdf1fe1dc5b0", &[("v0", format!("{}", value_name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-fdf1fe1dc5b0",
+            &[("v0", format!("{}", value_name))],
+        ));
     }
     Ok(date)
 }
@@ -184,21 +242,40 @@ fn parse_civil_time(value: &str, value_name: &str) -> Result<civil::Time, Status
         || value.ends_with('Z')
         || value.ends_with('z')
     {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-1d249cab5c75", &[("v0", format!("{}", value_name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-1d249cab5c75",
+            &[("v0", format!("{}", value_name))],
+        ));
     }
     value.parse::<civil::Time>().map_err(|error| {
-        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-a20d6afb7c2e", &[("v0", format!("{}", value_name.to_lowercase())), ("detail1", format!("{}", error))])
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-extra-a20d6afb7c2e",
+            &[
+                ("v0", format!("{}", value_name.to_lowercase())),
+                ("detail1", format!("{}", error)),
+            ],
+        )
     })
 }
 
 fn parse_civil_datetime(value: &str, value_name: &str) -> Result<civil::DateTime, Status> {
     let separator = value.find('T').or_else(|| value.find(' ')).ok_or_else(|| {
-        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-ce3aa6d55ce8", &[("v0", format!("{}", value_name))])
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-ce3aa6d55ce8",
+            &[("v0", format!("{}", value_name))],
+        )
     })?;
     let (date, time_with_separator) = value.split_at(separator);
     let time = time_with_separator.get(1..).unwrap_or_default();
     if date.is_empty() || time.is_empty() {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4fff7c6f7c1a", &[("v0", format!("{}", value_name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-4fff7c6f7c1a",
+            &[("v0", format!("{}", value_name))],
+        ));
     }
 
     let date = parse_civil_date(date, value_name)?;
@@ -208,7 +285,11 @@ fn parse_civil_datetime(value: &str, value_name: &str) -> Result<civil::DateTime
 
 fn parse_duration(value: &str, precision: u8) -> Result<PgInterval, Status> {
     let duration = value.parse::<SignedDuration>().map_err(|error| {
-        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-7c1d7e71d0dc", &[("detail0", format!("{}", error))])
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-7c1d7e71d0dc",
+            &[("detail0", format!("{}", error))],
+        )
     })?;
     require_configured_precision(i64::from(duration.subsec_nanos()), precision, "Duration")?;
     let microseconds = i64::try_from(duration.as_micros())
@@ -223,7 +304,11 @@ fn parse_duration(value: &str, precision: u8) -> Result<PgInterval, Status> {
 
 fn parse_period(value: &str) -> Result<PgInterval, Status> {
     let period = value.parse::<Span>().map_err(|error| {
-        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-e172fb14c6e5", &[("detail0", format!("{}", error))])
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-e172fb14c6e5",
+            &[("detail0", format!("{}", error))],
+        )
     })?;
     if period.get_hours() != 0
         || period.get_minutes() != 0
@@ -232,7 +317,10 @@ fn parse_period(value: &str) -> Result<PgInterval, Status> {
         || period.get_microseconds() != 0
         || period.get_nanoseconds() != 0
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-82899ace992d"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-82899ace992d",
+        ));
     }
 
     let months = i64::from(period.get_years())
@@ -259,7 +347,10 @@ pub fn parse_for_sqlx(
     user_timezone: &str,
 ) -> Result<SqlxTemporalValue, Status> {
     if value.is_empty() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ea4c3a83987d"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-ea4c3a83987d",
+        ));
     }
 
     let precision = temporal_type.precision();
@@ -276,7 +367,14 @@ pub fn parse_for_sqlx(
                 .to_ambiguous_zoned(local)
                 .unambiguous()
                 .map_err(|error| {
-                    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-ef065631579d", &[("v0", format!("{}", user_timezone)), ("detail1", format!("{}", error))])
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-ef065631579d",
+                        &[
+                            ("v0", format!("{}", user_timezone)),
+                            ("detail1", format!("{}", error)),
+                        ],
+                    )
                 })?;
             Ok(SqlxTemporalValue::Timestamp(zoned.timestamp().to_sqlx()))
         }
@@ -292,7 +390,14 @@ pub fn parse_for_sqlx(
                 .to_ambiguous_zoned(local)
                 .unambiguous()
                 .map_err(|error| {
-                    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-9bd01fb46673", &[("v0", format!("{}", user_timezone)), ("detail1", format!("{}", error))])
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-9bd01fb46673",
+                        &[
+                            ("v0", format!("{}", user_timezone)),
+                            ("detail1", format!("{}", error)),
+                        ],
+                    )
                 })?;
             Ok(SqlxTemporalValue::Timestamp(zoned.timestamp().to_sqlx()))
         }
@@ -385,15 +490,20 @@ pub fn read_for_sqlx(
 ) -> Result<Option<SqlxTemporalValue>, Status> {
     let value = match temporal_type.kind() {
         TemporalKind::Instant | TemporalKind::UserDateTime => row
-            .try_get::<Option<jiff_sqlx::Timestamp>, _>(column).map(|value| value.map(SqlxTemporalValue::Timestamp)),
+            .try_get::<Option<jiff_sqlx::Timestamp>, _>(column)
+            .map(|value| value.map(SqlxTemporalValue::Timestamp)),
         TemporalKind::RawDateTime => row
-            .try_get::<Option<jiff_sqlx::DateTime>, _>(column).map(|value| value.map(SqlxTemporalValue::DateTime)),
+            .try_get::<Option<jiff_sqlx::DateTime>, _>(column)
+            .map(|value| value.map(SqlxTemporalValue::DateTime)),
         TemporalKind::Date => row
-            .try_get::<Option<jiff_sqlx::Date>, _>(column).map(|value| value.map(SqlxTemporalValue::Date)),
+            .try_get::<Option<jiff_sqlx::Date>, _>(column)
+            .map(|value| value.map(SqlxTemporalValue::Date)),
         TemporalKind::Time => row
-            .try_get::<Option<jiff_sqlx::Time>, _>(column).map(|value| value.map(SqlxTemporalValue::Time)),
+            .try_get::<Option<jiff_sqlx::Time>, _>(column)
+            .map(|value| value.map(SqlxTemporalValue::Time)),
         TemporalKind::Duration | TemporalKind::Period => row
-            .try_get::<Option<PgInterval>, _>(column).map(|value| value.map(SqlxTemporalValue::Interval)),
+            .try_get::<Option<PgInterval>, _>(column)
+            .map(|value| value.map(SqlxTemporalValue::Interval)),
     };
     value.map_err(crate::error::internal)
 }
@@ -464,8 +574,18 @@ mod tests {
 
     #[test]
     fn calendar_date_input_rejects_datetime_suffixes() {
-        assert_eq!(super::parse_civil_date("2024-02-29", "Date").unwrap().to_string(), "2024-02-29");
-        for value in ["2024-02-29T12:00:00Z", "2024-02-29t12:00:00z", "20240229", "2023-02-29"] {
+        assert_eq!(
+            super::parse_civil_date("2024-02-29", "Date")
+                .unwrap()
+                .to_string(),
+            "2024-02-29"
+        );
+        for value in [
+            "2024-02-29T12:00:00Z",
+            "2024-02-29t12:00:00z",
+            "20240229",
+            "2023-02-29",
+        ] {
             assert!(super::parse_civil_date(value, "Date").is_err(), "{value}");
         }
     }

@@ -13,7 +13,12 @@ use super::model::{
 use super::script::AmountScript;
 
 fn column(id: i64, physical: &str, name: &str) -> TargetColumn {
-    TargetColumn { id, physical: physical.into(), public_name: name.into(), linked_table: None }
+    TargetColumn {
+        id,
+        physical: physical.into(),
+        public_name: name.into(),
+        linked_table: None,
+    }
 }
 
 fn target() -> TargetTable {
@@ -33,13 +38,24 @@ fn target() -> TargetTable {
             column(4, "4", "D"),
             column(5, "account_id", "C.Uctu"),
             column(7, "7", "Obsah"),
-            TargetColumn { id: 11, physical: "11".into(), public_name: "Firma".into(), linked_table: Some(9) },
+            TargetColumn {
+                id: 11,
+                physical: "11".into(),
+                public_name: "Firma".into(),
+                linked_table: Some(9),
+            },
         ],
     }
 }
 
 fn input(key: &str, kind: InputKind, required: bool) -> InputDef {
-    InputDef { key: InputKey::parse(key).unwrap(), label: key.into(), kind, required, target_column: None }
+    InputDef {
+        key: InputKey::parse(key).unwrap(),
+        label: key.into(),
+        kind,
+        required,
+        target_column: None,
+    }
 }
 
 fn line(id: i64, account: &str, side: AccountSide, amount: Option<&str>) -> LineDef {
@@ -64,10 +80,18 @@ fn invoice() -> Template {
         name: "Received invoice".into(),
         active: true,
         target: target(),
-        inputs: vec![input("base", InputKind::Money, true), input("rate", InputKind::Decimal, true)],
+        inputs: vec![
+            input("base", InputKind::Money, true),
+            input("rate", InputKind::Decimal, true),
+        ],
         lines: vec![
             line(10, "518", AccountSide::Debit, Some("$base")),
-            line(11, "343", AccountSide::Debit, Some("(money-mul $base $rate)")),
+            line(
+                11,
+                "343",
+                AccountSide::Debit,
+                Some("(money-mul $base $rate)"),
+            ),
             line(12, "321", AccountSide::Credit, None),
         ],
         values: Vec::new(),
@@ -75,20 +99,30 @@ fn invoice() -> Template {
 }
 
 fn fill(template: &Template, inputs: &[(&str, &str)]) -> Result<Filled, tonic::Status> {
-    let inputs = inputs.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect::<HashMap<_, _>>();
+    let inputs = inputs
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect::<HashMap<_, _>>();
     Filled::parse(template, "FA001", "2026-10-06", &inputs)
 }
 
 #[test]
 fn scripts_read_inputs_and_reject_other_data_access() {
     let script = AmountScript::parse("(money-mul $base 0.2)").unwrap();
-    assert_eq!(script.inputs().map(InputKey::as_str).collect::<Vec<_>>(), ["base"]);
+    assert_eq!(
+        script.inputs().map(InputKey::as_str).collect::<Vec<_>>(),
+        ["base"]
+    );
     for forbidden in [
         r#"(steel_get_column "invoice" "price")"#,
         r#"(quantity-add "stock" "quantity" 1)"#,
         r#"(steel_related_count_rows "lines" "invoice")"#,
     ] {
-        assert_eq!(AmountScript::parse(forbidden).unwrap_err().code(), Code::InvalidArgument, "{forbidden}");
+        assert_eq!(
+            AmountScript::parse(forbidden).unwrap_err().code(),
+            Code::InvalidArgument,
+            "{forbidden}"
+        );
     }
     assert!(AmountScript::parse("(money-mul $Base 2)").is_err());
 }
@@ -97,22 +131,46 @@ fn scripts_read_inputs_and_reject_other_data_access() {
 async fn balancing_line_takes_the_difference() {
     let template = invoice();
     template.validate_complete().unwrap();
-    let generated = generate(&template, &fill(&template, &[("base", "100"), ("rate", "0.2")]).unwrap()).await.unwrap();
-    let rows = generated.rows.iter()
-        .map(|row| (row.line.account().as_external(), row.line.side(), row.line.amount()))
+    let generated = generate(
+        &template,
+        &fill(&template, &[("base", "100"), ("rate", "0.2")]).unwrap(),
+    )
+    .await
+    .unwrap();
+    let rows = generated
+        .rows
+        .iter()
+        .map(|row| {
+            (
+                row.line.account().as_external(),
+                row.line.side(),
+                row.line.amount(),
+            )
+        })
         .collect::<Vec<_>>();
-    assert_eq!(rows, [
-        ("518".to_string(), AccountSide::Debit, dec!(100)),
-        ("343".to_string(), AccountSide::Debit, dec!(20)),
-        ("321".to_string(), AccountSide::Credit, dec!(120)),
-    ]);
-    assert_eq!(generated.posting.total_debit(), generated.posting.total_credit());
+    assert_eq!(
+        rows,
+        [
+            ("518".to_string(), AccountSide::Debit, dec!(100)),
+            ("343".to_string(), AccountSide::Debit, dec!(20)),
+            ("321".to_string(), AccountSide::Credit, dec!(120)),
+        ]
+    );
+    assert_eq!(
+        generated.posting.total_debit(),
+        generated.posting.total_credit()
+    );
 }
 
 #[tokio::test]
 async fn amounts_round_half_up_to_the_currency() {
     let template = invoice();
-    let generated = generate(&template, &fill(&template, &[("base", "10.05"), ("rate", "0.2")]).unwrap()).await.unwrap();
+    let generated = generate(
+        &template,
+        &fill(&template, &[("base", "10.05"), ("rate", "0.2")]).unwrap(),
+    )
+    .await
+    .unwrap();
     assert_eq!(generated.rows[1].line.amount(), dec!(2.01));
     assert_eq!(generated.rows[2].line.amount(), dec!(12.06));
 }
@@ -120,19 +178,46 @@ async fn amounts_round_half_up_to_the_currency() {
 #[tokio::test]
 async fn conditional_and_zero_lines_are_left_out() {
     let mut template = invoice();
-    template.inputs.push(input("advance", InputKind::Money, false));
+    template
+        .inputs
+        .push(input("advance", InputKind::Money, false));
     let mut advance = line(13, "314", AccountSide::Credit, Some("$advance"));
     advance.when = Some(InputKey::parse("advance").unwrap());
     template.lines.insert(2, advance);
     template.validate_complete().unwrap();
 
-    let without = generate(&template, &fill(&template, &[("base", "100"), ("rate", "0")]).unwrap()).await.unwrap();
-    assert_eq!(without.rows.iter().map(|row| row.line_id).collect::<Vec<_>>(), [10, 12]);
+    let without = generate(
+        &template,
+        &fill(&template, &[("base", "100"), ("rate", "0")]).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        without
+            .rows
+            .iter()
+            .map(|row| row.line_id)
+            .collect::<Vec<_>>(),
+        [10, 12]
+    );
 
-    let with = generate(&template, &fill(&template, &[("base", "100"), ("rate", "0.2"), ("advance", "50")]).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(with.rows.iter().map(|row| row.line.amount()).collect::<Vec<_>>(), [dec!(100), dec!(20), dec!(50), dec!(70)]);
+    let with = generate(
+        &template,
+        &fill(
+            &template,
+            &[("base", "100"), ("rate", "0.2"), ("advance", "50")],
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        with.rows
+            .iter()
+            .map(|row| row.line.amount())
+            .collect::<Vec<_>>(),
+        [dec!(100), dec!(20), dec!(50), dec!(70)]
+    );
 }
 
 #[tokio::test]
@@ -140,23 +225,59 @@ async fn rows_without_a_balancing_line_must_balance() {
     let mut template = invoice();
     template.inputs.push(input("total", InputKind::Money, true));
     template.lines[2] = line(12, "321", AccountSide::Credit, Some("$total"));
-    let balanced = fill(&template, &[("base", "100"), ("rate", "0.2"), ("total", "120")]).unwrap();
+    let balanced = fill(
+        &template,
+        &[("base", "100"), ("rate", "0.2"), ("total", "120")],
+    )
+    .unwrap();
     assert!(generate(&template, &balanced).await.is_ok());
-    let unbalanced = fill(&template, &[("base", "100"), ("rate", "0.2"), ("total", "119")]).unwrap();
-    assert_eq!(generate(&template, &unbalanced).await.unwrap_err().code(), Code::InvalidArgument);
+    let unbalanced = fill(
+        &template,
+        &[("base", "100"), ("rate", "0.2"), ("total", "119")],
+    )
+    .unwrap();
+    assert_eq!(
+        generate(&template, &unbalanced).await.unwrap_err().code(),
+        Code::InvalidArgument
+    );
 }
 
 #[test]
 fn filled_values_are_parsed_by_input_kind() {
     let template = invoice();
     assert!(fill(&template, &[("base", "100"), ("rate", "0.2")]).is_ok());
-    assert!(fill(&template, &[("base", "100")]).is_err(), "required input missing");
-    assert!(fill(&template, &[("base", " "), ("rate", "0.2")]).is_err(), "blank counts as missing");
-    assert!(fill(&template, &[("base", "1e3"), ("rate", "0.2")]).is_err(), "money must be a plain decimal");
-    assert!(fill(&template, &[("base", "100"), ("rate", "0.2"), ("other", "1")]).is_err(), "unknown input");
-    let inputs = HashMap::from([("base".to_string(), "100".to_string()), ("rate".to_string(), "0.2".to_string())]);
-    assert!(Filled::parse(&template, "", "2026-10-06", &inputs).is_err(), "document required");
-    assert!(Filled::parse(&template, "FA001", "06.10.2026", &inputs).is_err(), "ISO date required");
+    assert!(
+        fill(&template, &[("base", "100")]).is_err(),
+        "required input missing"
+    );
+    assert!(
+        fill(&template, &[("base", " "), ("rate", "0.2")]).is_err(),
+        "blank counts as missing"
+    );
+    assert!(
+        fill(&template, &[("base", "1e3"), ("rate", "0.2")]).is_err(),
+        "money must be a plain decimal"
+    );
+    assert!(
+        fill(
+            &template,
+            &[("base", "100"), ("rate", "0.2"), ("other", "1")]
+        )
+        .is_err(),
+        "unknown input"
+    );
+    let inputs = HashMap::from([
+        ("base".to_string(), "100".to_string()),
+        ("rate".to_string(), "0.2".to_string()),
+    ]);
+    assert!(
+        Filled::parse(&template, "", "2026-10-06", &inputs).is_err(),
+        "document required"
+    );
+    assert!(
+        Filled::parse(&template, "FA001", "06.10.2026", &inputs).is_err(),
+        "ISO date required"
+    );
 }
 
 #[test]
@@ -164,48 +285,99 @@ fn row_values_come_from_inputs_and_constants() {
     let mut template = invoice();
     let firma = target().column(11).unwrap().clone();
     let obsah = target().column(7).unwrap().clone();
-    template.inputs.push(InputDef { target_column: Some(firma.clone()), ..input("supplier", InputKind::Record, false) });
-    template.values.push(ConstantValue { line: Some(11), column: obsah.clone(), value: "VAT".into() });
+    template.inputs.push(InputDef {
+        target_column: Some(firma.clone()),
+        ..input("supplier", InputKind::Record, false)
+    });
+    template.values.push(ConstantValue {
+        line: Some(11),
+        column: obsah.clone(),
+        value: "VAT".into(),
+    });
     template.validate_complete().unwrap();
 
-    template.values.push(ConstantValue { line: None, column: firma.clone(), value: "1".into() });
-    assert!(template.validate_structure().is_err(), "a column takes one value per row");
+    template.values.push(ConstantValue {
+        line: None,
+        column: firma.clone(),
+        value: "1".into(),
+    });
+    assert!(
+        template.validate_structure().is_err(),
+        "a column takes one value per row"
+    );
     template.values.pop();
 
-    template.values.push(ConstantValue { line: None, column: target().column(3).unwrap().clone(), value: "1".into() });
-    assert!(template.validate_structure().is_err(), "bound columns are filled by the template");
+    template.values.push(ConstantValue {
+        line: None,
+        column: target().column(3).unwrap().clone(),
+        value: "1".into(),
+    });
+    assert!(
+        template.validate_structure().is_err(),
+        "bound columns are filled by the template"
+    );
     template.values.pop();
 
-    template.values.push(ConstantValue { line: Some(99), column: obsah, value: "x".into() });
-    assert!(template.validate_structure().is_err(), "value for a line outside the template");
+    template.values.push(ConstantValue {
+        line: Some(99),
+        column: obsah,
+        value: "x".into(),
+    });
+    assert!(
+        template.validate_structure().is_err(),
+        "value for a line outside the template"
+    );
 }
 
 #[test]
 fn structure_and_completeness_rules() {
     let mut template = invoice();
     template.inputs.push(input("base", InputKind::Money, false));
-    assert_eq!(template.validate_structure().unwrap_err().code(), Code::AlreadyExists);
+    assert_eq!(
+        template.validate_structure().unwrap_err().code(),
+        Code::AlreadyExists
+    );
 
     let mut template = invoice();
-    template.lines.push(line(13, "395", AccountSide::Debit, Some("$missing")));
+    template
+        .lines
+        .push(line(13, "395", AccountSide::Debit, Some("$missing")));
     assert!(template.validate_structure().is_err());
 
     let mut template = invoice();
     template.lines[0].account = LineAccount::Input(InputKey::parse("base").unwrap());
-    assert!(template.validate_structure().is_err(), "account input must have the account kind");
+    assert!(
+        template.validate_structure().is_err(),
+        "account input must have the account kind"
+    );
 
     let mut template = invoice();
-    template.inputs.push(input("partner", InputKind::Record, false));
-    assert!(template.validate_structure().is_err(), "record input needs a link column");
+    template
+        .inputs
+        .push(input("partner", InputKind::Record, false));
+    assert!(
+        template.validate_structure().is_err(),
+        "record input needs a link column"
+    );
 
     let mut template = invoice();
-    template.lines.retain(|line| line.side == AccountSide::Debit);
+    template
+        .lines
+        .retain(|line| line.side == AccountSide::Debit);
     template.validate_structure().unwrap();
-    assert!(template.validate_complete().is_err(), "both sides are required once active");
+    assert!(
+        template.validate_complete().is_err(),
+        "both sides are required once active"
+    );
 
     let mut template = invoice();
-    template.lines.push(line(13, "395", AccountSide::Debit, None));
-    assert!(template.validate_complete().is_err(), "only one balancing line");
+    template
+        .lines
+        .push(line(13, "395", AccountSide::Debit, None));
+    assert!(
+        template.validate_complete().is_err(),
+        "only one balancing line"
+    );
 
     assert!(InputKey::parse("9lives").is_err());
     assert!(InputKey::parse("vat_rate").is_ok());

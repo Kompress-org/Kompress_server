@@ -1,12 +1,12 @@
+use crate::column_types::money::IsoMoney;
+use common::proto::komp_ac::exchange_rates::ExchangeRateSource;
+use rust_decimal::Decimal;
 use sqlx::Row;
 use sqlx::{PgConnection, PgPool};
-use rust_decimal::Decimal;
-use common::proto::komp_ac::exchange_rates::ExchangeRateSource;
-use crate::column_types::money::IsoMoney;
 
-use super::*;
 use super::super::rates::conversion::convert_official_on_connection;
 use super::super::rates::custom::convert_with_custom_rate_on_connection;
+use super::*;
 
 pub async fn convert_official(
     pool: &PgPool,
@@ -40,7 +40,8 @@ pub async fn convert_with_custom_rate(
         .ok_or_else(|| ExchangeRateError::UnknownProfile {
             profile: profile_name.to_string(),
         })?;
-    let selected = crate::capabilities::for_profile(pool, profile_name).await
+    let selected = crate::capabilities::for_profile(pool, profile_name)
+        .await
         .map_err(|error| ExchangeRateError::Database(error.to_string()))?;
     if !selected.contains("exchange_rates") {
         return Err(ExchangeRateError::ModuleDisabled);
@@ -157,9 +158,9 @@ pub(crate) async fn convert_to_accounting_with_selection_on_connection(
                 accounting_currency,
                 Decimal::ONE,
                 original_currency,
-                selection
-                    .manual_foreign_units
-                    .ok_or_else(|| invalid(crate::i18n::text("server-extra-0c4f4754b597").as_str()))?,
+                selection.manual_foreign_units.ok_or_else(|| {
+                    invalid(crate::i18n::text("server-extra-0c4f4754b597").as_str())
+                })?,
             )?;
             DirectConversion {
                 original_money,
@@ -171,7 +172,11 @@ pub(crate) async fn convert_to_accounting_with_selection_on_connection(
                 source_id: source_id.clone(),
             }
         }
-        ExchangeRateSource::Unspecified => return Err(invalid(crate::i18n::text("server-extra-a0c008b65cdf").as_str())),
+        ExchangeRateSource::Unspecified => {
+            return Err(invalid(
+                crate::i18n::text("server-extra-a0c008b65cdf").as_str(),
+            ));
+        }
     };
     conversion.selection_reason = selection.reason;
     Ok(conversion)

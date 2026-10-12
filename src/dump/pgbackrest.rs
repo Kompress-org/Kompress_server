@@ -107,7 +107,10 @@ impl PgBackRestConfig {
 
     pub fn require_enabled(&self) -> Result<(), Status> {
         if !self.settings.enabled {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-566eac29fcb4"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-566eac29fcb4",
+            ));
         }
         Ok(())
     }
@@ -235,7 +238,10 @@ impl PgBackRestConfig {
             ];
             let stanza = run(&binary, args, &database.password).await?;
             if !stanza.success {
-                return Err(crate::i18n::text_args("server-template-9768c3efce6f", &[("v0", format!("{}", stanza.combined_output))]));
+                return Err(crate::i18n::text_args(
+                    "server-template-9768c3efce6f",
+                    &[("v0", format!("{}", stanza.combined_output))],
+                ));
             }
             tokio::fs::rename(&setup_path, &self.config_path)
                 .await
@@ -254,10 +260,12 @@ impl PgBackRestConfig {
             archive_argument(&self.settings.stanza)
         );
         let command = sql_literal(&command);
-        sqlx::query(sqlx::AssertSqlSafe(format!("ALTER SYSTEM SET archive_command = {command}")))
-            .execute(pool)
-            .await
-            .map_err(|error| format!("Cannot configure WAL archiving: {error}"))?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER SYSTEM SET archive_command = {command}"
+        )))
+        .execute(pool)
+        .await
+        .map_err(|error| format!("Cannot configure WAL archiving: {error}"))?;
         if archive_mode != "on" {
             sqlx::query("ALTER SYSTEM SET archive_mode = 'on'")
                 .execute(pool)
@@ -299,21 +307,33 @@ impl PgBackRestConfig {
             )
             .await?;
             if !restarted.success {
-                return Err(crate::i18n::text_args("server-template-a5c249ae3083", &[("v0", format!("{}", restarted.combined_output))]));
+                return Err(crate::i18n::text_args(
+                    "server-template-a5c249ae3083",
+                    &[("v0", format!("{}", restarted.combined_output))],
+                ));
             }
         }
         let mut args = self.base_args();
         args.push("check".into());
         let check = run(&binary, args, &database.password).await?;
         if !check.success {
-            return Err(crate::i18n::text_args("server-template-5578759cef23", &[("v0", format!("{}", check.combined_output))]));
+            return Err(crate::i18n::text_args(
+                "server-template-5578759cef23",
+                &[("v0", format!("{}", check.combined_output))],
+            ));
         }
         let mut settings = self.settings.clone();
         settings.enabled = true;
         self.save(settings)
             .await
             .map_err(|error| error.message().to_string())?;
-        Ok(crate::i18n::text_args("server-detail-23345a96ecbe", &[("v0", format!("{}", stanza.combined_output)), ("v1", format!("{}", check.combined_output))]))
+        Ok(crate::i18n::text_args(
+            "server-detail-23345a96ecbe",
+            &[
+                ("v0", format!("{}", stanza.combined_output)),
+                ("v1", format!("{}", check.combined_output)),
+            ],
+        ))
     }
 }
 
@@ -332,7 +352,12 @@ async fn prospective_directory(path: &Path) -> Result<PathBuf, String> {
                 missing.push(ancestor.file_name().ok_or("Invalid backup folder")?);
                 ancestor = ancestor.parent().ok_or("Invalid backup folder")?;
             }
-            Err(error) => return Err(crate::i18n::text_args("server-template-8baeccab4cc7", &[("detail0", format!("{}", error))])),
+            Err(error) => {
+                return Err(crate::i18n::text_args(
+                    "server-template-8baeccab4cc7",
+                    &[("detail0", format!("{}", error))],
+                ));
+            }
         }
     }
 }

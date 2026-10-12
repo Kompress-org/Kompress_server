@@ -5,12 +5,13 @@ use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tonic::Status;
 
 use super::{
-    DefinitionPhase, OperationContext, RowContext, RowInput, RowPhase, RowResponse,
+    ColumnPolicy, ColumnRestrictions, DefinitionContext, ExpansionContext, IndexContext,
+    IntrinsicOptions,
 };
+use super::{DefinitionPhase, OperationContext, RowContext, RowInput, RowPhase, RowResponse};
+use crate::column_types::registry::ColumnTypeSpec;
 use crate::table_definition::managed_table::ManagedColumnDefinition;
 use crate::table_definition::models::{ColumnSemantics, ExpandedColumn};
-use crate::column_types::registry::ColumnTypeSpec;
-use super::{ColumnPolicy, ColumnRestrictions, DefinitionContext, ExpansionContext, IndexContext, IntrinsicOptions};
 
 /// A capability owns domain rules and storage. These hooks expose lifecycle
 /// boundaries, not the server's entire application state. Implement only the
@@ -27,30 +28,65 @@ pub(crate) trait Capability {
     type RowOptions;
 
     fn id(&self) -> &'static str;
-    fn exclusive_roles(&self) -> &'static [common::proto::komp_ac::table_definition::ModuleRole] { &[] }
+    fn exclusive_roles(&self) -> &'static [common::proto::komp_ac::table_definition::ModuleRole] {
+        &[]
+    }
 
-    fn supports_inventory_accounting(&self) -> bool { false }
+    fn supports_inventory_accounting(&self) -> bool {
+        false
+    }
 
-    async fn uses_inventory_binding(&self, _connection: &mut PgConnection, _schema_id: i64, _binding_id: i64) -> Result<bool, Status> {
+    async fn uses_inventory_binding(
+        &self,
+        _connection: &mut PgConnection,
+        _schema_id: i64,
+        _binding_id: i64,
+    ) -> Result<bool, Status> {
         Ok(false)
     }
 
-    fn authorize_inventory_accounting_read(&self, _role: &str, _profile: &str) -> Result<(), Status> {
-        Err(Status::failed_precondition("The selected accounting engine does not support inventory accounting"))
+    fn authorize_inventory_accounting_read(
+        &self,
+        _role: &str,
+        _profile: &str,
+    ) -> Result<(), Status> {
+        Err(Status::failed_precondition(
+            "The selected accounting engine does not support inventory accounting",
+        ))
     }
 
-    async fn inventory_accounting_currency(&self, _tx: &mut Transaction<'_, Postgres>, _schema_id: i64) -> Result<String, Status> {
-        Err(Status::failed_precondition("The selected accounting engine does not support inventory accounting"))
+    async fn inventory_accounting_currency(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _schema_id: i64,
+    ) -> Result<String, Status> {
+        Err(Status::failed_precondition(
+            "The selected accounting engine does not support inventory accounting",
+        ))
     }
 
-    async fn inventory_accounting_revisions(&self, _tx: &mut Transaction<'_, Postgres>, _schema_id: i64) -> Result<Vec<(i64, i64, bool)>, Status> {
-        Err(Status::failed_precondition("The selected accounting engine does not support inventory accounting"))
+    async fn inventory_accounting_revisions(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _schema_id: i64,
+    ) -> Result<Vec<(i64, i64, bool)>, Status> {
+        Err(Status::failed_precondition(
+            "The selected accounting engine does not support inventory accounting",
+        ))
     }
-    fn exposed_data(&self) -> &'static [super::DataExport] { &[] }
-    fn requested_data(&self) -> &'static [super::DataExportId] { &[] }
-    fn tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> { Vec::new() }
+    fn exposed_data(&self) -> &'static [super::DataExport] {
+        &[]
+    }
+    fn requested_data(&self) -> &'static [super::DataExportId] {
+        &[]
+    }
+    fn tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> {
+        Vec::new()
+    }
 
-    fn global_tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> { Vec::new() }
+    fn global_tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> {
+        Vec::new()
+    }
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         None
@@ -83,12 +119,24 @@ pub(crate) trait Capability {
         None
     }
 
-    fn column_roles(&self) -> &'static [super::ColumnRole] { &[] }
+    fn column_roles(&self) -> &'static [super::ColumnRole] {
+        &[]
+    }
 
-    fn allows_system_column_alias(&self, _canonical_alias: &str) -> bool { false }
+    fn allows_system_column_alias(&self, _canonical_alias: &str) -> bool {
+        false
+    }
 
-    async fn resolve_column_role(&self, _tx: &mut Transaction<'_, Postgres>, _table_definition_id: i64, _role: super::ModuleColumnRole) -> Result<String, Status> {
-        Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-11fc30dbc04e"))
+    async fn resolve_column_role(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _table_definition_id: i64,
+        _role: super::ModuleColumnRole,
+    ) -> Result<String, Status> {
+        Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-11fc30dbc04e",
+        ))
     }
 
     fn operations(&self) -> &'static [&'static str] {
@@ -131,9 +179,18 @@ pub(crate) trait Capability {
         Ok(None)
     }
 
-    fn definition_column_names(&self, _state: Option<&Self::DefinitionState>, _names: &mut HashSet<String>) {}
+    fn definition_column_names(
+        &self,
+        _state: Option<&Self::DefinitionState>,
+        _names: &mut HashSet<String>,
+    ) {
+    }
 
-    fn column_policy(&self, _column: &ColumnDefinition, _state: Option<&Self::DefinitionState>) -> Result<ColumnPolicy, Status> {
+    fn column_policy(
+        &self,
+        _column: &ColumnDefinition,
+        _state: Option<&Self::DefinitionState>,
+    ) -> Result<ColumnPolicy, Status> {
         Ok(ColumnPolicy::default())
     }
 
@@ -145,13 +202,18 @@ pub(crate) trait Capability {
         &[]
     }
 
-    fn row_write_tables(&self) -> &'static [&'static str] { &[] }
+    fn row_write_tables(&self) -> &'static [&'static str] {
+        &[]
+    }
 
     fn system_tables(&self) -> &'static [super::SystemTablePolicy] {
         &[]
     }
 
-    fn column_presentation(&self, _context: &super::ColumnPresentationContext<'_>) -> super::ColumnPresentation {
+    fn column_presentation(
+        &self,
+        _context: &super::ColumnPresentationContext<'_>,
+    ) -> super::ColumnPresentation {
         super::ColumnPresentation::default()
     }
 
@@ -188,7 +250,9 @@ pub(crate) trait Capability {
 
     fn uses_definition(&self, request: &PostTableDefinitionRequest) -> bool {
         request.columns.iter().any(|column| {
-            self.column_types().iter().any(|spec| spec.describes(&column.field_type))
+            self.column_types()
+                .iter()
+                .any(|spec| spec.describes(&column.field_type))
         })
     }
 
@@ -200,7 +264,10 @@ pub(crate) trait Capability {
         Ok(None)
     }
 
-    fn validate_public_definition(&self, _request: &PostTableDefinitionRequest) -> Result<(), Status> {
+    fn validate_public_definition(
+        &self,
+        _request: &PostTableDefinitionRequest,
+    ) -> Result<(), Status> {
         Ok(())
     }
 
@@ -265,7 +332,11 @@ pub(crate) trait Capability {
         Ok(())
     }
 
-    async fn bootstrap(&self, _tx: &mut Transaction<'_, Postgres>, _context: super::ModuleContext<'_>) -> Result<(), Status> {
+    async fn bootstrap(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _context: super::ModuleContext<'_>,
+    ) -> Result<(), Status> {
         Ok(())
     }
 
@@ -302,7 +373,11 @@ pub(crate) trait Capability {
         Ok(None)
     }
 
-    fn storage_error(&self, _error: &sqlx::Error, _state: Option<&Self::WriteState>) -> Option<Status> {
+    fn storage_error(
+        &self,
+        _error: &sqlx::Error,
+        _state: Option<&Self::WriteState>,
+    ) -> Option<Status> {
         None
     }
 
@@ -315,6 +390,9 @@ pub(crate) trait Capability {
         _operation: &str,
         _input: &serde_json::Value,
     ) -> Result<serde_json::Value, Status> {
-        Err(crate::i18n::status(tonic::Code::Unimplemented, "server-9734c6f5a73f"))
+        Err(crate::i18n::status(
+            tonic::Code::Unimplemented,
+            "server-9734c6f5a73f",
+        ))
     }
 }

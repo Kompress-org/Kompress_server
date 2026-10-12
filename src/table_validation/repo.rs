@@ -1,9 +1,9 @@
 // src/table_validation/repo.rs
 
 use anyhow::Result;
+use common::alias::canonical_alias;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
-use common::alias::canonical_alias;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RequiredSettingSource {
@@ -21,10 +21,17 @@ pub(crate) async fn lock_table(
         "SELECT id FROM table_definitions
          WHERE id = $1 AND deleted = FALSE FOR UPDATE",
     )
-        .bind(table_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
-    crate::catalog::shared::features::require(&mut **tx, table_id,
-        common::proto::komp_ac::table_definition::CatalogFeature::Validation).await
+    .bind(table_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
+    crate::catalog::shared::features::require(
+        &mut **tx,
+        table_id,
+        common::proto::komp_ac::table_definition::CatalogFeature::Validation,
+    )
+    .await
 }
 
 pub(crate) async fn store_field_validation(
@@ -35,8 +42,8 @@ pub(crate) async fn store_field_validation(
     origin: RequiredSettingSource,
     declared_storage: Option<&crate::catalog::module_tables::table_spec::StorageSpec>,
 ) -> Result<i64, tonic::Status> {
-    use common::proto::komp_ac::table_definition::ColumnDefinition;
     use super::config::{deserialize_field_validation, serialize_field_validation};
+    use common::proto::komp_ac::table_definition::ColumnDefinition;
     use tonic::Status;
 
     let table = sqlx::query(
@@ -49,77 +56,151 @@ pub(crate) async fn store_field_validation(
     let mut source = crate::catalog::shared::table_source::from_metadata(
         table.try_get("schema_id").map_err(crate::error::internal)?,
         table.try_get("profile").map_err(crate::error::internal)?,
-        table.try_get("table_name").map_err(crate::error::internal)?,
+        table
+            .try_get("table_name")
+            .map_err(crate::error::internal)?,
         table.try_get("storage").map_err(crate::error::internal)?,
     )?;
     if let Some(storage) = declared_storage {
         source.storage = Some(storage.clone());
     }
-    if origin != RequiredSettingSource::Module && table.try_get::<bool, _>("deleted").map_err(crate::error::internal)? {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b6946aa0eb35"));
+    if origin != RequiredSettingSource::Module
+        && table
+            .try_get::<bool, _>("deleted")
+            .map_err(crate::error::internal)?
+    {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-b6946aa0eb35",
+        ));
     }
     let (column_id, alias, field_type, hidden, generated, saved_override): (i64, String, String, bool, Option<String>, Option<bool>) = sqlx::query_as(
         "SELECT id, display_name, field_type, hidden_from_forms, generated_from_physical_column, module_required_override
          FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
     ).bind(table_id).bind(physical).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-a55ebfd6d2bb"))?;
-    let mut definitions: Vec<ColumnDefinition> = serde_json::from_value(table.try_get("columns").map_err(crate::error::internal)?)
-        .map_err(crate::error::internal)?;
-    let definition = definitions.iter_mut().find(|column| column.name == alias)
+    let mut definitions: Vec<ColumnDefinition> =
+        serde_json::from_value(table.try_get("columns").map_err(crate::error::internal)?)
+            .map_err(crate::error::internal)?;
+    let definition = definitions
+        .iter_mut()
+        .find(|column| column.name == alias)
         .ok_or_else(|| crate::error::internal("Column definition is missing"))?;
     let old = sqlx::query_as::<_, (Value, bool)>(
         "SELECT config, locked FROM table_validation_rules WHERE table_def_id = $1 AND data_key = $2 FOR UPDATE",
     ).bind(table_id).bind(physical).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-    let current = old.as_ref().map(|(config, _)| deserialize_field_validation(physical.into(), config.clone()))
-        .transpose().map_err(crate::error::internal)?;
+    let current = old
+        .as_ref()
+        .map(|(config, _)| deserialize_field_validation(physical.into(), config.clone()))
+        .transpose()
+        .map_err(crate::error::internal)?;
     validation.data_key = physical.into();
     if origin == RequiredSettingSource::Unchanged {
-        validation.required = current.as_ref().map_or(definition.required, |current| current.required);
+        validation.required = current
+            .as_ref()
+            .map_or(definition.required, |current| current.required);
     }
     let requirement_changed = definition.required != validation.required
-        || current.as_ref().map_or(validation.required, |current| current.required != validation.required);
-    if !validation.required && source.storage.as_ref().is_some_and(|storage| {
-        storage.columns.iter().any(|column| column.physical_name == physical && column.not_null)
-    }) {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-3f37f2420216", &[("v0", format!("{}", alias))]));
+        || current.as_ref().map_or(validation.required, |current| {
+            current.required != validation.required
+        });
+    if !validation.required
+        && source.storage.as_ref().is_some_and(|storage| {
+            storage
+                .columns
+                .iter()
+                .any(|column| column.physical_name == physical && column.not_null)
+        })
+    {
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-3f37f2420216",
+            &[("v0", format!("{}", alias))],
+        ));
     }
     if validation.required && hidden {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-af945969b0cc", &[("v0", format!("{}", alias))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-af945969b0cc",
+            &[("v0", format!("{}", alias))],
+        ));
     }
     if requirement_changed {
-        let restrictions = crate::capabilities::registry().column_restrictions(&mut **tx, table_id).await?;
-        if !validation.required && restrictions.get(&column_id).is_some_and(|policy| policy.required) {
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-bb9239aef9bc", &[("v0", format!("{}", alias))]));
-        }
-        if origin != RequiredSettingSource::Module && (generated.is_some()
-            || !crate::table_definition::models::column_semantics(&field_type, None).renameable)
+        let restrictions = crate::capabilities::registry()
+            .column_restrictions(&mut **tx, table_id)
+            .await?;
+        if !validation.required
+            && restrictions
+                .get(&column_id)
+                .is_some_and(|policy| policy.required)
         {
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-2db2e2e1a2d1", &[("v0", format!("{}", alias))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-bb9239aef9bc",
+                &[("v0", format!("{}", alias))],
+            ));
+        }
+        if origin != RequiredSettingSource::Module
+            && (generated.is_some()
+                || !crate::table_definition::models::column_semantics(&field_type, None).renameable)
+        {
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-2db2e2e1a2d1",
+                &[("v0", format!("{}", alias))],
+            ));
         }
         if validation.required {
-            sqlx::query(sqlx::AssertSqlSafe(format!("LOCK TABLE {} IN SHARE MODE", source.physical_relation())))
-                .execute(&mut **tx).await.map_err(crate::error::internal)?;
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "LOCK TABLE {} IN SHARE MODE",
+                source.physical_relation()
+            )))
+            .execute(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?;
             let quoted = format!("\"{}\"", physical.replace('"', "\"\""));
-            let effective_type = declared_storage.and_then(|storage| storage.columns.iter().find(|column| column.physical_name == physical))
-                .map_or(field_type.as_str(), |column| column.column_type.field_type());
-            let empty_text = if crate::table_definition::models::map_field_type(effective_type)? == "TEXT" {
-                format!(" OR {quoted} = ''")
-            } else { String::new() };
+            let effective_type = declared_storage
+                .and_then(|storage| {
+                    storage
+                        .columns
+                        .iter()
+                        .find(|column| column.physical_name == physical)
+                })
+                .map_or(field_type.as_str(), |column| {
+                    column.column_type.field_type()
+                });
+            let empty_text =
+                if crate::table_definition::models::map_field_type(effective_type)? == "TEXT" {
+                    format!(" OR {quoted} = ''")
+                } else {
+                    String::new()
+                };
             let empty: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT EXISTS (SELECT 1 FROM {} catalog_rows WHERE deleted = FALSE AND ({quoted} IS NULL{empty_text}))",
                 source.read_sql(),
             ))).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if empty {
-                return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-0a99174da663", &[("v0", format!("{}", alias))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::FailedPrecondition,
+                    "server-template-0a99174da663",
+                    &[("v0", format!("{}", alias))],
+                ));
             }
         }
     }
     let config = serialize_field_validation(&validation)?;
-    let changed = old.as_ref().is_none_or(|(previous, locked)| previous != &config || (!*locked && validation.locked));
-    if changed && (old.as_ref().is_some_and(|(_, locked)| *locked)
-        || current.as_ref().is_some_and(|current| current.locked))
+    let changed = old
+        .as_ref()
+        .is_none_or(|(previous, locked)| previous != &config || (!*locked && validation.locked));
+    if changed
+        && (old.as_ref().is_some_and(|(_, locked)| *locked)
+            || current.as_ref().is_some_and(|current| current.locked))
     {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-ffe21af3e171", &[("v0", format!("{}", alias))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-ffe21af3e171",
+            &[("v0", format!("{}", alias))],
+        ));
     }
     let required_override = match origin {
         RequiredSettingSource::User => Some(validation.required),
@@ -138,15 +219,28 @@ pub(crate) async fn store_field_validation(
             .execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
     if override_changed {
-        sqlx::query("UPDATE table_definition_columns SET module_required_override = $2 WHERE id = $1")
-            .bind(column_id).bind(required_override).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        sqlx::query(
+            "UPDATE table_definition_columns SET module_required_override = $2 WHERE id = $1",
+        )
+        .bind(column_id)
+        .bind(required_override)
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
     }
     if changed || metadata_changed || override_changed {
-        sqlx::query_scalar("UPDATE table_definitions SET columns = $2 WHERE id = $1 RETURNING row_revision")
-            .bind(table_id).bind(serde_json::to_value(definitions).map_err(crate::error::internal)?)
-            .fetch_one(&mut **tx).await.map_err(crate::error::internal)
+        sqlx::query_scalar(
+            "UPDATE table_definitions SET columns = $2 WHERE id = $1 RETURNING row_revision",
+        )
+        .bind(table_id)
+        .bind(serde_json::to_value(definitions).map_err(crate::error::internal)?)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)
     } else {
-        table.try_get("row_revision").map_err(crate::error::internal)
+        table
+            .try_get("row_revision")
+            .map_err(crate::error::internal)
     }
 }
 
@@ -157,12 +251,28 @@ pub(crate) async fn restore_field_validation(
     config: Value,
     locked: bool,
 ) -> Result<(), tonic::Status> {
-    crate::catalog::shared::features::require(&mut **tx, table_id,
-        common::proto::komp_ac::table_definition::CatalogFeature::Validation).await?;
-    let mut validation = super::config::deserialize_field_validation(physical.to_owned(), config).map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
+    crate::catalog::shared::features::require(
+        &mut **tx,
+        table_id,
+        common::proto::komp_ac::table_definition::CatalogFeature::Validation,
+    )
+    .await?;
+    let mut validation = super::config::deserialize_field_validation(physical.to_owned(), config)
+        .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
     validation.locked = locked;
-    let validation = super::config::validate_and_normalize_stored_field_validation(&mut **tx, table_id, physical, validation).await?;
-    store_field_validation(tx, table_id, physical, validation, RequiredSettingSource::Unchanged, None).await?;
+    let validation = super::config::validate_and_normalize_stored_field_validation(
+        &mut **tx, table_id, physical, validation,
+    )
+    .await?;
+    store_field_validation(
+        tx,
+        table_id,
+        physical,
+        validation,
+        RequiredSettingSource::Unchanged,
+        None,
+    )
+    .await?;
     Ok(())
 }
 
@@ -219,10 +329,20 @@ pub struct ValidationSetRow {
     pub items: Vec<ValidationSetItemRow>,
 }
 
-pub async fn get_table_def_id(db: impl sqlx::PgExecutor<'_>, profile_name: &str, table_name: &str) -> Result<i64, tonic::Status> {
-    Ok(crate::catalog::shared::table_resolution::resolve_visible_table(db, profile_name, table_name)
+pub async fn get_table_def_id(
+    db: impl sqlx::PgExecutor<'_>,
+    profile_name: &str,
+    table_name: &str,
+) -> Result<i64, tonic::Status> {
+    Ok(
+        crate::catalog::shared::table_resolution::resolve_visible_table(
+            db,
+            profile_name,
+            table_name,
+        )
         .await?
-        .table_definition_id)
+        .table_definition_id,
+    )
 }
 
 pub async fn get_schema_id(db: &PgPool, profile_name: &str) -> Result<i64> {
@@ -304,7 +424,10 @@ pub async fn is_field_validation_locked(
     Ok(locked)
 }
 
-pub async fn has_locked_field_validations(db: impl sqlx::PgExecutor<'_>, table_def_id: i64) -> Result<bool> {
+pub async fn has_locked_field_validations(
+    db: impl sqlx::PgExecutor<'_>,
+    table_def_id: i64,
+) -> Result<bool> {
     let has_locked = sqlx::query_scalar::<_, bool>(
         r#"
         SELECT EXISTS (
@@ -527,7 +650,10 @@ pub async fn list_validation_sets(db: &PgPool) -> Result<Vec<ValidationSetRow>> 
     validation_set_rows_from_flat_rows(rows)
 }
 
-pub async fn get_validation_set(db: impl sqlx::PgExecutor<'_>, name: &str) -> Result<Option<ValidationSetRow>> {
+pub async fn get_validation_set(
+    db: impl sqlx::PgExecutor<'_>,
+    name: &str,
+) -> Result<Option<ValidationSetRow>> {
     let rows = sqlx::query(
         r#"
         SELECT
@@ -645,11 +771,17 @@ mod error_propagation_tests {
             .unwrap();
         pool.close().await;
 
-        let status = super::get_table_def_id(&pool, "profile", "table").await.unwrap_err();
+        let status = super::get_table_def_id(&pool, "profile", "table")
+            .await
+            .unwrap_err();
         assert_eq!(status.code(), tonic::Code::Internal);
         assert!(status.message().contains("reference: "));
         let detail = std::error::Error::source(&status).unwrap().to_string();
         assert!(detail.contains(&sqlx::Error::PoolClosed.to_string()));
-        assert!(!status.message().contains(&sqlx::Error::PoolClosed.to_string()));
+        assert!(
+            !status
+                .message()
+                .contains(&sqlx::Error::PoolClosed.to_string())
+        );
     }
 }

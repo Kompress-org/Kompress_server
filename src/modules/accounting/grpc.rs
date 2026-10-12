@@ -2,34 +2,28 @@ use common::proto::komp_ac::accounting::accounting_server::Accounting;
 use common::proto::komp_ac::accounting::{
     Account, AccountingPeriod, AccountingStatus, ApproveProfileRequest,
     CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest,
-    CorrectJournalRequest, ConfigureClosingPeriodRequest,
-    EnsureAccountRequest, GetAccountingPeriodRequest, GetAccountingStatusRequest,
-    GetJournalRequest,
+    ConfigureClosingPeriodRequest, CorrectJournalRequest, EnsureAccountRequest,
+    GetAccountingPeriodRequest, GetAccountingStatusRequest, GetJournalRequest,
     GetProfileApprovalRequest, GetTrialBalanceRequest, GetTrialBalanceResponse, Journal,
-    ListAccountingPeriodsRequest,
-    ListAccountingPeriodsResponse, ListCarryForwardRequest, ListCarryForwardResponse,
-    ListPeriodBalancesRequest, ListPeriodBalancesResponse,
-    ListUnbalancedJournalsRequest, ListUnbalancedJournalsResponse,
-    PostJournalRequest, ProfileApproval,
-    ReopenAccountingPeriodRequest, ReopenJournalRequest,
-    SearchJournalsRequest, SearchJournalsResponse, SoftDeleteJournalLineRequest,
+    ListAccountingPeriodsRequest, ListAccountingPeriodsResponse, ListCarryForwardRequest,
+    ListCarryForwardResponse, ListPeriodBalancesRequest, ListPeriodBalancesResponse,
+    ListUnbalancedJournalsRequest, ListUnbalancedJournalsResponse, PostJournalRequest,
+    ProfileApproval, ReopenAccountingPeriodRequest, ReopenJournalRequest, SearchJournalsRequest,
+    SearchJournalsResponse, SoftDeleteJournalLineRequest,
 };
 use sqlx::PgPool;
 use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 
-use crate::modules::accounting::{
-    approve_profile, close_accounting_period, configure_accounting_period,
-    correct_journal,
-    ensure_account, get_accounting_period, get_accounting_status,
-    get_journal,
-    get_profile_approval, list_accounting_periods,
-    list_carry_forward, list_period_balances, list_unbalanced_journals,
-    post_journal_for_actor, reopen_accounting_period, search_journals,
-    soft_delete_journal_line,
-};
 use crate::auth::jwt::Claims;
 use crate::auth::rbac;
+use crate::modules::accounting::{
+    approve_profile, close_accounting_period, configure_accounting_period, correct_journal,
+    ensure_account, get_accounting_period, get_accounting_status, get_journal,
+    get_profile_approval, list_accounting_periods, list_carry_forward, list_period_balances,
+    list_unbalanced_journals, post_journal_for_actor, reopen_accounting_period, search_journals,
+    soft_delete_journal_line,
+};
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use uuid::Uuid;
 
@@ -48,11 +42,15 @@ async fn authorize_journal<T>(
     action: &str,
 ) -> Result<Uuid, Status> {
     rbac::authorize_journal(db_pool, request, profile_name, action).await?;
-    crate::capabilities::runtime::selection::require_enabled(db_pool, profile_name, "accounting").await?;
+    crate::capabilities::runtime::selection::require_enabled(db_pool, profile_name, "accounting")
+        .await?;
     let claims = request
         .extensions()
         .get::<Claims>()
-        .ok_or(crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?;
+        .ok_or(crate::i18n::status(
+            tonic::Code::Unauthenticated,
+            "server-3cef941d4635",
+        ))?;
     Ok(claims.sub)
 }
 
@@ -66,23 +64,27 @@ async fn authorize_accounting_setup<T>(
     let claims = request
         .extensions()
         .get::<Claims>()
-        .ok_or(crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?;
+        .ok_or(crate::i18n::status(
+            tonic::Code::Unauthenticated,
+            "server-3cef941d4635",
+        ))?;
     Ok(claims.sub)
 }
 
 /// A period that genuinely is not there. A caller who lacks the journal grant
 /// is refused explicitly instead, so the error names the missing permission.
 fn unknown_period(period_id: i64) -> Status {
-    crate::i18n::status_args(tonic::Code::NotFound, "server-template-2613955778be", &[("v0", format!("{}", period_id))])
+    crate::i18n::status_args(
+        tonic::Code::NotFound,
+        "server-template-2613955778be",
+        &[("v0", format!("{}", period_id))],
+    )
 }
 
 /// The profile a period belongs to, so period-keyed calls can be authorized
 /// against the same journal object as the rest of accounting. Returns `None`
 /// when no such period exists.
-async fn profile_of_period(
-    db_pool: &PgPool,
-    period_id: i64,
-) -> Result<Option<String>, Status> {
+async fn profile_of_period(db_pool: &PgPool, period_id: i64) -> Result<Option<String>, Status> {
     super::require_enabled_anywhere(db_pool).await?;
     sqlx::query_scalar::<_, String>(
         r#"
@@ -136,7 +138,8 @@ impl Accounting for AccountingServiceImpl {
             &request,
             &request.get_ref().profile_name,
             rbac::action::INSERT,
-        ).await?;
+        )
+        .await?;
         Ok(Response::new(
             ensure_account(&self.db_pool, request.into_inner()).await?,
         ))
@@ -151,7 +154,8 @@ impl Accounting for AccountingServiceImpl {
             &request,
             &request.get_ref().profile_name,
             rbac::action::INSERT,
-        ).await?;
+        )
+        .await?;
         let journal = post_journal_for_actor(&self.db_pool, request.into_inner(), actor).await?;
         notify_journal_indexer(&self.indexer_tx, &journal);
         Ok(Response::new(journal))
@@ -167,10 +171,14 @@ impl Accounting for AccountingServiceImpl {
         let journal = super::operations::journal_lifecycle(
             &self.db_pool,
             &crate::capabilities::contracts::OperationContext {
-                actor_id, role: &role, profile_name: &request.profile_name,
+                actor_id,
+                role: &role,
+                profile_name: &request.profile_name,
             },
-            "close_journal", request.journal_id,
-        ).await?;
+            "close_journal",
+            request.journal_id,
+        )
+        .await?;
         notify_journal_indexer(&self.indexer_tx, &journal);
         Ok(Response::new(journal))
     }
@@ -185,10 +193,14 @@ impl Accounting for AccountingServiceImpl {
         let journal = super::operations::journal_lifecycle(
             &self.db_pool,
             &crate::capabilities::contracts::OperationContext {
-                actor_id, role: &role, profile_name: &request.profile_name,
+                actor_id,
+                role: &role,
+                profile_name: &request.profile_name,
             },
-            "reopen_journal", request.journal_id,
-        ).await?;
+            "reopen_journal",
+            request.journal_id,
+        )
+        .await?;
         notify_journal_indexer(&self.indexer_tx, &journal);
         Ok(Response::new(journal))
     }
@@ -202,7 +214,8 @@ impl Accounting for AccountingServiceImpl {
             &request,
             &request.get_ref().profile_name,
             rbac::action::READ,
-        ).await?;
+        )
+        .await?;
         let journal = get_journal(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(journal))
     }
@@ -216,7 +229,8 @@ impl Accounting for AccountingServiceImpl {
             &request,
             &request.get_ref().profile_name,
             rbac::action::READ,
-        ).await?;
+        )
+        .await?;
         let status = get_accounting_status(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(status))
     }
@@ -230,7 +244,8 @@ impl Accounting for AccountingServiceImpl {
             &request,
             &request.get_ref().profile_name,
             rbac::action::READ,
-        ).await?;
+        )
+        .await?;
         let response = search_journals(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
@@ -244,7 +259,8 @@ impl Accounting for AccountingServiceImpl {
             &request,
             &request.get_ref().profile_name,
             rbac::action::READ,
-        ).await?;
+        )
+        .await?;
         let response = list_unbalanced_journals(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
@@ -258,7 +274,8 @@ impl Accounting for AccountingServiceImpl {
             &request,
             &request.get_ref().profile_name,
             rbac::action::DELETE,
-        ).await?;
+        )
+        .await?;
         let journal = soft_delete_journal_line(&self.db_pool, request.into_inner()).await?;
         notify_journal_indexer(&self.indexer_tx, &journal);
         Ok(Response::new(journal))
@@ -285,7 +302,12 @@ impl Accounting for AccountingServiceImpl {
         request: Request<ConfigureAccountingPeriodRequest>,
     ) -> Result<Response<AccountingPeriod>, Status> {
         authorize_accounting_setup(&self.db_pool, &request).await?;
-        crate::capabilities::runtime::selection::require_enabled(&self.db_pool, &request.get_ref().profile_name, "accounting").await?;
+        crate::capabilities::runtime::selection::require_enabled(
+            &self.db_pool,
+            &request.get_ref().profile_name,
+            "accounting",
+        )
+        .await?;
         let period = configure_accounting_period(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(period))
     }
@@ -296,17 +318,39 @@ impl Accounting for AccountingServiceImpl {
     ) -> Result<Response<AccountingPeriod>, Status> {
         authorize_accounting_setup(&self.db_pool, &request).await?;
         let id = request.get_ref().financial_year_id;
-        let profile = profile_of_period(&self.db_pool, id).await?.ok_or_else(|| unknown_period(id))?;
-        crate::capabilities::runtime::selection::require_enabled(&self.db_pool, &profile, "accounting").await?;
-        Ok(Response::new(super::periods::closing::configure_closing_period(&self.db_pool, request.into_inner()).await?))
+        let profile = profile_of_period(&self.db_pool, id)
+            .await?
+            .ok_or_else(|| unknown_period(id))?;
+        crate::capabilities::runtime::selection::require_enabled(
+            &self.db_pool,
+            &profile,
+            "accounting",
+        )
+        .await?;
+        Ok(Response::new(
+            super::periods::closing::configure_closing_period(&self.db_pool, request.into_inner())
+                .await?,
+        ))
     }
 
     async fn list_closing_periods(
         &self,
         request: Request<GetAccountingPeriodRequest>,
     ) -> Result<Response<ListAccountingPeriodsResponse>, Status> {
-        authorize_period(&self.db_pool, &request, request.get_ref().period_id, rbac::action::READ).await?;
-        Ok(Response::new(super::periods::closing::list_closing_periods(&self.db_pool, request.into_inner().period_id).await?))
+        authorize_period(
+            &self.db_pool,
+            &request,
+            request.get_ref().period_id,
+            rbac::action::READ,
+        )
+        .await?;
+        Ok(Response::new(
+            super::periods::closing::list_closing_periods(
+                &self.db_pool,
+                request.into_inner().period_id,
+            )
+            .await?,
+        ))
     }
 
     async fn close_accounting_period(
@@ -314,9 +358,15 @@ impl Accounting for AccountingServiceImpl {
         request: Request<CloseAccountingPeriodRequest>,
     ) -> Result<Response<AccountingPeriod>, Status> {
         let closed_by_user_id = authorize_accounting_setup(&self.db_pool, &request).await?;
-        let profile_name = profile_of_period(&self.db_pool, request.get_ref().period_id).await?
+        let profile_name = profile_of_period(&self.db_pool, request.get_ref().period_id)
+            .await?
             .ok_or_else(|| unknown_period(request.get_ref().period_id))?;
-        crate::capabilities::runtime::selection::require_enabled(&self.db_pool, &profile_name, "accounting").await?;
+        crate::capabilities::runtime::selection::require_enabled(
+            &self.db_pool,
+            &profile_name,
+            "accounting",
+        )
+        .await?;
         let period =
             close_accounting_period(&self.db_pool, request.into_inner(), closed_by_user_id).await?;
         Ok(Response::new(period))
@@ -327,9 +377,15 @@ impl Accounting for AccountingServiceImpl {
         request: Request<ReopenAccountingPeriodRequest>,
     ) -> Result<Response<AccountingPeriod>, Status> {
         let actor = authorize_accounting_setup(&self.db_pool, &request).await?;
-        let profile_name = profile_of_period(&self.db_pool, request.get_ref().period_id).await?
+        let profile_name = profile_of_period(&self.db_pool, request.get_ref().period_id)
+            .await?
             .ok_or_else(|| unknown_period(request.get_ref().period_id))?;
-        crate::capabilities::runtime::selection::require_enabled(&self.db_pool, &profile_name, "accounting").await?;
+        crate::capabilities::runtime::selection::require_enabled(
+            &self.db_pool,
+            &profile_name,
+            "accounting",
+        )
+        .await?;
         let period = reopen_accounting_period(&self.db_pool, request.into_inner(), actor).await?;
         Ok(Response::new(period))
     }
@@ -339,7 +395,12 @@ impl Accounting for AccountingServiceImpl {
         request: Request<ApproveProfileRequest>,
     ) -> Result<Response<ProfileApproval>, Status> {
         let approved_by_user_id = authorize_accounting_setup(&self.db_pool, &request).await?;
-        crate::capabilities::runtime::selection::require_enabled(&self.db_pool, &request.get_ref().profile_name, "accounting").await?;
+        crate::capabilities::runtime::selection::require_enabled(
+            &self.db_pool,
+            &request.get_ref().profile_name,
+            "accounting",
+        )
+        .await?;
         let approval =
             approve_profile(&self.db_pool, request.into_inner(), approved_by_user_id).await?;
         Ok(Response::new(approval))
@@ -354,7 +415,8 @@ impl Accounting for AccountingServiceImpl {
             &request,
             &request.get_ref().profile_name,
             rbac::action::READ,
-        ).await?;
+        )
+        .await?;
         let approval = get_profile_approval(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(approval))
     }
@@ -383,7 +445,8 @@ impl Accounting for AccountingServiceImpl {
             &request,
             &request.get_ref().profile_name,
             rbac::action::READ,
-        ).await?;
+        )
+        .await?;
         let response = list_accounting_periods(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
@@ -414,7 +477,11 @@ impl Accounting for AccountingServiceImpl {
             rbac::action::READ,
         )
         .await?;
-        let response = crate::modules::financial_reports_basic::get_trial_balance(&self.db_pool, request.into_inner()).await?;
+        let response = crate::modules::financial_reports_basic::get_trial_balance(
+            &self.db_pool,
+            request.into_inner(),
+        )
+        .await?;
         Ok(Response::new(response))
     }
 
@@ -449,9 +516,11 @@ mod tests {
         let error = super::profile_of_period(&pool, 1).await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
         let error = crate::modules::accounting::get_accounting_period(
-            &pool, common::proto::komp_ac::accounting::GetAccountingPeriodRequest { period_id: 1 },
-        ).await.unwrap_err();
+            &pool,
+            common::proto::komp_ac::accounting::GetAccountingPeriodRequest { period_id: 1 },
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     }
-
 }

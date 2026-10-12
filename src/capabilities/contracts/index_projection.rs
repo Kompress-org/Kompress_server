@@ -34,5 +34,7 @@ impl<T: IndexProjection> IndexProjections<T> {
 }
 
 impl<T> Default for IndexProjections<T> {
-    fn default() -> Self { Self { values: Vec::new() } }
+    fn default() -> Self {
+        Self { values: Vec::new() }
+    }
 }

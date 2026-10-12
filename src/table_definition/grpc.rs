@@ -2,40 +2,36 @@ use crate::db::DatabaseContext;
 // src/table_definition/grpc.rs
 use crate::auth::rbac;
 use crate::table_definition::operations::{
-    add_table_columns, apply_invoice_template_table, copy_profile, create_profile,
-    create_custom_exchange_rates_table, create_invoice_template_table, delete_profile, delete_table,
-    export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import,
-    get_alias_change_history,
-    get_profile_details, get_profile_tree, get_table_catalog, list_column_types,
-    post_table_definition, put_table_definition, set_column_form_visibility,
-    set_column_required,
-    set_column_option_aliases_for_actor, set_column_presentation_for_actor,
-    set_row_display_columns,
+    add_table_columns, apply_invoice_template_table, copy_profile,
+    create_custom_exchange_rates_table, create_invoice_template_table, create_profile,
+    delete_profile, delete_table, export_profile_blueprint, get_alias_change_history,
+    get_profile_details, get_profile_tree, get_table_catalog, import_profile_blueprint,
+    list_column_types, plan_profile_blueprint_import, post_table_definition, put_table_definition,
+    set_column_form_visibility, set_column_option_aliases_for_actor,
+    set_column_presentation_for_actor, set_column_required, set_row_display_columns,
     set_table_indexes,
 };
 use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
-        CreateProfileRequest, CreateProfileResponse,
         AddTableColumnsRequest, ApplyInvoiceTemplateTableRequest, CopyProfileRequest,
-        CopyProfileResponse, ExportProfileBlueprintRequest, ExportProfileBlueprintResponse,
-        ImportProfileBlueprintRequest, ImportProfileBlueprintResponse,
-        PlanProfileBlueprintImportRequest, PlanProfileBlueprintImportResponse,
-        CreateCustomExchangeRatesTableRequest, CreateCustomExchangeRatesTableResponse,
-        CreateInvoiceTemplateTableRequest, CreateInvoiceTemplateTableResponse, DeleteProfileRequest,
-        DeleteProfileResponse, DeleteTableRequest, DeleteTableResponse, GetProfileDetailsRequest, GetProfileDetailsResponse,
-        GetAliasChangeHistoryRequest, GetAliasChangeHistoryResponse, GetTableCatalogRequest,
-        GetModuleConfigurationRequest, SetModuleConfigurationRequest, ModuleConfiguration,
-        GetTableCatalogResponse, ListColumnTypesResponse,
-        PostTableDefinitionRequest, ProfileTreeResponse, PutTableDefinitionRequest,
-        PutTableDefinitionResponse, SetColumnFormVisibilityRequest,
+        CopyProfileResponse, CreateCustomExchangeRatesTableRequest,
+        CreateCustomExchangeRatesTableResponse, CreateInvoiceTemplateTableRequest,
+        CreateInvoiceTemplateTableResponse, CreateProfileRequest, CreateProfileResponse,
+        DeleteProfileRequest, DeleteProfileResponse, DeleteTableRequest, DeleteTableResponse,
+        ExportProfileBlueprintRequest, ExportProfileBlueprintResponse,
+        GetAliasChangeHistoryRequest, GetAliasChangeHistoryResponse, GetModuleConfigurationRequest,
+        GetProfileDetailsRequest, GetProfileDetailsResponse, GetTableCatalogRequest,
+        GetTableCatalogResponse, ImportProfileBlueprintRequest, ImportProfileBlueprintResponse,
+        ListColumnTypesResponse, ModuleConfiguration, PlanProfileBlueprintImportRequest,
+        PlanProfileBlueprintImportResponse, PostTableDefinitionRequest, ProfileTreeResponse,
+        PutTableDefinitionRequest, PutTableDefinitionResponse, ResetModuleDefaultsRequest,
+        ResetModuleDefaultsResponse, SetColumnFormVisibilityRequest,
         SetColumnFormVisibilityResponse, SetColumnOptionAliasesRequest,
-        SetColumnRequiredRequest, SetColumnRequiredResponse,
-        ResetModuleDefaultsRequest, ResetModuleDefaultsResponse,
         SetColumnOptionAliasesResponse, SetColumnPresentationRequest,
-        SetColumnPresentationResponse, TableDefinitionResponse,
-        SetRowDisplayColumnsRequest, SetRowDisplayColumnsResponse,
-        SetTableIndexesRequest, SetTableIndexesResponse,
+        SetColumnPresentationResponse, SetColumnRequiredRequest, SetColumnRequiredResponse,
+        SetModuleConfigurationRequest, SetRowDisplayColumnsRequest, SetRowDisplayColumnsResponse,
+        SetTableIndexesRequest, SetTableIndexesResponse, TableDefinitionResponse,
         table_definition_server::TableDefinition,
     },
 };
@@ -64,7 +60,8 @@ impl TableDefinition for TableDefinitionService {
             &self.db_pool,
             &request.profile_name,
             request.accounting_currency.as_deref(),
-        ).await?;
+        )
+        .await?;
         Ok(Response::new(CreateProfileResponse { profile_id }))
     }
 
@@ -73,7 +70,11 @@ impl TableDefinition for TableDefinitionService {
         request: Request<GetModuleConfigurationRequest>,
     ) -> Result<Response<ModuleConfiguration>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
-        let response = crate::capabilities::runtime::configuration::get_configuration(&self.db_pool, request.into_inner()).await?;
+        let response = crate::capabilities::runtime::configuration::get_configuration(
+            &self.db_pool,
+            request.into_inner(),
+        )
+        .await?;
         Ok(Response::new(response))
     }
 
@@ -82,7 +83,11 @@ impl TableDefinition for TableDefinitionService {
         request: Request<SetModuleConfigurationRequest>,
     ) -> Result<Response<ModuleConfiguration>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
-        let response = crate::capabilities::runtime::configuration::set_configuration(&self.db_pool, request.into_inner()).await?;
+        let response = crate::capabilities::runtime::configuration::set_configuration(
+            &self.db_pool,
+            request.into_inner(),
+        )
+        .await?;
         Ok(Response::new(response))
     }
 
@@ -227,12 +232,9 @@ impl TableDefinition for TableDefinitionService {
     ) -> Result<Response<SetColumnPresentationResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let actor_id = rbac::claims(&request)?.sub;
-        let response = set_column_presentation_for_actor(
-            &self.db_pool,
-            request.into_inner(),
-            Some(actor_id),
-        )
-        .await?;
+        let response =
+            set_column_presentation_for_actor(&self.db_pool, request.into_inner(), Some(actor_id))
+                .await?;
         Ok(Response::new(response))
     }
 
@@ -252,8 +254,11 @@ impl TableDefinition for TableDefinitionService {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let actor_id = rbac::claims(&request)?.sub;
         let response = super::operations::reset_module_defaults::reset_module_defaults_for_actor(
-            &self.db_pool, request.into_inner(), Some(actor_id),
-        ).await?;
+            &self.db_pool,
+            request.into_inner(),
+            Some(actor_id),
+        )
+        .await?;
         Ok(Response::new(response))
     }
 
@@ -317,7 +322,10 @@ impl TableDefinition for TableDefinitionService {
     ) -> Result<Response<DeleteProfileResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
         if rbac::role_of(&self.db_pool, &request).await? != rbac::SUPERADMIN {
-            return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-e7e4d4eb1e5d"));
+            return Err(crate::i18n::status(
+                tonic::Code::PermissionDenied,
+                "server-e7e4d4eb1e5d",
+            ));
         }
         let response = delete_profile(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))

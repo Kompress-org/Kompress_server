@@ -98,7 +98,10 @@ impl RevisionSnapshot {
             .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-7d3f834ad5e9"))?;
         let (_, actual) = snapshot.encode()?;
         if actual != fingerprint {
-            return Err(crate::i18n::status(tonic::Code::DataLoss, "server-8220b946b1f9"));
+            return Err(crate::i18n::status(
+                tonic::Code::DataLoss,
+                "server-8220b946b1f9",
+            ));
         }
         Ok(snapshot)
     }

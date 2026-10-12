@@ -43,11 +43,8 @@ pub fn is_physical_identifier(value: &str) -> bool {
 /// name any constructor below produces -- [`foreign_key_index_name`]'s `idx_`,
 /// separator and `_fk` wrapped around a table name and the longest physical
 /// column name there can be.
-pub const MAX_TABLE_NAME_LENGTH: usize = MAX_IDENTIFIER_LENGTH
-    - "idx_".len()
-    - "_".len()
-    - "_fk".len()
-    - LONGEST_SYSTEM_COLUMN_NAME;
+pub const MAX_TABLE_NAME_LENGTH: usize =
+    MAX_IDENTIFIER_LENGTH - "idx_".len() - "_".len() - "_fk".len() - LONGEST_SYSTEM_COLUMN_NAME;
 
 /// The foreign key backing a link column.
 ///
@@ -86,7 +83,13 @@ mod tests {
 
     #[test]
     fn physical_identifiers_are_short_lowercase_ascii() {
-        for valid in ["a", "1", "_", "customer_2", &"a".repeat(MAX_IDENTIFIER_LENGTH)] {
+        for valid in [
+            "a",
+            "1",
+            "_",
+            "customer_2",
+            &"a".repeat(MAX_IDENTIFIER_LENGTH),
+        ] {
             assert!(is_physical_identifier(valid), "rejected {valid:?}");
         }
         for invalid in [

@@ -24,10 +24,20 @@ pub(super) async fn profile(connection: &mut PgConnection, name: &str) -> Result
 
 /// The profile accounting currency every accounting value is kept in. It is
 /// required before the module is enabled and cannot change afterwards.
-pub(super) async fn accounting_currency(connection: &mut PgConnection, schema: i64) -> Result<String, Status> {
+pub(super) async fn accounting_currency(
+    connection: &mut PgConnection,
+    schema: i64,
+) -> Result<String, Status> {
     sqlx::query_scalar::<_, Option<String>>("SELECT accounting_currency FROM schemas WHERE id = $1")
-        .bind(schema).fetch_one(connection).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::failed_precondition("Set the profile accounting currency before using single-entry books"))
+        .bind(schema)
+        .fetch_one(connection)
+        .await
+        .map_err(crate::error::internal)?
+        .ok_or_else(|| {
+            Status::failed_precondition(
+                "Set the profile accounting currency before using single-entry books",
+            )
+        })
 }
 
 pub(super) async fn lock(connection: &mut PgConnection, schema: i64) -> Result<(), Status> {
@@ -236,14 +246,21 @@ pub(super) fn category_from_row(row: &PgRow) -> Result<api::Category, Status> {
     })
 }
 
-pub(super) async fn category(connection: &mut PgConnection, schema: i64, id: i64) -> Result<api::Category, Status> {
+pub(super) async fn category(
+    connection: &mut PgConnection,
+    schema: i64,
+    id: i64,
+) -> Result<api::Category, Status> {
     let row = sqlx::query("SELECT id, name, kind, line_id, archived, row_revision FROM single_entry_categories WHERE schema_id = $1 AND id = $2")
         .bind(schema).bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::not_found("Income or expense category not found"))?;
     category_from_row(&row)
 }
 
-pub(super) async fn categories(connection: &mut PgConnection, schema: i64) -> Result<Vec<api::Category>, Status> {
+pub(super) async fn categories(
+    connection: &mut PgConnection,
+    schema: i64,
+) -> Result<Vec<api::Category>, Status> {
     sqlx::query("SELECT id, name, kind, line_id, archived, row_revision FROM single_entry_categories WHERE schema_id = $1 ORDER BY kind DESC, name, id")
         .bind(schema).fetch_all(connection).await.map_err(crate::error::internal)?
         .iter().map(category_from_row).collect()
@@ -260,14 +277,21 @@ pub(super) fn book_class_from_row(row: &PgRow) -> Result<api::BookClass, Status>
     })
 }
 
-pub(super) async fn book_class(connection: &mut PgConnection, schema: i64, id: i64) -> Result<api::BookClass, Status> {
+pub(super) async fn book_class(
+    connection: &mut PgConnection,
+    schema: i64,
+    id: i64,
+) -> Result<api::BookClass, Status> {
     let row = sqlx::query("SELECT id, name, book, line_id, archived, row_revision FROM single_entry_book_classes WHERE schema_id = $1 AND id = $2")
         .bind(schema).bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::not_found("Register, receivable or payable class not found"))?;
     book_class_from_row(&row)
 }
 
-pub(super) async fn book_classes(connection: &mut PgConnection, schema: i64) -> Result<Vec<api::BookClass>, Status> {
+pub(super) async fn book_classes(
+    connection: &mut PgConnection,
+    schema: i64,
+) -> Result<Vec<api::BookClass>, Status> {
     sqlx::query("SELECT id, name, book, line_id, archived, row_revision FROM single_entry_book_classes WHERE schema_id = $1 ORDER BY book, name, id")
         .bind(schema).fetch_all(connection).await.map_err(crate::error::internal)?
         .iter().map(book_class_from_row).collect()
@@ -281,14 +305,19 @@ fn form_line_from_row(row: &PgRow) -> Result<api::FormLine, Status> {
         form_row: field(row, "form_row")?,
         label: field(row, "label")?,
         section: field::<Option<String>>(row, "section")?
-            .map(|value| api::LineSection::from_storage(&value)).transpose()?.map_or(0, |value| value as i32),
+            .map(|value| api::LineSection::from_storage(&value))
+            .transpose()?
+            .map_or(0, |value| value as i32),
         parts: Vec::new(),
         archived: field(row, "archived")?,
     })
 }
 
 /// The lines of the statement form with their total parts, in form order.
-pub(super) async fn form_lines(connection: &mut PgConnection, schema: i64) -> Result<Vec<api::FormLine>, Status> {
+pub(super) async fn form_lines(
+    connection: &mut PgConnection,
+    schema: i64,
+) -> Result<Vec<api::FormLine>, Status> {
     let mut lines: Vec<api::FormLine> = sqlx::query(
         "SELECT id, row_revision, statement, form_row, label, section, archived FROM single_entry_form_lines WHERE schema_id = $1 ORDER BY statement DESC, archived, form_row, id",
     ).bind(schema).fetch_all(&mut *connection).await.map_err(crate::error::internal)?
@@ -296,15 +325,27 @@ pub(super) async fn form_lines(connection: &mut PgConnection, schema: i64) -> Re
     let parts: Vec<(i64, i64, bool)> = sqlx::query_as("SELECT line_id, part_id, subtract FROM single_entry_form_line_parts WHERE schema_id = $1 ORDER BY line_id, part_id")
         .bind(schema).fetch_all(connection).await.map_err(crate::error::internal)?;
     for (line, part, subtract) in parts {
-        let line = lines.iter_mut().find(|value| value.id == line.to_string())
+        let line = lines
+            .iter_mut()
+            .find(|value| value.id == line.to_string())
             .ok_or_else(|| Status::data_loss("A statement form total part has no line"))?;
-        line.parts.push(api::FormLinePart { line_id: part.to_string(), subtract });
+        line.parts.push(api::FormLinePart {
+            line_id: part.to_string(),
+            subtract,
+        });
     }
     Ok(lines)
 }
 
-pub(super) async fn form_line(connection: &mut PgConnection, schema: i64, id: i64) -> Result<api::FormLine, Status> {
-    form_lines(connection, schema).await?.into_iter().find(|line| line.id == id.to_string())
+pub(super) async fn form_line(
+    connection: &mut PgConnection,
+    schema: i64,
+    id: i64,
+) -> Result<api::FormLine, Status> {
+    form_lines(connection, schema)
+        .await?
+        .into_iter()
+        .find(|line| line.id == id.to_string())
         .ok_or_else(|| Status::not_found("Statement form line not found"))
 }
 
@@ -317,7 +358,9 @@ fn revaluation_rule_from_row(row: &PgRow) -> Result<api::RevaluationRule, Status
         mode: api::RevaluationMode::from_storage(&field::<String>(row, "mode")?)? as i32,
         reason: field(row, "reason")?,
         rate_policy: field::<Option<String>>(row, "rate_policy")?
-            .map(|value| api::RatePolicy::from_storage(&value)).transpose()?.map_or(0, |value| value as i32),
+            .map(|value| api::RatePolicy::from_storage(&value))
+            .transpose()?
+            .map_or(0, |value| value as i32),
         rate_source: field(row, "rate_source")?,
         gain_category_id: optional_id_text(row, "gain_category_id")?,
         loss_category_id: optional_id_text(row, "loss_category_id")?,
@@ -326,17 +369,37 @@ fn revaluation_rule_from_row(row: &PgRow) -> Result<api::RevaluationRule, Status
 
 const RULE_COLUMNS: &str = "id, row_revision, cash_account_id, class_id, mode, reason, rate_policy, rate_source, gain_category_id, loss_category_id";
 
-pub(super) async fn revaluation_rule(connection: &mut PgConnection, schema: i64, id: i64) -> Result<api::RevaluationRule, Status> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT {RULE_COLUMNS} FROM single_entry_revaluation_rules WHERE schema_id = $1 AND id = $2")))
-        .bind(schema).bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Revaluation rule not found"))?;
+pub(super) async fn revaluation_rule(
+    connection: &mut PgConnection,
+    schema: i64,
+    id: i64,
+) -> Result<api::RevaluationRule, Status> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {RULE_COLUMNS} FROM single_entry_revaluation_rules WHERE schema_id = $1 AND id = $2"
+    )))
+    .bind(schema)
+    .bind(id)
+    .fetch_optional(connection)
+    .await
+    .map_err(crate::error::internal)?
+    .ok_or_else(|| Status::not_found("Revaluation rule not found"))?;
     revaluation_rule_from_row(&row)
 }
 
-pub(super) async fn revaluation_rules(connection: &mut PgConnection, schema: i64) -> Result<Vec<api::RevaluationRule>, Status> {
-    sqlx::query(sqlx::AssertSqlSafe(format!("SELECT {RULE_COLUMNS} FROM single_entry_revaluation_rules WHERE schema_id = $1 ORDER BY id")))
-        .bind(schema).fetch_all(connection).await.map_err(crate::error::internal)?
-        .iter().map(revaluation_rule_from_row).collect()
+pub(super) async fn revaluation_rules(
+    connection: &mut PgConnection,
+    schema: i64,
+) -> Result<Vec<api::RevaluationRule>, Status> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {RULE_COLUMNS} FROM single_entry_revaluation_rules WHERE schema_id = $1 ORDER BY id"
+    )))
+    .bind(schema)
+    .fetch_all(connection)
+    .await
+    .map_err(crate::error::internal)?
+    .iter()
+    .map(revaluation_rule_from_row)
+    .collect()
 }
 
 /// The lines of a posting as the engine reads them.
@@ -357,51 +420,83 @@ pub(super) async fn lines(
          LEFT JOIN single_entry_categories category ON category.schema_id = line.schema_id AND category.id = line.category_id
          WHERE line.schema_id = $1 AND line.posting_id = $2 ORDER BY line.id",
     ).bind(schema).bind(posting_id).fetch_all(connection).await.map_err(crate::error::internal)?;
-    rows.iter().map(|row| {
-        let target = match (
-            field::<Option<i64>>(row, "cash_account_id")?,
-            field::<Option<String>>(row, "transfer_reference")?,
-            field::<Option<i64>>(row, "obligation_id")?,
-            field::<Option<i64>>(row, "register_item_id")?,
-            field::<Option<i64>>(row, "category_id")?,
-        ) {
-            (Some(id), None, None, None, None) => Target::Cash(id),
-            (None, Some(reference), None, None, None) => Target::Transit(reference),
-            (None, None, Some(id), None, None) => Target::Obligation(id),
-            (None, None, None, Some(id), None) => Target::Register(id),
-            (None, None, None, None, Some(id)) => {
-                let kind = api::CategoryKind::from_storage(&field::<String>(row, "category_kind")?)?;
-                Target::Category(id, Flow::from_api(kind)?)
+    rows.iter()
+        .map(|row| {
+            let target = match (
+                field::<Option<i64>>(row, "cash_account_id")?,
+                field::<Option<String>>(row, "transfer_reference")?,
+                field::<Option<i64>>(row, "obligation_id")?,
+                field::<Option<i64>>(row, "register_item_id")?,
+                field::<Option<i64>>(row, "category_id")?,
+            ) {
+                (Some(id), None, None, None, None) => Target::Cash(id),
+                (None, Some(reference), None, None, None) => Target::Transit(reference),
+                (None, None, Some(id), None, None) => Target::Obligation(id),
+                (None, None, None, Some(id), None) => Target::Register(id),
+                (None, None, None, None, Some(id)) => {
+                    let kind =
+                        api::CategoryKind::from_storage(&field::<String>(row, "category_kind")?)?;
+                    Target::Category(id, Flow::from_api(kind)?)
+                }
+                _ => {
+                    return Err(Status::data_loss(
+                        "A single-entry posting line has no single target",
+                    ));
+                }
+            };
+            let accounting: Option<String> = field(row, "accounting_currency")?;
+            let accounting = accounting.ok_or_else(|| {
+                Status::data_loss("Single-entry books have no accounting currency")
+            })?;
+            let mut line = Line::new(target, amount(row, "amount_accounting")?, &accounting)?;
+            let currency: String = field(row, "currency")?;
+            if currency != accounting {
+                line = line.with_foreign(&currency, amount(row, "amount")?)?;
             }
-            _ => return Err(Status::data_loss("A single-entry posting line has no single target")),
-        };
-        let accounting: Option<String> = field(row, "accounting_currency")?;
-        let accounting = accounting.ok_or_else(|| Status::data_loss("Single-entry books have no accounting currency"))?;
-        let mut line = Line::new(target, amount(row, "amount_accounting")?, &accounting)?;
-        let currency: String = field(row, "currency")?;
-        if currency != accounting {
-            line = line.with_foreign(&currency, amount(row, "amount")?)?;
-        }
-        if let Some(quantity) = stored_decimal::read_optional(row, "quantity").map_err(crate::error::internal)? {
-            line = line.with_quantity(quantity)?;
-        }
-        Ok(line)
-    }).collect()
+            if let Some(quantity) =
+                stored_decimal::read_optional(row, "quantity").map_err(crate::error::internal)?
+            {
+                line = line.with_quantity(quantity)?;
+            }
+            Ok(line)
+        })
+        .collect()
 }
 
 pub(super) fn line_to_proto(line: &Line) -> api::PostingLine {
     let mut result = api::PostingLine {
         amount_accounting: line.amount_accounting().normalize().to_string(),
-        amount: line.foreign().map(|foreign| foreign.amount.amount().normalize().to_string()).unwrap_or_default(),
-        quantity: line.quantity().map(|quantity| quantity.normalize().to_string()).unwrap_or_default(),
+        amount: line
+            .foreign()
+            .map(|foreign| foreign.amount.amount().normalize().to_string())
+            .unwrap_or_default(),
+        quantity: line
+            .quantity()
+            .map(|quantity| quantity.normalize().to_string())
+            .unwrap_or_default(),
         ..Default::default()
     };
     match line.target() {
-        Target::Cash(id) => { result.target = api::LineTarget::CashAccount as i32; result.item_id = id.to_string(); }
-        Target::Transit(reference) => { result.target = api::LineTarget::Transit as i32; result.transfer_reference = reference.clone(); }
-        Target::Obligation(id) => { result.target = api::LineTarget::Obligation as i32; result.item_id = id.to_string(); }
-        Target::Register(id) => { result.target = api::LineTarget::RegisterItem as i32; result.item_id = id.to_string(); }
-        Target::Category(id, _) => { result.target = api::LineTarget::Category as i32; result.category_id = id.to_string(); }
+        Target::Cash(id) => {
+            result.target = api::LineTarget::CashAccount as i32;
+            result.item_id = id.to_string();
+        }
+        Target::Transit(reference) => {
+            result.target = api::LineTarget::Transit as i32;
+            result.transfer_reference = reference.clone();
+        }
+        Target::Obligation(id) => {
+            result.target = api::LineTarget::Obligation as i32;
+            result.item_id = id.to_string();
+        }
+        Target::Register(id) => {
+            result.target = api::LineTarget::RegisterItem as i32;
+            result.item_id = id.to_string();
+        }
+        Target::Category(id, _) => {
+            result.target = api::LineTarget::Category as i32;
+            result.category_id = id.to_string();
+        }
     }
     result
 }
@@ -427,8 +522,10 @@ pub(super) async fn posting(
         description: field(&row, "description")?,
         kind: posting::Kind::from_storage(&field::<String>(&row, "kind")?)?.to_api() as i32,
         lines: lines.iter().map(line_to_proto).collect(),
-        exchange_rate: stored_decimal::read_optional(&row, "exchange_rate").map_err(crate::error::internal)?
-            .map(|rate| rate.normalize().to_string()).unwrap_or_default(),
+        exchange_rate: stored_decimal::read_optional(&row, "exchange_rate")
+            .map_err(crate::error::internal)?
+            .map(|rate| rate.normalize().to_string())
+            .unwrap_or_default(),
         exchange_rate_evidence: field(&row, "exchange_rate_evidence")?,
         reverses_posting_id: optional_id_text(&row, "reverses_posting_id")?,
         closes_posting_id: optional_id_text(&row, "closes_posting_id")?,
@@ -439,7 +536,11 @@ pub(super) async fn posting(
 
 /// The closing operation that completes posting `id`, or the reversal of that
 /// closing operation when `id` reverses the posting it completes.
-pub(super) async fn linked_closing(connection: &mut PgConnection, schema: i64, id: &str) -> Result<Option<String>, Status> {
+pub(super) async fn linked_closing(
+    connection: &mut PgConnection,
+    schema: i64,
+    id: &str,
+) -> Result<Option<String>, Status> {
     let linked: Option<i64> = sqlx::query_scalar(
         "SELECT id FROM single_entry_postings WHERE schema_id = $1 AND (closes_posting_id = $2
              OR reverses_posting_id IN (SELECT closing.id FROM single_entry_postings closing JOIN single_entry_postings reversal

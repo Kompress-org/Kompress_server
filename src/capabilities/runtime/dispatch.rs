@@ -9,17 +9,17 @@ use crate::column_types::registry::ColumnTypeSpec;
 use crate::table_definition::models::{ColumnSemantics, ExpandedColumn};
 
 use crate::modules::accounting::capability::AccountingCapability;
-use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
-use crate::modules::documents_typst::TypstCapability;
-use crate::modules::documents_text::TextCapability;
-use crate::modules::financial_reports_basic::ReportsCapability;
-use crate::modules::posting_templates::PostingTemplatesCapability;
-use crate::modules::eshop::EshopCapability;
 use crate::modules::bank_reconciliation::BankReconciliationCapability;
-use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
 use crate::modules::companies::CompaniesCapability;
+use crate::modules::documents_text::TextCapability;
+use crate::modules::documents_typst::TypstCapability;
+use crate::modules::eshop::EshopCapability;
+use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
+use crate::modules::financial_reports_basic::ReportsCapability;
 use crate::modules::inventory_valuation::InventoryValuationCapability;
+use crate::modules::posting_templates::PostingTemplatesCapability;
 use crate::modules::pricing::PricingCapability;
+use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Module {
@@ -39,25 +39,54 @@ pub(crate) enum Module {
 }
 
 impl Module {
-
-    pub(crate) async fn uses_inventory_binding(&self, connection: &mut PgConnection, schema_id: i64, binding_id: i64) -> Result<bool, Status> {
+    pub(crate) async fn uses_inventory_binding(
+        &self,
+        connection: &mut PgConnection,
+        schema_id: i64,
+        binding_id: i64,
+    ) -> Result<bool, Status> {
         match self {
-            Self::Accounting(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
-            Self::ExchangeRates(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
-            Self::DocumentsTypst(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
-            Self::DocumentsText(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
-            Self::FinancialReports(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
-            Self::PostingTemplates(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
-            Self::Eshop(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
-            Self::BankReconciliation(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
-            Self::SingleEntryAccounting(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
-            Self::Sales(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
-            Self::Companies(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
-            Self::InventoryValuation(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
-            Self::Pricing(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
+            Self::Accounting(module) => {
+                Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
+            }
+            Self::ExchangeRates(module) => {
+                Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
+            }
+            Self::DocumentsTypst(module) => {
+                Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
+            }
+            Self::DocumentsText(module) => {
+                Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
+            }
+            Self::FinancialReports(module) => {
+                Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
+            }
+            Self::PostingTemplates(module) => {
+                Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
+            }
+            Self::Eshop(module) => {
+                Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
+            }
+            Self::BankReconciliation(module) => {
+                Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
+            }
+            Self::SingleEntryAccounting(module) => {
+                Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
+            }
+            Self::Sales(module) => {
+                Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
+            }
+            Self::Companies(module) => {
+                Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
+            }
+            Self::InventoryValuation(module) => {
+                Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
+            }
+            Self::Pricing(module) => {
+                Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
+            }
         }
     }
-
 
     pub(crate) fn supports_inventory_accounting(&self) -> bool {
         match self {
@@ -69,7 +98,9 @@ impl Module {
             Self::PostingTemplates(module) => Capability::supports_inventory_accounting(module),
             Self::Eshop(module) => Capability::supports_inventory_accounting(module),
             Self::BankReconciliation(module) => Capability::supports_inventory_accounting(module),
-            Self::SingleEntryAccounting(module) => Capability::supports_inventory_accounting(module),
+            Self::SingleEntryAccounting(module) => {
+                Capability::supports_inventory_accounting(module)
+            }
             Self::Sales(module) => Capability::supports_inventory_accounting(module),
             Self::Companies(module) => Capability::supports_inventory_accounting(module),
             Self::InventoryValuation(module) => Capability::supports_inventory_accounting(module),
@@ -77,62 +108,153 @@ impl Module {
         }
     }
 
-    pub(crate) fn authorize_inventory_accounting_read(&self, role: &str, profile: &str) -> Result<(), Status> {
+    pub(crate) fn authorize_inventory_accounting_read(
+        &self,
+        role: &str,
+        profile: &str,
+    ) -> Result<(), Status> {
         match self {
-            Self::Accounting(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
-            Self::ExchangeRates(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
-            Self::DocumentsTypst(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
-            Self::DocumentsText(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
-            Self::FinancialReports(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
-            Self::PostingTemplates(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
-            Self::Eshop(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
-            Self::BankReconciliation(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
-            Self::SingleEntryAccounting(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
-            Self::Sales(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
-            Self::Companies(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
-            Self::InventoryValuation(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
-            Self::Pricing(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
+            Self::Accounting(module) => {
+                Capability::authorize_inventory_accounting_read(module, role, profile)
+            }
+            Self::ExchangeRates(module) => {
+                Capability::authorize_inventory_accounting_read(module, role, profile)
+            }
+            Self::DocumentsTypst(module) => {
+                Capability::authorize_inventory_accounting_read(module, role, profile)
+            }
+            Self::DocumentsText(module) => {
+                Capability::authorize_inventory_accounting_read(module, role, profile)
+            }
+            Self::FinancialReports(module) => {
+                Capability::authorize_inventory_accounting_read(module, role, profile)
+            }
+            Self::PostingTemplates(module) => {
+                Capability::authorize_inventory_accounting_read(module, role, profile)
+            }
+            Self::Eshop(module) => {
+                Capability::authorize_inventory_accounting_read(module, role, profile)
+            }
+            Self::BankReconciliation(module) => {
+                Capability::authorize_inventory_accounting_read(module, role, profile)
+            }
+            Self::SingleEntryAccounting(module) => {
+                Capability::authorize_inventory_accounting_read(module, role, profile)
+            }
+            Self::Sales(module) => {
+                Capability::authorize_inventory_accounting_read(module, role, profile)
+            }
+            Self::Companies(module) => {
+                Capability::authorize_inventory_accounting_read(module, role, profile)
+            }
+            Self::InventoryValuation(module) => {
+                Capability::authorize_inventory_accounting_read(module, role, profile)
+            }
+            Self::Pricing(module) => {
+                Capability::authorize_inventory_accounting_read(module, role, profile)
+            }
         }
     }
 
-    pub(crate) async fn inventory_accounting_currency(&self, tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<String, Status> {
+    pub(crate) async fn inventory_accounting_currency(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        schema_id: i64,
+    ) -> Result<String, Status> {
         match self {
-            Self::Accounting(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
-            Self::ExchangeRates(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
-            Self::DocumentsTypst(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
-            Self::DocumentsText(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
-            Self::FinancialReports(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
-            Self::PostingTemplates(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
-            Self::Eshop(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
-            Self::BankReconciliation(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
-            Self::SingleEntryAccounting(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
-            Self::Sales(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
-            Self::Companies(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
-            Self::InventoryValuation(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
-            Self::Pricing(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
+            Self::Accounting(module) => {
+                Capability::inventory_accounting_currency(module, tx, schema_id).await
+            }
+            Self::ExchangeRates(module) => {
+                Capability::inventory_accounting_currency(module, tx, schema_id).await
+            }
+            Self::DocumentsTypst(module) => {
+                Capability::inventory_accounting_currency(module, tx, schema_id).await
+            }
+            Self::DocumentsText(module) => {
+                Capability::inventory_accounting_currency(module, tx, schema_id).await
+            }
+            Self::FinancialReports(module) => {
+                Capability::inventory_accounting_currency(module, tx, schema_id).await
+            }
+            Self::PostingTemplates(module) => {
+                Capability::inventory_accounting_currency(module, tx, schema_id).await
+            }
+            Self::Eshop(module) => {
+                Capability::inventory_accounting_currency(module, tx, schema_id).await
+            }
+            Self::BankReconciliation(module) => {
+                Capability::inventory_accounting_currency(module, tx, schema_id).await
+            }
+            Self::SingleEntryAccounting(module) => {
+                Capability::inventory_accounting_currency(module, tx, schema_id).await
+            }
+            Self::Sales(module) => {
+                Capability::inventory_accounting_currency(module, tx, schema_id).await
+            }
+            Self::Companies(module) => {
+                Capability::inventory_accounting_currency(module, tx, schema_id).await
+            }
+            Self::InventoryValuation(module) => {
+                Capability::inventory_accounting_currency(module, tx, schema_id).await
+            }
+            Self::Pricing(module) => {
+                Capability::inventory_accounting_currency(module, tx, schema_id).await
+            }
         }
     }
 
-    pub(crate) async fn inventory_accounting_revisions(&self, tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<Vec<(i64, i64, bool)>, Status> {
+    pub(crate) async fn inventory_accounting_revisions(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        schema_id: i64,
+    ) -> Result<Vec<(i64, i64, bool)>, Status> {
         match self {
-            Self::Accounting(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
-            Self::ExchangeRates(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
-            Self::DocumentsTypst(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
-            Self::DocumentsText(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
-            Self::FinancialReports(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
-            Self::PostingTemplates(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
-            Self::Eshop(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
-            Self::BankReconciliation(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
-            Self::SingleEntryAccounting(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
-            Self::Sales(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
-            Self::Companies(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
-            Self::InventoryValuation(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
-            Self::Pricing(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
+            Self::Accounting(module) => {
+                Capability::inventory_accounting_revisions(module, tx, schema_id).await
+            }
+            Self::ExchangeRates(module) => {
+                Capability::inventory_accounting_revisions(module, tx, schema_id).await
+            }
+            Self::DocumentsTypst(module) => {
+                Capability::inventory_accounting_revisions(module, tx, schema_id).await
+            }
+            Self::DocumentsText(module) => {
+                Capability::inventory_accounting_revisions(module, tx, schema_id).await
+            }
+            Self::FinancialReports(module) => {
+                Capability::inventory_accounting_revisions(module, tx, schema_id).await
+            }
+            Self::PostingTemplates(module) => {
+                Capability::inventory_accounting_revisions(module, tx, schema_id).await
+            }
+            Self::Eshop(module) => {
+                Capability::inventory_accounting_revisions(module, tx, schema_id).await
+            }
+            Self::BankReconciliation(module) => {
+                Capability::inventory_accounting_revisions(module, tx, schema_id).await
+            }
+            Self::SingleEntryAccounting(module) => {
+                Capability::inventory_accounting_revisions(module, tx, schema_id).await
+            }
+            Self::Sales(module) => {
+                Capability::inventory_accounting_revisions(module, tx, schema_id).await
+            }
+            Self::Companies(module) => {
+                Capability::inventory_accounting_revisions(module, tx, schema_id).await
+            }
+            Self::InventoryValuation(module) => {
+                Capability::inventory_accounting_revisions(module, tx, schema_id).await
+            }
+            Self::Pricing(module) => {
+                Capability::inventory_accounting_revisions(module, tx, schema_id).await
+            }
         }
     }
 
-
-    pub(crate) fn exclusive_roles(&self) -> &'static [common::proto::komp_ac::table_definition::ModuleRole] {
+    pub(crate) fn exclusive_roles(
+        &self,
+    ) -> &'static [common::proto::komp_ac::table_definition::ModuleRole] {
         match self {
             Self::Accounting(module) => module.exclusive_roles(),
             Self::ExchangeRates(module) => module.exclusive_roles(),
@@ -204,7 +326,9 @@ impl Module {
         }
     }
 
-    pub(crate) fn global_tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> {
+    pub(crate) fn global_tables(
+        &self,
+    ) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> {
         match self {
             Self::Accounting(module) => Capability::global_tables(module),
             Self::ExchangeRates(module) => Capability::global_tables(module),
@@ -232,14 +356,20 @@ impl Module {
         let mut names = HashSet::new();
         for table in &tables {
             if !names.insert(common::alias::canonical_table_name(table.name())) {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0484e4b3cd28"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-0484e4b3cd28",
+                ));
             }
         }
         for table in &tables {
             if context.global && table.profile_scoped() {
                 continue;
             }
-            if table.required_modules().any(|module_id| !selected.contains(module_id)) {
+            if table
+                .required_modules()
+                .any(|module_id| !selected.contains(module_id))
+            {
                 sqlx::query(
                     "UPDATE table_definitions definition SET deleted = TRUE
                      WHERE schema_id = $1 AND canonical_table_name = $2
@@ -249,8 +379,13 @@ impl Module {
                 continue;
             }
             crate::catalog::module_tables::registration::register_exposed(
-                tx, self.id(), context.schema_id, context.profile_name, table,
-            ).await?;
+                tx,
+                self.id(),
+                context.schema_id,
+                context.profile_name,
+                table,
+            )
+            .await?;
         }
         Ok(())
     }
@@ -275,7 +410,17 @@ impl Module {
     pub(crate) fn migration_id(&self) -> &'static str {
         match self {
             Self::DocumentsTypst(_) | Self::DocumentsText(_) => "documents",
-            Self::Accounting(_) | Self::ExchangeRates(_) | Self::FinancialReports(_) | Self::Eshop(_) | Self::BankReconciliation(_) | Self::SingleEntryAccounting(_) | Self::Sales(_) | Self::Companies(_) | Self::InventoryValuation(_) | Self::Pricing(_) | Self::PostingTemplates(_) => self.id(),
+            Self::Accounting(_)
+            | Self::ExchangeRates(_)
+            | Self::FinancialReports(_)
+            | Self::Eshop(_)
+            | Self::BankReconciliation(_)
+            | Self::SingleEntryAccounting(_)
+            | Self::Sales(_)
+            | Self::Companies(_)
+            | Self::InventoryValuation(_)
+            | Self::Pricing(_)
+            | Self::PostingTemplates(_) => self.id(),
         }
     }
 
@@ -356,7 +501,9 @@ impl Module {
         tx: &mut Transaction<'_, Postgres>,
         context: super::ModuleContext<'_>,
     ) -> Result<(), Status> {
-        if !context.global && let Some(migrator) = self.profile_migrations() {
+        if !context.global
+            && let Some(migrator) = self.profile_migrations()
+        {
             crate::db::migrate_profile_module(tx, self.migration_id(), context, migrator).await?;
         }
         Ok(())
@@ -410,27 +557,19 @@ impl Module {
             Self::PostingTemplates(module) => {
                 Capability::validate_deactivation(module, tx, context).await
             }
-            Self::Eshop(module) => {
-                Capability::validate_deactivation(module, tx, context).await
-            }
+            Self::Eshop(module) => Capability::validate_deactivation(module, tx, context).await,
             Self::BankReconciliation(module) => {
                 Capability::validate_deactivation(module, tx, context).await
             }
             Self::SingleEntryAccounting(module) => {
                 Capability::validate_deactivation(module, tx, context).await
             }
-            Self::Sales(module) => {
-                Capability::validate_deactivation(module, tx, context).await
-            }
-            Self::Companies(module) => {
-                Capability::validate_deactivation(module, tx, context).await
-            }
+            Self::Sales(module) => Capability::validate_deactivation(module, tx, context).await,
+            Self::Companies(module) => Capability::validate_deactivation(module, tx, context).await,
             Self::InventoryValuation(module) => {
                 Capability::validate_deactivation(module, tx, context).await
             }
-            Self::Pricing(module) => {
-                Capability::validate_deactivation(module, tx, context).await
-            }
+            Self::Pricing(module) => Capability::validate_deactivation(module, tx, context).await,
         }
     }
 
@@ -455,10 +594,14 @@ impl Module {
             Self::SingleEntryAccounting(module) => {
                 Capability::profile_blueprint(module).map(ModuleBlueprint::SingleEntryAccounting)
             }
-            Self::Sales(module) => Capability::profile_blueprint(module).map(ModuleBlueprint::Sales),
+            Self::Sales(module) => {
+                Capability::profile_blueprint(module).map(ModuleBlueprint::Sales)
+            }
             Self::Companies(_) => None,
             Self::InventoryValuation(_) => None,
-            Self::Pricing(module) => Capability::profile_blueprint(module).map(ModuleBlueprint::Pricing),
+            Self::Pricing(module) => {
+                Capability::profile_blueprint(module).map(ModuleBlueprint::Pricing)
+            }
         }
     }
 
@@ -500,18 +643,14 @@ impl Module {
             Self::PostingTemplates(module) => {
                 Capability::allows_system_column_alias(module, canonical_alias)
             }
-            Self::Eshop(module) => {
-                Capability::allows_system_column_alias(module, canonical_alias)
-            }
+            Self::Eshop(module) => Capability::allows_system_column_alias(module, canonical_alias),
             Self::BankReconciliation(module) => {
                 Capability::allows_system_column_alias(module, canonical_alias)
             }
             Self::SingleEntryAccounting(module) => {
                 Capability::allows_system_column_alias(module, canonical_alias)
             }
-            Self::Sales(module) => {
-                Capability::allows_system_column_alias(module, canonical_alias)
-            }
+            Self::Sales(module) => Capability::allows_system_column_alias(module, canonical_alias),
             Self::Companies(module) => {
                 Capability::allows_system_column_alias(module, canonical_alias)
             }
@@ -655,7 +794,9 @@ impl Module {
             Self::PostingTemplates(module) => Capability::intrinsic_options(module, field_type),
             Self::Eshop(module) => Capability::intrinsic_options(module, field_type),
             Self::BankReconciliation(module) => Capability::intrinsic_options(module, field_type),
-            Self::SingleEntryAccounting(module) => Capability::intrinsic_options(module, field_type),
+            Self::SingleEntryAccounting(module) => {
+                Capability::intrinsic_options(module, field_type)
+            }
             Self::Sales(module) => Capability::intrinsic_options(module, field_type),
             Self::Companies(module) => Capability::intrinsic_options(module, field_type),
             Self::InventoryValuation(module) => Capability::intrinsic_options(module, field_type),
@@ -709,7 +850,9 @@ impl Module {
             Self::PostingTemplates(module) => Capability::validate_declarations(module, columns),
             Self::Eshop(module) => Capability::validate_declarations(module, columns),
             Self::BankReconciliation(module) => Capability::validate_declarations(module, columns),
-            Self::SingleEntryAccounting(module) => Capability::validate_declarations(module, columns),
+            Self::SingleEntryAccounting(module) => {
+                Capability::validate_declarations(module, columns)
+            }
             Self::Sales(module) => Capability::validate_declarations(module, columns),
             Self::Companies(module) => Capability::validate_declarations(module, columns),
             Self::InventoryValuation(module) => Capability::validate_declarations(module, columns),
@@ -731,15 +874,15 @@ impl Module {
             Self::PostingTemplates(module) => Capability::expand_column(module, column, context),
             Self::Eshop(module) => Capability::expand_column(module, column, context),
             Self::BankReconciliation(module) => Capability::expand_column(module, column, context),
-            Self::SingleEntryAccounting(module) => Capability::expand_column(module, column, context),
+            Self::SingleEntryAccounting(module) => {
+                Capability::expand_column(module, column, context)
+            }
             Self::Sales(module) => Capability::expand_column(module, column, context),
             Self::Companies(module) => Capability::expand_column(module, column, context),
             Self::InventoryValuation(module) => Capability::expand_column(module, column, context),
             Self::Pricing(module) => Capability::expand_column(module, column, context),
         }
     }
-
-
 
     pub(crate) fn indexes(&self, context: &IndexContext<'_>) -> Result<Vec<String>, Status> {
         match self {
@@ -989,7 +1132,9 @@ impl Module {
             Self::PostingTemplates(module) => Capability::validate_table_rename(module, new_name),
             Self::Eshop(module) => Capability::validate_table_rename(module, new_name),
             Self::BankReconciliation(module) => Capability::validate_table_rename(module, new_name),
-            Self::SingleEntryAccounting(module) => Capability::validate_table_rename(module, new_name),
+            Self::SingleEntryAccounting(module) => {
+                Capability::validate_table_rename(module, new_name)
+            }
             Self::Sales(module) => Capability::validate_table_rename(module, new_name),
             Self::Companies(module) => Capability::validate_table_rename(module, new_name),
             Self::InventoryValuation(module) => Capability::validate_table_rename(module, new_name),
@@ -1021,22 +1166,14 @@ impl Module {
         global: bool,
     ) -> Result<ModuleDefinition, Status> {
         match self {
-            Self::Accounting(module) => {
-                Capability::prepare_definition(module, request, global)
-                    .map(|state| ModuleDefinition::Accounting(*module, state))
-            }
-            Self::ExchangeRates(module) => {
-                Capability::prepare_definition(module, request, global)
-                    .map(|state| ModuleDefinition::ExchangeRates(*module, state))
-            }
-            Self::DocumentsTypst(module) => {
-                Capability::prepare_definition(module, request, global)
-                    .map(|state| ModuleDefinition::DocumentsTypst(*module, state))
-            }
-            Self::DocumentsText(module) => {
-                Capability::prepare_definition(module, request, global)
-                    .map(|state| ModuleDefinition::DocumentsText(*module, state))
-            }
+            Self::Accounting(module) => Capability::prepare_definition(module, request, global)
+                .map(|state| ModuleDefinition::Accounting(*module, state)),
+            Self::ExchangeRates(module) => Capability::prepare_definition(module, request, global)
+                .map(|state| ModuleDefinition::ExchangeRates(*module, state)),
+            Self::DocumentsTypst(module) => Capability::prepare_definition(module, request, global)
+                .map(|state| ModuleDefinition::DocumentsTypst(*module, state)),
+            Self::DocumentsText(module) => Capability::prepare_definition(module, request, global)
+                .map(|state| ModuleDefinition::DocumentsText(*module, state)),
             Self::FinancialReports(module) => {
                 Capability::prepare_definition(module, request, global)
                     .map(|state| ModuleDefinition::FinancialReports(*module, state))
@@ -1045,10 +1182,8 @@ impl Module {
                 Capability::prepare_definition(module, request, global)
                     .map(|state| ModuleDefinition::PostingTemplates(*module, state))
             }
-            Self::Eshop(module) => {
-                Capability::prepare_definition(module, request, global)
-                    .map(|state| ModuleDefinition::Eshop(*module, state))
-            }
+            Self::Eshop(module) => Capability::prepare_definition(module, request, global)
+                .map(|state| ModuleDefinition::Eshop(*module, state)),
             Self::BankReconciliation(module) => {
                 Capability::prepare_definition(module, request, global)
                     .map(|state| ModuleDefinition::BankReconciliation(*module, state))
@@ -1057,22 +1192,16 @@ impl Module {
                 Capability::prepare_definition(module, request, global)
                     .map(|state| ModuleDefinition::SingleEntryAccounting(*module, state))
             }
-            Self::Sales(module) => {
-                Capability::prepare_definition(module, request, global)
-                    .map(|state| ModuleDefinition::Sales(*module, state))
-            }
-            Self::Companies(module) => {
-                Capability::prepare_definition(module, request, global)
-                    .map(|state| ModuleDefinition::Companies(*module, state))
-            }
+            Self::Sales(module) => Capability::prepare_definition(module, request, global)
+                .map(|state| ModuleDefinition::Sales(*module, state)),
+            Self::Companies(module) => Capability::prepare_definition(module, request, global)
+                .map(|state| ModuleDefinition::Companies(*module, state)),
             Self::InventoryValuation(module) => {
                 Capability::prepare_definition(module, request, global)
                     .map(|state| ModuleDefinition::InventoryValuation(*module, state))
             }
-            Self::Pricing(module) => {
-                Capability::prepare_definition(module, request, global)
-                    .map(|state| ModuleDefinition::Pricing(*module, state))
-            }
+            Self::Pricing(module) => Capability::prepare_definition(module, request, global)
+                .map(|state| ModuleDefinition::Pricing(*module, state)),
         }
     }
 
@@ -1085,59 +1214,45 @@ impl Module {
             Self::ExchangeRates(module) => Capability::validate_public_definition(module, request),
             Self::DocumentsTypst(module) => Capability::validate_public_definition(module, request),
             Self::DocumentsText(module) => Capability::validate_public_definition(module, request),
-            Self::FinancialReports(module) => Capability::validate_public_definition(module, request),
-            Self::PostingTemplates(module) => Capability::validate_public_definition(module, request),
+            Self::FinancialReports(module) => {
+                Capability::validate_public_definition(module, request)
+            }
+            Self::PostingTemplates(module) => {
+                Capability::validate_public_definition(module, request)
+            }
             Self::Eshop(module) => Capability::validate_public_definition(module, request),
-            Self::BankReconciliation(module) => Capability::validate_public_definition(module, request),
-            Self::SingleEntryAccounting(module) => Capability::validate_public_definition(module, request),
+            Self::BankReconciliation(module) => {
+                Capability::validate_public_definition(module, request)
+            }
+            Self::SingleEntryAccounting(module) => {
+                Capability::validate_public_definition(module, request)
+            }
             Self::Sales(module) => Capability::validate_public_definition(module, request),
             Self::Companies(module) => Capability::validate_public_definition(module, request),
-            Self::InventoryValuation(module) => Capability::validate_public_definition(module, request),
+            Self::InventoryValuation(module) => {
+                Capability::validate_public_definition(module, request)
+            }
             Self::Pricing(module) => Capability::validate_public_definition(module, request),
         }
     }
 
     pub(crate) fn unprepared_definition(&self) -> ModuleDefinition {
         match self {
-            Self::Accounting(module) => {
-                ModuleDefinition::Accounting(*module, None)
-            }
-            Self::ExchangeRates(module) => {
-                ModuleDefinition::ExchangeRates(*module, None)
-            }
-            Self::DocumentsTypst(module) => {
-                ModuleDefinition::DocumentsTypst(*module, None)
-            }
-            Self::DocumentsText(module) => {
-                ModuleDefinition::DocumentsText(*module, None)
-            }
-            Self::FinancialReports(module) => {
-                ModuleDefinition::FinancialReports(*module, None)
-            }
-            Self::PostingTemplates(module) => {
-                ModuleDefinition::PostingTemplates(*module, None)
-            }
-            Self::Eshop(module) => {
-                ModuleDefinition::Eshop(*module, None)
-            }
-            Self::BankReconciliation(module) => {
-                ModuleDefinition::BankReconciliation(*module, None)
-            }
+            Self::Accounting(module) => ModuleDefinition::Accounting(*module, None),
+            Self::ExchangeRates(module) => ModuleDefinition::ExchangeRates(*module, None),
+            Self::DocumentsTypst(module) => ModuleDefinition::DocumentsTypst(*module, None),
+            Self::DocumentsText(module) => ModuleDefinition::DocumentsText(*module, None),
+            Self::FinancialReports(module) => ModuleDefinition::FinancialReports(*module, None),
+            Self::PostingTemplates(module) => ModuleDefinition::PostingTemplates(*module, None),
+            Self::Eshop(module) => ModuleDefinition::Eshop(*module, None),
+            Self::BankReconciliation(module) => ModuleDefinition::BankReconciliation(*module, None),
             Self::SingleEntryAccounting(module) => {
                 ModuleDefinition::SingleEntryAccounting(*module, None)
             }
-            Self::Sales(module) => {
-                ModuleDefinition::Sales(*module, None)
-            }
-            Self::Companies(module) => {
-                ModuleDefinition::Companies(*module, None)
-            }
-            Self::InventoryValuation(module) => {
-                ModuleDefinition::InventoryValuation(*module, None)
-            }
-            Self::Pricing(module) => {
-                ModuleDefinition::Pricing(*module, None)
-            }
+            Self::Sales(module) => ModuleDefinition::Sales(*module, None),
+            Self::Companies(module) => ModuleDefinition::Companies(*module, None),
+            Self::InventoryValuation(module) => ModuleDefinition::InventoryValuation(*module, None),
+            Self::Pricing(module) => ModuleDefinition::Pricing(*module, None),
         }
     }
 
@@ -1302,27 +1417,19 @@ impl Module {
             Self::PostingTemplates(module) => {
                 Capability::search_text_column(module, canonical_table_name)
             }
-            Self::Eshop(module) => {
-                Capability::search_text_column(module, canonical_table_name)
-            }
+            Self::Eshop(module) => Capability::search_text_column(module, canonical_table_name),
             Self::BankReconciliation(module) => {
                 Capability::search_text_column(module, canonical_table_name)
             }
             Self::SingleEntryAccounting(module) => {
                 Capability::search_text_column(module, canonical_table_name)
             }
-            Self::Sales(module) => {
-                Capability::search_text_column(module, canonical_table_name)
-            }
-            Self::Companies(module) => {
-                Capability::search_text_column(module, canonical_table_name)
-            }
+            Self::Sales(module) => Capability::search_text_column(module, canonical_table_name),
+            Self::Companies(module) => Capability::search_text_column(module, canonical_table_name),
             Self::InventoryValuation(module) => {
                 Capability::search_text_column(module, canonical_table_name)
             }
-            Self::Pricing(module) => {
-                Capability::search_text_column(module, canonical_table_name)
-            }
+            Self::Pricing(module) => Capability::search_text_column(module, canonical_table_name),
         }
     }
 
@@ -1388,13 +1495,11 @@ impl Module {
                     .collect())
             }
             Self::Sales(_) => Ok(Vec::new()),
-            Self::Companies(module) => {
-                Ok(Capability::public_projections(module, pool, context)
-                    .await?
-                    .into_iter()
-                    .map(ModulePublicProjection::Companies)
-                    .collect())
-            }
+            Self::Companies(module) => Ok(Capability::public_projections(module, pool, context)
+                .await?
+                .into_iter()
+                .map(ModulePublicProjection::Companies)
+                .collect()),
             Self::InventoryValuation(module) => {
                 Ok(Capability::public_projections(module, pool, context)
                     .await?
@@ -1402,13 +1507,11 @@ impl Module {
                     .map(ModulePublicProjection::InventoryValuation)
                     .collect())
             }
-            Self::Pricing(module) => {
-                Ok(Capability::public_projections(module, pool, context)
-                    .await?
-                    .into_iter()
-                    .map(ModulePublicProjection::Pricing)
-                    .collect())
-            }
+            Self::Pricing(module) => Ok(Capability::public_projections(module, pool, context)
+                .await?
+                .into_iter()
+                .map(ModulePublicProjection::Pricing)
+                .collect()),
         }
     }
 
@@ -1650,12 +1753,19 @@ impl Module {
         phase: super::ProfileCopyPhase,
         context: &super::ProfileCopyContext<'_>,
     ) -> Result<(), Status> {
-        if matches!(phase, super::ProfileCopyPhase::ProfileCreated | super::ProfileCopyPhase::BeforeTables) {
-            self.migrate_profile(tx, super::ModuleContext {
-                schema_id: context.target_schema_id,
-                profile_name: context.target_profile_name,
-                global: false,
-            }).await?;
+        if matches!(
+            phase,
+            super::ProfileCopyPhase::ProfileCreated | super::ProfileCopyPhase::BeforeTables
+        ) {
+            self.migrate_profile(
+                tx,
+                super::ModuleContext {
+                    schema_id: context.target_schema_id,
+                    profile_name: context.target_profile_name,
+                    global: false,
+                },
+            )
+            .await?;
         }
         match self {
             Self::Accounting(module) => Capability::profile_copy(module, tx, phase, context).await,
@@ -1674,34 +1784,33 @@ impl Module {
             Self::PostingTemplates(module) => {
                 Capability::profile_copy(module, tx, phase, context).await
             }
-            Self::Eshop(module) => {
-                Capability::profile_copy(module, tx, phase, context).await
-            }
+            Self::Eshop(module) => Capability::profile_copy(module, tx, phase, context).await,
             Self::BankReconciliation(module) => {
                 Capability::profile_copy(module, tx, phase, context).await
             }
             Self::SingleEntryAccounting(module) => {
                 Capability::profile_copy(module, tx, phase, context).await
             }
-            Self::Sales(module) => {
-                Capability::profile_copy(module, tx, phase, context).await
-            }
-            Self::Companies(module) => {
-                Capability::profile_copy(module, tx, phase, context).await
-            }
+            Self::Sales(module) => Capability::profile_copy(module, tx, phase, context).await,
+            Self::Companies(module) => Capability::profile_copy(module, tx, phase, context).await,
             Self::InventoryValuation(module) => {
                 Capability::profile_copy(module, tx, phase, context).await
             }
-            Self::Pricing(module) => {
-                Capability::profile_copy(module, tx, phase, context).await
-            }
+            Self::Pricing(module) => Capability::profile_copy(module, tx, phase, context).await,
         }?;
-        if matches!(phase, super::ProfileCopyPhase::ProfileCreated | super::ProfileCopyPhase::BeforeTables) {
-            self.register_tables(tx, super::ModuleContext {
-                schema_id: context.target_schema_id,
-                profile_name: context.target_profile_name,
-                global: false,
-            }).await?;
+        if matches!(
+            phase,
+            super::ProfileCopyPhase::ProfileCreated | super::ProfileCopyPhase::BeforeTables
+        ) {
+            self.register_tables(
+                tx,
+                super::ModuleContext {
+                    schema_id: context.target_schema_id,
+                    profile_name: context.target_profile_name,
+                    global: false,
+                },
+            )
+            .await?;
         }
         Ok(())
     }
@@ -1740,14 +1849,24 @@ impl Module {
             Self::ExchangeRates(module) => Capability::delete_profile(module, tx, schema_id).await,
             Self::DocumentsTypst(module) => Capability::delete_profile(module, tx, schema_id).await,
             Self::DocumentsText(module) => Capability::delete_profile(module, tx, schema_id).await,
-            Self::FinancialReports(module) => Capability::delete_profile(module, tx, schema_id).await,
-            Self::PostingTemplates(module) => Capability::delete_profile(module, tx, schema_id).await,
+            Self::FinancialReports(module) => {
+                Capability::delete_profile(module, tx, schema_id).await
+            }
+            Self::PostingTemplates(module) => {
+                Capability::delete_profile(module, tx, schema_id).await
+            }
             Self::Eshop(module) => Capability::delete_profile(module, tx, schema_id).await,
-            Self::BankReconciliation(module) => Capability::delete_profile(module, tx, schema_id).await,
-            Self::SingleEntryAccounting(module) => Capability::delete_profile(module, tx, schema_id).await,
+            Self::BankReconciliation(module) => {
+                Capability::delete_profile(module, tx, schema_id).await
+            }
+            Self::SingleEntryAccounting(module) => {
+                Capability::delete_profile(module, tx, schema_id).await
+            }
             Self::Sales(module) => Capability::delete_profile(module, tx, schema_id).await,
             Self::Companies(module) => Capability::delete_profile(module, tx, schema_id).await,
-            Self::InventoryValuation(module) => Capability::delete_profile(module, tx, schema_id).await,
+            Self::InventoryValuation(module) => {
+                Capability::delete_profile(module, tx, schema_id).await
+            }
             Self::Pricing(module) => Capability::delete_profile(module, tx, schema_id).await,
         }
     }
@@ -1759,7 +1878,9 @@ impl Module {
     ) -> Result<(), Status> {
         match self {
             Self::Accounting(module) => {
-                let options = input.options.and_then(|options| options.accounting.as_deref());
+                let options = input
+                    .options
+                    .and_then(|options| options.accounting.as_deref());
                 let mut input = input.with_options(options);
                 Capability::row_input(module, pool, &mut input).await
             }
@@ -1834,81 +1955,119 @@ impl Module {
     ) -> Result<Option<ModuleWriteOutput>, Status> {
         match self {
             Self::Accounting(module) => {
-                let options = context.options.and_then(|options| options.accounting.as_deref());
+                let options = context
+                    .options
+                    .and_then(|options| options.accounting.as_deref());
                 let context = context.with_options(options);
-                Capability::row(module, tx, phase, &context).await
-                    .map(|output| output.map(|output| ModuleWriteOutput::Accounting(*module, output)))
+                Capability::row(module, tx, phase, &context)
+                    .await
+                    .map(|output| {
+                        output.map(|output| ModuleWriteOutput::Accounting(*module, output))
+                    })
             }
             Self::ExchangeRates(module) => {
                 let options = None;
                 let context = context.with_options(options);
-                Capability::row(module, tx, phase, &context).await
-                    .map(|output| output.map(|output| ModuleWriteOutput::ExchangeRates(*module, output)))
+                Capability::row(module, tx, phase, &context)
+                    .await
+                    .map(|output| {
+                        output.map(|output| ModuleWriteOutput::ExchangeRates(*module, output))
+                    })
             }
             Self::DocumentsTypst(module) => {
                 let options = None;
                 let context = context.with_options(options);
-                Capability::row(module, tx, phase, &context).await
-                    .map(|output| output.map(|output| ModuleWriteOutput::DocumentsTypst(*module, output)))
+                Capability::row(module, tx, phase, &context)
+                    .await
+                    .map(|output| {
+                        output.map(|output| ModuleWriteOutput::DocumentsTypst(*module, output))
+                    })
             }
             Self::DocumentsText(module) => {
                 let options = None;
                 let context = context.with_options(options);
-                Capability::row(module, tx, phase, &context).await
-                    .map(|output| output.map(|output| ModuleWriteOutput::DocumentsText(*module, output)))
+                Capability::row(module, tx, phase, &context)
+                    .await
+                    .map(|output| {
+                        output.map(|output| ModuleWriteOutput::DocumentsText(*module, output))
+                    })
             }
             Self::FinancialReports(module) => {
                 let options = None;
                 let context = context.with_options(options);
-                Capability::row(module, tx, phase, &context).await
-                    .map(|output| output.map(|output| ModuleWriteOutput::FinancialReports(*module, output)))
+                Capability::row(module, tx, phase, &context)
+                    .await
+                    .map(|output| {
+                        output.map(|output| ModuleWriteOutput::FinancialReports(*module, output))
+                    })
             }
             Self::PostingTemplates(module) => {
                 let options = None;
                 let context = context.with_options(options);
-                Capability::row(module, tx, phase, &context).await
-                    .map(|output| output.map(|output| ModuleWriteOutput::PostingTemplates(*module, output)))
+                Capability::row(module, tx, phase, &context)
+                    .await
+                    .map(|output| {
+                        output.map(|output| ModuleWriteOutput::PostingTemplates(*module, output))
+                    })
             }
             Self::Eshop(module) => {
                 let options = None;
                 let context = context.with_options(options);
-                Capability::row(module, tx, phase, &context).await
+                Capability::row(module, tx, phase, &context)
+                    .await
                     .map(|output| output.map(|output| ModuleWriteOutput::Eshop(*module, output)))
             }
             Self::BankReconciliation(module) => {
                 let options = None;
                 let context = context.with_options(options);
-                Capability::row(module, tx, phase, &context).await
-                    .map(|output| output.map(|output| ModuleWriteOutput::BankReconciliation(*module, output)))
+                Capability::row(module, tx, phase, &context)
+                    .await
+                    .map(|output| {
+                        output.map(|output| ModuleWriteOutput::BankReconciliation(*module, output))
+                    })
             }
             Self::SingleEntryAccounting(module) => {
                 let options = None;
                 let context = context.with_options(options);
-                Capability::row(module, tx, phase, &context).await
-                    .map(|output| output.map(|output| ModuleWriteOutput::SingleEntryAccounting(*module, output)))
+                Capability::row(module, tx, phase, &context)
+                    .await
+                    .map(|output| {
+                        output
+                            .map(|output| ModuleWriteOutput::SingleEntryAccounting(*module, output))
+                    })
             }
             Self::Sales(module) => {
                 let options = None;
                 let context = context.with_options(options);
-                Capability::row(module, tx, phase, &context).await
+                Capability::row(module, tx, phase, &context)
+                    .await
                     .map(|output| output.map(|output| ModuleWriteOutput::Sales(*module, output)))
             }
             Self::Companies(module) => {
                 let options = None;
                 let context = context.with_options(options);
-                Capability::row(module, tx, phase, &context).await
-                    .map(|output| output.map(|output| ModuleWriteOutput::Companies(*module, output)))
+                Capability::row(module, tx, phase, &context)
+                    .await
+                    .map(|output| {
+                        output.map(|output| ModuleWriteOutput::Companies(*module, output))
+                    })
             }
             Self::InventoryValuation(module) => {
                 let options = None;
                 let context = context.with_options(options);
-                Capability::row(module, tx, phase, &context).await
-                    .map(|output| output.map(|output| ModuleWriteOutput::InventoryValuation(*module, output)))
+                Capability::row(module, tx, phase, &context)
+                    .await
+                    .map(|output| {
+                        output.map(|output| ModuleWriteOutput::InventoryValuation(*module, output))
+                    })
             }
             Self::Pricing(module) => {
-                let options = context.options.and_then(|options| options.pricing.as_deref());
+                let options = context
+                    .options
+                    .and_then(|options| options.pricing.as_deref());
                 let context = context.with_options(options);
-                Capability::row(module, tx, phase, &context).await
+                Capability::row(module, tx, phase, &context)
+                    .await
                     .map(|output| output.map(|output| ModuleWriteOutput::Pricing(*module, output)))
             }
         }
@@ -1921,87 +2080,100 @@ impl Module {
     ) -> Result<ModuleWriteState, Status> {
         match self {
             Self::Accounting(module) => {
-                let options = input.options.and_then(|options| options.accounting.as_deref());
+                let options = input
+                    .options
+                    .and_then(|options| options.accounting.as_deref());
                 let mut input = input.with_options(options);
-                Capability::prepare_write(module, tx, &mut input).await
+                Capability::prepare_write(module, tx, &mut input)
+                    .await
                     .map(|state| ModuleWriteState::Accounting(*module, state))
             }
             Self::ExchangeRates(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::prepare_write(module, tx, &mut input).await
+                Capability::prepare_write(module, tx, &mut input)
+                    .await
                     .map(|state| ModuleWriteState::ExchangeRates(*module, state))
             }
             Self::DocumentsTypst(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::prepare_write(module, tx, &mut input).await
+                Capability::prepare_write(module, tx, &mut input)
+                    .await
                     .map(|state| ModuleWriteState::DocumentsTypst(*module, state))
             }
             Self::DocumentsText(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::prepare_write(module, tx, &mut input).await
+                Capability::prepare_write(module, tx, &mut input)
+                    .await
                     .map(|state| ModuleWriteState::DocumentsText(*module, state))
             }
             Self::FinancialReports(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::prepare_write(module, tx, &mut input).await
+                Capability::prepare_write(module, tx, &mut input)
+                    .await
                     .map(|state| ModuleWriteState::FinancialReports(*module, state))
             }
             Self::PostingTemplates(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::prepare_write(module, tx, &mut input).await
+                Capability::prepare_write(module, tx, &mut input)
+                    .await
                     .map(|state| ModuleWriteState::PostingTemplates(*module, state))
             }
             Self::Eshop(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::prepare_write(module, tx, &mut input).await
+                Capability::prepare_write(module, tx, &mut input)
+                    .await
                     .map(|state| ModuleWriteState::Eshop(*module, state))
             }
             Self::BankReconciliation(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::prepare_write(module, tx, &mut input).await
+                Capability::prepare_write(module, tx, &mut input)
+                    .await
                     .map(|state| ModuleWriteState::BankReconciliation(*module, state))
             }
             Self::SingleEntryAccounting(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::prepare_write(module, tx, &mut input).await
+                Capability::prepare_write(module, tx, &mut input)
+                    .await
                     .map(|state| ModuleWriteState::SingleEntryAccounting(*module, state))
             }
             Self::Sales(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::prepare_write(module, tx, &mut input).await
+                Capability::prepare_write(module, tx, &mut input)
+                    .await
                     .map(|state| ModuleWriteState::Sales(*module, state))
             }
             Self::Companies(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::prepare_write(module, tx, &mut input).await
+                Capability::prepare_write(module, tx, &mut input)
+                    .await
                     .map(|state| ModuleWriteState::Companies(*module, state))
             }
             Self::InventoryValuation(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::prepare_write(module, tx, &mut input).await
+                Capability::prepare_write(module, tx, &mut input)
+                    .await
                     .map(|state| ModuleWriteState::InventoryValuation(*module, state))
             }
             Self::Pricing(module) => {
                 let options = input.options.and_then(|options| options.pricing.as_deref());
                 let mut input = input.with_options(options);
-                Capability::prepare_write(module, tx, &mut input).await
+                Capability::prepare_write(module, tx, &mut input)
+                    .await
                     .map(|state| ModuleWriteState::Pricing(*module, state))
             }
         }
     }
-
-
 
     pub(crate) async fn execute(
         &self,
@@ -2029,18 +2201,14 @@ impl Module {
             Self::PostingTemplates(module) => {
                 Capability::execute(module, tx, context, operation, input).await
             }
-            Self::Eshop(module) => {
-                Capability::execute(module, tx, context, operation, input).await
-            }
+            Self::Eshop(module) => Capability::execute(module, tx, context, operation, input).await,
             Self::BankReconciliation(module) => {
                 Capability::execute(module, tx, context, operation, input).await
             }
             Self::SingleEntryAccounting(module) => {
                 Capability::execute(module, tx, context, operation, input).await
             }
-            Self::Sales(module) => {
-                Capability::execute(module, tx, context, operation, input).await
-            }
+            Self::Sales(module) => Capability::execute(module, tx, context, operation, input).await,
             Self::Companies(module) => {
                 Capability::execute(module, tx, context, operation, input).await
             }

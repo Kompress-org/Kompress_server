@@ -11,10 +11,18 @@ pub struct DirectQuote {
 }
 
 impl DirectQuote {
-    pub fn accounting_currency(&self) -> CurrencyCode { self.accounting_currency }
-    pub fn foreign_currency(&self) -> CurrencyCode { self.foreign_currency }
-    pub fn accounting_units(&self) -> Decimal { self.accounting_units }
-    pub fn foreign_units(&self) -> Decimal { self.foreign_units }
+    pub fn accounting_currency(&self) -> CurrencyCode {
+        self.accounting_currency
+    }
+    pub fn foreign_currency(&self) -> CurrencyCode {
+        self.foreign_currency
+    }
+    pub fn accounting_units(&self) -> Decimal {
+        self.accounting_units
+    }
+    pub fn foreign_units(&self) -> Decimal {
+        self.foreign_units
+    }
 
     pub fn new(
         accounting_currency: CurrencyCode,
@@ -48,10 +56,13 @@ impl DirectQuote {
             ));
         }
         crate::column_types::money::MoneyCalculation::convert(
-            money, self.foreign_currency.as_iso(), self.accounting_currency.as_iso(),
-            self.accounting_units, self.foreign_units,
-        ).map_err(ExchangeRateError::Arithmetic)
-
+            money,
+            self.foreign_currency.as_iso(),
+            self.accounting_currency.as_iso(),
+            self.accounting_units,
+            self.foreign_units,
+        )
+        .map_err(ExchangeRateError::Arithmetic)
     }
 }
 
@@ -87,12 +98,28 @@ mod tests {
         .unwrap();
         let foreign = Money::from_decimal(dec!(2415.30), rusty_money::iso::CZK);
 
-        let accounting = quote.convert(foreign).unwrap().finish(common::proto::komp_ac::table_definition::MoneyRounding::None).unwrap();
+        let accounting = quote
+            .convert(foreign)
+            .unwrap()
+            .finish(common::proto::komp_ac::table_definition::MoneyRounding::None)
+            .unwrap();
 
         assert_eq!(accounting.currency().iso_alpha_code, "EUR");
-        let rate = rusty_money::Money::from_decimal(dec!(1), rusty_money::iso::EUR).div(dec!(24.153)).unwrap();
-        let rate = rusty_money::ExchangeRate::new(rusty_money::iso::CZK, rusty_money::iso::EUR, *rate.amount()).unwrap();
-        let expected = rate.convert(&rusty_money::Money::from_decimal(dec!(2415.30), rusty_money::iso::CZK)).unwrap();
+        let rate = rusty_money::Money::from_decimal(dec!(1), rusty_money::iso::EUR)
+            .div(dec!(24.153))
+            .unwrap();
+        let rate = rusty_money::ExchangeRate::new(
+            rusty_money::iso::CZK,
+            rusty_money::iso::EUR,
+            *rate.amount(),
+        )
+        .unwrap();
+        let expected = rate
+            .convert(&rusty_money::Money::from_decimal(
+                dec!(2415.30),
+                rusty_money::iso::CZK,
+            ))
+            .unwrap();
         assert_eq!(*accounting.amount(), *expected.amount());
     }
 }

@@ -7,10 +7,10 @@ use crate::column_types::temporal::{TemporalKind, TemporalType};
 use crate::table_definition::operations::post_table_definition::{
     validate_column_alias, validate_table_identifier,
 };
+use common::alias::canonical_alias;
 use common::proto::komp_ac::table_definition::{
     BooleanLedgerOperator, ColumnDefinition, GeneratedColumnAlias, MoneyRounding,
 };
-use common::alias::canonical_alias;
 
 /// Predefined static field mappings
 pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
@@ -70,7 +70,11 @@ pub fn link_target(field_type: &str) -> Option<String> {
 pub fn validate_ledger_configuration(column: &ColumnDefinition) -> Result<(), Status> {
     let field_type = column.field_type.to_ascii_lowercase();
     let boolean_ledger = BooleanLedgerOperator::try_from(column.boolean_ledger).map_err(|_| {
-        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-2e94e74ca35c", &[("v0", format!("{}", column.name))])
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-2e94e74ca35c",
+            &[("v0", format!("{}", column.name))],
+        )
     })?;
     let has_boolean_ledger = matches!(
         boolean_ledger,
@@ -78,15 +82,27 @@ pub fn validate_ledger_configuration(column: &ColumnDefinition) -> Result<(), St
     );
 
     if column.quantity_ledger && has_boolean_ledger {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-7b6810d2be50", &[("v0", format!("{}", column.name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-7b6810d2be50",
+            &[("v0", format!("{}", column.name))],
+        ));
     }
     if column.quantity_ledger
         && !matches!(field_type.as_str(), "int" | "bigint" | "numeric" | "money")
     {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-95b7688f7437", &[("v0", format!("{}", column.name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-95b7688f7437",
+            &[("v0", format!("{}", column.name))],
+        ));
     }
     if has_boolean_ledger && field_type != "boolean" {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-f7727d9bd994", &[("v0", format!("{}", column.name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-f7727d9bd994",
+            &[("v0", format!("{}", column.name))],
+        ));
     }
     Ok(())
 }
@@ -129,16 +145,13 @@ pub struct ColumnSemantics {
     pub generated_from: String,
 }
 
-pub fn column_semantics(
-    field_type: &str,
-    generated_from: Option<&str>,
-) -> ColumnSemantics {
+pub fn column_semantics(field_type: &str, generated_from: Option<&str>) -> ColumnSemantics {
     let normalized = field_type.to_ascii_lowercase();
     if let Some(semantics) = crate::capabilities::registry().column_semantics(&normalized) {
         return semantics;
     }
-    let generated = is_generated_phone_field_type(&normalized)
-        || is_generated_iban_field_type(&normalized);
+    let generated =
+        is_generated_phone_field_type(&normalized) || is_generated_iban_field_type(&normalized);
     let read_only = matches!(
         normalized.as_str(),
         "phone_type"
@@ -264,7 +277,10 @@ impl GeneratedAliases {
         for alias in aliases {
             let generated_name = alias.generated_name.trim();
             if generated_name.is_empty() {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6f80a3e41fd2"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-6f80a3e41fd2",
+                ));
             }
             // The display spelling is broad Unicode; its canonical lookup key
             // still may not claim a system column.
@@ -273,7 +289,11 @@ impl GeneratedAliases {
                 .insert(generated_name.to_string(), name)
                 .is_some()
             {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-ae856d83944b", &[("v0", format!("{}", generated_name))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-ae856d83944b",
+                    &[("v0", format!("{}", generated_name))],
+                ));
             }
         }
         Ok(Self { by_generated_name })
@@ -297,7 +317,11 @@ impl GeneratedAliases {
     fn reject_unclaimed(&self, claimed: &HashSet<String>) -> Result<(), Status> {
         for generated_name in self.by_generated_name.keys() {
             if !claimed.contains(generated_name) {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-659ab5f0a7a1", &[("v0", format!("{}", generated_name))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-659ab5f0a7a1",
+                    &[("v0", format!("{}", generated_name))],
+                ));
             }
         }
         Ok(())
@@ -355,10 +379,16 @@ pub(crate) fn expand_generated_columns_with_modules(
 
     for column in columns {
         if (column_semantics(&column.field_type, None).generated
-            || column_types.iter().any(|spec| !spec.declarable && spec.describes(&column.field_type)))
+            || column_types
+                .iter()
+                .any(|spec| !spec.declarable && spec.describes(&column.field_type)))
             && column.linked_value.is_none()
         {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-5f965e72e3bf", &[("v0", format!("{}", column.field_type))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-5f965e72e3bf",
+                &[("v0", format!("{}", column.field_type))],
+            ));
         }
         let field_type = column.field_type.to_ascii_lowercase();
         let source_name = column.name.clone();
@@ -393,7 +423,15 @@ pub(crate) fn expand_generated_columns_with_modules(
             if requested_names.contains(&canonical_alias(&name))
                 || !generated_names.insert(canonical_alias(&name))
             {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4f552b12e18c", &[("v0", format!("{}", name)), ("v1", format!("{}", field_type.to_ascii_uppercase())), ("v2", format!("{}", source_name))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-4f552b12e18c",
+                    &[
+                        ("v0", format!("{}", name)),
+                        ("v1", format!("{}", field_type.to_ascii_uppercase())),
+                        ("v2", format!("{}", source_name)),
+                    ],
+                ));
             }
             expanded.push(ExpandedColumn {
                 definition: ColumnDefinition {
@@ -429,16 +467,21 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
         .map(|(kind, _)| kind)
         .unwrap_or(lower_field_type.as_str());
     if possible_temporal_kind == "user_datetime" {
-        return Err(Status::invalid_argument(
-            crate::i18n::text("server-final-9838648ba36d"),
-        ));
+        return Err(Status::invalid_argument(crate::i18n::text(
+            "server-final-9838648ba36d",
+        )));
     }
     if TemporalKind::parse(possible_temporal_kind).is_ok() {
         return TemporalType::parse(&lower_field_type).map(TemporalType::sql_type);
     }
 
     if let Some(target) = link_target(&lower_field_type) {
-        validate_table_identifier(&target, TableIdentifierKind::Reference { label: "Linked table name" })?;
+        validate_table_identifier(
+            &target,
+            TableIdentifierKind::Reference {
+                label: "Linked table name",
+            },
+        )?;
         return Ok(LINK_SQL_TYPE.to_string());
     }
 
@@ -446,17 +489,26 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
         .iter()
         .find(|(key, _)| *key == lower_field_type.as_str())
         .map(|(_, sql_type)| sql_type.to_string())
-        .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4fea5ada3abe", &[("v0", format!("{}", field_type))]))
+        .ok_or_else(|| {
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-4fea5ada3abe",
+                &[("v0", format!("{}", field_type))],
+            )
+        })
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{
+        ExpandedColumn, GeneratedAliases, column_semantics, companion_role,
+        expand_generated_columns, map_field_type, validate_ledger_configuration,
+    };
     use crate::modules::accounting::schema::*;
-    use common::system_column::ACCOUNT_API_COLUMN;
-    use super::{ExpandedColumn, GeneratedAliases, column_semantics, companion_role, expand_generated_columns, map_field_type, validate_ledger_configuration};
     use common::proto::komp_ac::table_definition::{
         BooleanLedgerOperator, ColumnDefinition, GeneratedColumnAlias, MoneyRounding,
     };
+    use common::system_column::ACCOUNT_API_COLUMN;
 
     fn column(name: &str, field_type: &str) -> ColumnDefinition {
         ColumnDefinition {
@@ -466,7 +518,7 @@ mod tests {
             quantity_ledger: false,
             boolean_ledger: 0,
             currency: String::new(),
-        required: false,
+            required: false,
             linked_value: None,
         }
     }
@@ -480,7 +532,11 @@ mod tests {
 
     #[test]
     fn account_expands_to_an_editable_currency_companion() {
-        let expanded = expand_generated_columns(vec![column("C.Uctu", "ACCOUNT")], &GeneratedAliases::default()).unwrap();
+        let expanded = expand_generated_columns(
+            vec![column("C.Uctu", "ACCOUNT")],
+            &GeneratedAliases::default(),
+        )
+        .unwrap();
         assert_eq!(expanded.len(), 2);
         assert_eq!(expanded[0].definition.name, "C.Uctu");
         assert_eq!(expanded[1].definition.name, "Account currency");
@@ -493,10 +549,26 @@ mod tests {
     #[test]
     fn account_currency_companion_supports_aliases_and_rejects_collisions() {
         let aliases = GeneratedAliases::new(&[alias("Account currency", "Mena")]).unwrap();
-        let expanded = expand_generated_columns(vec![column("C.Uctu", "account")], &aliases).unwrap();
+        let expanded =
+            expand_generated_columns(vec![column("C.Uctu", "account")], &aliases).unwrap();
         assert_eq!(expanded[1].definition.name, "Mena");
-        assert!(expand_generated_columns(vec![column("C.Uctu", "account"), column("Mena", "text")], &aliases).is_err());
-        assert!(expand_generated_columns(vec![column("C.Uctu", "account"), column("Other currency", "account_currency")], &GeneratedAliases::default()).is_err());
+        assert!(
+            expand_generated_columns(
+                vec![column("C.Uctu", "account"), column("Mena", "text")],
+                &aliases
+            )
+            .is_err()
+        );
+        assert!(
+            expand_generated_columns(
+                vec![
+                    column("C.Uctu", "account"),
+                    column("Other currency", "account_currency")
+                ],
+                &GeneratedAliases::default()
+            )
+            .is_err()
+        );
     }
 
     fn aliases(list: &[GeneratedColumnAlias]) -> GeneratedAliases {
@@ -667,7 +739,9 @@ mod tests {
         .unwrap_err();
 
         assert!(
-            error.message().contains("conflicts with a column generated"),
+            error
+                .message()
+                .contains("conflicts with a column generated"),
             "{}",
             error.message()
         );
@@ -682,7 +756,9 @@ mod tests {
         .unwrap_err();
 
         assert!(
-            error.message().contains("conflicts with a column generated"),
+            error
+                .message()
+                .contains("conflicts with a column generated"),
             "{}",
             error.message()
         );
@@ -749,7 +825,11 @@ mod tests {
 
     #[test]
     fn accounting_expands_to_posting_columns_and_an_account_link() {
-        let expanded = expand_generated_columns(vec![column("accounting", "accounting")], &GeneratedAliases::default()).unwrap();
+        let expanded = expand_generated_columns(
+            vec![column("accounting", "accounting")],
+            &GeneratedAliases::default(),
+        )
+        .unwrap();
         let fields = expanded
             .iter()
             .map(|column| {
@@ -775,10 +855,10 @@ mod tests {
     #[test]
     fn accounting_rejects_conflicting_generated_columns() {
         assert!(
-            expand_generated_columns(vec![
-                column("accounting", "accounting"),
-                column("name", "text"),
-            ], &GeneratedAliases::default())
+            expand_generated_columns(
+                vec![column("accounting", "accounting"), column("name", "text"),],
+                &GeneratedAliases::default()
+            )
             .is_err()
         );
     }
@@ -819,7 +899,11 @@ mod tests {
 
     #[test]
     fn phone_column_expands_to_separate_companions() {
-        let columns = expand_generated_columns(vec![column("work_phone", "phone")], &GeneratedAliases::default()).unwrap();
+        let columns = expand_generated_columns(
+            vec![column("work_phone", "phone")],
+            &GeneratedAliases::default(),
+        )
+        .unwrap();
         let fields = columns
             .iter()
             .map(|column| {
@@ -844,7 +928,11 @@ mod tests {
 
     #[test]
     fn iban_column_expands_to_read_only_companions() {
-        let columns = expand_generated_columns(vec![column("bank_account", "iban")], &GeneratedAliases::default()).unwrap();
+        let columns = expand_generated_columns(
+            vec![column("bank_account", "iban")],
+            &GeneratedAliases::default(),
+        )
+        .unwrap();
         let fields = columns
             .iter()
             .map(|column| {
@@ -889,11 +977,7 @@ mod tests {
         assert!(extension.renameable);
         assert_eq!(extension.generated_from, "work_phone");
 
-        for field_type in [
-            "phone_type",
-            "phone_country",
-            "phone_calling_code",
-        ] {
+        for field_type in ["phone_type", "phone_country", "phone_calling_code"] {
             let behavior = column_semantics(field_type, Some("work_phone"));
             assert!(behavior.generated);
             assert!(behavior.read_only);
@@ -915,10 +999,13 @@ mod tests {
     #[test]
     fn phone_companion_name_collision_is_rejected() {
         assert!(
-            expand_generated_columns(vec![
-                column("work_phone", "phone"),
-                column("work_phone_type", "text"),
-            ], &GeneratedAliases::default())
+            expand_generated_columns(
+                vec![
+                    column("work_phone", "phone"),
+                    column("work_phone_type", "text"),
+                ],
+                &GeneratedAliases::default()
+            )
             .is_err()
         );
     }
@@ -926,10 +1013,13 @@ mod tests {
     #[test]
     fn iban_companion_name_collision_is_rejected() {
         assert!(
-            expand_generated_columns(vec![
-                column("bank_account", "iban"),
-                column("bank_account_bban", "text"),
-            ], &GeneratedAliases::default())
+            expand_generated_columns(
+                vec![
+                    column("bank_account", "iban"),
+                    column("bank_account_bban", "text"),
+                ],
+                &GeneratedAliases::default()
+            )
             .is_err()
         );
     }

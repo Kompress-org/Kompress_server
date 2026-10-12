@@ -19,11 +19,11 @@
 //! is nearly right is refused rather than guessed at, and a name held by two
 //! rows is refused rather than resolved to the first of them.
 
+use crate::column_types::temporal::{TemporalType, read_temporal_text};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
+use futures::TryStreamExt;
 use prost_types::{Value as ProtoValue, value::Kind};
 use sqlx::{PgPool, Row};
-use futures::TryStreamExt;
-use crate::column_types::temporal::{TemporalType, read_temporal_text};
 use std::collections::{HashMap, hash_map::Entry};
 use tonic::Status;
 
@@ -98,7 +98,9 @@ pub(crate) async fn resolve_link_display_values(
         Some(cache) => {
             let links = match cache.links_by_table.entry(table_definition_id) {
                 Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => entry.insert(load_link_targets(db_pool, table_definition_id).await?),
+                Entry::Vacant(entry) => {
+                    entry.insert(load_link_targets(db_pool, table_definition_id).await?)
+                }
             };
             (links.as_slice(), Some(&mut cache.ids_by_label))
         }
@@ -119,10 +121,18 @@ pub(crate) async fn resolve_link_display_values(
             })?;
 
         if link.display_columns.is_empty() {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-797f421f80ab", &[("v0", format!("{}", link.display_name)), ("v1", format!("{}", link.target_table))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-797f421f80ab",
+                &[
+                    ("v0", format!("{}", link.display_name)),
+                    ("v1", format!("{}", link.target_table)),
+                ],
+            ));
         }
 
-        let target_row_id = resolve_label(db_pool, link, &label, ids_by_label.as_deref_mut()).await?;
+        let target_row_id =
+            resolve_label(db_pool, link, &label, ids_by_label.as_deref_mut()).await?;
         data.insert(
             link.link_name.clone(),
             ProtoValue {
@@ -153,7 +163,9 @@ pub(crate) async fn resolve_import_link_display_values(
         Some(cache) => {
             let links = match cache.links_by_table.entry(table_definition_id) {
                 Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => entry.insert(load_link_targets(db_pool, table_definition_id).await?),
+                Entry::Vacant(entry) => {
+                    entry.insert(load_link_targets(db_pool, table_definition_id).await?)
+                }
             };
             (links.as_slice(), Some(&mut cache.ids_by_label))
         }
@@ -167,7 +179,13 @@ pub(crate) async fn resolve_import_link_display_values(
         let link = links
             .iter()
             .find(|link| &link.link_name == link_name)
-            .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c84faf41eb59", &[("v0", format!("{}", link_name))]))?;
+            .ok_or_else(|| {
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-c84faf41eb59",
+                    &[("v0", format!("{}", link_name))],
+                )
+            })?;
         let Some(value) = data.get(link_name) else {
             continue;
         };
@@ -175,16 +193,28 @@ pub(crate) async fn resolve_import_link_display_values(
             continue;
         }
         let Some(Kind::StringValue(label)) = &value.kind else {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-da479c300751", &[("v0", format!("{}", link_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-da479c300751",
+                &[("v0", format!("{}", link_name))],
+            ));
         };
         if label.is_empty() {
             continue;
         }
         if link.display_columns.is_empty() {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-797f421f80ab", &[("v0", format!("{}", link.display_name)), ("v1", format!("{}", link.target_table))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-797f421f80ab",
+                &[
+                    ("v0", format!("{}", link.display_name)),
+                    ("v1", format!("{}", link.target_table)),
+                ],
+            ));
         }
 
-        let target_row_id = resolve_label(db_pool, link, label, ids_by_label.as_deref_mut()).await?;
+        let target_row_id =
+            resolve_label(db_pool, link, label, ids_by_label.as_deref_mut()).await?;
         data.insert(
             link_name.clone(),
             ProtoValue {
@@ -230,23 +260,58 @@ async fn resolve_label(
         return Ok(*id);
     }
 
-    let rows = if link.display_columns.iter().any(|(_, temporal)| temporal.is_some()) {
-        let selections = link.display_columns.iter().map(|(name, temporal)| {
-            let column = quote(name);
-            if temporal.is_some() { column } else { format!("{column}::TEXT AS {column}") }
-        }).collect::<Vec<_>>().join(", ");
-        let sql = format!("SELECT id, {selections} FROM {} candidate WHERE deleted = FALSE", link.read_source);
+    let rows = if link
+        .display_columns
+        .iter()
+        .any(|(_, temporal)| temporal.is_some())
+    {
+        let selections = link
+            .display_columns
+            .iter()
+            .map(|(name, temporal)| {
+                let column = quote(name);
+                if temporal.is_some() {
+                    column
+                } else {
+                    format!("{column}::TEXT AS {column}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT id, {selections} FROM {} candidate WHERE deleted = FALSE",
+            link.read_source
+        );
         let mut candidates = sqlx::query(sqlx::AssertSqlSafe(sql)).fetch(db_pool);
         let mut matches = Vec::new();
-        while let Some(row) = candidates.try_next().await.map_err(crate::error::internal)? {
-            let parts = link.display_columns.iter().map(|(name, temporal)| match temporal {
-                Some(kind) => read_temporal_text(&row, name, *kind),
-                None => row.try_get::<Option<String>, _>(name.as_str())
-                    .map(|value| value.unwrap_or_default()).map_err(crate::error::internal),
-            }).collect::<Result<Vec<_>, Status>>()?;
-            if parts.iter().filter(|part| !part.is_empty()).map(String::as_str).collect::<Vec<_>>().join(" ") == label {
+        while let Some(row) = candidates
+            .try_next()
+            .await
+            .map_err(crate::error::internal)?
+        {
+            let parts = link
+                .display_columns
+                .iter()
+                .map(|(name, temporal)| match temporal {
+                    Some(kind) => read_temporal_text(&row, name, *kind),
+                    None => row
+                        .try_get::<Option<String>, _>(name.as_str())
+                        .map(|value| value.unwrap_or_default())
+                        .map_err(crate::error::internal),
+                })
+                .collect::<Result<Vec<_>, Status>>()?;
+            if parts
+                .iter()
+                .filter(|part| !part.is_empty())
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(" ")
+                == label
+            {
                 matches.push(row);
-                if matches.len() == 2 { break; }
+                if matches.len() == 2 {
+                    break;
+                }
             }
         }
         matches
@@ -261,8 +326,7 @@ async fn resolve_label(
         // second is the whole of what makes the answer unusable.
         let sql = format!(
             "SELECT id FROM {} candidate WHERE concat_ws(' ', {}) = $1 AND deleted = FALSE LIMIT 2",
-            link.read_source,
-            parts,
+            link.read_source, parts,
         );
         sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(label)
@@ -274,14 +338,30 @@ async fn resolve_label(
     };
 
     let target_row_id = match rows.as_slice() {
-        [row] => row.try_get::<i64, _>("id").map_err(|error| {
-            crate::error::internal(format!("Invalid linked row id: {error}"))
-        })?,
+        [row] => row
+            .try_get::<i64, _>("id")
+            .map_err(|error| crate::error::internal(format!("Invalid linked row id: {error}")))?,
         [] => {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-ea8abcd4e8cf", &[("v0", format!("{}", link.display_name)), ("v1", format!("{}", link.target_table)), ("v2", format!("{}", label))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-ea8abcd4e8cf",
+                &[
+                    ("v0", format!("{}", link.display_name)),
+                    ("v1", format!("{}", link.target_table)),
+                    ("v2", format!("{}", label)),
+                ],
+            ));
         }
         _ => {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-5ef19c2b0b32", &[("v0", format!("{}", link.display_name)), ("v1", format!("{}", link.target_table)), ("v2", format!("{}", label))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-5ef19c2b0b32",
+                &[
+                    ("v0", format!("{}", link.display_name)),
+                    ("v1", format!("{}", link.target_table)),
+                    ("v2", format!("{}", label)),
+                ],
+            ));
         }
     };
 
@@ -310,29 +390,22 @@ async fn load_link_targets(
     .bind(table_definition_id)
     .fetch_all(db_pool)
     .await
-    .map_err(|error| {
-        crate::error::internal(format!("Failed to load link definitions: {error}"))
-    })?;
+    .map_err(|error| crate::error::internal(format!("Failed to load link definitions: {error}")))?;
 
     let mut links = Vec::with_capacity(rows.len());
     for row in rows {
-        let row_error =
-            |error| crate::error::internal(format!("Invalid link definition: {error}"));
+        let row_error = |error| crate::error::internal(format!("Invalid link definition: {error}"));
         let target_id: i64 = row.try_get("target_id").map_err(row_error)?;
-        let display_names: Vec<String> =
-            row.try_get("row_display_columns").map_err(row_error)?;
+        let display_names: Vec<String> = row.try_get("row_display_columns").map_err(row_error)?;
         links.push(LinkTarget {
             link_name: row.try_get("link_name").map_err(row_error)?,
             display_name: row.try_get("display_name").map_err(row_error)?,
             target_schema: row.try_get("target_schema").map_err(row_error)?,
             target_table: row.try_get("target_table").map_err(row_error)?,
-            read_source: crate::catalog::shared::table_source::load(db_pool, target_id).await?.read_sql(),
-            display_columns: display_columns(
-                db_pool,
-                target_id,
-                &display_names,
-            )
-            .await?,
+            read_source: crate::catalog::shared::table_source::load(db_pool, target_id)
+                .await?
+                .read_sql(),
+            display_columns: display_columns(db_pool, target_id, &display_names).await?,
         });
     }
     Ok(links)
@@ -367,8 +440,7 @@ async fn display_columns(
 
     let mut physical_by_display = HashMap::with_capacity(rows.len());
     for row in rows {
-        let row_error =
-            |error| crate::error::internal(format!("Invalid column mapping: {error}"));
+        let row_error = |error| crate::error::internal(format!("Invalid column mapping: {error}"));
         let display: String = row.try_get("display_name").map_err(row_error)?;
         let physical: String = row.try_get("physical_name").map_err(row_error)?;
         let field_type: String = row.try_get("field_type").map_err(row_error)?;
@@ -435,29 +507,62 @@ mod tests {
 
     #[sqlx::test(migrations = false)]
     async fn temporal_labels_use_canonical_values(pool: PgPool) {
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1)
-            .connect_with((*pool.connect_options()).clone()).await.unwrap();
-        sqlx::query("SET DateStyle TO 'SQL, DMY'").execute(&pool).await.unwrap();
-        sqlx::query("SET TIME ZONE 'Pacific/Honolulu'").execute(&pool).await.unwrap();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*pool.connect_options()).clone())
+            .await
+            .unwrap();
+        sqlx::query("SET DateStyle TO 'SQL, DMY'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("SET TIME ZONE 'Pacific/Honolulu'")
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("CREATE TEMP TABLE temporal_labels (id BIGINT, label TEXT, day DATE, moment TIMESTAMPTZ, deleted BOOLEAN DEFAULT FALSE)")
             .execute(&pool).await.unwrap();
         let day: jiff::civil::Date = "2024-02-29".parse().unwrap();
         let moment: jiff::Timestamp = "2026-03-29T03:30:00.123456+02:00".parse().unwrap();
-        sqlx::query("INSERT INTO temporal_labels (id, label, day, moment) VALUES (1, 'Receipt', $1, $2)")
-            .bind(jiff_sqlx::Date::from(day)).bind(jiff_sqlx::Timestamp::from(moment)).execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO temporal_labels (id, label, day, moment) VALUES (1, 'Receipt', $1, $2)",
+        )
+        .bind(jiff_sqlx::Date::from(day))
+        .bind(jiff_sqlx::Timestamp::from(moment))
+        .execute(&pool)
+        .await
+        .unwrap();
         let link = LinkTarget {
-            link_name: "1".into(), display_name: "Document".into(), target_schema: "pg_temp".into(),
-            target_table: "temporal_labels".into(), read_source: "temporal_labels".into(),
-            display_columns: vec![("label".into(), None), ("day".into(), Some(TemporalType::parse("date").unwrap())),
-                ("moment".into(), Some(TemporalType::parse("instant(6)").unwrap()))],
+            link_name: "1".into(),
+            display_name: "Document".into(),
+            target_schema: "pg_temp".into(),
+            target_table: "temporal_labels".into(),
+            read_source: "temporal_labels".into(),
+            display_columns: vec![
+                ("label".into(), None),
+                ("day".into(), Some(TemporalType::parse("date").unwrap())),
+                (
+                    "moment".into(),
+                    Some(TemporalType::parse("instant(6)").unwrap()),
+                ),
+            ],
         };
         let label = "Receipt 2024-02-29 2026-03-29T01:30:00.123456Z";
         assert_eq!(resolve_label(&pool, &link, label, None).await.unwrap(), 1);
-        assert!(resolve_label(&pool, &link, "Receipt 29/02/2024", None).await.is_err());
+        assert!(
+            resolve_label(&pool, &link, "Receipt 29/02/2024", None)
+                .await
+                .is_err()
+        );
         sqlx::query("INSERT INTO temporal_labels SELECT 2, label, day, moment, FALSE FROM temporal_labels WHERE id = 1")
             .execute(&pool).await.unwrap();
-        assert!(resolve_label(&pool, &link, label, None).await.unwrap_err().message().contains("more than one row"));
+        assert!(
+            resolve_label(&pool, &link, label, None)
+                .await
+                .unwrap_err()
+                .message()
+                .contains("more than one row")
+        );
         pool.close().await;
     }
-
 }

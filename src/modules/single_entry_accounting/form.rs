@@ -18,8 +18,12 @@ use super::storage;
 /// The statement whose detail lines a section holds.
 pub(super) fn section_statement(section: api::LineSection) -> Option<api::Statement> {
     match section {
-        api::LineSection::Income | api::LineSection::Expense => Some(api::Statement::IncomeAndExpenses),
-        api::LineSection::Asset | api::LineSection::Liability => Some(api::Statement::AssetsAndLiabilities),
+        api::LineSection::Income | api::LineSection::Expense => {
+            Some(api::Statement::IncomeAndExpenses)
+        }
+        api::LineSection::Asset | api::LineSection::Liability => {
+            Some(api::Statement::AssetsAndLiabilities)
+        }
         api::LineSection::Unspecified => None,
     }
 }
@@ -53,7 +57,11 @@ pub(super) async fn assigned_line(
 ) -> Result<i64, Status> {
     let id = model::id(value, label)?;
     let line = storage::form_line(connection, schema, id).await?;
-    if line.archived || !sections.iter().any(|section| line.section == *section as i32) {
+    if line.archived
+        || !sections
+            .iter()
+            .any(|section| line.section == *section as i32)
+    {
         return Err(Status::invalid_argument(format!(
             "Select a current statement form line suitable for the {label}"
         )));
@@ -72,7 +80,9 @@ pub(super) async fn optional_line(
     if value.is_empty() {
         return Ok(None);
     }
-    assigned_line(connection, schema, value, sections, label).await.map(Some)
+    assigned_line(connection, schema, value, sections, label)
+        .await
+        .map(Some)
 }
 
 async fn referenced(connection: &mut PgConnection, schema: i64, id: i64) -> Result<bool, Status> {
@@ -96,11 +106,18 @@ async fn referenced(connection: &mut PgConnection, schema: i64, id: i64) -> Resu
 
 /// Rejects a total that would reach itself through its parts.
 fn reject_cycle(lines: &BTreeMap<String, Vec<String>>, start: &str) -> Result<(), Status> {
-    let mut pending: Vec<&str> = lines.get(start).into_iter().flatten().map(String::as_str).collect();
+    let mut pending: Vec<&str> = lines
+        .get(start)
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect();
     let mut seen = Vec::new();
     while let Some(id) = pending.pop() {
         if id == start {
-            return Err(Status::invalid_argument("A total cannot include itself, also through other totals"));
+            return Err(Status::invalid_argument(
+                "A total cannot include itself, also through other totals",
+            ));
         }
         if seen.contains(&id) {
             continue;
@@ -133,7 +150,10 @@ pub(super) async fn save_form_line(
     let section = if input.section == 0 {
         None
     } else {
-        Some(model::choice::<api::LineSection>(input.section, "line section")?)
+        Some(model::choice::<api::LineSection>(
+            input.section,
+            "line section",
+        )?)
     };
     match section {
         Some(section) if section_statement(section) != Some(statement) => {
@@ -142,10 +162,14 @@ pub(super) async fn save_form_line(
             ));
         }
         Some(_) if !input.parts.is_empty() => {
-            return Err(Status::invalid_argument("A detail line collects its items and has no parts"));
+            return Err(Status::invalid_argument(
+                "A detail line collects its items and has no parts",
+            ));
         }
         None if input.parts.is_empty() => {
-            return Err(Status::invalid_argument("A total adds or subtracts at least one line"));
+            return Err(Status::invalid_argument(
+                "A total adds or subtracts at least one line",
+            ));
         }
         _ => {}
     }
@@ -154,13 +178,17 @@ pub(super) async fn save_form_line(
     for part in &input.parts {
         let part_id = model::id(&part.line_id, "total part")?;
         if id == Some(part_id) || parts.iter().any(|(value, _)| *value == part_id) {
-            return Err(Status::invalid_argument("A total names each other line once and not itself"));
+            return Err(Status::invalid_argument(
+                "A total names each other line once and not itself",
+            ));
         }
-        let valid = lines
-            .iter()
-            .any(|line| line.id == part.line_id && !line.archived && line.statement == statement as i32);
+        let valid = lines.iter().any(|line| {
+            line.id == part.line_id && !line.archived && line.statement == statement as i32
+        });
         if !valid {
-            return Err(Status::invalid_argument("A total adds current lines of its own statement"));
+            return Err(Status::invalid_argument(
+                "A total adds current lines of its own statement",
+            ));
         }
         parts.push((part_id, part.subtract));
     }
@@ -175,17 +203,36 @@ pub(super) async fn save_form_line(
                 "A line in use keeps its statement and section and stays on the form; create another line",
             ));
         }
-        let mut graph: BTreeMap<String, Vec<String>> =
-            lines.iter().map(|line| (line.id.clone(), line.parts.iter().map(|part| part.line_id.clone()).collect())).collect();
-        graph.insert(id.to_string(), input.parts.iter().map(|part| part.line_id.clone()).collect());
+        let mut graph: BTreeMap<String, Vec<String>> = lines
+            .iter()
+            .map(|line| {
+                (
+                    line.id.clone(),
+                    line.parts.iter().map(|part| part.line_id.clone()).collect(),
+                )
+            })
+            .collect();
+        graph.insert(
+            id.to_string(),
+            input
+                .parts
+                .iter()
+                .map(|part| part.line_id.clone())
+                .collect(),
+        );
         reject_cycle(&graph, &id.to_string())?;
     }
     let row_taken = !input.archived
         && lines.iter().any(|line| {
-            !line.archived && line.statement == statement as i32 && line.form_row == input.form_row && line.id != input.id
+            !line.archived
+                && line.statement == statement as i32
+                && line.form_row == input.form_row
+                && line.id != input.id
         });
     if row_taken {
-        return Err(Status::already_exists("Another line of this statement has this form row"));
+        return Err(Status::already_exists(
+            "Another line of this statement has this form row",
+        ));
     }
     let section = section.map(|value| value.storage());
     let id = if let Some(id) = id {
@@ -198,10 +245,18 @@ pub(super) async fn save_form_line(
         .bind(model::id(&input.revision, "revision")?)
         .execute(&mut *connection).await.map_err(crate::error::internal)?;
         if updated.rows_affected() == 0 {
-            return Err(crate::tables_data::status::row_stale("This statement form line has changed; reload it before saving".into()));
+            return Err(crate::tables_data::status::row_stale(
+                "This statement form line has changed; reload it before saving".into(),
+            ));
         }
-        sqlx::query("DELETE FROM single_entry_form_line_parts WHERE schema_id = $1 AND line_id = $2")
-            .bind(schema).bind(id).execute(&mut *connection).await.map_err(crate::error::internal)?;
+        sqlx::query(
+            "DELETE FROM single_entry_form_line_parts WHERE schema_id = $1 AND line_id = $2",
+        )
+        .bind(schema)
+        .bind(id)
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::error::internal)?;
         id
     } else {
         sqlx::query_scalar(
@@ -238,10 +293,9 @@ impl<'a> Evaluation<'a> {
         if self.path.contains(&id) {
             return Err(Status::data_loss("A statement form total includes itself"));
         }
-        let line = *self
-            .lines
-            .get(id)
-            .ok_or_else(|| Status::data_loss("A statement form total names a line that is not on its statement"))?;
+        let line = *self.lines.get(id).ok_or_else(|| {
+            Status::data_loss("A statement form total names a line that is not on its statement")
+        })?;
         self.path.push(id);
         let mut amount = Decimal::ZERO;
         if line.section != 0 {
@@ -249,7 +303,11 @@ impl<'a> Evaluation<'a> {
         } else {
             for part in &line.parts {
                 let value = self.amount(&part.line_id)?;
-                amount = if part.subtract { model::subtract(amount, value, self.currency)? } else { model::add(amount, value, self.currency)? };
+                amount = if part.subtract {
+                    model::subtract(amount, value, self.currency)?
+                } else {
+                    model::add(amount, value, self.currency)?
+                };
             }
         }
         self.path.pop();
@@ -269,15 +327,27 @@ pub(super) fn evaluate(
     previous: Option<&[api::StatementLine]>,
     currency: &str,
 ) -> Result<Vec<api::StatementLine>, Status> {
-    let mut current: Vec<&api::FormLine> =
-        lines.iter().filter(|line| !line.archived && line.statement == statement as i32).collect();
+    let mut current: Vec<&api::FormLine> = lines
+        .iter()
+        .filter(|line| !line.archived && line.statement == statement as i32)
+        .collect();
     current.sort_by_key(|line| line.form_row);
-    let collected = |id: &String| current.iter().any(|line| line.id == *id && line.section != 0);
+    let collected = |id: &String| {
+        current
+            .iter()
+            .any(|line| line.id == *id && line.section != 0)
+    };
     if !details.keys().all(collected) {
-        return Err(Status::data_loss("An item feeds a line that is not a detail line of its statement"));
+        return Err(Status::data_loss(
+            "An item feeds a line that is not a detail line of its statement",
+        ));
     }
     let mut evaluation = Evaluation {
-        lines: current.iter().copied().map(|line| (line.id.as_str(), line)).collect(),
+        lines: current
+            .iter()
+            .copied()
+            .map(|line| (line.id.as_str(), line))
+            .collect(),
         details,
         amounts: BTreeMap::new(),
         path: Vec::new(),
@@ -308,7 +378,12 @@ pub(super) fn evaluate(
 }
 
 /// Adds an amount to the detail line it feeds.
-pub(super) fn collect(details: &mut BTreeMap<String, Decimal>, line: &str, amount: Decimal, currency: &str) -> Result<(), Status> {
+pub(super) fn collect(
+    details: &mut BTreeMap<String, Decimal>,
+    line: &str,
+    amount: Decimal,
+    currency: &str,
+) -> Result<(), Status> {
     let total = details.entry(line.to_string()).or_default();
     *total = model::add(*total, amount, currency)?;
     Ok(())
@@ -330,7 +405,18 @@ pub(super) fn standard_form() -> Vec<api::FormLine> {
         (8, Some(S::Expense), &[]),
         (9, Some(S::Expense), &[]),
         (10, Some(S::Expense), &[]),
-        (11, None, &[(5, false), (6, false), (7, false), (8, false), (9, false), (10, false)]),
+        (
+            11,
+            None,
+            &[
+                (5, false),
+                (6, false),
+                (7, false),
+                (8, false),
+                (9, false),
+                (10, false),
+            ],
+        ),
         (12, None, &[(4, false), (11, true)]),
     ];
     let assets: [Row; 21] = [
@@ -348,12 +434,29 @@ pub(super) fn standard_form() -> Vec<api::FormLine> {
         (31, Some(S::Asset), &[]),
         (21, Some(S::Asset), &[]),
         (32, Some(S::Asset), &[]),
-        (22, None, &[(13, false), (14, false), (15, false), (16, false), (17, false), (30, false), (21, false), (32, false)]),
+        (
+            22,
+            None,
+            &[
+                (13, false),
+                (14, false),
+                (15, false),
+                (16, false),
+                (17, false),
+                (30, false),
+                (21, false),
+                (32, false),
+            ],
+        ),
         (34, Some(S::Liability), &[]),
         (23, Some(S::Liability), &[]),
         (35, Some(S::Liability), &[]),
         (33, Some(S::Liability), &[]),
-        (25, None, &[(34, false), (23, false), (35, false), (33, false)]),
+        (
+            25,
+            None,
+            &[(34, false), (23, false), (35, false), (33, false)],
+        ),
         (26, None, &[(22, false), (25, true)]),
     ];
     let statement = |rows: &[Row], kind: St| {
@@ -366,7 +469,13 @@ pub(super) fn standard_form() -> Vec<api::FormLine> {
                 form_row: index as i32 + 1,
                 label: format!("Line {id}"),
                 section: section.map_or(0, |value| value as i32),
-                parts: parts.iter().map(|(line, subtract)| api::FormLinePart { line_id: line.to_string(), subtract: *subtract }).collect(),
+                parts: parts
+                    .iter()
+                    .map(|(line, subtract)| api::FormLinePart {
+                        line_id: line.to_string(),
+                        subtract: *subtract,
+                    })
+                    .collect(),
                 archived: false,
             })
             .collect::<Vec<_>>()
@@ -392,13 +501,24 @@ mod tests {
         }
     }
 
-    fn total(id: &str, row: i32, statement: api::Statement, parts: &[(&str, bool)]) -> api::FormLine {
+    fn total(
+        id: &str,
+        row: i32,
+        statement: api::Statement,
+        parts: &[(&str, bool)],
+    ) -> api::FormLine {
         api::FormLine {
             id: id.into(),
             statement: statement as i32,
             form_row: row,
             label: format!("Total {id}"),
-            parts: parts.iter().map(|(line, subtract)| api::FormLinePart { line_id: (*line).into(), subtract: *subtract }).collect(),
+            parts: parts
+                .iter()
+                .map(|(line, subtract)| api::FormLinePart {
+                    line_id: (*line).into(),
+                    subtract: *subtract,
+                })
+                .collect(),
             ..Default::default()
         }
     }
@@ -411,25 +531,54 @@ mod tests {
             detail("7", 1, S::Income),
             detail("8", 2, S::Expense),
             total("10", 3, St::IncomeAndExpenses, &[("7", false)]),
-            api::FormLine { archived: true, ..detail("11", 2, S::Income) },
+            api::FormLine {
+                archived: true,
+                ..detail("11", 2, S::Income)
+            },
             detail("12", 1, S::Asset),
         ];
         let details = BTreeMap::from([("7".to_string(), dec!(100)), ("8".to_string(), dec!(30))]);
         let result = evaluate(&lines, St::IncomeAndExpenses, &details, None, "EUR").unwrap();
-        assert_eq!(result.iter().map(|line| line.line_id.as_str()).collect::<Vec<_>>(), ["7", "8", "10", "9"]);
-        assert_eq!(result.iter().map(|line| line.amount_accounting.as_str()).collect::<Vec<_>>(), ["100", "30", "100", "70"]);
-        assert_eq!(result.iter().map(|line| line.total).collect::<Vec<_>>(), [false, false, true, true]);
+        assert_eq!(
+            result
+                .iter()
+                .map(|line| line.line_id.as_str())
+                .collect::<Vec<_>>(),
+            ["7", "8", "10", "9"]
+        );
+        assert_eq!(
+            result
+                .iter()
+                .map(|line| line.amount_accounting.as_str())
+                .collect::<Vec<_>>(),
+            ["100", "30", "100", "70"]
+        );
+        assert_eq!(
+            result.iter().map(|line| line.total).collect::<Vec<_>>(),
+            [false, false, true, true]
+        );
         assert_eq!(result[3].label, "Total 9");
-        assert!(result.iter().all(|line| line.previous_amount_accounting.is_empty()));
+        assert!(
+            result
+                .iter()
+                .all(|line| line.previous_amount_accounting.is_empty())
+        );
     }
 
     #[test]
     fn items_feed_only_current_detail_lines_of_their_statement() {
         use api::{LineSection as S, Statement as St};
-        let lines = vec![detail("1", 1, S::Income), total("2", 2, St::IncomeAndExpenses, &[("1", false)]), detail("3", 1, S::Asset)];
+        let lines = vec![
+            detail("1", 1, S::Income),
+            total("2", 2, St::IncomeAndExpenses, &[("1", false)]),
+            detail("3", 1, S::Asset),
+        ];
         for line in ["2", "3", "4"] {
             let details = BTreeMap::from([(line.to_string(), dec!(1))]);
-            assert!(evaluate(&lines, St::IncomeAndExpenses, &details, None, "EUR").is_err(), "line {line}");
+            assert!(
+                evaluate(&lines, St::IncomeAndExpenses, &details, None, "EUR").is_err(),
+                "line {line}"
+            );
         }
     }
 
@@ -437,8 +586,19 @@ mod tests {
     fn previous_amounts_follow_the_line_and_missing_ones_are_zero() {
         use api::LineSection as S;
         let lines = vec![detail("1", 1, S::Asset), detail("2", 2, S::Liability)];
-        let previous = [api::StatementLine { line_id: "1".into(), amount_accounting: "12.34".into(), ..Default::default() }];
-        let result = evaluate(&lines, api::Statement::AssetsAndLiabilities, &BTreeMap::new(), Some(&previous), "EUR").unwrap();
+        let previous = [api::StatementLine {
+            line_id: "1".into(),
+            amount_accounting: "12.34".into(),
+            ..Default::default()
+        }];
+        let result = evaluate(
+            &lines,
+            api::Statement::AssetsAndLiabilities,
+            &BTreeMap::new(),
+            Some(&previous),
+            "EUR",
+        )
+        .unwrap();
         assert_eq!(result[0].previous_amount_accounting, "12.34");
         assert_eq!(result[1].previous_amount_accounting, "0");
         assert_eq!(result[0].amount_accounting, "0");
@@ -447,10 +607,29 @@ mod tests {
     #[test]
     fn stored_circular_totals_are_reported_and_new_ones_rejected() {
         let lines = vec![
-            total("1", 1, api::Statement::AssetsAndLiabilities, &[("2", false)]),
-            total("2", 2, api::Statement::AssetsAndLiabilities, &[("1", false)]),
+            total(
+                "1",
+                1,
+                api::Statement::AssetsAndLiabilities,
+                &[("2", false)],
+            ),
+            total(
+                "2",
+                2,
+                api::Statement::AssetsAndLiabilities,
+                &[("1", false)],
+            ),
         ];
-        assert!(evaluate(&lines, api::Statement::AssetsAndLiabilities, &BTreeMap::new(), None, "EUR").is_err());
+        assert!(
+            evaluate(
+                &lines,
+                api::Statement::AssetsAndLiabilities,
+                &BTreeMap::new(),
+                None,
+                "EUR"
+            )
+            .is_err()
+        );
         let graph = BTreeMap::from([
             ("1".to_string(), vec!["2".to_string()]),
             ("2".to_string(), vec!["3".to_string()]),
@@ -465,18 +644,44 @@ mod tests {
     #[test]
     fn standard_form_evaluates_both_statements() {
         let lines = standard_form();
-        let income = evaluate(&lines, api::Statement::IncomeAndExpenses, &BTreeMap::new(), None, "EUR").unwrap();
-        let assets = evaluate(&lines, api::Statement::AssetsAndLiabilities, &BTreeMap::new(), None, "EUR").unwrap();
+        let income = evaluate(
+            &lines,
+            api::Statement::IncomeAndExpenses,
+            &BTreeMap::new(),
+            None,
+            "EUR",
+        )
+        .unwrap();
+        let assets = evaluate(
+            &lines,
+            api::Statement::AssetsAndLiabilities,
+            &BTreeMap::new(),
+            None,
+            "EUR",
+        )
+        .unwrap();
         assert_eq!((income.len(), assets.len()), (12, 21));
     }
 
     #[test]
     fn sections_keep_items_on_their_side() {
-        assert_eq!(class_sections(api::ClassBook::Receivable), [api::LineSection::Asset]);
-        assert_eq!(class_sections(api::ClassBook::Payable), [api::LineSection::Liability]);
+        assert_eq!(
+            class_sections(api::ClassBook::Receivable),
+            [api::LineSection::Asset]
+        );
+        assert_eq!(
+            class_sections(api::ClassBook::Payable),
+            [api::LineSection::Liability]
+        );
         assert_eq!(class_sections(api::ClassBook::Register).len(), 2);
-        assert_eq!(category_section(api::CategoryKind::Income), api::LineSection::Income);
-        assert_eq!(section_statement(api::LineSection::Liability), Some(api::Statement::AssetsAndLiabilities));
+        assert_eq!(
+            category_section(api::CategoryKind::Income),
+            api::LineSection::Income
+        );
+        assert_eq!(
+            section_statement(api::LineSection::Liability),
+            Some(api::Statement::AssetsAndLiabilities)
+        );
         assert_eq!(section_statement(api::LineSection::Unspecified), None);
     }
 }

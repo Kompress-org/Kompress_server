@@ -156,10 +156,7 @@ async fn test_last_table_data_and_id_navigation_skip_deleted_rows(#[future] pool
     )
     .await
     .unwrap();
-    assert_eq!(
-        next.row.unwrap().data["id"],
-        last_visible_id.to_string()
-    );
+    assert_eq!(next.row.unwrap().data["id"], last_visible_id.to_string());
     assert_eq!(next.navigation.unwrap().total, last_visible_id as u64);
 
     let previous = get_adjacent_table_data(

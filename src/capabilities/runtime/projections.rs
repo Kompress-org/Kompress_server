@@ -4,16 +4,16 @@ use tonic::Status;
 use super::*;
 
 use crate::modules::accounting::capability::AccountingCapability;
-use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
-use crate::modules::documents_typst::TypstCapability;
-use crate::modules::documents_text::TextCapability;
-use crate::modules::financial_reports_basic::ReportsCapability;
-use crate::modules::posting_templates::PostingTemplatesCapability;
 use crate::modules::bank_reconciliation::BankReconciliationCapability;
-use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
 use crate::modules::companies::CompaniesCapability;
+use crate::modules::documents_text::TextCapability;
+use crate::modules::documents_typst::TypstCapability;
+use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
+use crate::modules::financial_reports_basic::ReportsCapability;
 use crate::modules::inventory_valuation::InventoryValuationCapability;
+use crate::modules::posting_templates::PostingTemplatesCapability;
 use crate::modules::pricing::PricingCapability;
+use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
 
 pub(crate) enum ModuleIndexProjection {
     Accounting(<AccountingCapability as Capability>::IndexProjection),
@@ -99,14 +99,20 @@ impl PublicProjection for ModulePublicProjection {
 }
 
 impl CapabilityRegistry {
-    pub(crate) fn search_text_column(&self, table_name: &str) -> Result<Option<&'static str>, Status> {
+    pub(crate) fn search_text_column(
+        &self,
+        table_name: &str,
+    ) -> Result<Option<&'static str>, Status> {
         self.validate()?;
         let canonical = common::alias::canonical_table_name(table_name);
         let mut column = None;
         for entry in &self.entries {
             if let Some(next) = entry.search_text_column(&canonical) {
                 if column.is_some_and(|current| current != next) {
-                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-22ebe5246752"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::FailedPrecondition,
+                        "server-22ebe5246752",
+                    ));
                 }
                 column = Some(next);
             }
@@ -126,7 +132,9 @@ impl CapabilityRegistry {
         let canonical = common::alias::canonical_table_name(table_name);
         let mut authorized = false;
         for entry in &selected.entries {
-            authorized |= entry.authorize_structured_search(pool, role, profile_name, &canonical).await?;
+            authorized |= entry
+                .authorize_structured_search(pool, role, profile_name, &canonical)
+                .await?;
         }
         Ok(authorized)
     }
@@ -155,7 +163,11 @@ impl CapabilityRegistry {
         selected.validate()?;
         let mut values = Vec::new();
         for entry in &selected.entries {
-            values.extend(entry.index_projections(connection, profile_name, table_definition_id).await?);
+            values.extend(
+                entry
+                    .index_projections(connection, profile_name, table_definition_id)
+                    .await?,
+            );
         }
         Ok(super::IndexProjections::new(values))
     }

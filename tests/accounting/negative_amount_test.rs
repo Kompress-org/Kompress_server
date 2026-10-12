@@ -3,7 +3,6 @@
 //! Only zero is rejected, because it moves nothing.
 
 use crate::common::close_balance_only_fixture as close_accounting_period;
-use server::db::DatabaseContext;
 use crate::common::setup_isolated_db;
 use common::proto::komp_ac::accounting::{
     AccountingPeriodStatus, AccountingPeriodType, CloseAccountingPeriodRequest,
@@ -22,9 +21,9 @@ use common::proto::komp_ac::tables_data::{
 use prost_types::Value;
 use prost_types::value::Kind;
 use rust_decimal::Decimal;
+use server::db::DatabaseContext;
 use server::modules::accounting::{
-    close_journal, configure_accounting_period, list_period_balances,
-    post_journal,
+    close_journal, configure_accounting_period, list_period_balances, post_journal,
 };
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
@@ -63,7 +62,11 @@ fn import_request<T>(actor_id: Uuid, message: T) -> Request<T> {
     request
 }
 
-async fn import_contract_revision(pool: &DatabaseContext, profile_name: &str, table_name: &str) -> i64 {
+async fn import_contract_revision(
+    pool: &DatabaseContext,
+    profile_name: &str,
+    table_name: &str,
+) -> i64 {
     sqlx::query_scalar(
         r#"SELECT definition.import_revision
            FROM table_definitions definition
@@ -82,7 +85,8 @@ async fn import_contract_revision(pool: &DatabaseContext, profile_name: &str, ta
 async fn setup_accounting_db(accounts: &[&str]) -> (DatabaseContext, String) {
     let pool = setup_isolated_db().await;
     let profile_name = format!("neg_{}", Uuid::new_v4().simple());
-    crate::common::enable_profile_modules(&pool, &profile_name, &["accounting", "exchange_rates"]).await;
+    crate::common::enable_profile_modules(&pool, &profile_name, &["accounting", "exchange_rates"])
+        .await;
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
@@ -105,7 +109,13 @@ async fn setup_accounting_db(accounts: &[&str]) -> (DatabaseContext, String) {
     .expect("the account catalogue must provision the profile's books");
 
     crate::common::configure_rate_sources_fixture(&pool, &profile_name).await;
-    crate::common::configure_accounting_dates_fixture(&pool, &profile_name, "2026-01-01", "2027-12-31").await;
+    crate::common::configure_accounting_dates_fixture(
+        &pool,
+        &profile_name,
+        "2026-01-01",
+        "2027-12-31",
+    )
+    .await;
 
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
     for account in accounts {
@@ -165,7 +175,8 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
             ("code".into(), text_value("000")),
             ("deleted".into(), bool_value(true)),
         ]),
-        reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32, link_display_columns: Vec::new(),
+        reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+        link_display_columns: Vec::new(),
     };
     let expected_table_revision =
         import_contract_revision(&pool, &profile_name, "chart_of_accounts").await;
@@ -202,7 +213,10 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
         .into_inner();
     assert_eq!(committed.inserted_rows, 2);
 
-    let table = format!(r#""{}"."chart_of_accounts""#, profile_name.replace('"', "\"\""));
+    let table = format!(
+        r#""{}"."chart_of_accounts""#,
+        profile_name.replace('"', "\"\"")
+    );
     let ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         "SELECT id FROM {table} ORDER BY id"
     )))
@@ -222,7 +236,10 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
     )
     .await
     .expect("navigation count must be readable");
-    assert_eq!(count.count, 0, "already-deleted imports must not be visible");
+    assert_eq!(
+        count.count, 0,
+        "already-deleted imports must not be visible"
+    );
     let no_position = get_table_data_by_position(
         &pool,
         GetTableDataByPositionRequest {
@@ -373,7 +390,11 @@ async fn journal_totals(
     )
 }
 
-async fn root_account_sides(pool: &DatabaseContext, profile_name: &str, segment: &str) -> (String, String) {
+async fn root_account_sides(
+    pool: &DatabaseContext,
+    profile_name: &str,
+    segment: &str,
+) -> (String, String) {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT debit::TEXT AS debit, credit::TEXT AS credit
            FROM (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}'))
@@ -656,8 +677,14 @@ async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_ent
     .await
     .expect("journal must exist");
     let (debit, credit, balance) = journal_totals(&pool, &profile_name, journal_id).await;
-    assert_eq!(Decimal::from_str_exact(&debit).unwrap(), Decimal::from(-120));
-    assert_eq!(Decimal::from_str_exact(&credit).unwrap(), Decimal::from(-120));
+    assert_eq!(
+        Decimal::from_str_exact(&debit).unwrap(),
+        Decimal::from(-120)
+    );
+    assert_eq!(
+        Decimal::from_str_exact(&credit).unwrap(),
+        Decimal::from(-120)
+    );
     assert_eq!(Decimal::from_str_exact(&balance).unwrap(), Decimal::ZERO);
 
     // A zero typed in the column the row does not use is not a posting on that
@@ -765,7 +792,8 @@ async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
             ("debit".to_string(), text_value(debit)),
             ("credit".to_string(), text_value(credit)),
         ]),
-        reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32, link_display_columns: Vec::new(),
+        reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+        link_display_columns: Vec::new(),
     };
     let _ = server::auth::rbac::init_rbac(&pool).await;
     let actor_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
@@ -931,41 +959,80 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
         revision: i64,
         row: TableDataImportRow,
     ) -> Result<(), tonic::Status> {
-        let id = service.begin_table_data_import(import_request(actor, BeginTableDataImportRequest {
-            profile_name: profile.into(),
-        })).await?.into_inner().import_id;
+        let id = service
+            .begin_table_data_import(import_request(
+                actor,
+                BeginTableDataImportRequest {
+                    profile_name: profile.into(),
+                },
+            ))
+            .await?
+            .into_inner()
+            .import_id;
         let result = async {
-            service.stage_table_data_import(import_request(actor, StageTableDataImportRequest {
-                import_id: id.clone(), table_name: "account_imports".into(), rows: vec![row],
-                expected_table_revision: revision,
-            })).await?;
-            service.commit_table_data_import(import_request(actor, CommitTableDataImportRequest {
-                import_id: id.clone(),
-            })).await?;
+            service
+                .stage_table_data_import(import_request(
+                    actor,
+                    StageTableDataImportRequest {
+                        import_id: id.clone(),
+                        table_name: "account_imports".into(),
+                        rows: vec![row],
+                        expected_table_revision: revision,
+                    },
+                ))
+                .await?;
+            service
+                .commit_table_data_import(import_request(
+                    actor,
+                    CommitTableDataImportRequest {
+                        import_id: id.clone(),
+                    },
+                ))
+                .await?;
             Ok(())
-        }.await;
+        }
+        .await;
         if result.is_err() {
-            service.abort_table_data_import(import_request(actor, AbortTableDataImportRequest { import_id: id })).await?;
+            service
+                .abort_table_data_import(import_request(
+                    actor,
+                    AbortTableDataImportRequest { import_id: id },
+                ))
+                .await?;
         }
         result
     }
 
     let (pool, profile) = setup_accounting_db(&["221/20/1"]).await;
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(128);
-    let account_id = resolve_external_account_id(&pool, &profile, "221/20/1", "EUR").await.unwrap();
+    let account_id = resolve_external_account_id(&pool, &profile, "221/20/1", "EUR")
+        .await
+        .unwrap();
     let numeric_path = account_id.to_string();
     for (path, currency, deleted) in [
-        (numeric_path.as_str(), "EUR", false), ("900", "USD", false), ("901", "EUR", true),
+        (numeric_path.as_str(), "EUR", false),
+        ("900", "USD", false),
+        ("901", "EUR", true),
     ] {
-        post_table_data(&pool, PostTableDataRequest {
-            profile_name: profile.clone(), table_name: "chart_of_accounts".into(),
-            data: std::collections::HashMap::from([
-                ("code".into(), text_value(path)), ("Account currency".into(), text_value(currency)),
-                ("deleted".into(), bool_value(deleted)),
-            ]),
-        }, &indexer_tx).await.unwrap();
+        post_table_data(
+            &pool,
+            PostTableDataRequest {
+                profile_name: profile.clone(),
+                table_name: "chart_of_accounts".into(),
+                data: std::collections::HashMap::from([
+                    ("code".into(), text_value(path)),
+                    ("Account currency".into(), text_value(currency)),
+                    ("deleted".into(), bool_value(deleted)),
+                ]),
+            },
+            &indexer_tx,
+        )
+        .await
+        .unwrap();
     }
-    let usd_id = resolve_external_account_id(&pool, &profile, "900", "USD").await.unwrap();
+    let usd_id = resolve_external_account_id(&pool, &profile, "900", "USD")
+        .await
+        .unwrap();
     let inactive_id: i64 = sqlx::query_scalar(
         "SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = '901'",
     ).bind(&profile).fetch_one(&pool).await.unwrap();
@@ -974,172 +1041,443 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
     ).bind(&profile).fetch_one(&pool).await.unwrap();
     let foreign_profile = format!("other_{}", Uuid::new_v4().simple());
     crate::common::provision_accounting(&pool, &foreign_profile).await;
-    let foreign = crate::common::create_account_fixture(&pool, crate::common::AccountFixture {
-        profile_name: foreign_profile, account: "221/20/1".into(), denomination_currency: "EUR".into(),
-    }).await.unwrap();
-
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: profile.clone(), table_name: "account_imports".into(), accounting_currency: "EUR".into(),
-        rate_source_id: "ecb".into(), foreign_currencies: vec!["USD".into(), "CZK".into()],
-        columns: vec![ColumnDefinition { name: "accounting".into(), field_type: "accounting".into(), currency: "EUR".into(), ..Default::default() }],
-        row_display_columns: vec!["name".into()], ..Default::default()
-    }).await.unwrap();
-    let descriptor = server::table_structure::get_table_import_descriptor(&pool,
-        common::proto::komp_ac::table_structure::GetTableImportDescriptorRequest {
-            profile_name: profile.clone(), table_name: "account_imports".into(),
+    let foreign = crate::common::create_account_fixture(
+        &pool,
+        crate::common::AccountFixture {
+            profile_name: foreign_profile,
+            account: "221/20/1".into(),
+            denomination_currency: "EUR".into(),
         },
-    ).await.unwrap();
-    let account_field = descriptor.fields.iter().find(|field| field.name == "account").unwrap();
+    )
+    .await
+    .unwrap();
+
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.clone(),
+            table_name: "account_imports".into(),
+            accounting_currency: "EUR".into(),
+            rate_source_id: "ecb".into(),
+            foreign_currencies: vec!["USD".into(), "CZK".into()],
+            columns: vec![ColumnDefinition {
+                name: "accounting".into(),
+                field_type: "accounting".into(),
+                currency: "EUR".into(),
+                ..Default::default()
+            }],
+            row_display_columns: vec!["name".into()],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let descriptor = server::table_structure::get_table_import_descriptor(
+        &pool,
+        common::proto::komp_ac::table_structure::GetTableImportDescriptorRequest {
+            profile_name: profile.clone(),
+            table_name: "account_imports".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let account_field = descriptor
+        .fields
+        .iter()
+        .find(|field| field.name == "account")
+        .unwrap();
     assert!(account_field.module_reference);
     assert!(account_field.link.is_none());
     assert_eq!(account_field.storage_type, "TEXT");
     let _ = server::auth::rbac::init_rbac(&pool).await;
-    let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'").fetch_one(&pool).await.unwrap();
-    let service = TablesDataService { db_pool: pool.clone(), indexer_tx };
+    let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let service = TablesDataService {
+        db_pool: pool.clone(),
+        indexer_tx,
+    };
     let row = |name: &str, value: &str, mode: ImportReferenceMatch| TableDataImportRow {
         data: std::collections::HashMap::from([
-            ("name".into(), text_value(name)), ("tax_point_date".into(), text_value("2026-01-15")),
-            ("account".into(), text_value(value)), ("debit".into(), text_value("10")), ("credit".into(), text_value("0")),
+            ("name".into(), text_value(name)),
+            ("tax_point_date".into(), text_value("2026-01-15")),
+            ("account".into(), text_value(value)),
+            ("debit".into(), text_value("10")),
+            ("credit".into(), text_value("0")),
         ]),
-        link_display_columns: Vec::new(), reference_match: mode as i32,
+        link_display_columns: Vec::new(),
+        reference_match: mode as i32,
     };
     for (index, (value, mode, expected)) in [
         ("221/20/1", ImportReferenceMatch::Key, "221/20/1"),
         (numeric_path.as_str(), ImportReferenceMatch::Id, "221/20/1"),
-        (numeric_path.as_str(), ImportReferenceMatch::Key, numeric_path.as_str()),
-    ].into_iter().enumerate() {
-        import_one(&service, actor, &profile, descriptor.table_revision, row(&format!("MODE{index}"), value, mode)).await.unwrap();
-        let imported = get_table_data_by_position(&pool, GetTableDataByPositionRequest {
-            profile_name: profile.clone(), table_name: "account_imports".into(), position: index as i32 + 1,
-            navigation_mode: RowNavigationMode::Position as i32, ..Default::default()
-        }).await.unwrap();
+        (
+            numeric_path.as_str(),
+            ImportReferenceMatch::Key,
+            numeric_path.as_str(),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        import_one(
+            &service,
+            actor,
+            &profile,
+            descriptor.table_revision,
+            row(&format!("MODE{index}"), value, mode),
+        )
+        .await
+        .unwrap();
+        let imported = get_table_data_by_position(
+            &pool,
+            GetTableDataByPositionRequest {
+                profile_name: profile.clone(),
+                table_name: "account_imports".into(),
+                position: index as i32 + 1,
+                navigation_mode: RowNavigationMode::Position as i32,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(imported.data["account"], expected);
     }
     for (id, expected) in [
-        (foreign.id, Code::NotFound), (inactive_id, Code::NotFound), (parent_id, Code::NotFound),
-        (usd_id, Code::FailedPrecondition), (i64::MAX, Code::NotFound),
+        (foreign.id, Code::NotFound),
+        (inactive_id, Code::NotFound),
+        (parent_id, Code::NotFound),
+        (usd_id, Code::FailedPrecondition),
+        (i64::MAX, Code::NotFound),
     ] {
-        let error = import_one(&service, actor, &profile, descriptor.table_revision,
+        let error = import_one(
+            &service,
+            actor,
+            &profile,
+            descriptor.table_revision,
             row("REJECTED", &id.to_string(), ImportReferenceMatch::Id),
-        ).await.unwrap_err();
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code(), expected);
     }
     let mut invalid = row("INVALID", &numeric_path, ImportReferenceMatch::Id);
     invalid.reference_match = 99;
-    assert_eq!(import_one(&service, actor, &profile, descriptor.table_revision, invalid).await.unwrap_err().code(), Code::InvalidArgument);
-    let count = get_table_data_count(&pool, GetTableDataCountRequest {
-        profile_name: profile, table_name: "account_imports".into(),
-    }).await.unwrap();
+    assert_eq!(
+        import_one(
+            &service,
+            actor,
+            &profile,
+            descriptor.table_revision,
+            invalid
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        Code::InvalidArgument
+    );
+    let count = get_table_data_count(
+        &pool,
+        GetTableDataCountRequest {
+            profile_name: profile,
+            table_name: "account_imports".into(),
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(count.count, 3);
 }
 
 #[tokio::test]
 #[serial]
 async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
-    use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, GetTableDataRequest, PutTableDataRequest};
+    use common::proto::komp_ac::tables_data::{
+        DeleteTableDataRequest, GetTableDataRequest, PutTableDataRequest,
+    };
     use server::tables_data::{get_table_data, put_table_data};
     use std::collections::HashMap;
 
     let (pool, profile) = setup_accounting_db(&["311", "604", "548", "648"]).await;
     let (indexer, _receiver) = tokio::sync::mpsc::channel::<IndexCommand>(32);
     let _ = server::auth::rbac::init_rbac(&pool).await;
-    let admin: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'").fetch_one(&pool).await.unwrap();
+    let admin: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     let accountant = create_accountant(&pool, "rounding-accountant").await;
-    let money = |name: &str| ColumnDefinition { name: name.into(), field_type: "money".into(), currency: "EUR".into(), ..Default::default() };
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: profile.clone(), table_name: "invoices".into(),
-        columns: vec![money("Invoice total")], row_display_columns: vec!["Invoice total".into()], ..Default::default()
-    }).await.unwrap();
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: profile.clone(), table_name: "settlements".into(), accounting_currency: "EUR".into(),
-        columns: vec![
-            ColumnDefinition { name: "accounting".into(), field_type: "accounting".into(), currency: "EUR".into(), ..Default::default() },
-            ColumnDefinition { name: "Invoice".into(), field_type: "link(invoices)".into(), ..Default::default() },
-            money("Paid"),
-            ColumnDefinition { name: "Method".into(), field_type: "accounting_payment_method".into(), ..Default::default() },
-        ], row_display_columns: vec!["name".into()], ..Default::default()
-    }).await.unwrap();
-    let schema: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1").bind(&profile).fetch_one(&pool).await.unwrap();
-    let table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'settlements'")
-        .bind(schema).fetch_one(&pool).await.unwrap();
+    let money = |name: &str| ColumnDefinition {
+        name: name.into(),
+        field_type: "money".into(),
+        currency: "EUR".into(),
+        ..Default::default()
+    };
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.clone(),
+            table_name: "invoices".into(),
+            columns: vec![money("Invoice total")],
+            row_display_columns: vec!["Invoice total".into()],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.clone(),
+            table_name: "settlements".into(),
+            accounting_currency: "EUR".into(),
+            columns: vec![
+                ColumnDefinition {
+                    name: "accounting".into(),
+                    field_type: "accounting".into(),
+                    currency: "EUR".into(),
+                    ..Default::default()
+                },
+                ColumnDefinition {
+                    name: "Invoice".into(),
+                    field_type: "link(invoices)".into(),
+                    ..Default::default()
+                },
+                money("Paid"),
+                ColumnDefinition {
+                    name: "Method".into(),
+                    field_type: "accounting_payment_method".into(),
+                    ..Default::default()
+                },
+            ],
+            row_display_columns: vec!["name".into()],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let schema: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
+        .bind(&profile)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let table: i64 = sqlx::query_scalar(
+        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'settlements'",
+    )
+    .bind(schema)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let columns: HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>(
         "SELECT column_definition.display_name, column_definition.id FROM table_definition_columns column_definition
          JOIN table_definitions definition ON definition.id = column_definition.table_definition_id
          WHERE definition.schema_id = $1 AND definition.table_name IN ('invoices', 'settlements')",
     ).bind(schema).fetch_all(&pool).await.unwrap().into_iter().collect();
-    let gain: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = $1 AND full_path = '648'")
-        .bind(schema).fetch_one(&pool).await.unwrap();
-    let loss: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = $1 AND full_path = '548'")
-        .bind(schema).fetch_one(&pool).await.unwrap();
-    post_table_data(&pool, PostTableDataRequest {
-        profile_name: profile.clone(), table_name: "accounting_cash_rounding_accounts".into(),
-        data: HashMap::from([("gain_account".into(), text_value(&gain.to_string())), ("loss_account".into(), text_value(&loss.to_string()))]),
-    }, &indexer).await.unwrap();
+    let gain: i64 = sqlx::query_scalar(
+        "SELECT id FROM ledger_accounts WHERE schema_id = $1 AND full_path = '648'",
+    )
+    .bind(schema)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let loss: i64 = sqlx::query_scalar(
+        "SELECT id FROM ledger_accounts WHERE schema_id = $1 AND full_path = '548'",
+    )
+    .bind(schema)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: "accounting_cash_rounding_accounts".into(),
+            data: HashMap::from([
+                ("gain_account".into(), text_value(&gain.to_string())),
+                ("loss_account".into(), text_value(&loss.to_string())),
+            ]),
+        },
+        &indexer,
+    )
+    .await
+    .unwrap();
     let settings = PostTableDataRequest {
-        profile_name: profile.clone(), table_name: "accounting_cash_rounding_rules".into(),
+        profile_name: profile.clone(),
+        table_name: "accounting_cash_rounding_rules".into(),
         data: HashMap::from([
             ("table_id".into(), text_value(&table.to_string())),
-            ("amount_due_column_id".into(), text_value(&columns["Invoice total"].to_string())),
-            ("amount_due_link_column_id".into(), text_value(&columns["Invoice"].to_string())),
-            ("amount_paid_column_id".into(), text_value(&columns["Paid"].to_string())),
-            ("payment_method_column_id".into(), text_value(&columns["Method"].to_string())),
-            ("increment".into(), text_value("0.05")), ("enabled".into(), bool_value(true)),
+            (
+                "amount_due_column_id".into(),
+                text_value(&columns["Invoice total"].to_string()),
+            ),
+            (
+                "amount_due_link_column_id".into(),
+                text_value(&columns["Invoice"].to_string()),
+            ),
+            (
+                "amount_paid_column_id".into(),
+                text_value(&columns["Paid"].to_string()),
+            ),
+            (
+                "payment_method_column_id".into(),
+                text_value(&columns["Method"].to_string()),
+            ),
+            ("increment".into(), text_value("0.05")),
+            ("enabled".into(), bool_value(true)),
         ]),
     };
     let denied = server::tables_data::post_table_data_idempotent_for_timezone(
-        &pool, settings.clone(), accountant, Uuid::new_v4(), &indexer, "Europe/Bratislava", Some("SK"),
-    ).await.unwrap_err();
+        &pool,
+        settings.clone(),
+        accountant,
+        Uuid::new_v4(),
+        &indexer,
+        "Europe/Bratislava",
+        Some("SK"),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(denied.code(), Code::PermissionDenied);
     for (field, value) in [
         ("increment", text_value("0.005")),
-        ("amount_paid_column_id", text_value(&columns["Invoice total"].to_string())),
-        ("payment_method_column_id", text_value(&columns["Paid"].to_string())),
-        ("amount_due_link_column_id", Value { kind: Some(Kind::NullValue(0)) }),
+        (
+            "amount_paid_column_id",
+            text_value(&columns["Invoice total"].to_string()),
+        ),
+        (
+            "payment_method_column_id",
+            text_value(&columns["Paid"].to_string()),
+        ),
+        (
+            "amount_due_link_column_id",
+            Value {
+                kind: Some(Kind::NullValue(0)),
+            },
+        ),
     ] {
         let mut invalid = settings.clone();
         invalid.data.insert(field.into(), value);
-        assert!(server::tables_data::post_table_data_idempotent_for_timezone(
-            &pool, invalid, admin, Uuid::new_v4(), &indexer, "Europe/Bratislava", Some("SK"),
-        ).await.is_err());
+        assert!(
+            server::tables_data::post_table_data_idempotent_for_timezone(
+                &pool,
+                invalid,
+                admin,
+                Uuid::new_v4(),
+                &indexer,
+                "Europe/Bratislava",
+                Some("SK"),
+            )
+            .await
+            .is_err()
+        );
     }
     let configured = server::tables_data::post_table_data_idempotent_for_timezone(
-        &pool, settings, admin, Uuid::new_v4(), &indexer, "Europe/Bratislava", Some("SK"),
-    ).await.unwrap();
-    crate::common::set_single_column_alias(&pool, crate::common::SingleColumnAliasChange {
-        profile_name: profile.clone(), table_name: "settlements".into(), old_column_name: "Paid".into(), new_column_name: "Paid renamed".into(),
-    }).await.unwrap();
-    crate::common::set_single_column_alias(&pool, crate::common::SingleColumnAliasChange {
-        profile_name: profile.clone(), table_name: "invoices".into(), old_column_name: "Invoice total".into(), new_column_name: "Total renamed".into(),
-    }).await.unwrap();
-    let invoice = post_table_data(&pool, PostTableDataRequest {
-        profile_name: profile.clone(), table_name: "invoices".into(), data: HashMap::from([("Total renamed".into(), text_value("130.23"))]),
-    }, &indexer).await.unwrap();
+        &pool,
+        settings,
+        admin,
+        Uuid::new_v4(),
+        &indexer,
+        "Europe/Bratislava",
+        Some("SK"),
+    )
+    .await
+    .unwrap();
+    crate::common::set_single_column_alias(
+        &pool,
+        crate::common::SingleColumnAliasChange {
+            profile_name: profile.clone(),
+            table_name: "settlements".into(),
+            old_column_name: "Paid".into(),
+            new_column_name: "Paid renamed".into(),
+        },
+    )
+    .await
+    .unwrap();
+    crate::common::set_single_column_alias(
+        &pool,
+        crate::common::SingleColumnAliasChange {
+            profile_name: profile.clone(),
+            table_name: "invoices".into(),
+            old_column_name: "Invoice total".into(),
+            new_column_name: "Total renamed".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let invoice = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: "invoices".into(),
+            data: HashMap::from([("Total renamed".into(), text_value("130.23"))]),
+        },
+        &indexer,
+    )
+    .await
+    .unwrap();
     let receipt = |method: &str, paid: &str| PostTableDataRequest {
-        profile_name: profile.clone(), table_name: "settlements".into(),
+        profile_name: profile.clone(),
+        table_name: "settlements".into(),
         data: HashMap::from([
-            ("name".into(), text_value("ROUND01")), ("tax_point_date".into(), text_value("2026-01-15")),
-            ("account".into(), text_value("311")), ("debit".into(), text_value("130.23")),
-            ("Invoice".into(), text_value(&invoice.inserted_id.to_string())),
-            ("Paid renamed".into(), text_value(paid)), ("Method".into(), text_value(method)),
+            ("name".into(), text_value("ROUND01")),
+            ("tax_point_date".into(), text_value("2026-01-15")),
+            ("account".into(), text_value("311")),
+            ("debit".into(), text_value("130.23")),
+            (
+                "Invoice".into(),
+                text_value(&invoice.inserted_id.to_string()),
+            ),
+            ("Paid renamed".into(), text_value(paid)),
+            ("Method".into(), text_value(method)),
         ]),
     };
     let key = Uuid::new_v4();
     let saved = server::tables_data::post_table_data_idempotent_for_timezone(
-        &pool, receipt("cash", "130.25"), accountant, key, &indexer, "Europe/Bratislava", Some("SK"),
-    ).await.unwrap();
+        &pool,
+        receipt("cash", "130.25"),
+        accountant,
+        key,
+        &indexer,
+        "Europe/Bratislava",
+        Some("SK"),
+    )
+    .await
+    .unwrap();
     let retried = server::tables_data::post_table_data_idempotent_for_timezone(
-        &pool, receipt("cash", "130.25"), accountant, key, &indexer, "Europe/Bratislava", Some("SK"),
-    ).await.unwrap();
+        &pool,
+        receipt("cash", "130.25"),
+        accountant,
+        key,
+        &indexer,
+        "Europe/Bratislava",
+        Some("SK"),
+    )
+    .await
+    .unwrap();
     assert_eq!(saved.inserted_id, retried.inserted_id);
     let lines: Vec<(String, String, Decimal)> = sqlx::query_as(
         "SELECT line.source_component, line.side, line.amount FROM journal_lines line
          WHERE line.source_table_definition_id = $1 AND line.source_record_id = $2 AND NOT line.deleted ORDER BY line.line_number",
     ).bind(table).bind(saved.inserted_id).fetch_all(&pool).await.unwrap();
-    assert_eq!(lines, vec![
-        ("primary".into(), "debit".into(), Decimal::from_str_exact("130.23").unwrap()),
-        ("rounding_settlement".into(), "debit".into(), Decimal::from_str_exact("0.02").unwrap()),
-        ("rounding_result".into(), "credit".into(), Decimal::from_str_exact("0.02").unwrap()),
-    ]);
+    assert_eq!(
+        lines,
+        vec![
+            (
+                "primary".into(),
+                "debit".into(),
+                Decimal::from_str_exact("130.23").unwrap()
+            ),
+            (
+                "rounding_settlement".into(),
+                "debit".into(),
+                Decimal::from_str_exact("0.02").unwrap()
+            ),
+            (
+                "rounding_result".into(),
+                "credit".into(),
+                Decimal::from_str_exact("0.02").unwrap()
+            ),
+        ]
+    );
     let result_account: i64 = sqlx::query_scalar("SELECT account_ref FROM journal_lines WHERE source_table_definition_id = $1 AND source_record_id = $2 AND source_component = 'rounding_result' AND NOT deleted")
         .bind(table).bind(saved.inserted_id).fetch_one(&pool).await.unwrap();
     assert_eq!(result_account, gain);
@@ -1147,57 +1485,176 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
         "SELECT SUM(CASE WHEN side = 'debit' THEN amount ELSE -amount END) FROM journal_lines
          WHERE source_table_definition_id = $1 AND source_record_id = $2
              AND source_component <> 'primary' AND NOT deleted",
-    ).bind(table).bind(saved.inserted_id).fetch_one(&pool).await.unwrap();
+    )
+    .bind(table)
+    .bind(saved.inserted_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(adjustment_balance, Decimal::ZERO);
-    let loaded = get_table_data(&pool, GetTableDataRequest { profile_name: profile.clone(), table_name: "settlements".into(), id: saved.inserted_id }).await.unwrap();
-    put_table_data(&pool, PutTableDataRequest {
-        profile_name: profile.clone(), table_name: "settlements".into(), id: saved.inserted_id,
-        expected_revision: loaded.data["row_revision"].parse::<i64>().unwrap(),
-        data: HashMap::from([("Method".into(), text_value("card"))]),
-    }, &indexer).await.unwrap();
+    let loaded = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: "settlements".into(),
+            id: saved.inserted_id,
+        },
+    )
+    .await
+    .unwrap();
+    put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: "settlements".into(),
+            id: saved.inserted_id,
+            expected_revision: loaded.data["row_revision"].parse::<i64>().unwrap(),
+            data: HashMap::from([("Method".into(), text_value("card"))]),
+        },
+        &indexer,
+    )
+    .await
+    .unwrap();
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_lines WHERE source_table_definition_id = $1 AND source_record_id = $2 AND NOT deleted")
         .bind(table).bind(saved.inserted_id).fetch_one(&pool).await.unwrap();
     assert_eq!(count, 1);
-    let loaded = get_table_data(&pool, GetTableDataRequest { profile_name: profile.clone(), table_name: "settlements".into(), id: saved.inserted_id }).await.unwrap();
-    put_table_data(&pool, PutTableDataRequest {
-        profile_name: profile.clone(), table_name: "settlements".into(), id: saved.inserted_id,
-        expected_revision: loaded.data["row_revision"].parse::<i64>().unwrap(), data: HashMap::from([("Method".into(), text_value("cash"))]),
-    }, &indexer).await.unwrap();
-    let loaded = get_table_data(&pool, GetTableDataRequest { profile_name: profile.clone(), table_name: "settlements".into(), id: saved.inserted_id }).await.unwrap();
-    server::tables_data::delete_table_data(&pool, DeleteTableDataRequest {
-        profile_name: profile.clone(), table_name: "settlements".into(), record_id: saved.inserted_id, expected_revision: loaded.data["row_revision"].parse::<i64>().unwrap(),
-    }, &indexer, None).await.unwrap();
+    let loaded = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: "settlements".into(),
+            id: saved.inserted_id,
+        },
+    )
+    .await
+    .unwrap();
+    put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: "settlements".into(),
+            id: saved.inserted_id,
+            expected_revision: loaded.data["row_revision"].parse::<i64>().unwrap(),
+            data: HashMap::from([("Method".into(), text_value("cash"))]),
+        },
+        &indexer,
+    )
+    .await
+    .unwrap();
+    let loaded = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: "settlements".into(),
+            id: saved.inserted_id,
+        },
+    )
+    .await
+    .unwrap();
+    server::tables_data::delete_table_data(
+        &pool,
+        DeleteTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: "settlements".into(),
+            record_id: saved.inserted_id,
+            expected_revision: loaded.data["row_revision"].parse::<i64>().unwrap(),
+        },
+        &indexer,
+        None,
+    )
+    .await
+    .unwrap();
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_lines WHERE source_table_definition_id = $1 AND source_record_id = $2 AND NOT deleted")
         .bind(table).bind(saved.inserted_id).fetch_one(&pool).await.unwrap();
     assert_eq!(count, 0);
-    let settings = get_table_data(&pool, GetTableDataRequest {
-        profile_name: profile.clone(), table_name: "accounting_cash_rounding_rules".into(), id: configured.inserted_id,
-    }).await.unwrap();
-    server::tables_data::put_table_data_for_actor_timezone(&pool, PutTableDataRequest {
-        profile_name: profile.clone(), table_name: "accounting_cash_rounding_rules".into(), id: configured.inserted_id,
-        expected_revision: settings.data["row_revision"].parse::<i64>().unwrap(), data: HashMap::from([("enabled".into(), bool_value(false))]),
-    }, admin, &indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
-    let disabled = post_table_data(&pool, receipt("cash", "130.25"), &indexer).await.unwrap();
+    let settings = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: "accounting_cash_rounding_rules".into(),
+            id: configured.inserted_id,
+        },
+    )
+    .await
+    .unwrap();
+    server::tables_data::put_table_data_for_actor_timezone(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: "accounting_cash_rounding_rules".into(),
+            id: configured.inserted_id,
+            expected_revision: settings.data["row_revision"].parse::<i64>().unwrap(),
+            data: HashMap::from([("enabled".into(), bool_value(false))]),
+        },
+        admin,
+        &indexer,
+        "Europe/Bratislava",
+        Some("SK"),
+    )
+    .await
+    .unwrap();
+    let disabled = post_table_data(&pool, receipt("cash", "130.25"), &indexer)
+        .await
+        .unwrap();
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_lines WHERE source_table_definition_id = $1 AND source_record_id = $2 AND NOT deleted")
         .bind(table).bind(disabled.inserted_id).fetch_one(&pool).await.unwrap();
     assert_eq!(count, 1);
-    let settings = get_table_data(&pool, GetTableDataRequest {
-        profile_name: profile.clone(), table_name: "accounting_cash_rounding_rules".into(), id: configured.inserted_id,
-    }).await.unwrap();
-    server::tables_data::put_table_data_for_actor_timezone(&pool, PutTableDataRequest {
-        profile_name: profile.clone(), table_name: "accounting_cash_rounding_rules".into(), id: configured.inserted_id,
-        expected_revision: settings.data["row_revision"].parse::<i64>().unwrap(), data: HashMap::from([
-            ("enabled".into(), bool_value(true)),
-            ("amount_due_column_id".into(), text_value(&columns["debit"].to_string())),
-            ("amount_due_link_column_id".into(), Value { kind: Some(Kind::NullValue(0)) }),
-        ]),
-    }, admin, &indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
+    let settings = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: "accounting_cash_rounding_rules".into(),
+            id: configured.inserted_id,
+        },
+    )
+    .await
+    .unwrap();
+    server::tables_data::put_table_data_for_actor_timezone(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: "accounting_cash_rounding_rules".into(),
+            id: configured.inserted_id,
+            expected_revision: settings.data["row_revision"].parse::<i64>().unwrap(),
+            data: HashMap::from([
+                ("enabled".into(), bool_value(true)),
+                (
+                    "amount_due_column_id".into(),
+                    text_value(&columns["debit"].to_string()),
+                ),
+                (
+                    "amount_due_link_column_id".into(),
+                    Value {
+                        kind: Some(Kind::NullValue(0)),
+                    },
+                ),
+            ]),
+        },
+        admin,
+        &indexer,
+        "Europe/Bratislava",
+        Some("SK"),
+    )
+    .await
+    .unwrap();
     let mut downward = receipt("cash", "130.20");
     downward.data.insert("debit".into(), text_value("130.22"));
     let downward = post_table_data(&pool, downward, &indexer).await.unwrap();
     let adjustment: (i64, String, Decimal) = sqlx::query_as(
         "SELECT account_ref, side, amount FROM journal_lines WHERE source_table_definition_id = $1
          AND source_record_id = $2 AND source_component = 'rounding_result' AND NOT deleted",
-    ).bind(table).bind(downward.inserted_id).fetch_one(&pool).await.unwrap();
-    assert_eq!(adjustment, (loss, "debit".into(), Decimal::from_str_exact("0.02").unwrap()));
+    )
+    .bind(table)
+    .bind(downward.inserted_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        adjustment,
+        (
+            loss,
+            "debit".into(),
+            Decimal::from_str_exact("0.02").unwrap()
+        )
+    );
 }

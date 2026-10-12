@@ -367,15 +367,40 @@ async fn evidence_catalog_rejects_generic_writes_and_filters_other_profiles(pool
 #[sqlx::test(migrations = false)]
 async fn enabling_inventory_does_not_require_settings_for_unrelated_document_writes(pool: PgPool) {
     let (db, actor) = setup(&pool).await;
-    sqlx::query("CREATE SCHEMA IF NOT EXISTS inventory_first").execute(&pool).await.unwrap();
-    crate::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
-        profile_name: "inventory_first".into(), table_name: "notes".into(),
-        columns: vec![td::ColumnDefinition { name: "text".into(), field_type: "TEXT".into(), ..Default::default() }],
-        ..Default::default()
-    }).await.unwrap();
-    let saved = save(&pool, actor, data::PostTableDataRequest {
-        profile_name: "inventory_first".into(), table_name: "notes".into(),
-        data: HashMap::from([("text".into(), Value { kind: Some(Kind::StringValue("Unrelated document".into())) })]),
-    }).await.unwrap();
+    sqlx::query("CREATE SCHEMA IF NOT EXISTS inventory_first")
+        .execute(&pool)
+        .await
+        .unwrap();
+    crate::table_definition::post_table_definition(
+        &db,
+        td::PostTableDefinitionRequest {
+            profile_name: "inventory_first".into(),
+            table_name: "notes".into(),
+            columns: vec![td::ColumnDefinition {
+                name: "text".into(),
+                field_type: "TEXT".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let saved = save(
+        &pool,
+        actor,
+        data::PostTableDataRequest {
+            profile_name: "inventory_first".into(),
+            table_name: "notes".into(),
+            data: HashMap::from([(
+                "text".into(),
+                Value {
+                    kind: Some(Kind::StringValue("Unrelated document".into())),
+                },
+            )]),
+        },
+    )
+    .await
+    .unwrap();
     assert!(saved.success);
 }

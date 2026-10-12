@@ -21,6 +21,6 @@ pub mod identity;
 pub mod jwt;
 pub mod middleware;
 pub mod rbac;
-pub mod sessions;
 pub mod security_policy;
+pub mod sessions;
 pub mod totp;

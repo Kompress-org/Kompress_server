@@ -103,7 +103,10 @@ impl Binding {
             .map_err(crate::error::internal)?;
         let table = table_source::load(&mut *connection, table_id).await?;
         if table.schema_id != schema_id || tables::ALL.contains(&table.relation.as_str()) {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-340b103b35f3"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-340b103b35f3",
+            ));
         }
         let columns = source::columns(&mut *connection, table_id).await?;
         let own_column = |field: &str| {
@@ -119,20 +122,25 @@ impl Binding {
         )
         .await?;
         if source.table_id == table_id {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2fdfe002b66e"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-2fdfe002b66e",
+            ));
         }
         let item = own_column("item_column_id")?;
         if item.require_link()? != source.item.require_link()? {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-dba4ffc87cc4"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-dba4ffc87cc4",
+            ));
         }
         let quantity = own_column("quantity_column_id")?;
         quantity.require_type(&["numeric", "int", "bigint"])?;
         let price = own_column("price_column_id")?;
         price.require_type(&["money"])?;
-        let currency = price
-            .currency
-            .as_deref()
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-d3e46e30c32d"))?;
+        let currency = price.currency.as_deref().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-d3e46e30c32d")
+        })?;
         crate::column_types::money::require_iso_currency_code(currency)
             .map_err(Status::invalid_argument)?;
         let customer_id: Option<i64> = row
@@ -146,7 +154,10 @@ impl Binding {
                 Some(FieldPath::load(&mut *connection, &columns, via_customer, column).await?)
             }
             None if via_customer.is_some() => {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d4925e301344"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-d4925e301344",
+                ));
             }
             None => None,
         };
@@ -157,10 +168,16 @@ impl Binding {
                 .as_ref()
                 .is_some_and(|column| column.target_table != Some(target))
             {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e5ad85aa000c"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-e5ad85aa000c",
+                ));
             }
         } else if source.customer.is_some() {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f6cbe9aad57a"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-f6cbe9aad57a",
+            ));
         }
         if let Some(assignments) =
             super::assignments::AssignmentSource::load(&mut *connection, schema_id, &source).await?
@@ -168,7 +185,10 @@ impl Binding {
             if customer.as_ref().map(|path| path.column.target_table)
                 != Some(assignments.customer.target_table)
             {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2a961eb6628e"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-2a961eb6628e",
+                ));
             }
         }
         let date = FieldPath::load(
@@ -194,7 +214,10 @@ impl Binding {
             let valid: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM price_lists WHERE schema_id = $1 AND id = $2 AND source_id = $3 AND deleted = FALSE)")
                 .bind(schema_id).bind(list_id).bind(source.id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
             if !valid {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-fb350f0b20b4"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-fb350f0b20b4",
+                ));
             }
         }
         let calculated: bool = sqlx::query_scalar(
@@ -202,7 +225,10 @@ impl Binding {
                  OR EXISTS (SELECT 1 FROM table_definition_link_projections WHERE output_column_id = $3)",
         ).bind(table_id).bind(&price.physical).bind(price.id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         if calculated {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-15ba96dc6626"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-15ba96dc6626",
+            ));
         }
         Ok(Self {
             id,

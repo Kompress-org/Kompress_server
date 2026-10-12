@@ -1,10 +1,10 @@
-use server::db::DatabaseContext;
 use crate::common::setup_isolated_db;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, DeleteProfileRequest, DeleteTableRequest, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::tables_data::PostTableDataRequest;
 use prost_types::{Value, value::Kind};
+use server::db::DatabaseContext;
 use server::search::IndexCommand;
 use server::table_definition::{delete_profile, delete_table, post_table_definition};
 use server::tables_data::post_table_data;
@@ -228,7 +228,10 @@ async fn deleting_a_profile_with_only_empty_user_tables_removes_system_tables_to
     .fetch_all(&pool)
     .await
     .expect("profile-owned links must be readable");
-    assert!(!link_columns.is_empty(), "fixture must cover linked system tables");
+    assert!(
+        !link_columns.is_empty(),
+        "fixture must cover linked system tables"
+    );
 
     let response = delete_profile(
         &pool,
@@ -253,13 +256,12 @@ async fn deleting_a_profile_with_only_empty_user_tables_removes_system_tables_to
     .await
     .expect("deleted profile links must be inspectable");
     assert!(!links_remain);
-    let profile_exists = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)",
-    )
-    .bind(&profile_name)
-    .fetch_one(&pool)
-    .await
-    .expect("profile metadata should be readable");
+    let profile_exists =
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)")
+            .bind(&profile_name)
+            .fetch_one(&pool)
+            .await
+            .expect("profile metadata should be readable");
     assert!(!profile_exists);
 }
 
@@ -314,13 +316,12 @@ async fn profile_deletion_names_user_tables_that_contain_data_and_changes_nothin
 
     assert_eq!(error.code(), Code::FailedPrecondition);
     assert!(error.message().contains("used_orders"));
-    let profile_exists = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)",
-    )
-    .bind(&profile_name)
-    .fetch_one(&pool)
-    .await
-    .expect("profile metadata should be readable");
+    let profile_exists =
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)")
+            .bind(&profile_name)
+            .fetch_one(&pool)
+            .await
+            .expect("profile metadata should be readable");
     assert!(profile_exists);
 }
 
@@ -385,10 +386,10 @@ async fn profile_deletion_fails_closed_when_a_managed_system_table_contains_rows
         r#"INSERT INTO quantity_ledger (schema_id, name, quantity_type, unit, added_amount, balance)
            SELECT id, 'manual', 1, 'unit', 1, 1 FROM schemas WHERE name = $1"#,
     )
-        .bind(&profile_name)
-        .execute(&pool)
-        .await
-        .expect("managed data fixture should be created");
+    .bind(&profile_name)
+    .execute(&pool)
+    .await
+    .expect("managed data fixture should be created");
 
     let error = delete_profile(
         &pool,
@@ -436,14 +437,9 @@ async fn profile_deletion_is_rejected_when_an_import_contains_staged_user_data()
     .await
     .expect("staged import fixture should be created");
 
-    let error = delete_profile(
-        &pool,
-        DeleteProfileRequest {
-            profile_name,
-        },
-    )
-    .await
-    .expect_err("staged import data must block profile deletion");
+    let error = delete_profile(&pool, DeleteProfileRequest { profile_name })
+        .await
+        .expect_err("staged import data must block profile deletion");
 
     assert_eq!(error.code(), Code::FailedPrecondition);
     assert!(error.message().contains("import"));

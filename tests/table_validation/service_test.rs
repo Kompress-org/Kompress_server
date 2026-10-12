@@ -1,4 +1,3 @@
-use server::db::DatabaseContext;
 use crate::common::{setup_isolated_db, superadmin_request, test_profile_name};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::table_validation::validation_set_rule_item::Source as ValidationSetRuleItemSource;
@@ -10,6 +9,7 @@ use common::proto::komp_ac::table_validation::{
     UpsertValidationSetRequest, ValidationRuleDefinition, ValidationSetDefinition,
     ValidationSetRuleItem, table_validation_service_server::TableValidationService,
 };
+use server::db::DatabaseContext;
 use server::table_definition::post_table_definition;
 use server::table_validation::grpc::TableValidationSvc;
 use tonic::Code;
@@ -21,10 +21,7 @@ struct ValidationTestContext {
 }
 
 fn unique_table_name() -> String {
-    format!(
-        "validation_demo_{}",
-        jiff::Timestamp::now().as_nanosecond()
-    )
+    format!("validation_demo_{}", jiff::Timestamp::now().as_nanosecond())
 }
 
 async fn setup_validation_table() -> ValidationTestContext {
@@ -43,7 +40,9 @@ async fn setup_validation_table() -> ValidationTestContext {
             profile_name: profile_name.clone(),
             table_name: table_name.clone(),
             columns: vec![
-                ColumnDefinition { linked_value: None, required: false,
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
                     rounding: 0,
@@ -51,7 +50,9 @@ async fn setup_validation_table() -> ValidationTestContext {
                     field_type: "text".into(),
                     currency: String::new(),
                 },
-                ColumnDefinition { linked_value: None, required: false,
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
                     rounding: 0,
@@ -91,7 +92,9 @@ async fn update_field_validation_persists_and_get_returns_canonical_config() {
             validation: Some(FieldValidation::default()),
             update_mask: None,
         }),
-    ).await.expect_err("an omitted update mask must be rejected");
+    )
+    .await
+    .expect_err("an omitted update mask must be rejected");
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
 
     let update_response = TableValidationService::update_field_validation(
@@ -136,7 +139,20 @@ async fn update_field_validation_persists_and_get_returns_canonical_config() {
                 required: true,
                 locked: false,
             }),
-            update_mask: Some(prost_types::FieldMask { paths: ["limits", "pattern", "allowed_values", "external_validation_enabled", "mask", "required", "locked"].into_iter().map(String::from).collect() }),
+            update_mask: Some(prost_types::FieldMask {
+                paths: [
+                    "limits",
+                    "pattern",
+                    "allowed_values",
+                    "external_validation_enabled",
+                    "mask",
+                    "required",
+                    "locked",
+                ]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            }),
         }),
     )
     .await
@@ -208,7 +224,20 @@ async fn field_mask_preserves_unselected_options_and_can_remove_them_explicitly(
             table_name: ctx.table_name.clone(),
             data_key: "status".into(),
             validation: Some(validation),
-            update_mask: Some(prost_types::FieldMask { paths: ["limits", "pattern", "allowed_values", "external_validation_enabled", "mask", "required", "locked"].into_iter().map(String::from).collect() }),
+            update_mask: Some(prost_types::FieldMask {
+                paths: [
+                    "limits",
+                    "pattern",
+                    "allowed_values",
+                    "external_validation_enabled",
+                    "mask",
+                    "required",
+                    "locked",
+                ]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            }),
         }),
     )
     .await
@@ -249,7 +278,9 @@ async fn field_mask_preserves_unselected_options_and_can_remove_them_explicitly(
     .await
     .expect("patched validation should be readable")
     .into_inner();
-    let status = response.fields.iter()
+    let status = response
+        .fields
+        .iter()
         .find(|field| field.data_key == "status")
         .expect("status validation should exist");
     assert!(status.required);
@@ -284,7 +315,9 @@ async fn field_mask_preserves_unselected_options_and_can_remove_them_explicitly(
     .await
     .expect("validation should remain readable")
     .into_inner();
-    let status = response.fields.iter()
+    let status = response
+        .fields
+        .iter()
         .find(|field| field.data_key == "status")
         .expect("required validation should remain");
     assert!(status.required);
@@ -321,7 +354,20 @@ async fn replace_table_validation_removes_omitted_fields() {
                     required: false,
                     locked: false,
                 }),
-                update_mask: Some(prost_types::FieldMask { paths: ["limits", "pattern", "allowed_values", "external_validation_enabled", "mask", "required", "locked"].into_iter().map(String::from).collect() }),
+                update_mask: Some(prost_types::FieldMask {
+                    paths: [
+                        "limits",
+                        "pattern",
+                        "allowed_values",
+                        "external_validation_enabled",
+                        "mask",
+                        "required",
+                        "locked",
+                    ]
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+                }),
             }),
         )
         .await
@@ -414,7 +460,20 @@ async fn update_field_validation_rejects_unknown_column() {
                 required: false,
                 locked: false,
             }),
-            update_mask: Some(prost_types::FieldMask { paths: ["limits", "pattern", "allowed_values", "external_validation_enabled", "mask", "required", "locked"].into_iter().map(String::from).collect() }),
+            update_mask: Some(prost_types::FieldMask {
+                paths: [
+                    "limits",
+                    "pattern",
+                    "allowed_values",
+                    "external_validation_enabled",
+                    "mask",
+                    "required",
+                    "locked",
+                ]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            }),
         }),
     )
     .await

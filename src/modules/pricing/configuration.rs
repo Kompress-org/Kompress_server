@@ -76,14 +76,20 @@ pub(super) async fn row<O>(
                     .map_err(crate::error::internal)?
                     != *source_id
                 {
-                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-41b1a05c4f15"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-41b1a05c4f15",
+                    ));
                 }
                 if Publication::parse(
                     &row.try_get::<String, _>("publication")
                         .map_err(crate::error::internal)?,
                 )? != Publication::Draft
                 {
-                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-7c4488b48609"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::FailedPrecondition,
+                        "server-7c4488b48609",
+                    ));
                 }
             }
         }
@@ -97,7 +103,10 @@ pub(super) async fn row<O>(
         let row = records::read(&mut **tx, table_id, id, None).await?;
         let label = records::text(&row, "name")?;
         if label.trim().is_empty() || label.len() > 2048 || label.chars().any(char::is_control) {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-de017c788231"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-de017c788231",
+            ));
         }
     }
     match name {
@@ -120,7 +129,10 @@ pub(super) async fn row<O>(
                  )",
             ).bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if duplicate {
-                return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-e7d977f67771"));
+                return Err(crate::i18n::status(
+                    tonic::Code::AlreadyExists,
+                    "server-e7d977f67771",
+                ));
             }
         }
         tables::LISTS => {
@@ -169,7 +181,10 @@ pub(super) async fn row<O>(
             .await
             .map_err(crate::error::internal)?;
             if enabled && duplicate {
-                return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-4f8c6736ff8b"));
+                return Err(crate::i18n::status(
+                    tonic::Code::AlreadyExists,
+                    "server-4f8c6736ff8b",
+                ));
             }
         }
         _ => {}
@@ -222,7 +237,10 @@ async fn before<O>(
             })
         });
         if state != Publication::Draft && substantive {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-386da9bd43d6"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-386da9bd43d6",
+            ));
         }
         let published: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pricing_list_revisions WHERE schema_id = $1 AND list_id = $2)")
             .bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
@@ -233,7 +251,10 @@ async fn before<O>(
                     .and_then(|row| row.get("source_id"))
                     .is_some_and(|value| differs(previous.get("source_id"), value)))
         {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9319bbaf237d"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-9319bbaf237d",
+            ));
         }
     }
     if name == tables::SOURCES {
@@ -250,7 +271,10 @@ async fn before<O>(
                      OR EXISTS (SELECT 1 FROM pricing_bindings WHERE schema_id = $1 AND source_id = $2)",
             ).bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if used {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2e9019accc65"));
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-2e9019accc65",
+                ));
             }
         }
     }
@@ -268,7 +292,10 @@ async fn before<O>(
             let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pricing_decisions WHERE schema_id = $1 AND binding_id = $2)")
                 .bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if used {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-3e7d58febd3f"));
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-3e7d58febd3f",
+                ));
             }
         }
     }
@@ -276,7 +303,10 @@ async fn before<O>(
         let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pricing_bindings WHERE schema_id = $1 AND policy_id = $2 AND deleted = FALSE)")
             .bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if used {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-f19d0c14777b"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-f19d0c14777b",
+            ));
         }
     }
     Ok(())

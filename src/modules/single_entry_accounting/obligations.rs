@@ -19,7 +19,11 @@ pub(super) fn class_book(kind: api::ObligationKind) -> api::ClassBook {
 /// The statement line of an obligation: its own when it names one, otherwise
 /// its class's.
 pub(super) fn line_id<'a>(obligation: &'a api::Obligation, class: &'a api::BookClass) -> &'a str {
-    if obligation.line_id.is_empty() { &class.line_id } else { &obligation.line_id }
+    if obligation.line_id.is_empty() {
+        &class.line_id
+    } else {
+        &obligation.line_id
+    }
 }
 
 /// Saves a receivable or payable. Its value comes from posting lines; a new
@@ -53,9 +57,23 @@ pub(super) async fn save(
         Some(id) => Some(storage::obligation(connection, schema, id, None).await?),
         None => None,
     };
-    let class = super::books::assigned_class(connection, schema, &input.class_id, class_book(kind), previous.as_ref().map(|value| value.class_id.as_str())).await?;
+    let class = super::books::assigned_class(
+        connection,
+        schema,
+        &input.class_id,
+        class_book(kind),
+        previous.as_ref().map(|value| value.class_id.as_str()),
+    )
+    .await?;
     // An empty line follows the class's statement line, also after the class changes.
-    let line = super::form::optional_line(connection, schema, &input.line_id, super::form::class_sections(class_book(kind)), "receivable or payable").await?;
+    let line = super::form::optional_line(
+        connection,
+        schema,
+        &input.line_id,
+        super::form::class_sections(class_book(kind)),
+        "receivable or payable",
+    )
+    .await?;
     let id = if let (Some(id), Some(previous)) = (id, previous) {
         if request.posting.is_some() {
             return Err(Status::invalid_argument(

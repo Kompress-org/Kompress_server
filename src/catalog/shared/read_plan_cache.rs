@@ -1,10 +1,10 @@
-use crate::tables_data::operations::get_table_data::TableReadPlan;
 use crate::db::DatabaseContext;
+use crate::tables_data::operations::get_table_data::TableReadPlan;
 use sqlx::{Postgres, Transaction};
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::{OnceCell, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use tonic::Status;
@@ -23,7 +23,10 @@ struct PlanCache<T> {
 
 impl<T> PlanCache<T> {
     fn new(capacity: usize) -> Self {
-        Self { entries: Mutex::new(HashMap::new()), capacity }
+        Self {
+            entries: Mutex::new(HashMap::new()),
+            capacity,
+        }
     }
 
     async fn get_or_try_init<F, Fut>(&self, id: i64, build: F) -> Result<Arc<T>, Status>
@@ -32,14 +35,22 @@ impl<T> PlanCache<T> {
         Fut: Future<Output = Result<T, Status>>,
     {
         let cell = {
-            let mut entries = self.entries.lock().unwrap_or_else(|error| error.into_inner());
+            let mut entries = self
+                .entries
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             if let Some(entry) = entries.get_mut(&id) {
                 entry.used_at = Instant::now();
-                tracing::trace!(table_id = id, ready = entry.cell.initialized(), "Read plan cache hit");
+                tracing::trace!(
+                    table_id = id,
+                    ready = entry.cell.initialized(),
+                    "Read plan cache hit"
+                );
                 entry.cell.clone()
             } else {
                 if entries.len() >= self.capacity {
-                    let oldest = entries.iter()
+                    let oldest = entries
+                        .iter()
                         .filter(|(_, entry)| Arc::strong_count(&entry.cell) == 1)
                         .min_by_key(|(_, entry)| entry.used_at)
                         .map(|(id, _)| *id);
@@ -50,21 +61,40 @@ impl<T> PlanCache<T> {
                 let cell = Arc::new(OnceCell::new());
                 // If every slot is in use, serve this read without retaining its plan.
                 if entries.len() < self.capacity {
-                    entries.insert(id, Entry { cell: cell.clone(), used_at: Instant::now() });
+                    entries.insert(
+                        id,
+                        Entry {
+                            cell: cell.clone(),
+                            used_at: Instant::now(),
+                        },
+                    );
                 }
                 tracing::trace!(table_id = id, "Read plan cache miss");
                 cell
             }
         };
-        let result = cell.get_or_try_init(|| async {
-            let started = Instant::now();
-            let plan = build().await?;
-            tracing::debug!(table_id = id, elapsed_us = started.elapsed().as_micros() as u64, "Built table read plan");
-            Ok::<_, Status>(Arc::new(plan))
-        }).await.cloned();
+        let result = cell
+            .get_or_try_init(|| async {
+                let started = Instant::now();
+                let plan = build().await?;
+                tracing::debug!(
+                    table_id = id,
+                    elapsed_us = started.elapsed().as_micros() as u64,
+                    "Built table read plan"
+                );
+                Ok::<_, Status>(Arc::new(plan))
+            })
+            .await
+            .cloned();
         if result.is_err() {
-            let mut entries = self.entries.lock().unwrap_or_else(|error| error.into_inner());
-            if entries.get(&id).is_some_and(|entry| Arc::ptr_eq(&entry.cell, &cell)) {
+            let mut entries = self
+                .entries
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if entries
+                .get(&id)
+                .is_some_and(|entry| Arc::ptr_eq(&entry.cell, &cell))
+            {
                 entries.remove(&id);
             }
         }
@@ -72,7 +102,10 @@ impl<T> PlanCache<T> {
     }
 
     fn clear(&self) {
-        self.entries.lock().unwrap_or_else(|error| error.into_inner()).clear();
+        self.entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
     }
 }
 
@@ -100,7 +133,10 @@ pub(crate) struct ReadPlans {
 pub(crate) async fn read(database: &DatabaseContext) -> ReadPlans {
     let cache = database.read_plans.clone();
     let guard = cache.gate.clone().read_owned().await;
-    ReadPlans { cache, _guard: guard }
+    ReadPlans {
+        cache,
+        _guard: guard,
+    }
 }
 
 impl ReadPlans {
@@ -129,11 +165,18 @@ pub(crate) struct SchemaChange {
 pub(crate) async fn begin_schema_change(database: &DatabaseContext) -> SchemaChange {
     let cache = database.read_plans.clone();
     let guard = cache.gate.clone().write_owned().await;
-    SchemaChange { cache, _guard: guard, uncertain_commit: false }
+    SchemaChange {
+        cache,
+        _guard: guard,
+        uncertain_commit: false,
+    }
 }
 
 impl SchemaChange {
-    pub(crate) async fn commit(self, tx: Transaction<'static, Postgres>) -> Result<(), sqlx::Error> {
+    pub(crate) async fn commit(
+        self,
+        tx: Transaction<'static, Postgres>,
+    ) -> Result<(), sqlx::Error> {
         self.finish_commit(tx.commit()).await
     }
 
@@ -150,7 +193,9 @@ impl SchemaChange {
             self.uncertain_commit = result.is_err();
             drop(self);
             result
-        }).await.map_err(|error| sqlx::Error::Protocol(format!("Schema commit task failed: {error}")))?
+        })
+        .await
+        .map_err(|error| sqlx::Error::Protocol(format!("Schema commit task failed: {error}")))?
     }
 }
 
@@ -187,24 +232,38 @@ mod tests {
         );
         let first = first.unwrap();
         assert!(Arc::ptr_eq(&first, &second.unwrap()));
-        assert!(Arc::ptr_eq(&first, &cache.get_or_try_init(1, build).await.unwrap()));
+        assert!(Arc::ptr_eq(
+            &first,
+            &cache.get_or_try_init(1, build).await.unwrap()
+        ));
         assert_eq!(builds.load(Ordering::SeqCst), 1);
         cache.clear();
-        assert!(!Arc::ptr_eq(&first, &cache.get_or_try_init(1, build).await.unwrap()));
+        assert!(!Arc::ptr_eq(
+            &first,
+            &cache.get_or_try_init(1, build).await.unwrap()
+        ));
         assert_eq!(builds.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
     async fn read_plan_cache_retries_failed_and_cancelled_builds() {
         let cache = PlanCache::<i32>::new(2);
-        assert!(cache.get_or_try_init(1, || async { Err(Status::unavailable("offline")) }).await.is_err());
+        assert!(
+            cache
+                .get_or_try_init(1, || async { Err(Status::unavailable("offline")) })
+                .await
+                .is_err()
+        );
         assert!(cache.entries.lock().unwrap().is_empty());
         {
             let pending = cache.get_or_try_init(1, || std::future::pending());
             tokio::pin!(pending);
             assert!(matches!(futures::poll!(&mut pending), Poll::Pending));
         }
-        assert_eq!(*cache.get_or_try_init(1, || async { Ok(7) }).await.unwrap(), 7);
+        assert_eq!(
+            *cache.get_or_try_init(1, || async { Ok(7) }).await.unwrap(),
+            7
+        );
     }
 
     #[tokio::test]
@@ -219,7 +278,10 @@ mod tests {
         let pending = cache.get_or_try_init(1, || std::future::pending());
         tokio::pin!(pending);
         assert!(matches!(futures::poll!(&mut pending), Poll::Pending));
-        assert_eq!(*cache.get_or_try_init(2, || async { Ok(2) }).await.unwrap(), 2);
+        assert_eq!(
+            *cache.get_or_try_init(2, || async { Ok(2) }).await.unwrap(),
+            2
+        );
         assert_eq!(cache.entries.lock().unwrap().len(), 1);
         assert!(cache.entries.lock().unwrap().contains_key(&1));
     }
@@ -241,7 +303,9 @@ mod tests {
 
     #[tokio::test]
     async fn read_plan_cache_schema_gate_excludes_reads_until_writer_finishes() {
-        let pool = DatabaseContext::new(sqlx::PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap());
+        let pool = DatabaseContext::new(
+            sqlx::PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap(),
+        );
         let writer_context = pool.clone();
         let cache = pool.read_plans.clone();
         let reader = read(&pool).await;
@@ -260,14 +324,19 @@ mod tests {
         let pool = sqlx::PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap();
         let context = DatabaseContext::uncached(pool);
         assert!(!context.read_plans.enabled.load(Ordering::Acquire));
-        assert!(Arc::ptr_eq(&context.read_plans, &context.clone().read_plans));
+        assert!(Arc::ptr_eq(
+            &context.read_plans,
+            &context.clone().read_plans
+        ));
         let reader = read(&context).await;
         assert!(!reader.cache.enabled.load(Ordering::Acquire));
     }
 
     #[tokio::test]
     async fn read_plan_cache_cancelled_request_keeps_commit_gate_until_completion() {
-        let pool = DatabaseContext::new(sqlx::PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap());
+        let pool = DatabaseContext::new(
+            sqlx::PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap(),
+        );
         let cache = pool.read_plans.clone();
         let change = begin_schema_change(&pool).await;
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
@@ -284,18 +353,27 @@ mod tests {
         started_rx.await.unwrap();
         assert!(cache.gate.try_read().is_err());
         finish_tx.send(()).unwrap();
-        let _reader = tokio::time::timeout(std::time::Duration::from_secs(1), read(&pool)).await.unwrap();
+        let _reader = tokio::time::timeout(std::time::Duration::from_secs(1), read(&pool))
+            .await
+            .unwrap();
         assert!(cache.enabled.load(Ordering::Acquire));
     }
 
     #[tokio::test]
     async fn read_plan_cache_commit_failure_disables_retention_but_rollback_does_not() {
-        let pool = DatabaseContext::new(sqlx::PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap());
+        let pool = DatabaseContext::new(
+            sqlx::PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap(),
+        );
         let cache = pool.read_plans.clone();
         drop(begin_schema_change(&pool).await);
         assert!(cache.enabled.load(Ordering::Acquire));
         let change = begin_schema_change(&pool).await;
-        assert!(change.finish_commit(async { Err(sqlx::Error::Protocol("lost acknowledgement".into())) }).await.is_err());
+        assert!(
+            change
+                .finish_commit(async { Err(sqlx::Error::Protocol("lost acknowledgement".into())) })
+                .await
+                .is_err()
+        );
         assert!(!cache.enabled.load(Ordering::Acquire));
         assert!(cache.gate.try_read().is_ok());
     }

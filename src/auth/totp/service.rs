@@ -1,4 +1,6 @@
 use super::crypto;
+use crate::auth::security_policy::{self, Access, Methods, Rule};
+use crate::connection_management::policy::Policy;
 use crate::{
     auth::{
         audit::{self, AuthEvent, AuthEventRecord},
@@ -13,8 +15,6 @@ use common::proto::komp_ac::{
     connection_management::ClientInfo,
 };
 use sqlx::{PgConnection, PgPool};
-use crate::connection_management::policy::Policy;
-use crate::auth::security_policy::{self, Access, Methods, Rule};
 use subtle::ConstantTimeEq;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
@@ -84,7 +84,12 @@ async fn account(
     }
     Ok((username, password))
 }
-async fn verify_supplied(connection: &mut PgConnection, actor: Binding, password: &str, proof: Option<SecondFactorProof>) -> Result<bool, Status> {
+async fn verify_supplied(
+    connection: &mut PgConnection,
+    actor: Binding,
+    password: &str,
+    proof: Option<SecondFactorProof>,
+) -> Result<bool, Status> {
     let mut used_recovery = false;
     security_policy::verify_password_on(connection, actor, password).await?;
     if let Some(proof) = proof {
@@ -98,7 +103,10 @@ async fn verify_supplied(connection: &mut PgConnection, actor: Binding, password
 }
 fn available(state: &Factor) -> Result<(), Status> {
     if state.blocked_until > sessions::now() {
-        return Err(crate::i18n::status(tonic::Code::ResourceExhausted, "server-19c0f8b190c7"));
+        return Err(crate::i18n::status(
+            tonic::Code::ResourceExhausted,
+            "server-19c0f8b190c7",
+        ));
     }
     Ok(())
 }
@@ -120,7 +128,10 @@ async fn failure(connection: &mut PgConnection, user: Uuid, state: &Factor) -> R
         .execute(connection)
         .await
         .map_err(crate::error::internal)?;
-    Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-631186ea6700"))
+    Err(crate::i18n::status(
+        tonic::Code::PermissionDenied,
+        "server-631186ea6700",
+    ))
 }
 async fn verify(
     connection: &mut PgConnection,
@@ -129,10 +140,9 @@ async fn verify(
     proof: Option<SecondFactorProof>,
 ) -> Result<bool, Status> {
     available(state)?;
-    let encrypted = state
-        .secret
-        .as_deref()
-        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-7afcf582ca71"))?;
+    let encrypted = state.secret.as_deref().ok_or_else(|| {
+        crate::i18n::status(tonic::Code::FailedPrecondition, "server-7afcf582ca71")
+    })?;
     let recovery = match proof.and_then(|proof| proof.value) {
         Some(Value::AuthenticatorCode(code)) => {
             let secret = crypto::open(&crypto::encryption_key()?, user, encrypted)?;
@@ -198,8 +208,17 @@ pub async fn begin_login_on(
     .await
     .map_err(crate::error::internal)?;
     let policy = security_policy::load(connection, user).await?;
-    let primary = Methods::one(if ssh_key.is_some() { AuthenticationMethod::Ssh } else { AuthenticationMethod::Password });
-    if !enabled || policy.login.satisfied(primary) || !policy.login.satisfied(primary.with(AuthenticationMethod::Totp)) {
+    let primary = Methods::one(if ssh_key.is_some() {
+        AuthenticationMethod::Ssh
+    } else {
+        AuthenticationMethod::Password
+    });
+    if !enabled
+        || policy.login.satisfied(primary)
+        || !policy
+            .login
+            .satisfied(primary.with(AuthenticationMethod::Totp))
+    {
         return Ok(None);
     }
     if let Some(client) = &client {
@@ -219,7 +238,10 @@ pub async fn begin_login_on(
             .await
             .map_err(crate::error::internal)?;
     if count >= 5 {
-        return Err(crate::i18n::status(tonic::Code::ResourceExhausted, "server-1054a4e1d72b"));
+        return Err(crate::i18n::status(
+            tonic::Code::ResourceExhausted,
+            "server-1054a4e1d72b",
+        ));
     }
     let server: Uuid =
         sqlx::query_scalar("SELECT instance_id FROM server_identity WHERE singleton")
@@ -247,10 +269,18 @@ async fn revoke_others(connection: &mut PgConnection, actor: Binding) -> Result<
     Ok(())
 }
 
-async fn use_recovery_session(connection: &mut PgConnection, actor: Binding) -> Result<bool, Status> {
+async fn use_recovery_session(
+    connection: &mut PgConnection,
+    actor: Binding,
+) -> Result<bool, Status> {
     let consumed = sqlx::query("UPDATE connection_sessions SET recovery_code_grant_expires = NULL WHERE id = $1 AND user_id = $2 AND recovery_code_grant_expires > $3")
         .bind(actor.session).bind(actor.user).bind(sessions::now()).execute(connection).await.map_err(crate::error::internal)?;
-    if consumed.rows_affected() != 1 { return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-41ed685347eb")); }
+    if consumed.rows_affected() != 1 {
+        return Err(crate::i18n::status(
+            tonic::Code::PermissionDenied,
+            "server-41ed685347eb",
+        ));
+    }
     Ok(false)
 }
 
@@ -266,17 +296,33 @@ impl TwoFactorService {
         account(&mut tx, actor).await?;
         security_policy::verify_password_on(&mut tx, actor, &body.current_password).await?;
         let state = factor(&mut tx, actor.user).await?;
-        if state.secret.is_none() { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-7afcf582ca71")); }
+        if state.secret.is_none() {
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-7afcf582ca71",
+            ));
+        }
         if operation == Management::Disable {
-            security_policy::ensure_removal(&mut tx, actor.user, AuthenticationMethod::Totp).await?;
+            security_policy::ensure_removal(&mut tx, actor.user, AuthenticationMethod::Totp)
+                .await?;
         }
         let body_had_proof = body.proof.is_some();
         let result = if body.use_recovery_session {
-            if operation != Management::ReplaceCodes || body.proof.is_some() || state.secret.is_none() {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-cdc91910bf5f"));
+            if operation != Management::ReplaceCodes
+                || body.proof.is_some()
+                || state.secret.is_none()
+            {
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-cdc91910bf5f",
+                ));
             }
             use_recovery_session(&mut tx, actor).await
-        } else if body.proof.is_some() { verify(&mut tx, actor.user, &state, body.proof).await } else { Ok(false) };
+        } else if body.proof.is_some() {
+            verify(&mut tx, actor.user, &state, body.proof).await
+        } else {
+            Ok(false)
+        };
         let used_recovery = result.as_ref().is_ok_and(|value| *value);
         if let Err(error) = result {
             tx.commit().await.map_err(crate::error::internal)?;
@@ -294,8 +340,14 @@ impl TwoFactorService {
             crypto::recovery_codes()?
         };
         if body.use_recovery_session || used_recovery || body_had_proof {
-            sqlx::query("UPDATE connection_sessions SET second_factor_verified_at = $2 WHERE id = $1")
-                .bind(actor.session).bind(sessions::now()).execute(&mut *tx).await.map_err(crate::error::internal)?;
+            sqlx::query(
+                "UPDATE connection_sessions SET second_factor_verified_at = $2 WHERE id = $1",
+            )
+            .bind(actor.session)
+            .bind(sessions::now())
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::error::internal)?;
         }
         security_policy::require_on(&mut tx, actor, Access::Sensitive, false).await?;
         if operation == Management::Disable {
@@ -309,11 +361,23 @@ impl TwoFactorService {
                 .await
                 .map_err(crate::error::internal)?;
         }
-        sqlx::query("UPDATE connection_sessions SET recovery_code_grant_expires = NULL WHERE id = $1")
-            .bind(actor.session).execute(&mut *tx).await.map_err(crate::error::internal)?;
+        sqlx::query(
+            "UPDATE connection_sessions SET recovery_code_grant_expires = NULL WHERE id = $1",
+        )
+        .bind(actor.session)
+        .execute(&mut *tx)
+        .await
+        .map_err(crate::error::internal)?;
         revoke_others(&mut tx, actor).await?;
         tx.commit().await.map_err(crate::error::internal)?;
-        if used_recovery { audit::succeeded(&self.pool, AuthEvent::RecoveryCodeUsed, AuthEventRecord::new().subject_user(actor.user, "")).await; }
+        if used_recovery {
+            audit::succeeded(
+                &self.pool,
+                AuthEvent::RecoveryCodeUsed,
+                AuthEventRecord::new().subject_user(actor.user, ""),
+            )
+            .await;
+        }
         audit::succeeded(
             &self.pool,
             if operation == Management::Disable {
@@ -330,7 +394,10 @@ impl TwoFactorService {
 
 #[tonic::async_trait]
 impl TwoFactorAuth for TwoFactorService {
-    async fn cancel_setup(&self, mut request: Request<TwoFactorEmpty>) -> Result<Response<TwoFactorEmpty>, Status> {
+    async fn cancel_setup(
+        &self,
+        mut request: Request<TwoFactorEmpty>,
+    ) -> Result<Response<TwoFactorEmpty>, Status> {
         authenticate(&self.pool, &mut request).await?;
         let actor = binding(&request)?;
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
@@ -340,46 +407,95 @@ impl TwoFactorAuth for TwoFactorService {
         tx.commit().await.map_err(crate::error::internal)?;
         Ok(Response::new(TwoFactorEmpty {}))
     }
-    async fn get_security_settings(&self, mut request: Request<TwoFactorEmpty>) -> Result<Response<SecuritySettings>, Status> {
+    async fn get_security_settings(
+        &self,
+        mut request: Request<TwoFactorEmpty>,
+    ) -> Result<Response<SecuritySettings>, Status> {
         let actor = if request.metadata().contains_key("authorization") {
             authenticate(&self.pool, &mut request).await?;
             Some(binding(&request)?)
-        } else { None };
-        let can_edit = if actor.is_some() { crate::auth::rbac::role_of(&self.pool, &request).await? == crate::auth::rbac::SUPERADMIN } else { false };
+        } else {
+            None
+        };
+        let can_edit = if actor.is_some() {
+            crate::auth::rbac::role_of(&self.pool, &request).await? == crate::auth::rbac::SUPERADMIN
+        } else {
+            false
+        };
         let mut connection = self.pool.acquire().await.map_err(crate::error::internal)?;
-        Ok(Response::new(security_policy::settings_on(&mut connection, actor, can_edit).await?))
+        Ok(Response::new(
+            security_policy::settings_on(&mut connection, actor, can_edit).await?,
+        ))
     }
-    async fn set_security_settings(&self, mut request: Request<SetSecuritySettingsRequest>) -> Result<Response<SecuritySettings>, Status> {
+    async fn set_security_settings(
+        &self,
+        mut request: Request<SetSecuritySettingsRequest>,
+    ) -> Result<Response<SecuritySettings>, Status> {
         rate_limit::check_registration(&request)?;
         authenticate(&self.pool, &mut request).await?;
         let actor = binding(&request)?;
         let body = request.into_inner();
-        let scope = SecurityPolicyScope::try_from(body.scope).map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-20f2170eb0ed"))?;
-        let settings = body.policy.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-90e3c8d2d0da"))?;
+        let scope = SecurityPolicyScope::try_from(body.scope).map_err(|_| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-20f2170eb0ed")
+        })?;
+        let settings = body.policy.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-90e3c8d2d0da")
+        })?;
         let policy = Policy::parse(&settings)?;
-        let login = settings.login_policy.as_ref().map(|p| Rule::parse(p)).transpose()?;
-        if login.as_ref().is_some_and(|rule| !rule.satisfied(Methods::default()) && rule.satisfied(Methods::one(AuthenticationMethod::Totp))) {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-429f11a1d54b"));
+        let login = settings
+            .login_policy
+            .as_ref()
+            .map(|p| Rule::parse(p))
+            .transpose()?;
+        if login.as_ref().is_some_and(|rule| {
+            !rule.satisfied(Methods::default())
+                && rule.satisfied(Methods::one(AuthenticationMethod::Totp))
+        }) {
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-429f11a1d54b",
+            ));
         }
-        let sensitive = settings.sensitive_policy.as_ref().map(|p| Rule::parse(p)).transpose()?;
+        let sensitive = settings
+            .sensitive_policy
+            .as_ref()
+            .map(|p| Rule::parse(p))
+            .transpose()?;
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
         account(&mut tx, actor).await?;
-        sqlx::query("SELECT singleton FROM auth_security_policy WHERE singleton FOR UPDATE").execute(&mut *tx).await.map_err(crate::error::internal)?;
-        let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1").bind(actor.user).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
+        sqlx::query("SELECT singleton FROM auth_security_policy WHERE singleton FOR UPDATE")
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::error::internal)?;
+        let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
+            .bind(actor.user)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(crate::error::internal)?;
         let can_edit = role == crate::auth::rbac::SUPERADMIN;
-        if scope == SecurityPolicyScope::Server && !can_edit { return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-099ffc6117ad")); }
-        let used_recovery = match verify_supplied(&mut tx, actor, &body.current_password, body.proof).await {
-            Ok(recovery) => recovery,
-            Err(error) => {
-                tx.commit().await.map_err(crate::error::internal)?;
-                return Err(error);
-            }
-        };
+        if scope == SecurityPolicyScope::Server && !can_edit {
+            return Err(crate::i18n::status(
+                tonic::Code::PermissionDenied,
+                "server-099ffc6117ad",
+            ));
+        }
+        let used_recovery =
+            match verify_supplied(&mut tx, actor, &body.current_password, body.proof).await {
+                Ok(recovery) => recovery,
+                Err(error) => {
+                    tx.commit().await.map_err(crate::error::internal)?;
+                    return Err(error);
+                }
+            };
         security_policy::require_on(&mut tx, actor, Access::Sensitive, false).await?;
         match scope {
             SecurityPolicyScope::Server => {
-                let login = login.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-076514ccecd2"))?;
-                let sensitive = sensitive.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-83fbdd75a62c"))?;
+                let login = login.ok_or_else(|| {
+                    crate::i18n::status(tonic::Code::InvalidArgument, "server-076514ccecd2")
+                })?;
+                let sensitive = sensitive.ok_or_else(|| {
+                    crate::i18n::status(tonic::Code::InvalidArgument, "server-83fbdd75a62c")
+                })?;
                 sqlx::query("UPDATE auth_security_policy SET allow_persistent_sign_in = $1, idle_seconds = $2,
                     reauthenticate_seconds = $3, refresh_unused_seconds = $4, login_groups = $5, sensitive_groups = $6 WHERE singleton")
                     .bind(policy.allow_persistent).bind(policy.idle.map(i64::from)).bind(policy.reauthenticate.map(i64::from))
@@ -397,18 +513,43 @@ impl TwoFactorAuth for TwoFactorService {
             }
         }
         let effective = security_policy::load(&mut tx, actor.user).await?;
-        if !effective.login.satisfied(effective.available) || !effective.sensitive.satisfied(effective.available) {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9e9c2edb4662"));
+        if !effective.login.satisfied(effective.available)
+            || !effective.sensitive.satisfied(effective.available)
+        {
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-9e9c2edb4662",
+            ));
         }
         let without_totp = effective.available.without(AuthenticationMethod::Totp);
-        if scope == SecurityPolicyScope::Server && (!effective.login.satisfied(without_totp) || !effective.sensitive.satisfied(without_totp)) { crypto::encryption_key()?; }
+        if scope == SecurityPolicyScope::Server
+            && (!effective.login.satisfied(without_totp)
+                || !effective.sensitive.satisfied(without_totp))
+        {
+            crypto::encryption_key()?;
+        }
         let response = security_policy::settings_on(&mut tx, Some(actor), can_edit).await?;
         tx.commit().await.map_err(crate::error::internal)?;
-        if used_recovery { audit::succeeded(&self.pool, AuthEvent::RecoveryCodeUsed, AuthEventRecord::new().subject_user(actor.user, "")).await; }
-        audit::succeeded(&self.pool, AuthEvent::SecuritySettingsChanged, AuthEventRecord::new().subject_user(actor.user, "")).await;
+        if used_recovery {
+            audit::succeeded(
+                &self.pool,
+                AuthEvent::RecoveryCodeUsed,
+                AuthEventRecord::new().subject_user(actor.user, ""),
+            )
+            .await;
+        }
+        audit::succeeded(
+            &self.pool,
+            AuthEvent::SecuritySettingsChanged,
+            AuthEventRecord::new().subject_user(actor.user, ""),
+        )
+        .await;
         Ok(Response::new(response))
     }
-    async fn revoke_other_sessions(&self, mut request: Request<TwoFactorEmpty>) -> Result<Response<TwoFactorEmpty>, Status> {
+    async fn revoke_other_sessions(
+        &self,
+        mut request: Request<TwoFactorEmpty>,
+    ) -> Result<Response<TwoFactorEmpty>, Status> {
         authenticate(&self.pool, &mut request).await?;
         let actor = binding(&request)?;
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
@@ -416,28 +557,61 @@ impl TwoFactorAuth for TwoFactorService {
         security_policy::require_on(&mut tx, actor, Access::Sensitive, false).await?;
         revoke_others(&mut tx, actor).await?;
         tx.commit().await.map_err(crate::error::internal)?;
-        audit::succeeded(&self.pool, AuthEvent::OtherSessionsRevoked, AuthEventRecord::new().subject_user(actor.user, "")).await;
+        audit::succeeded(
+            &self.pool,
+            AuthEvent::OtherSessionsRevoked,
+            AuthEventRecord::new().subject_user(actor.user, ""),
+        )
+        .await;
         Ok(Response::new(TwoFactorEmpty {}))
     }
-    async fn verify_sensitive_action(&self, mut request: Request<VerifySensitiveActionRequest>) -> Result<Response<TwoFactorEmpty>, Status> {
+    async fn verify_sensitive_action(
+        &self,
+        mut request: Request<VerifySensitiveActionRequest>,
+    ) -> Result<Response<TwoFactorEmpty>, Status> {
         rate_limit::check_login(&request)?;
         authenticate(&self.pool, &mut request).await?;
         let actor = binding(&request)?;
         let body = request.into_inner();
-        if body.current_password.is_empty() && body.proof.is_none() { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-258d3d3b0566")); }
+        if body.current_password.is_empty() && body.proof.is_none() {
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-258d3d3b0566",
+            ));
+        }
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
         account(&mut tx, actor).await?;
-        let used_recovery = match verify_supplied(&mut tx, actor, &body.current_password, body.proof).await {
-            Ok(recovery) => recovery,
-            Err(error) => {
-                tx.commit().await.map_err(crate::error::internal)?;
-                audit::failed(&self.pool, AuthEvent::SecondFactorFailed, AuthEventRecord::new().subject_user(actor.user, "")).await;
-                return Err(error);
-            }
-        };
+        let used_recovery =
+            match verify_supplied(&mut tx, actor, &body.current_password, body.proof).await {
+                Ok(recovery) => recovery,
+                Err(error) => {
+                    tx.commit().await.map_err(crate::error::internal)?;
+                    audit::failed(
+                        &self.pool,
+                        AuthEvent::SecondFactorFailed,
+                        AuthEventRecord::new().subject_user(actor.user, ""),
+                    )
+                    .await;
+                    return Err(error);
+                }
+            };
         tx.commit().await.map_err(crate::error::internal)?;
-        if used_recovery { audit::succeeded(&self.pool, AuthEvent::RecoveryCodeUsed, AuthEventRecord::new().subject_user(actor.user, "")).await; }
-        audit::succeeded(&self.pool, AuthEvent::SensitiveActionVerified, AuthEventRecord::new().subject_user(actor.user, "").detail(actor.session.to_string())).await;
+        if used_recovery {
+            audit::succeeded(
+                &self.pool,
+                AuthEvent::RecoveryCodeUsed,
+                AuthEventRecord::new().subject_user(actor.user, ""),
+            )
+            .await;
+        }
+        audit::succeeded(
+            &self.pool,
+            AuthEvent::SensitiveActionVerified,
+            AuthEventRecord::new()
+                .subject_user(actor.user, "")
+                .detail(actor.session.to_string()),
+        )
+        .await;
         Ok(Response::new(TwoFactorEmpty {}))
     }
     async fn get_status(
@@ -454,7 +628,8 @@ impl TwoFactorAuth for TwoFactorService {
         Ok(Response::new(TwoFactorStatus {
             enabled,
             recovery_codes_remaining: remaining.max(0) as u32,
-            can_replace_codes_from_recovery_session: enabled && can_replace_codes_from_recovery_session,
+            can_replace_codes_from_recovery_session: enabled
+                && can_replace_codes_from_recovery_session,
             setup_available: crypto::encryption_key().is_ok(),
         }))
     }
@@ -468,12 +643,16 @@ impl TwoFactorAuth for TwoFactorService {
         let key = crypto::encryption_key()?;
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
         let (username, _) = account(&mut tx, actor).await?;
-        security_policy::verify_password_on(&mut tx, actor, &request.get_ref().current_password).await?;
+        security_policy::verify_password_on(&mut tx, actor, &request.get_ref().current_password)
+            .await?;
         security_policy::require_on(&mut tx, actor, Access::Sensitive, true).await?;
         let state = factor(&mut tx, actor.user).await?;
         available(&state)?;
         if state.secret.is_some() {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5d3995ccd31c"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-5d3995ccd31c",
+            ));
         }
         let secret = totp_rs::Secret::generate();
         let encrypted = crypto::seal(&key, actor.user, secret.as_bytes())?;
@@ -484,7 +663,8 @@ impl TwoFactorAuth for TwoFactorService {
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(crate::error::internal)?;
-        let (secret, otpauth_uri, qr_png_base64) = crypto::provisioning(secret.as_bytes(), &username, server)?;
+        let (secret, otpauth_uri, qr_png_base64) =
+            crypto::provisioning(secret.as_bytes(), &username, server)?;
         tx.commit().await.map_err(crate::error::internal)?;
         Ok(Response::new(TotpSetup {
             secret,
@@ -510,19 +690,22 @@ impl TwoFactorAuth for TwoFactorService {
             || state.pending_epoch != Some(actor.epoch)
             || state.pending_expires.is_none_or(|v| v <= sessions::now())
         {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-0399fc9821df"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-0399fc9821df",
+            ));
         }
-        let encrypted = state
-            .pending_secret
-            .as_deref()
-            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-5fec36559612"))?;
+        let encrypted = state.pending_secret.as_deref().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-5fec36559612")
+        })?;
         let secret = crypto::open(&crypto::encryption_key()?, actor.user, encrypted)?;
         let Some(step) = crypto::verify(
             &secret,
             &request.get_ref().authenticator_code,
             sessions::now(),
             -1,
-        )? else {
+        )?
+        else {
             let result = failure(&mut tx, actor.user, &state).await;
             tx.commit().await.map_err(crate::error::internal)?;
             return Err(result.unwrap_err());
@@ -678,8 +861,14 @@ impl TwoFactorAuth for TwoFactorService {
             .await;
         }
         if ssh_key.is_some() {
-            audit::succeeded(&self.pool, AuthEvent::SshKeyLogin,
-                AuthEventRecord::new().subject_user(user, &username).detail(&session.session_id)).await;
+            audit::succeeded(
+                &self.pool,
+                AuthEvent::SshKeyLogin,
+                AuthEventRecord::new()
+                    .subject_user(user, &username)
+                    .detail(&session.session_id),
+            )
+            .await;
         }
         Ok(Response::new(VerifiedLogin {
             session: Some(session),

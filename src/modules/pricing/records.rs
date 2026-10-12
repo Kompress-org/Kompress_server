@@ -13,7 +13,10 @@ pub(super) async fn read(
     version: Option<i64>,
 ) -> Result<PhysicalRow<String>, Status> {
     if row_id <= 0 || version.is_some_and(|version| version <= 0) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e0a47afbe306"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-e0a47afbe306",
+        ));
     }
     let source = table_source::load(&mut *connection, table_id).await?;
     let query = format!(
@@ -38,7 +41,10 @@ pub(super) async fn read(
         .await
         .map_err(crate::error::internal)?;
     if fields.is_empty() {
-        return Err(crate::i18n::status(tonic::Code::NotFound, "server-67e319aa1d49"));
+        return Err(crate::i18n::status(
+            tonic::Code::NotFound,
+            "server-67e319aa1d49",
+        ));
     }
     let values = fields
         .iter()
@@ -53,7 +59,10 @@ pub(super) async fn read(
         })
         .collect::<Result<HashMap<_, _>, Status>>()?;
     if values.get("deleted").is_some_and(|value| value == "true") {
-        return Err(crate::i18n::status(tonic::Code::NotFound, "server-2f259ec72964"));
+        return Err(crate::i18n::status(
+            tonic::Code::NotFound,
+            "server-2f259ec72964",
+        ));
     }
     Ok(PhysicalRow::from_storage(values))
 }
@@ -70,7 +79,11 @@ pub(super) fn id(row: &PhysicalRow<String>, physical: &str) -> Result<i64, Statu
         .ok()
         .filter(|id| *id > 0)
         .ok_or_else(|| {
-            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-cee279334ce0", &[("v0", format!("{}", physical))])
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-cee279334ce0",
+                &[("v0", format!("{}", physical))],
+            )
         })
 }
 

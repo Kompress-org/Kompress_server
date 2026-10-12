@@ -50,8 +50,10 @@ pub async fn get_dependencies_for_script(
 
     let mut out = Vec::new();
     for r in rows {
-        let context = serde_json::from_value::<ScriptDependencyContext>(r.context_info
-            .ok_or_else(|| anyhow::anyhow!("Script dependency is missing its context"))?)?;
+        let context = serde_json::from_value::<ScriptDependencyContext>(
+            r.context_info
+                .ok_or_else(|| anyhow::anyhow!("Script dependency is missing its context"))?,
+        )?;
         let dependency_type: DependencyKind = r.dependency_type.parse()?;
         if context.kind() != dependency_type {
             anyhow::bail!("Script dependency kind does not match its context");

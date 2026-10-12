@@ -1,5 +1,5 @@
-use jiff_sqlx::ToSqlx;
 use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
@@ -35,7 +35,10 @@ pub(super) async fn publish(
     let publication: String = row.try_get("publication").map_err(crate::error::internal)?;
     let list_name: String = row.try_get("name").map_err(crate::error::internal)?;
     if Publication::parse(&publication)? != Publication::Published {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-604dcfc5ca93"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-604dcfc5ca93",
+        ));
     }
     let source = PriceSource::load(
         &mut **tx,
@@ -66,7 +69,10 @@ pub(super) async fn publish(
         entries: source.entries(&mut **tx, list_id).await?,
     };
     if prices.entries.is_empty() {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-34c369b7e720"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-34c369b7e720",
+        ));
     }
     let (snapshot, fingerprint) = RevisionSnapshot::capture(&prices)?.encode()?;
     let id = sqlx::query_scalar::<_, i64>(
@@ -131,7 +137,10 @@ pub(super) async fn effective(
             || prices.currency != currency
             || !prices.validity.contains(date)
         {
-            return Err(crate::i18n::status(tonic::Code::DataLoss, "server-45edc40ca99a"));
+            return Err(crate::i18n::status(
+                tonic::Code::DataLoss,
+                "server-45edc40ca99a",
+            ));
         }
         Ok(PublishedRevision {
             id: row.try_get("id").map_err(crate::error::internal)?,

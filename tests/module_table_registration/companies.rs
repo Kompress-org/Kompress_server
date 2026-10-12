@@ -6,42 +6,107 @@ use server::modules::companies::grpc::CompaniesService;
 #[serial_test::serial]
 async fn company_directories_enable_independently_and_keep_manual_rows_separate(pool: PgPool) {
     let (db, actor) = setup(&pool).await;
-    server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
-        profile_name: "directories".into(), table_name: "notes".into(),
-        columns: vec![td::ColumnDefinition {
-            name: "Note".into(), field_type: "text".into(), ..Default::default()
-        }],
-        ..Default::default()
-    }).await.unwrap();
-    set_modules(&db, actor, "directories", &["companies_sk_cz"]).await.unwrap();
+    server::table_definition::post_table_definition(
+        &db,
+        td::PostTableDefinitionRequest {
+            profile_name: "directories".into(),
+            table_name: "notes".into(),
+            columns: vec![td::ColumnDefinition {
+                name: "Note".into(),
+                field_type: "text".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    set_modules(&db, actor, "directories", &["companies_sk_cz"])
+        .await
+        .unwrap();
     let service = CompaniesService::new(pool.clone()).unwrap();
     let search = |directory: CompanyDirectory| SearchCompaniesRequest {
-        profile_name: "directories".into(), query: "Shared".into(),
-        registry_lookup: RegistryLookup::SavedOnly.into(), directory: directory.into(),
+        profile_name: "directories".into(),
+        query: "Shared".into(),
+        registry_lookup: RegistryLookup::SavedOnly.into(),
+        directory: directory.into(),
     };
-    assert!(service.search_companies(request(actor, search(CompanyDirectory::SkCz))).await.is_ok());
-    assert!(service.search_companies(request(actor, search(CompanyDirectory::International))).await.is_err());
-    set_modules(&db, actor, "directories", &["companies"]).await.unwrap();
-    assert!(service.search_companies(request(actor, search(CompanyDirectory::International))).await.is_ok());
-    assert!(service.search_companies(request(actor, search(CompanyDirectory::SkCz))).await.is_err());
-    set_modules(&db, actor, "directories", &["companies", "companies_sk_cz"]).await.unwrap();
+    assert!(
+        service
+            .search_companies(request(actor, search(CompanyDirectory::SkCz)))
+            .await
+            .is_ok()
+    );
+    assert!(
+        service
+            .search_companies(request(actor, search(CompanyDirectory::International)))
+            .await
+            .is_err()
+    );
+    set_modules(&db, actor, "directories", &["companies"])
+        .await
+        .unwrap();
+    assert!(
+        service
+            .search_companies(request(actor, search(CompanyDirectory::International)))
+            .await
+            .is_ok()
+    );
+    assert!(
+        service
+            .search_companies(request(actor, search(CompanyDirectory::SkCz)))
+            .await
+            .is_err()
+    );
+    set_modules(&db, actor, "directories", &["companies", "companies_sk_cz"])
+        .await
+        .unwrap();
 
     let (indexer, _receiver) = tokio::sync::mpsc::channel(16);
-    for (directory, country) in [(CompanyDirectory::SkCz, "CZ"), (CompanyDirectory::International, "DE")] {
-        server::tables_data::post_table_data(&db, data::PostTableDataRequest {
-            profile_name: "directories".into(), table_name: directory.manual_table().into(),
-            data: HashMap::from([("name".into(), text("Shared name")), ("country_code".into(), text(country))]),
-        }, &indexer).await.unwrap();
+    for (directory, country) in [
+        (CompanyDirectory::SkCz, "CZ"),
+        (CompanyDirectory::International, "DE"),
+    ] {
+        server::tables_data::post_table_data(
+            &db,
+            data::PostTableDataRequest {
+                profile_name: "directories".into(),
+                table_name: directory.manual_table().into(),
+                data: HashMap::from([
+                    ("name".into(), text("Shared name")),
+                    ("country_code".into(), text(country)),
+                ]),
+            },
+            &indexer,
+        )
+        .await
+        .unwrap();
     }
-    for (directory, country) in [(CompanyDirectory::SkCz, "CZ"), (CompanyDirectory::International, "DE")] {
-        let found = service.search_companies(request(actor, search(directory))).await.unwrap().into_inner();
+    for (directory, country) in [
+        (CompanyDirectory::SkCz, "CZ"),
+        (CompanyDirectory::International, "DE"),
+    ] {
+        let found = service
+            .search_companies(request(actor, search(directory)))
+            .await
+            .unwrap()
+            .into_inner();
         assert_eq!(found.suggestions.len(), 1);
         let row = &found.suggestions[0];
         assert_eq!(row.details.as_ref().unwrap().country_code, country);
-        let selection = service.select_company(request(actor, SelectCompanyRequest {
-            profile_name: "directories".into(), directory: directory.into(),
-            key: row.key.clone(), preview: row.details.clone(),
-        })).await.unwrap().into_inner();
+        let selection = service
+            .select_company(request(
+                actor,
+                SelectCompanyRequest {
+                    profile_name: "directories".into(),
+                    directory: directory.into(),
+                    key: row.key.clone(),
+                    preview: row.details.clone(),
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner();
         assert!(selection.id > 0);
         assert_eq!(selection.details.as_ref().unwrap().country_code, country);
     }
@@ -234,9 +299,12 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
         data::PostTableDataRequest {
             profile_name: "first".into(),
             table_name: "orders".into(),
-            data: HashMap::from([("Company".into(), prost_types::Value {
-                kind: Some(prost_types::value::Kind::NullValue(0)),
-            })]),
+            data: HashMap::from([(
+                "Company".into(),
+                prost_types::Value {
+                    kind: Some(prost_types::value::Kind::NullValue(0)),
+                },
+            )]),
         },
         &indexer,
     )

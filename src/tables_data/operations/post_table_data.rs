@@ -1,8 +1,6 @@
 // src/tables_data/operations/post_table_data.rs
 
-use crate::table_definition::models::{
-    is_ledger_backed, map_field_type,
-};
+use crate::table_definition::models::{is_ledger_backed, map_field_type};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{PostTableDataRequest, PostTableDataResponse};
 use prost_types::value::Kind;
@@ -45,8 +43,7 @@ use super::computed_value::{ComparedValueSource, ComputedValues, request_value, 
 use super::integer_value::{bigint_column, integer_column};
 use super::link_display::LinkDisplayCache;
 use super::{
-    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure,
-    wait_before_transaction_retry,
+    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
 };
 use super::{computed_value_mismatch_status, row_id_conflict_status};
 
@@ -187,7 +184,11 @@ pub(crate) async fn post_table_data_server_computed(
         None,
         None,
         Some(actor_id),
-        Some(PostIdempotency { actor_id, key: idempotency_key, request_hash }),
+        Some(PostIdempotency {
+            actor_id,
+            key: idempotency_key,
+            request_hash,
+        }),
         None,
         ComputedValues::Server,
     )
@@ -244,7 +245,11 @@ fn post_request_hash(
             Some(Kind::NullValue(_)) => hasher.update([3]),
             None => hasher.update([4]),
             Some(Kind::StructValue(_)) | Some(Kind::ListValue(_)) => {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-533a8a2c5f10", &[("v0", format!("{}", name))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-533a8a2c5f10",
+                    &[("v0", format!("{}", name))],
+                ));
             }
         }
     }
@@ -390,7 +395,8 @@ async fn post_table_data_attempt(
     .fetch_optional(db_pool)
     .await
     .map_err(|e| crate::error::internal(format!("Table lookup error: {}", e)))?;
-    let table_def = table_def.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
+    let table_def = table_def
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
 
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
@@ -398,28 +404,39 @@ async fn post_table_data_attempt(
     let column_mappings = load_table_column_mappings(db_pool, table_def.id, &stored_columns)
         .await
         .map_err(|e| crate::error::internal(format!("Column mapping lookup error: {}", e)))?;
-    let value_bindings = crate::capabilities::registry().load_value_bindings(db_pool, table_def.id).await?;
-    let mut column_names = crate::catalog::shared::row_data::ColumnNames::from_mappings(&column_mappings)?;
+    let value_bindings = crate::capabilities::registry()
+        .load_value_bindings(db_pool, table_def.id)
+        .await?;
+    let mut column_names =
+        crate::catalog::shared::row_data::ColumnNames::from_mappings(&column_mappings)?;
     value_bindings.add_input_names(&mut column_names)?;
     let mut import_display_columns = None;
     let mut reference_match = common::proto::komp_ac::tables_data::ImportReferenceMatch::Key;
     let mut data = match input {
-        IncomingRow::Import { data, display_columns, reference_match: mode } => {
+        IncomingRow::Import {
+            data,
+            display_columns,
+            reference_match: mode,
+        } => {
             reference_match = mode;
             import_display_columns = Some(display_columns);
             data
-        },
+        }
         IncomingRow::Public(data) => crate::catalog::shared::row_data::PhysicalRow::from_public(
-            data, &column_names, &["deleted"],
+            data,
+            &column_names,
+            &["deleted"],
         )?,
         IncomingRow::Physical(data) => data,
     };
     let import_assertions = if import_display_columns.is_some() {
-        let transaction = external_transaction.as_deref_mut()
+        let transaction = external_transaction
+            .as_deref_mut()
             .ok_or_else(|| crate::error::internal("Import requires a transaction"))?;
-        Some(super::link_projections::take_import_assertions(
-            transaction, table_def.id, &mut data,
-        ).await?)
+        Some(
+            super::link_projections::take_import_assertions(transaction, table_def.id, &mut data)
+                .await?,
+        )
     } else {
         None
     };
@@ -428,12 +445,19 @@ async fn post_table_data_attempt(
         data.keys().map(String::as_str),
         true,
     )?;
-    let stored_columns = crate::catalog::shared::row_data::physical_column_definitions(&stored_columns, &column_mappings)?;
+    let stored_columns = crate::catalog::shared::row_data::physical_column_definitions(
+        &stored_columns,
+        &column_mappings,
+    )?;
     if let Some(column) = stored_columns
         .iter()
         .find(|column| is_ledger_backed(column) && data.contains_key(&column.name))
     {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-698d671d164a", &[("v0", format!("{}", column_names.alias(&column.name)?))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-698d671d164a",
+            &[("v0", format!("{}", column_names.alias(&column.name)?))],
+        ));
     }
 
     let money_mappings = column_mappings
@@ -446,7 +470,14 @@ async fn post_table_data_attempt(
     for col_def in &stored_columns {
         let col_name = col_def.name.clone();
         let sql_type = map_field_type(&col_def.field_type).map_err(|e| {
-            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d6c075c2ad9e", &[("v0", format!("{}", col_name)), ("detail1", format!("{}", e))])
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-d6c075c2ad9e",
+                &[
+                    ("v0", format!("{}", col_name)),
+                    ("detail1", format!("{}", e)),
+                ],
+            )
         })?;
         logical_types.insert(col_name.clone(), col_def.field_type.clone());
         columns.push((col_name, sql_type));
@@ -455,7 +486,8 @@ async fn post_table_data_attempt(
     let validation_column_types = column_types
         .iter()
         .map(|(name, sql_type)| {
-            let validation_type = logical_types.get(name)
+            let validation_type = logical_types
+                .get(name)
                 .and_then(|field_type| crate::capabilities::registry().validation_type(field_type))
                 .map(str::to_string)
                 .unwrap_or_else(|| sql_type.clone());
@@ -468,13 +500,7 @@ async fn post_table_data_attempt(
     // renamed parent, is still found.
     let companions = CompanionColumns::from_mappings(&column_mappings);
     super::link_projections::reject_user_writes(db_pool, table_def.id, &data).await?;
-    enrich_phone_values(
-        &mut data,
-        &logical_types,
-        &companions,
-        phone_country,
-        true,
-    )?;
+    enrich_phone_values(&mut data, &logical_types, &companions, phone_country, true)?;
     enrich_iban_values(&mut data, &logical_types, &companions)?;
     validate_credit_card_values(&mut data, &logical_types)?;
     validate_email_address_values(&mut data, &logical_types)?;
@@ -502,21 +528,25 @@ async fn post_table_data_attempt(
         table_name: &table_name,
         qualified_table: &qualified_table,
     };
-    crate::capabilities::registry().row_input(
-        db_pool,
-        &mut crate::capabilities::RowInput {
-            reference_match,
-            table: capability_table,
-            mutation: crate::capabilities::RowMutation::Insert,
-            columns: &stored_columns,
-            names: &column_names,
-            data: &mut data,
-            options: capability_values,
-        },
-    ).await?;
+    crate::capabilities::registry()
+        .row_input(
+            db_pool,
+            &mut crate::capabilities::RowInput {
+                reference_match,
+                table: capability_table,
+                mutation: crate::capabilities::RowMutation::Insert,
+                columns: &stored_columns,
+                names: &column_names,
+                data: &mut data,
+                options: capability_values,
+            },
+        )
+        .await?;
 
     if let Some(mut display_columns) = import_display_columns {
-        let bindings = crate::capabilities::registry().load_value_bindings(db_pool, table_def.id).await?;
+        let bindings = crate::capabilities::registry()
+            .load_value_bindings(db_pool, table_def.id)
+            .await?;
         let imports = bindings.import_bindings();
         display_columns.retain(|name| !imports.iter().any(|binding| name == binding.physical_name));
         super::link_display::resolve_import_link_display_values(
@@ -525,13 +555,19 @@ async fn post_table_data_attempt(
             &display_columns,
             &mut data,
             link_display_cache.as_deref_mut(),
-        ).await?;
+        )
+        .await?;
         if let Some(assertions) = import_assertions {
-            let transaction = external_transaction.as_deref_mut()
+            let transaction = external_transaction
+                .as_deref_mut()
                 .ok_or_else(|| crate::error::internal("Import requires a transaction"))?;
             super::link_projections::verify_import_assertions(
-                transaction, table_def.id, &data, assertions,
-            ).await?;
+                transaction,
+                table_def.id,
+                &data,
+                assertions,
+            )
+            .await?;
         }
     }
 
@@ -555,13 +591,18 @@ async fn post_table_data_attempt(
     let user_columns: Vec<&String> = columns.iter().map(|(name, _)| name).collect();
     for key in data.keys() {
         if !system_columns_set.contains(key.as_str()) && !user_columns.contains(&&key.to_string()) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-9d4241e07afd", &[("v0", format!("{}", key))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-9d4241e07afd",
+                &[("v0", format!("{}", key))],
+            ));
         }
     }
 
     let validations = load_runtime_validations(db_pool, table_def.id).await?;
 
-    let mut string_data_for_scripts = crate::catalog::shared::row_data::PhysicalRow::from_storage(HashMap::new());
+    let mut string_data_for_scripts =
+        crate::catalog::shared::row_data::PhysicalRow::from_storage(HashMap::new());
     for (key, proto_value) in data.iter() {
         let str_val = match &proto_value.kind {
             Some(Kind::StringValue(s)) => s.to_string(),
@@ -569,12 +610,15 @@ async fn post_table_data_attempt(
             Some(Kind::BoolValue(b)) => b.to_string(),
             Some(Kind::NullValue(_)) | None => String::new(),
             Some(Kind::StructValue(_)) | Some(Kind::ListValue(_)) => {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c1bc2dfe8987", &[("v0", format!("{}", key))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-c1bc2dfe8987",
+                    &[("v0", format!("{}", key))],
+                ));
             }
         };
         string_data_for_scripts.insert(key.clone(), str_val);
     }
-
 
     // Execute validation scripts and every resulting write in one transaction. Bulk/import
     // callers lend us their transaction; ordinary single-row posts own and commit one here.
@@ -599,25 +643,28 @@ async fn post_table_data_attempt(
     }
     let tx = transaction.as_mut();
 
-    let capability_state = crate::capabilities::registry().prepare_write(
-        &mut *tx,
-        &mut crate::capabilities::RowInput {
-            reference_match,
-            table: capability_table,
-            mutation: crate::capabilities::RowMutation::Insert,
-            columns: &stored_columns,
-            names: &column_names,
-            data: &mut data,
-            options: capability_values,
-        },
-    ).await?;
+    let capability_state = crate::capabilities::registry()
+        .prepare_write(
+            &mut *tx,
+            &mut crate::capabilities::RowInput {
+                reference_match,
+                table: capability_table,
+                mutation: crate::capabilities::RowMutation::Insert,
+                columns: &stored_columns,
+                names: &column_names,
+                data: &mut data,
+                options: capability_values,
+            },
+        )
+        .await?;
     let link_writes =
-        super::link_projections::resolve_writes(&mut *tx, table_def.id, &data, None)
-            .await?;
+        super::link_projections::resolve_writes(&mut *tx, table_def.id, &data, None).await?;
     let link_version_writes = link_writes.versions;
     let projection_writes = link_writes.projections;
     let mut validation_data = data.clone();
-    validation_data.extend(super::link_projections::validation_values(&projection_writes));
+    validation_data.extend(super::link_projections::validation_values(
+        &projection_writes,
+    ));
     validate_post_input(&validations, &validation_column_types, &validation_data)?;
     for projection in &projection_writes {
         string_data_for_scripts.insert(
@@ -664,7 +711,10 @@ async fn post_table_data_attempt(
                 || previous.1 != table_name
                 || previous.2 != idempotency.request_hash
             {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-d186595a99cf"));
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-d186595a99cf",
+                ));
             }
 
             let (Some(inserted_id), Some(row_revision)) = (previous.3, previous.4) else {
@@ -724,7 +774,13 @@ async fn post_table_data_attempt(
         let user_value = match string_data_for_scripts.get(&target_column) {
             Some(value) => Some(value.clone()),
             None if computed == ComputedValues::Server => None,
-            None => return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-15659259e089", &[("v0", format!("{}", target_column))])),
+            None => {
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-15659259e089",
+                    &[("v0", format!("{}", target_column))],
+                ));
+            }
         };
 
         // Execute script to calculate expected value
@@ -750,7 +806,14 @@ async fn post_table_data_attempt(
         )
         .await
         .map_err(|e| {
-            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-bd3109af328e", &[("v0", format!("{}", target_label)), ("detail1", format!("{}", e))])
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-bd3109af328e",
+                &[
+                    ("v0", format!("{}", target_label)),
+                    ("detail1", format!("{}", e)),
+                ],
+            )
         })?;
         let elapsed_ms = phase_start.elapsed().as_millis();
         script_engine_ms += script_engine_started.elapsed().as_millis();
@@ -764,7 +827,10 @@ async fn post_table_data_attempt(
             .ok_or_else(|| crate::error::internal("Script returned no values"))?;
 
         let Some(user_value) = user_value else {
-            data.insert(target_column.clone(), request_value(target_sql_type, &expected_value)?);
+            data.insert(
+                target_column.clone(),
+                request_value(target_sql_type, &expected_value)?,
+            );
             string_data_for_scripts.insert(target_column, expected_value);
             continue;
         };
@@ -775,7 +841,14 @@ async fn post_table_data_attempt(
             target_mapping,
             ComparedValueSource::Request,
         )? {
-            return Err(computed_value_mismatch_status(crate::i18n::text_args("server-detail-03b9bf6b9b80", &[("v0", format!("{}", target_label)), ("v1", format!("{}", expected_value)), ("v2", format!("{}", user_value))])));
+            return Err(computed_value_mismatch_status(crate::i18n::text_args(
+                "server-detail-03b9bf6b9b80",
+                &[
+                    ("v0", format!("{}", target_label)),
+                    ("v1", format!("{}", expected_value)),
+                    ("v2", format!("{}", user_value)),
+                ],
+            )));
         }
     }
 
@@ -785,20 +858,22 @@ async fn post_table_data_attempt(
     let mut placeholders = Vec::new();
     let mut param_idx = 1;
 
-    crate::capabilities::registry().row(
-        &mut *tx,
-        crate::capabilities::RowPhase::BeforeWrite,
-        &crate::capabilities::RowContext {
-            table: capability_table,
-            mutation: crate::capabilities::RowMutation::Insert,
-            record_id: None,
-            revision: 0,
-            actor_id: selected_by_user_id,
-            previous: None,
-            changes: Some(&data),
-            options: capability_values,
-        },
-    ).await?;
+    crate::capabilities::registry()
+        .row(
+            &mut *tx,
+            crate::capabilities::RowPhase::BeforeWrite,
+            &crate::capabilities::RowContext {
+                table: capability_table,
+                mutation: crate::capabilities::RowMutation::Insert,
+                record_id: None,
+                revision: 0,
+                actor_id: selected_by_user_id,
+                previous: None,
+                changes: Some(&data),
+                options: capability_values,
+            },
+        )
+        .await?;
 
     for (col, proto_value) in data.into_inner() {
         let column_label = if system_columns_set.contains(col.as_str()) {
@@ -811,14 +886,25 @@ async fn post_table_data_attempt(
             match col.as_str() {
                 "deleted" => "BOOLEAN",
                 _ if col.ends_with("_id") => "BIGINT",
-                _ => return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-98ef13664fef")),
+                _ => {
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-98ef13664fef",
+                    ));
+                }
             }
         } else {
             columns
                 .iter()
                 .find(|(name, _)| name == &col)
                 .map(|(_, sql_type)| sql_type.as_str())
-                .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-b201b9e8514a", &[("v0", format!("{}", column_label))]))?
+                .ok_or_else(|| {
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-b201b9e8514a",
+                        &[("v0", format!("{}", column_label))],
+                    )
+                })?
         };
 
         // Handle NULL values first
@@ -829,7 +915,11 @@ async fn post_table_data_attempt(
                     "TEXT" => params.add(None::<String>),
                     sql_type if is_temporal_sql_type(sql_type) => {
                         let field_type = logical_types.get(&col).ok_or_else(|| {
-                            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-100b68a9a64d", &[("v0", format!("{}", column_label))])
+                            crate::i18n::status_args(
+                                tonic::Code::InvalidArgument,
+                                "server-template-100b68a9a64d",
+                                &[("v0", format!("{}", column_label))],
+                            )
                         })?;
                         add_null_for_sqlx(&mut params, TemporalType::parse(field_type)?)
                     }
@@ -837,7 +927,11 @@ async fn post_table_data_attempt(
                     "INTEGER" => params.add(None::<i32>),
                     s if s.starts_with("NUMERIC") => params.add(None::<Decimal>),
                     _ => {
-                        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-078d0afee401", &[("v0", format!("{}", sql_type))]));
+                        return Err(crate::i18n::status_args(
+                            tonic::Code::InvalidArgument,
+                            "server-template-078d0afee401",
+                            &[("v0", format!("{}", sql_type))],
+                        ));
                     }
                 }
                 .map_err(|e| {
@@ -860,30 +954,63 @@ async fn post_table_data_attempt(
             "TEXT" => {
                 if let Kind::StringValue(value) = kind {
                     params.add(value).map_err(|e| {
-                        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-e7dc347333a7", &[("v0", format!("{}", column_label)), ("detail1", format!("{}", e))])
+                        crate::i18n::status_args(
+                            tonic::Code::InvalidArgument,
+                            "server-template-e7dc347333a7",
+                            &[
+                                ("v0", format!("{}", column_label)),
+                                ("detail1", format!("{}", e)),
+                            ],
+                        )
                     })?;
                 } else {
-                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-15b62340c99d", &[("v0", format!("{}", column_label))]));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-15b62340c99d",
+                        &[("v0", format!("{}", column_label))],
+                    ));
                 }
             }
             "BOOLEAN" => {
                 if let Kind::BoolValue(val) = kind {
                     params.add(val).map_err(|e| {
-                        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-f59ff4f7d77e", &[("v0", format!("{}", column_label)), ("detail1", format!("{}", e))])
+                        crate::i18n::status_args(
+                            tonic::Code::InvalidArgument,
+                            "server-template-f59ff4f7d77e",
+                            &[
+                                ("v0", format!("{}", column_label)),
+                                ("detail1", format!("{}", e)),
+                            ],
+                        )
                     })?;
                 } else {
-                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-82f2aa72fb14", &[("v0", format!("{}", column_label))]));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-82f2aa72fb14",
+                        &[("v0", format!("{}", column_label))],
+                    ));
                 }
             }
             sql_type if is_temporal_sql_type(sql_type) => {
                 if let Kind::StringValue(value) = kind {
                     let field_type = logical_types.get(&col).ok_or_else(|| {
-                        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-100b68a9a64d", &[("v0", format!("{}", column_label))])
+                        crate::i18n::status_args(
+                            tonic::Code::InvalidArgument,
+                            "server-template-100b68a9a64d",
+                            &[("v0", format!("{}", column_label))],
+                        )
                     })?;
                     let temporal_type = TemporalType::parse(field_type)?;
                     let normalized =
                         parse_for_sqlx(value, temporal_type, user_timezone).map_err(|error| {
-                            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-7e0b1cb26022", &[("v0", format!("{}", column_label)), ("v1", format!("{}", error.message()))])
+                            crate::i18n::status_args(
+                                tonic::Code::InvalidArgument,
+                                "server-template-7e0b1cb26022",
+                                &[
+                                    ("v0", format!("{}", column_label)),
+                                    ("v1", format!("{}", error.message())),
+                                ],
+                            )
                         })?;
                     raw_temporal_values.push((
                         sql_column_name.to_string(),
@@ -891,33 +1018,69 @@ async fn post_table_data_attempt(
                         temporal_type.kind().source_timezone(user_timezone),
                     ));
                     normalized.add_to(&mut params).map_err(|e| {
-                        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-e42e7f0c40a4", &[("v0", format!("{}", column_label)), ("detail1", format!("{}", e))])
+                        crate::i18n::status_args(
+                            tonic::Code::InvalidArgument,
+                            "server-template-e42e7f0c40a4",
+                            &[
+                                ("v0", format!("{}", column_label)),
+                                ("detail1", format!("{}", e)),
+                            ],
+                        )
                     })?;
                 } else {
-                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-54dcb9b2c32c", &[("v0", format!("{}", column_label))]));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-54dcb9b2c32c",
+                        &[("v0", format!("{}", column_label))],
+                    ));
                 }
             }
             "BIGINT" => {
                 let value = bigint_column(kind, column_label)?;
                 params.add(value).map_err(|e| {
-                    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-9b840886c332", &[("v0", format!("{}", column_label)), ("detail1", format!("{}", e))])
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-9b840886c332",
+                        &[
+                            ("v0", format!("{}", column_label)),
+                            ("detail1", format!("{}", e)),
+                        ],
+                    )
                 })?;
             }
             "INTEGER" => {
                 let value = integer_column(kind, column_label)?;
                 params.add(value).map_err(|e| {
-                    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-3a9967ba1d0b", &[("v0", format!("{}", column_label)), ("detail1", format!("{}", e))])
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-3a9967ba1d0b",
+                        &[
+                            ("v0", format!("{}", column_label)),
+                            ("detail1", format!("{}", e)),
+                        ],
+                    )
                 })?;
             }
             s if s.starts_with("NUMERIC") => {
                 // Decimal values must be provided as strings for precise parsing
                 let decimal_val = match kind {
                     Kind::StringValue(s) => parse_decimal_exact(s).map_err(|_| {
-                        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-3e28119d088b", &[("v0", format!("{}", column_label)), ("v1", format!("{}", s))])
+                        crate::i18n::status_args(
+                            tonic::Code::InvalidArgument,
+                            "server-template-3e28119d088b",
+                            &[
+                                ("v0", format!("{}", column_label)),
+                                ("v1", format!("{}", s)),
+                            ],
+                        )
                     })?,
                     // Reject other types to ensure precise decimal handling
                     _ => {
-                        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-696d4792dd1f", &[("v0", format!("{}", column_label))]));
+                        return Err(crate::i18n::status_args(
+                            tonic::Code::InvalidArgument,
+                            "server-template-696d4792dd1f",
+                            &[("v0", format!("{}", column_label))],
+                        ));
                     }
                 };
                 let decimal_val = if let Some(mapping) = money_mappings
@@ -942,11 +1105,22 @@ async fn post_table_data_attempt(
                 };
 
                 params.add(Some(decimal_val)).map_err(|e| {
-                    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-6aab73b12ffc", &[("v0", format!("{}", column_label)), ("detail1", format!("{}", e))])
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-6aab73b12ffc",
+                        &[
+                            ("v0", format!("{}", column_label)),
+                            ("detail1", format!("{}", e)),
+                        ],
+                    )
                 })?;
             }
             _ => {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-9bd0576e2baf", &[("v0", format!("{}", sql_type))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-9bd0576e2baf",
+                    &[("v0", format!("{}", sql_type))],
+                ));
             }
         }
 
@@ -960,7 +1134,11 @@ async fn post_table_data_attempt(
         columns_list.push(super::link_projections::quote(
             &projection.output_physical_name,
         ));
-        placeholders.push(source.projection_parameter(&projection.output_physical_name, param_idx, &projection.sql_type));
+        placeholders.push(source.projection_parameter(
+            &projection.output_physical_name,
+            param_idx,
+            &projection.sql_type,
+        ));
         param_idx += 1;
     }
 
@@ -980,7 +1158,10 @@ async fn post_table_data_attempt(
     }
 
     if columns_list.is_empty() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c515ecaf3da8"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-c515ecaf3da8",
+        ));
     }
 
     // SQL INJECTION chatgpt said its safe I didnt verify
@@ -1003,7 +1184,9 @@ async fn post_table_data_attempt(
             if let Some(status) = dangling_link_status(&e, &column_mappings) {
                 return Err(status);
             }
-            if let Some(status) = crate::capabilities::registry().storage_error(&e, &capability_state) {
+            if let Some(status) =
+                crate::capabilities::registry().storage_error(&e, &capability_state)
+            {
                 return Err(status);
             }
             if let Some(db_err) = e.as_database_error() {
@@ -1011,7 +1194,11 @@ async fn post_table_data_attempt(
                     // Says what the caller's own value was wrong about and
                     // names no column, so its wording is safe to pass on.
                     Some("22P02" | "22003") => {
-                        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-b2f87e98cc99", &[("v0", format!("{}", db_err.message()))]));
+                        return Err(crate::i18n::status_args(
+                            tonic::Code::InvalidArgument,
+                            "server-template-b2f87e98cc99",
+                            &[("v0", format!("{}", db_err.message()))],
+                        ));
                     }
                     Some("42P01") => {
                         return Err(crate::error::internal(format!(
@@ -1024,7 +1211,10 @@ async fn post_table_data_attempt(
                             .constraint()
                             .is_some_and(|constraint| constraint.ends_with("_pkey")) =>
                     {
-                        return Err(row_id_conflict_status(crate::i18n::text_args("server-detail-d7b22c6a8dad", &[("v0", format!("{}", table_name))])));
+                        return Err(row_id_conflict_status(crate::i18n::text_args(
+                            "server-detail-d7b22c6a8dad",
+                            &[("v0", format!("{}", table_name))],
+                        )));
                     }
                     _ => {}
                 }
@@ -1081,7 +1271,10 @@ async fn post_table_data_attempt(
         })?;
     }
 
-    let revision_sql = format!("SELECT row_revision FROM {} current_source WHERE id = $1", qualified_table);
+    let revision_sql = format!(
+        "SELECT row_revision FROM {} current_source WHERE id = $1",
+        qualified_table
+    );
     let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql.clone()))
         .bind(inserted_id)
         .fetch_one(&mut **tx)
@@ -1089,22 +1282,27 @@ async fn post_table_data_attempt(
         .map_err(|error| {
             crate::error::internal(format!("Failed to read inserted row revision: {}", error))
         })?;
-    let capability_output = crate::capabilities::registry().row(
-        &mut *tx,
-        crate::capabilities::RowPhase::AfterWrite,
-        &crate::capabilities::RowContext {
-            table: capability_table,
-            mutation: crate::capabilities::RowMutation::Insert,
-            record_id: Some(inserted_id),
-            revision: row_revision,
-            actor_id: selected_by_user_id,
-            previous: None,
-            changes: None,
-            options: capability_values,
-        },
-    ).await?;
+    let capability_output = crate::capabilities::registry()
+        .row(
+            &mut *tx,
+            crate::capabilities::RowPhase::AfterWrite,
+            &crate::capabilities::RowContext {
+                table: capability_table,
+                mutation: crate::capabilities::RowMutation::Insert,
+                record_id: Some(inserted_id),
+                revision: row_revision,
+                actor_id: selected_by_user_id,
+                previous: None,
+                changes: None,
+                options: capability_values,
+            },
+        )
+        .await?;
     let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
-        .bind(inserted_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        .bind(inserted_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
     enqueue_search_index_job(
         &mut *tx,
         &profile_name,
@@ -1178,7 +1376,8 @@ async fn post_table_data_attempt(
         module_records: Vec::new(),
     };
     crate::capabilities::registry().decorate_response(
-        &capability_output, &mut crate::capabilities::RowResponse::Insert(&mut response),
+        &capability_output,
+        &mut crate::capabilities::RowResponse::Insert(&mut response),
     );
     Ok(response)
 }
@@ -1190,23 +1389,35 @@ mod capability_tests {
 
     #[test]
     fn idempotency_includes_domain_options_and_ignores_input_map_order() {
-        let value = |text: &str| prost_types::Value { kind: Some(Kind::StringValue(text.to_string())) };
+        let value = |text: &str| prost_types::Value {
+            kind: Some(Kind::StringValue(text.to_string())),
+        };
         let mut request = PostTableDataRequest {
             profile_name: "books".to_string(),
             table_name: "entries".to_string(),
             data: HashMap::from([("a".to_string(), value("1")), ("b".to_string(), value("2"))]),
         };
-        let first = RowOptionsRequest::Accounting(crate::currency_conversion::CurrencyConversionOptions {
-            module_id: "exchange_rates".into(), options_json: "{}".into(),
-        }).prepare();
-        let second = RowOptionsRequest::Accounting(crate::currency_conversion::CurrencyConversionOptions {
-            module_id: "exchange_rates".into(), options_json: "{\"policy\":\"custom\"}".into(),
-        }).prepare();
+        let first =
+            RowOptionsRequest::Accounting(crate::currency_conversion::CurrencyConversionOptions {
+                module_id: "exchange_rates".into(),
+                options_json: "{}".into(),
+            })
+            .prepare();
+        let second =
+            RowOptionsRequest::Accounting(crate::currency_conversion::CurrencyConversionOptions {
+                module_id: "exchange_rates".into(),
+                options_json: "{\"policy\":\"custom\"}".into(),
+            })
+            .prepare();
         let hash = post_request_hash(&request, Some(&first)).unwrap();
         assert_ne!(hash, post_request_hash(&request, Some(&second)).unwrap());
         assert_ne!(hash, post_request_hash(&request, None).unwrap());
-        request.data = HashMap::from([("b".to_string(), value("2")), ("a".to_string(), value("1"))]);
-        assert_eq!(hash, post_request_hash(&request, Some(&first.clone())).unwrap());
+        request.data =
+            HashMap::from([("b".to_string(), value("2")), ("a".to_string(), value("1"))]);
+        assert_eq!(
+            hash,
+            post_request_hash(&request, Some(&first.clone())).unwrap()
+        );
     }
 }
 
@@ -1224,6 +1435,18 @@ fn insert_futures_are_send(
     link_display_cache: &mut LinkDisplayCache,
 ) {
     fn assert_send<T: Send>(_: &T) {}
-    assert_send(&insert_row_in_transaction(db_pool, transaction, insert, indexer_tx, link_display_cache));
-    assert_send(&post_table_data_server_computed(db_pool, request, Uuid::nil(), Uuid::nil(), indexer_tx));
+    assert_send(&insert_row_in_transaction(
+        db_pool,
+        transaction,
+        insert,
+        indexer_tx,
+        link_display_cache,
+    ));
+    assert_send(&post_table_data_server_computed(
+        db_pool,
+        request,
+        Uuid::nil(),
+        Uuid::nil(),
+        indexer_tx,
+    ));
 }

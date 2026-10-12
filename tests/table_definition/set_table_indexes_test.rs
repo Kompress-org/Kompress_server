@@ -1,12 +1,9 @@
-use server::db::DatabaseContext;
 use crate::common::{setup_isolated_db, superadmin_request, unique_profile_name};
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, GetProfileDetailsRequest, PostTableDefinitionRequest,
-    SetTableIndexesRequest,
+    ColumnDefinition, GetProfileDetailsRequest, PostTableDefinitionRequest, SetTableIndexesRequest,
 };
-use server::table_definition::{
-    get_profile_details, post_table_definition, set_table_indexes,
-};
+use server::db::DatabaseContext;
+use server::table_definition::{get_profile_details, post_table_definition, set_table_indexes};
 use tonic::Code;
 
 fn text_column(name: &str) -> ColumnDefinition {
@@ -41,9 +38,8 @@ async fn changes_indexes_after_rows_have_been_stored() {
     let profile_name = unique_profile_name();
     create_table(&pool, &profile_name).await;
 
-    let insert = format!(
-        r#"INSERT INTO "{profile_name}"."records" ("1", "2") VALUES ('C-1', 'First')"#
-    );
+    let insert =
+        format!(r#"INSERT INTO "{profile_name}"."records" ("1", "2") VALUES ('C-1', 'First')"#);
     sqlx::query(sqlx::AssertSqlSafe(insert))
         .execute(&pool)
         .await
@@ -71,8 +67,16 @@ async fn changes_indexes_after_rows_have_been_stored() {
     .fetch_all(&pool)
     .await
     .expect("physical indexes should load");
-    assert!(physical_indexes.iter().any(|index| index == "idx_records_2"));
-    assert!(!physical_indexes.iter().any(|index| index == "idx_records_1"));
+    assert!(
+        physical_indexes
+            .iter()
+            .any(|index| index == "idx_records_2")
+    );
+    assert!(
+        !physical_indexes
+            .iter()
+            .any(|index| index == "idx_records_1")
+    );
 
     let details = get_profile_details(
         &pool,

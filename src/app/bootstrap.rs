@@ -1,32 +1,30 @@
 use tonic::transport::Server;
 use tonic_reflection::server::Builder as ReflectionBuilder;
 
-use crate::modules::accounting::grpc::AccountingServiceImpl;
-use crate::modules::financial_reports_basic::grpc::FinancialReportsService;
 use crate::analytics::{
     AnalyticsEngine, AnalyticsRuntime, AnalyticsServiceImpl, AnalyticsServiceServer,
 };
 use crate::auth::grpc::AuthServiceImpl;
 use crate::auth::middleware::AuthLayer;
-use crate::reporting::{ReportingServiceImpl, ReportingServiceServer};
 use crate::db::{DatabaseConfig, DatabaseMode};
 use crate::documents::grpc::DocumentDataServiceImpl;
 use crate::dump::grpc::BackupServiceImpl;
+use crate::modules::accounting::grpc::AccountingServiceImpl;
+use crate::modules::exchange_rates::application::grpc::ExchangeRateServiceImpl;
 use crate::modules::exchange_rates::ecb::grpc::EcbServiceImpl;
 use crate::modules::exchange_rates::ecb::spawn_ecb_importer;
-use crate::modules::exchange_rates::application::grpc::ExchangeRateServiceImpl;
+use crate::modules::financial_reports_basic::grpc::FinancialReportsService;
+use crate::reporting::{ReportingServiceImpl, ReportingServiceServer};
 use crate::search::structured::Search2Service;
-use crate::search::{
-    IndexCommand, SearchAdminService, SearchAdminServiceServer,
-    SearchHealthService, SearchHealthServiceServer,
-};
 #[cfg(feature = "tantivy")]
 use crate::search::{
-    AuthorizedSearchService, SearcherServer, indexer_task,
-    initialize_search_indexes, synchronize_search_index,
+    AuthorizedSearchService, SearcherServer, indexer_task, initialize_search_indexes,
+    synchronize_search_index,
 };
-#[cfg(feature = "tantivy")]
-use search::SearcherService;
+use crate::search::{
+    IndexCommand, SearchAdminService, SearchAdminServiceServer, SearchHealthService,
+    SearchHealthServiceServer,
+};
 use crate::table_definition::grpc::TableDefinitionService;
 use crate::table_script::grpc::TableScriptService;
 use crate::table_structure::grpc::TableStructureHandler;
@@ -35,8 +33,9 @@ use crate::tables_data::grpc::TablesDataService;
 use crate::tables_data::idempotency_cleanup::spawn_post_idempotency_cleanup;
 use common::proto::komp_ac::FILE_DESCRIPTOR_SET;
 use common::proto::komp_ac::{
-    accounting::accounting_server::AccountingServer, auth::auth_service_server::AuthServiceServer,
+    accounting::accounting_server::AccountingServer,
     accounting::financial_reports_server::FinancialReportsServer,
+    auth::auth_service_server::AuthServiceServer,
     backup::backup_service_server::BackupServiceServer,
     document_data::document_data_service_server::DocumentDataServiceServer,
     ecb::ecb_service_server::EcbServiceServer,
@@ -48,10 +47,12 @@ use common::proto::komp_ac::{
     table_validation::table_validation_service_server::TableValidationServiceServer,
     tables_data::tables_data_server::TablesDataServer,
 };
+#[cfg(feature = "tantivy")]
+use search::SearcherService;
 use std::path::Path;
-use std::sync::{Arc, atomic::AtomicBool};
 #[cfg(feature = "tantivy")]
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, atomic::AtomicBool};
 use tokio::sync::mpsc;
 #[cfg(feature = "tantivy")]
 use tokio::time::{Duration, sleep};
@@ -89,10 +90,12 @@ pub async fn run_server(
     let (indexer_tx, indexer_rx) = mpsc::channel::<IndexCommand>(100); // Buffer of 100 messages
     let search_ready = Arc::new(AtomicBool::new(false));
     #[cfg(feature = "tantivy")]
-    let (search_backend, indexer_worker) = start_search_indexer(&db_pool, indexer_rx, search_ready.clone());
+    let (search_backend, indexer_worker) =
+        start_search_indexer(&db_pool, indexer_rx, search_ready.clone());
     #[cfg(not(feature = "tantivy"))]
     drop(indexer_rx);
-    let _session_cleanup = crate::connection_management::maintenance::start_cleanup(db_pool.clone());
+    let _session_cleanup =
+        crate::connection_management::maintenance::start_cleanup(db_pool.clone());
     let _post_idempotency_cleanup = spawn_post_idempotency_cleanup(db_pool.clone());
 
     let reflection_service = ReflectionBuilder::configure()
@@ -113,7 +116,9 @@ pub async fn run_server(
         db_pool: db_pool.clone(),
         indexer_tx: indexer_tx.clone(),
     };
-    let financial_reports_service = FinancialReportsService { db_pool: db_pool.clone() };
+    let financial_reports_service = FinancialReportsService {
+        db_pool: db_pool.clone(),
+    };
     let auth_service = AuthServiceImpl {
         db_pool: db_pool.clone(),
     };
@@ -129,9 +134,11 @@ pub async fn run_server(
     let ecb_service = EcbServiceImpl {
         db_pool: db_pool.clone(),
     };
-    let companies_service = crate::modules::companies::grpc::CompaniesService::new(db_pool.clone())?;
+    let companies_service =
+        crate::modules::companies::grpc::CompaniesService::new(db_pool.clone())?;
     let pricing_service = crate::modules::pricing::grpc::PricingService {
-        db_pool: database.clone(), indexer_tx: indexer_tx.clone(),
+        db_pool: database.clone(),
+        indexer_tx: indexer_tx.clone(),
     };
     let exchange_rate_service = ExchangeRateServiceImpl {
         db_pool: db_pool.clone(),
@@ -139,11 +146,8 @@ pub async fn run_server(
     let search_admin_service = SearchAdminService::new(db_pool.clone(), indexer_tx.clone());
     let search_health_service = SearchHealthService::new(db_pool.clone(), search_ready.clone());
     #[cfg(feature = "tantivy")]
-    let search_service = AuthorizedSearchService::with_readiness(
-        database.clone(),
-        search_ready,
-        search_backend,
-    );
+    let search_service =
+        AuthorizedSearchService::with_readiness(database.clone(), search_ready, search_backend);
     let search2_service = Search2Service {
         db_pool: db_pool.clone(),
     };
@@ -222,10 +226,22 @@ pub async fn run_server(
             .max_decoding_message_size(4 * 1024 * 1024).max_encoding_message_size(16 * 1024 * 1024)))
         .add_service(auth_layer.wrap(ExchangeRateServiceServer::new(exchange_rate_service)));
     #[cfg(feature = "custom_eshop")]
-    let server = server.add_service(auth_layer.wrap(common::proto::komp_ac::eshop::eshop_server::EshopServer::new(
-        crate::modules::eshop::grpc::EshopService { db_pool: database.clone(), indexer_tx: indexer_tx.clone(),
-            worker: crate::modules::eshop::worker::SyncWorker::start(database.clone(), indexer_tx.clone()) })
-        .max_decoding_message_size(11 * 1024 * 1024).max_encoding_message_size(16 * 1024 * 1024)));
+    let server = server.add_service(
+        auth_layer.wrap(
+            common::proto::komp_ac::eshop::eshop_server::EshopServer::new(
+                crate::modules::eshop::grpc::EshopService {
+                    db_pool: database.clone(),
+                    indexer_tx: indexer_tx.clone(),
+                    worker: crate::modules::eshop::worker::SyncWorker::start(
+                        database.clone(),
+                        indexer_tx.clone(),
+                    ),
+                },
+            )
+            .max_decoding_message_size(11 * 1024 * 1024)
+            .max_encoding_message_size(16 * 1024 * 1024),
+        ),
+    );
     #[cfg(feature = "tantivy")]
     let server = server.add_service(auth_layer.wrap(SearcherServer::new(search_service)));
     let server_result = server

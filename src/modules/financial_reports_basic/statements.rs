@@ -10,7 +10,9 @@ use tonic::Status;
 use crate::column_types::money::{IsoMoney, add_money, money_from_decimal, subtract_money};
 use crate::modules::accounting::AccountPath;
 use crate::modules::accounting::account_values::{AccountBalanceSide, StatementClass};
-use crate::modules::accounting::reports::{AccountBalance, AccountMetadata, ClosingJournal, ReportingInput};
+use crate::modules::accounting::reports::{
+    AccountBalance, AccountMetadata, ClosingJournal, ReportingInput,
+};
 
 pub(super) const CALCULATION_VERSION: u32 = 3;
 
@@ -23,24 +25,46 @@ pub(super) enum ActivitySelection {
 
 impl ActivitySelection {
     pub(super) fn parse(request: &FinancialReportRequest) -> Result<Self, Status> {
-        if request.profile_name.trim().is_empty() || request.period_id <= 0 || request.first_period_id < 0 {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6b9415d6484b"));
+        if request.profile_name.trim().is_empty()
+            || request.period_id <= 0
+            || request.first_period_id < 0
+        {
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-6b9415d6484b",
+            ));
         }
         match FinancialReportBasis::try_from(request.basis) {
             Ok(FinancialReportBasis::Posted) if request.closing_journals.is_empty() => {
                 Ok(Self::Posted)
             }
-            Ok(FinancialReportBasis::IncludeOpenJournals) if request.closing_journals.is_empty() => Ok(Self::IncludeOpen),
+            Ok(FinancialReportBasis::IncludeOpenJournals)
+                if request.closing_journals.is_empty() =>
+            {
+                Ok(Self::IncludeOpen)
+            }
             Ok(FinancialReportBasis::BeforeTechnicalClosing) => {
-                let mut journals = request.closing_journals.iter().map(ClosingJournal::parse)
+                let mut journals = request
+                    .closing_journals
+                    .iter()
+                    .map(ClosingJournal::parse)
                     .collect::<Result<Vec<_>, _>>()?;
-                if journals.is_empty() || journals.iter().map(|j| j.id).collect::<BTreeSet<_>>().len() != journals.len() {
-                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a7de7147cd24"));
+                if journals.is_empty()
+                    || journals.iter().map(|j| j.id).collect::<BTreeSet<_>>().len()
+                        != journals.len()
+                {
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-a7de7147cd24",
+                    ));
                 }
                 journals.sort_by_key(|j| j.id);
                 Ok(Self::BeforeClosing(journals))
             }
-            _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2897e81a2bfb")),
+            _ => Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-2897e81a2bfb",
+            )),
         }
     }
 
@@ -82,20 +106,42 @@ pub(super) fn calculate(
     let mut adjusted = input.snapshot.clone();
     let mut journals = selection.journals().to_vec();
     for journal in &input.generated_closing_journals {
-        if !journals.iter().any(|selected| selected.id == journal.id) { journals.push(journal.clone()); }
+        if !journals.iter().any(|selected| selected.id == journal.id) {
+            journals.push(journal.clone());
+        }
     }
     let controls: BTreeSet<_> = journals.iter().map(|j| j.account.clone()).collect();
     for (path, (debit, credit)) in &input.closing_activity {
-        let raw = raw_direct.get(path).ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-2f1cea6a9919"))?;
-        if debit.gt(&raw.period_debit).map_err(crate::error::internal)? || credit.gt(&raw.period_credit).map_err(crate::error::internal)? {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b9d044784756"));
+        let raw = raw_direct.get(path).ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-2f1cea6a9919")
+        })?;
+        if debit
+            .gt(&raw.period_debit)
+            .map_err(crate::error::internal)?
+            || credit
+                .gt(&raw.period_credit)
+                .map_err(crate::error::internal)?
+        {
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-b9d044784756",
+            ));
         }
         if !controls.contains(path) && !raw.closing_balance.is_zero() {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-ce37e0921969"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-ce37e0921969",
+            ));
         }
     }
-    if matches!(selection, ActivitySelection::Posted | ActivitySelection::IncludeOpen) && !input.closing_activity.is_empty() {
-        return Err(crate::error::internal("Posted activity cannot contain manual closing exclusions"));
+    if matches!(
+        selection,
+        ActivitySelection::Posted | ActivitySelection::IncludeOpen
+    ) && !input.closing_activity.is_empty()
+    {
+        return Err(crate::error::internal(
+            "Posted activity cannot contain manual closing exclusions",
+        ));
     }
     for (path, (debit, credit)) in input.generated_closing_activity {
         let entry = input.closing_activity.entry(path).or_insert((zero, zero));
@@ -103,14 +149,29 @@ pub(super) fn calculate(
         entry.1 = add(entry.1, credit)?;
     }
     for (path, &(debit, credit)) in &input.closing_activity {
-        if !raw_direct.contains_key(path) { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2f1cea6a9919")); }
+        if !raw_direct.contains_key(path) {
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-2f1cea6a9919",
+            ));
+        }
         if debit.currency() != zero.currency() || credit.currency() != zero.currency() {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9c520fb28579"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-9c520fb28579",
+            ));
         }
         if debit.is_negative() || credit.is_negative() {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b9d044784756"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-b9d044784756",
+            ));
         }
-        for aggregate in adjusted.balances.iter_mut().filter(|b| path.starts_with(&b.account_segments)) {
+        for aggregate in adjusted
+            .balances
+            .iter_mut()
+            .filter(|b| path.starts_with(&b.account_segments))
+        {
             aggregate.period_debit = sub(aggregate.period_debit, debit)?;
             aggregate.period_credit = sub(aggregate.period_credit, credit)?;
             aggregate.closing_balance = sub(aggregate.closing_balance, sub(debit, credit)?)?;
@@ -123,7 +184,10 @@ pub(super) fn calculate(
         .keys()
         .any(|path| !direct.contains_key(path))
     {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-69e7c4a7682e"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-69e7c4a7682e",
+        ));
     }
     let mut assets = zero;
     let mut liabilities = zero;
@@ -139,12 +203,14 @@ pub(super) fn calculate(
     let mut issues = Vec::new();
     if input.snapshot.period.status == i32::from(AccountingPeriodStatus::Open) {
         issues.push(FinancialReportIssue {
-            kind: FinancialReportIssueKind::UnadjustedOpenPeriod.into(), account: String::new(),
+            kind: FinancialReportIssueKind::UnadjustedOpenPeriod.into(),
+            account: String::new(),
             message: if matches!(selection, ActivitySelection::IncludeOpen) {
                 crate::i18n::text("server-report-open-drafts")
             } else {
                 crate::i18n::text("server-report-open-posted")
-            }.into(),
+            }
+            .into(),
         });
     }
 
@@ -168,7 +234,10 @@ pub(super) fn calculate(
             .iter()
             .any(|amount| amount.currency() != zero.currency())
         {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9c520fb28579"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-9c520fb28579",
+            ));
         }
         let net = sub(balance.period_debit, balance.period_credit)?;
         let profit_movement = net;
@@ -181,7 +250,11 @@ pub(super) fn calculate(
         .iter()
         .any(|amount| !amount.is_zero());
         if active && class.is_none() {
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-82994fc18903", &[("v0", format!("{}", account))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-82994fc18903",
+                &[("v0", format!("{}", account))],
+            ));
         }
         if let Some(metadata) = metadata {
             crate::column_types::money::require_iso_currency_code(&metadata.denomination_currency)
@@ -279,9 +352,13 @@ pub(super) fn calculate(
             issues.push(FinancialReportIssue {
                 kind: kind.into(),
                 account: String::new(),
-                message: crate::i18n::text_args(message_key, &[
-                    ("amount", text(amount)), ("currency", input.snapshot.currency.clone()),
-                ]),
+                message: crate::i18n::text_args(
+                    message_key,
+                    &[
+                        ("amount", text(amount)),
+                        ("currency", input.snapshot.currency.clone()),
+                    ],
+                ),
             });
         }
     }
@@ -316,21 +393,40 @@ pub(super) fn calculate(
 }
 
 pub(super) fn require_finalizable(report: &FinancialReportBundle) -> Result<(), Status> {
-    let source = report.source.as_ref().ok_or_else(|| crate::error::internal("Report has no source"))?;
+    let source = report
+        .source
+        .as_ref()
+        .ok_or_else(|| crate::error::internal("Report has no source"))?;
     if source.basis == i32::from(FinancialReportBasis::IncludeOpenJournals) {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-390bfe799186"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-390bfe799186",
+        ));
     }
-    let period = source.period.as_ref().ok_or_else(|| crate::error::internal("Report has no source period"))?;
-    if source.periods.is_empty() || source.periods.iter().any(|p|
-        p.status != i32::from(AccountingPeriodStatus::Closed) || p.closed_at.is_empty())
-        || period.status != i32::from(AccountingPeriodStatus::Closed) || period.closed_at.is_empty() {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-1d994745cb2a"));
+    let period = source
+        .period
+        .as_ref()
+        .ok_or_else(|| crate::error::internal("Report has no source period"))?;
+    if source.periods.is_empty()
+        || source.periods.iter().any(|p| {
+            p.status != i32::from(AccountingPeriodStatus::Closed) || p.closed_at.is_empty()
+        })
+        || period.status != i32::from(AccountingPeriodStatus::Closed)
+        || period.closed_at.is_empty()
+    {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-1d994745cb2a",
+        ));
     }
     for issue in &report.issues {
         match FinancialReportIssueKind::try_from(issue.kind) {
             Ok(FinancialReportIssueKind::UnexpectedBalanceSide) => {}
             _ => {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-12866d224cfc"));
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-12866d224cfc",
+                ));
             }
         }
     }

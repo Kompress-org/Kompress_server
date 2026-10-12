@@ -81,7 +81,9 @@ fn duration_until_next_import(now: Timestamp) -> Result<Duration, ExchangeRateEr
 }
 
 async fn run_with_retries(importer: &EcbImporter, pool: &PgPool) {
-    if !module_enabled(pool).await { return; }
+    if !module_enabled(pool).await {
+        return;
+    }
     match importer.sync_catch_up().await {
         Ok(outcome) => {
             tracing::info!(?outcome, "ECB reference-rate synchronization completed");
@@ -94,7 +96,9 @@ async fn run_with_retries(importer: &EcbImporter, pool: &PgPool) {
 
     for delay_seconds in RETRY_DELAYS_SECONDS {
         tokio::time::sleep(Duration::from_secs(delay_seconds)).await;
-        if !module_enabled(pool).await { return; }
+        if !module_enabled(pool).await {
+            return;
+        }
         match importer.sync_catch_up().await {
             Ok(outcome) => {
                 tracing::info!(
@@ -117,7 +121,10 @@ async fn run_with_retries(importer: &EcbImporter, pool: &PgPool) {
 async fn module_enabled(pool: &PgPool) -> bool {
     match sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM profile_modules WHERE module_id = 'exchange_rates')",
-    ).fetch_one(pool).await {
+    )
+    .fetch_one(pool)
+    .await
+    {
         Ok(enabled) => enabled,
         Err(error) => {
             tracing::error!(error = %error, "Failed to resolve exchange-rate module selection");

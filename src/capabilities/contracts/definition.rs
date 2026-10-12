@@ -91,10 +91,16 @@ impl ColumnVisibility {
         !self.hidden.contains(name)
     }
 
-    pub(crate) fn retain_display_values(&self, columns: &mut Vec<String>, values: &mut Vec<String>) {
+    pub(crate) fn retain_display_values(
+        &self,
+        columns: &mut Vec<String>,
+        values: &mut Vec<String>,
+    ) {
         let mut index = 0;
         values.retain(|_| {
-            let visible = columns.get(index).is_some_and(|column| self.is_visible(column));
+            let visible = columns
+                .get(index)
+                .is_some_and(|column| self.is_visible(column));
             index += 1;
             visible
         });

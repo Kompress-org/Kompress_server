@@ -10,7 +10,11 @@ struct InternalErrorDetail(String);
 pub fn internal(detail: impl Display) -> Status {
     let detail = detail.to_string();
     if is_retryable_transaction_detail(&detail) {
-        recorded_status(Code::Aborted, "Concurrent database transaction conflict", detail)
+        recorded_status(
+            Code::Aborted,
+            "Concurrent database transaction conflict",
+            detail,
+        )
     } else {
         recorded_status(Code::Internal, "Internal server error", detail)
     }
@@ -39,7 +43,16 @@ pub fn from_error(error: &(dyn std::error::Error + 'static)) -> Status {
         if let Some(status) = cause.downcast_ref::<Status>() {
             let recorded = std::error::Error::source(status)
                 .is_some_and(|source| source.is::<InternalErrorDetail>());
-            if recorded || !matches!(status.code(), Code::Internal | Code::Unknown | Code::DataLoss | Code::Unavailable | Code::DeadlineExceeded) {
+            if recorded
+                || !matches!(
+                    status.code(),
+                    Code::Internal
+                        | Code::Unknown
+                        | Code::DataLoss
+                        | Code::Unavailable
+                        | Code::DeadlineExceeded
+                )
+            {
                 return status.clone();
             }
             let mut detail = status.message().to_string();
@@ -119,57 +132,98 @@ mod tests {
         let returned = super::from_error(wrapped.as_ref());
 
         assert_eq!(returned.message(), message);
-        assert_eq!(std::error::Error::source(&returned).unwrap().to_string(), "database connection refused");
+        assert_eq!(
+            std::error::Error::source(&returned).unwrap().to_string(),
+            "database connection refused"
+        );
         assert!(!returned.message().contains("connection refused"));
     }
 
     #[test]
     fn error_chain_is_retained_in_the_diagnostic() {
-        let error = anyhow::anyhow!("database connection refused")
-            .context("Loading document failed");
+        let error =
+            anyhow::anyhow!("database connection refused").context("Loading document failed");
         let status = super::from_error(error.as_ref());
         let diagnostic = std::error::Error::source(&status).unwrap().to_string();
 
-        assert_eq!(diagnostic, "Loading document failed: database connection refused");
+        assert_eq!(
+            diagnostic,
+            "Loading document failed: database connection refused"
+        );
         assert!(!status.message().contains("connection refused"));
     }
 
     #[test]
     fn expected_status_is_not_reclassified_as_internal() {
         let error = anyhow::Error::new(tonic::Status::not_found("Table not found"));
-        assert_eq!(super::from_error(error.as_ref()).code(), tonic::Code::NotFound);
+        assert_eq!(
+            super::from_error(error.as_ref()).code(),
+            tonic::Code::NotFound
+        );
     }
 
     #[test]
     fn server_failure_codes_have_references_and_private_causes() {
-        for code in [tonic::Code::Internal, tonic::Code::Unknown, tonic::Code::DataLoss, tonic::Code::Unavailable, tonic::Code::DeadlineExceeded] {
+        for code in [
+            tonic::Code::Internal,
+            tonic::Code::Unknown,
+            tonic::Code::DataLoss,
+            tonic::Code::Unavailable,
+            tonic::Code::DeadlineExceeded,
+        ] {
             let raw = tonic::Status::new(code, "backend secret failure");
             let status = super::from_error(&raw);
             assert_eq!(status.code(), code);
-            let reference = status.message().split("reference: ").nth(1).unwrap().trim_end_matches(')');
+            let reference = status
+                .message()
+                .split("reference: ")
+                .nth(1)
+                .unwrap()
+                .trim_end_matches(')');
             uuid::Uuid::parse_str(reference).unwrap();
             assert!(!status.message().contains("secret"));
-            assert_eq!(std::error::Error::source(&status).unwrap().to_string(), "backend secret failure");
+            assert_eq!(
+                std::error::Error::source(&status).unwrap().to_string(),
+                "backend secret failure"
+            );
             assert_eq!(super::from_error(&status).message(), status.message());
         }
     }
 
     #[test]
     fn panic_messages_are_preserved() {
-        assert_eq!(super::panic_detail(&"engine initialization failed"), "engine initialization failed");
-        assert_eq!(super::panic_detail(&String::from("engine clone failed")), "engine clone failed");
-        assert_eq!(super::panic_detail(&42_u32), "panic with a non-string payload");
+        assert_eq!(
+            super::panic_detail(&"engine initialization failed"),
+            "engine initialization failed"
+        );
+        assert_eq!(
+            super::panic_detail(&String::from("engine clone failed")),
+            "engine clone failed"
+        );
+        assert_eq!(
+            super::panic_detail(&42_u32),
+            "panic with a non-string payload"
+        );
     }
 
     #[test]
     fn internal_causes_survive_in_process_without_leaking_into_grpc_responses() {
         for (detail, code) in [
-            ("Profile cleanup failed: database relation is missing", tonic::Code::Internal),
-            ("Profile cleanup failed: deadlock detected", tonic::Code::Aborted),
+            (
+                "Profile cleanup failed: database relation is missing",
+                tonic::Code::Internal,
+            ),
+            (
+                "Profile cleanup failed: deadlock detected",
+                tonic::Code::Aborted,
+            ),
         ] {
             let status = super::internal(detail);
             assert_eq!(status.code(), code);
-            assert_eq!(std::error::Error::source(&status).unwrap().to_string(), detail);
+            assert_eq!(
+                std::error::Error::source(&status).unwrap().to_string(),
+                detail
+            );
             assert!(format!("{status:?}").contains(detail));
 
             let mut headers = Default::default();
@@ -187,7 +241,11 @@ mod tests {
         let status = super::internal("password=secret database=production");
 
         assert_eq!(status.code(), tonic::Code::Internal);
-        assert!(status.message().starts_with("Internal server error (reference: "));
+        assert!(
+            status
+                .message()
+                .starts_with("Internal server error (reference: ")
+        );
         assert!(!status.message().contains("secret"));
         assert!(!status.message().contains("production"));
     }
@@ -198,9 +256,13 @@ mod tests {
             uuid::Uuid::new_v4(),
             "/example.Service/Call".to_string(),
             async { super::internal("database relation is missing") },
-        ).await;
+        )
+        .await;
         assert!(status.message().contains("reference: "));
         assert!(!status.message().contains("database relation is missing"));
-        assert_eq!(std::error::Error::source(&status).unwrap().to_string(), "database relation is missing");
+        assert_eq!(
+            std::error::Error::source(&status).unwrap().to_string(),
+            "database relation is missing"
+        );
     }
 }

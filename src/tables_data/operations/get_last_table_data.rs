@@ -30,12 +30,14 @@ pub async fn get_last_table_data_for_timezone_with_link_access(
     RowNavigationMode::try_from(request.navigation_mode)
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-c9f3fe2bed27"))?;
     let read_plans = crate::catalog::shared::read_plan_cache::read(db_pool).await;
-    crate::catalog::shared::table_resolution::require_data_scope(db_pool, &request.profile_name).await?;
+    crate::catalog::shared::table_resolution::require_data_scope(db_pool, &request.profile_name)
+        .await?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         db_pool,
         &request.profile_name,
         &request.table_name,
-    ).await?;
+    )
+    .await?;
     get_last_table_data_with_resolved(
         db_pool,
         &read_plans,
@@ -43,7 +45,8 @@ pub async fn get_last_table_data_for_timezone_with_link_access(
         request,
         user_timezone,
         readable_link_targets,
-    ).await
+    )
+    .await
 }
 
 pub(crate) async fn get_last_table_data_with_resolved(
@@ -58,7 +61,10 @@ pub(crate) async fn get_last_table_data_with_resolved(
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-c9f3fe2bed27"))?;
 
     let profile_name = request.profile_name;
-    let qualified_table = crate::catalog::shared::table_source::load(db_pool, resolved.table_definition_id).await?.read_sql();
+    let qualified_table =
+        crate::catalog::shared::table_source::load(db_pool, resolved.table_definition_id)
+            .await?
+            .read_sql();
 
     let (last_id, visible_count) = crate::tables_data::navigation_index::last_id_and_total(
         db_pool,
@@ -122,12 +128,14 @@ pub async fn get_adjacent_table_data_for_timezone_with_link_access(
 ) -> Result<GetAdjacentTableDataResponse, Status> {
     validate_adjacent_request(&request)?;
     let read_plans = crate::catalog::shared::read_plan_cache::read(db_pool).await;
-    crate::catalog::shared::table_resolution::require_data_scope(db_pool, &request.profile_name).await?;
+    crate::catalog::shared::table_resolution::require_data_scope(db_pool, &request.profile_name)
+        .await?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         db_pool,
         &request.profile_name,
         &request.table_name,
-    ).await?;
+    )
+    .await?;
     get_adjacent_table_data_with_resolved(
         db_pool,
         &read_plans,
@@ -135,7 +143,8 @@ pub async fn get_adjacent_table_data_for_timezone_with_link_access(
         request,
         user_timezone,
         readable_link_targets,
-    ).await
+    )
+    .await
 }
 
 pub(crate) fn validate_adjacent_request(
@@ -144,7 +153,10 @@ pub(crate) fn validate_adjacent_request(
     let direction = RowIdDirection::try_from(request.direction)
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-160b2737616b"))?;
     if request.anchor_id < 0 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-315295ff1106"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-315295ff1106",
+        ));
     }
     Ok(direction)
 }
@@ -160,7 +172,10 @@ pub(crate) async fn get_adjacent_table_data_with_resolved(
     let direction = validate_adjacent_request(&request)?;
 
     let profile_name = request.profile_name;
-    let qualified_table = crate::catalog::shared::table_source::load(db_pool, resolved.table_definition_id).await?.read_sql();
+    let qualified_table =
+        crate::catalog::shared::table_source::load(db_pool, resolved.table_definition_id)
+            .await?
+            .read_sql();
     let navigation_mode = RowNavigationMode::try_from(request.navigation_mode)
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-c9f3fe2bed27"))?;
     let next = direction == RowIdDirection::Next;

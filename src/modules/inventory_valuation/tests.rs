@@ -134,11 +134,7 @@ fn rounding_conserves_every_cent_and_caps_intermediate_allocations() {
         } else {
             dec!(0.001)
         };
-        let amounts = distribute(
-            IsoMoney::from_decimal(unit, currency),
-            &[1, 1, 1],
-        )
-        .unwrap();
+        let amounts = distribute(IsoMoney::from_decimal(unit, currency), &[1, 1, 1]).unwrap();
         assert_eq!(
             amounts.iter().map(|value| *value.amount()).sum::<Decimal>(),
             unit
@@ -928,23 +924,41 @@ fn explicit_acquisition_charge_rejects_unbalanced_duplicate_and_excess_reduction
     );
 }
 
-
 #[test]
 fn replay_failure_carries_the_failing_event_identity() {
     let events = vec![receipt(41, 1, dec!(2), dec!(10)), issue(73, 2, dec!(3))];
     let error = super::engine::replay_attributed(&pool(), &events, &[]).unwrap_err();
     assert_eq!(error.event, Some(EventId(73)));
-    assert_eq!(error.reason, super::engine::ReplayFailureReason::InsufficientStock);
+    assert_eq!(
+        error.reason,
+        super::engine::ReplayFailureReason::InsufficientStock
+    );
     assert!(error.status.message().contains("physical shortage"));
-    let warning = super::api::visible_warning(error.reason.into(), vec![common::proto::komp_ac::inventory_valuation::WarningTarget {
-        role: common::proto::komp_ac::inventory_valuation::WarningTargetRole::FailedDocument as i32,
-        availability: common::proto::komp_ac::inventory_valuation::WarningTargetAvailability::Available as i32,
-        record: Some(common::proto::komp_ac::inventory_valuation::SourceRecord {
-            table: Some(common::proto::komp_ac::inventory_valuation::TableReference { id: "30".into(), profile_name: "erp".into(), name: "deliveries".into() }),
-            row_id: "40".into(), accepted_revision: "1".into(),
-        }),
-    }]);
+    let warning = super::api::visible_warning(
+        error.reason.into(),
+        vec![common::proto::komp_ac::inventory_valuation::WarningTarget {
+            role: common::proto::komp_ac::inventory_valuation::WarningTargetRole::FailedDocument
+                as i32,
+            availability:
+                common::proto::komp_ac::inventory_valuation::WarningTargetAvailability::Available
+                    as i32,
+            record: Some(common::proto::komp_ac::inventory_valuation::SourceRecord {
+                table: Some(
+                    common::proto::komp_ac::inventory_valuation::TableReference {
+                        id: "30".into(),
+                        profile_name: "erp".into(),
+                        name: "deliveries".into(),
+                    },
+                ),
+                row_id: "40".into(),
+                accepted_revision: "1".into(),
+            }),
+        }],
+    );
     assert!(error.status.message().contains("10/20"));
-    assert_eq!(warning.problem, "This movement exceeds the available stock with eligible costs.");
+    assert_eq!(
+        warning.problem,
+        "This movement exceeds the available stock with eligible costs."
+    );
     assert!(!serde_json::to_string(&warning).unwrap().contains("10/20"));
 }

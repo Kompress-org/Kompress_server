@@ -7,7 +7,10 @@ use tonic::Status;
 pub fn validate_database_name(name: &str) -> Result<&str, Status> {
     let name = name.trim();
     if !db::is_valid_managed_database_name(name) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-985181d6ef40"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-985181d6ef40",
+        ));
     }
     Ok(name)
 }
@@ -38,7 +41,9 @@ pub async fn list_databases(
             Ok(pool) => {
                 let inspected = inspect_database(&pool, name, active).await;
                 pool.close().await;
-                inspected.unwrap_or_else(|error| unavailable_database(candidate_config.database_name, active, error.message()))
+                inspected.unwrap_or_else(|error| {
+                    unavailable_database(candidate_config.database_name, active, error.message())
+                })
             }
             Err(error) => unavailable_database(name, active, &error.to_string()),
         };
@@ -65,7 +70,11 @@ pub async fn create_database(
     .await
     .map_err(crate::error::internal)?;
     if exists {
-        return Err(crate::i18n::status_args(tonic::Code::AlreadyExists, "server-template-19ad2229f4a4", &[("v0", format!("{}", name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::AlreadyExists,
+            "server-template-19ad2229f4a4",
+            &[("v0", format!("{}", name))],
+        ));
     }
 
     let statement = format!("CREATE DATABASE \"{name}\"");
@@ -74,7 +83,9 @@ pub async fn create_database(
     sqlx::query(sqlx::AssertSqlSafe(statement))
         .execute(current_pool)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to create database '{name}': {error}")))?;
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to create database '{name}': {error}"))
+        })?;
 
     ensure_owned_by_current_user(current_pool, name).await?;
     inspect_named_database(config, name, false).await
@@ -88,29 +99,47 @@ pub async fn run_migrations(
     let name = validate_database_name(name)?;
     ensure_owned_by_current_user(current_pool, name).await?;
     if name == config.database_name {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-2e339a969616", &[("v0", format!("{}", name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-2e339a969616",
+            &[("v0", format!("{}", name))],
+        ));
     }
     let candidate_config = config.for_database(name.to_string());
-    let pool = db::create_pool(&candidate_config)
-        .await
-        .map_err(|error| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-33452c37f15e", &[("v0", format!("{}", name)), ("detail1", format!("{}", error))]))?;
+    let pool = db::create_pool(&candidate_config).await.map_err(|error| {
+        crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-33452c37f15e",
+            &[
+                ("v0", format!("{}", name)),
+                ("detail1", format!("{}", error)),
+            ],
+        )
+    })?;
     let before = inspect_database(&pool, name.to_string(), name == config.database_name).await?;
     if !before.application_database
         && before.applied_migrations == 0
         && database_has_application_objects(&pool).await?
     {
         pool.close().await;
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-883ff2f9add9", &[("v0", format!("{}", name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-883ff2f9add9",
+            &[("v0", format!("{}", name))],
+        ));
     }
     if before.migration_dirty {
         pool.close().await;
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-73ef7abeccd1", &[("v0", format!("{}", name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-73ef7abeccd1",
+            &[("v0", format!("{}", name))],
+        ));
     }
 
-    MIGRATOR
-        .run(&pool)
-        .await
-        .map_err(|error| crate::error::internal(format!("SQLx migrations failed for '{name}': {error}")))?;
+    MIGRATOR.run(&pool).await.map_err(|error| {
+        crate::error::internal(format!("SQLx migrations failed for '{name}': {error}"))
+    })?;
     let result = inspect_database(&pool, name.to_string(), name == config.database_name).await;
     pool.close().await;
     result
@@ -124,18 +153,33 @@ pub async fn validate_restore_target(
     let name = validate_database_name(name)?;
     ensure_owned_by_current_user(current_pool, name).await?;
     if name == config.database_name {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-d8a3b8671519", &[("v0", format!("{}", name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-d8a3b8671519",
+            &[("v0", format!("{}", name))],
+        ));
     }
 
     let candidate = config.for_database(name.to_string());
-    let pool = db::create_pool(&candidate)
-        .await
-        .map_err(|error| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-33452c37f15e", &[("v0", format!("{}", name)), ("detail1", format!("{}", error))]))?;
+    let pool = db::create_pool(&candidate).await.map_err(|error| {
+        crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-33452c37f15e",
+            &[
+                ("v0", format!("{}", name)),
+                ("detail1", format!("{}", error)),
+            ],
+        )
+    })?;
     let inspected = inspect_database(&pool, name.to_string(), false).await;
     pool.close().await;
     let info = inspected?;
     if !info.empty {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-fbdeb571794d", &[("v0", format!("{}", name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-fbdeb571794d",
+            &[("v0", format!("{}", name))],
+        ));
     }
     Ok(candidate)
 }
@@ -147,7 +191,16 @@ pub(crate) async fn inspect_named_database(
 ) -> Result<DatabaseInfo, Status> {
     let pool = db::create_pool(&config.for_database(name.to_string()))
         .await
-        .map_err(|error| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-33452c37f15e", &[("v0", format!("{}", name)), ("detail1", format!("{}", error))]))?;
+        .map_err(|error| {
+            crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-33452c37f15e",
+                &[
+                    ("v0", format!("{}", name)),
+                    ("detail1", format!("{}", error)),
+                ],
+            )
+        })?;
     let result = inspect_database(&pool, name.to_string(), active).await;
     pool.close().await;
     result
@@ -167,33 +220,40 @@ pub(crate) async fn ensure_owned_by_current_user(pool: &PgPool, name: &str) -> R
     .await
     .map_err(crate::error::internal)?;
     if !owned {
-        return Err(crate::i18n::status_args(tonic::Code::NotFound, "server-template-bef1f2c922d9", &[("v0", format!("{}", name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::NotFound,
+            "server-template-bef1f2c922d9",
+            &[("v0", format!("{}", name))],
+        ));
     }
     Ok(())
 }
 
-async fn inspect_database(pool: &PgPool, name: String, active: bool) -> Result<DatabaseInfo, Status> {
-    let size_bytes = sqlx::query_scalar::<_, i64>("SELECT pg_database_size(current_database())::BIGINT")
-        .fetch_one(pool)
-        .await
-        .map_err(crate::error::internal)?;
-    let migration_table = sqlx::query_scalar::<_, bool>(
-        "SELECT to_regclass('public._sqlx_migrations') IS NOT NULL",
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(crate::error::internal)?;
+async fn inspect_database(
+    pool: &PgPool,
+    name: String,
+    active: bool,
+) -> Result<DatabaseInfo, Status> {
+    let size_bytes =
+        sqlx::query_scalar::<_, i64>("SELECT pg_database_size(current_database())::BIGINT")
+            .fetch_one(pool)
+            .await
+            .map_err(crate::error::internal)?;
+    let migration_table =
+        sqlx::query_scalar::<_, bool>("SELECT to_regclass('public._sqlx_migrations') IS NOT NULL")
+            .fetch_one(pool)
+            .await
+            .map_err(crate::error::internal)?;
     let known: HashMap<i64, &[u8]> = MIGRATOR
         .iter()
         .map(|migration| (migration.version, migration.checksum.as_ref()))
         .collect();
     let (applied_migrations, pending_migrations, migration_history_dirty) = if migration_table {
-        let rows = sqlx::query(
-            "SELECT version, success, checksum FROM _sqlx_migrations ORDER BY version",
-        )
-        .fetch_all(pool)
-        .await
-        .map_err(crate::error::internal)?;
+        let rows =
+            sqlx::query("SELECT version, success, checksum FROM _sqlx_migrations ORDER BY version")
+                .fetch_all(pool)
+                .await
+                .map_err(crate::error::internal)?;
         let applied: HashSet<i64> = rows
             .iter()
             .filter(|row| row.get::<bool, _>("success"))
@@ -203,9 +263,9 @@ async fn inspect_database(pool: &PgPool, name: String, active: bool) -> Result<D
             let version = row.get::<i64, _>("version");
             let checksum = row.get::<Vec<u8>, _>("checksum");
             !row.get::<bool, _>("success")
-                || known
-                    .get(&version)
-                    .map_or(true, |known_checksum| *known_checksum != checksum.as_slice())
+                || known.get(&version).map_or(true, |known_checksum| {
+                    *known_checksum != checksum.as_slice()
+                })
         });
         (
             i32::try_from(applied.len()).unwrap_or(i32::MAX),
@@ -232,9 +292,8 @@ async fn inspect_database(pool: &PgPool, name: String, active: bool) -> Result<D
     let unmanaged_objects = !application_database
         && applied_migrations == 0
         && database_has_application_objects(pool).await?;
-    let incomplete_application_schema = !application_database
-        && applied_migrations > 0
-        && pending_migrations == 0;
+    let incomplete_application_schema =
+        !application_database && applied_migrations > 0 && pending_migrations == 0;
     let migration_dirty =
         migration_history_dirty || unmanaged_objects || incomplete_application_schema;
     let status = if unmanaged_objects {

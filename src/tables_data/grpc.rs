@@ -9,18 +9,17 @@ use crate::auth::jwt::Claims;
 use crate::auth::rbac::{self, action};
 use crate::column_types::phone_number::validate_phone_country;
 use crate::column_types::temporal::validate_timezone;
-use crate::tables_data::operations::{
-    archive_table_data, delete_table_data,
-    post_table_data_idempotent_for_timezone,
-    put_table_data_confirmed_for_actor_timezone,
-    put_table_data_for_actor_timezone, table_update_impact,
-};
 use crate::tables_data::operations::get_last_table_data::{
     get_adjacent_table_data_with_resolved, get_last_table_data_with_resolved,
 };
 use crate::tables_data::operations::get_table_data::load_table_data_version_with_resolved;
 use crate::tables_data::operations::get_table_data_by_position::get_table_data_by_position_with_resolved;
 use crate::tables_data::operations::get_table_data_count::get_table_data_count_with_resolved;
+use crate::tables_data::operations::{
+    archive_table_data, delete_table_data, post_table_data_idempotent_for_timezone,
+    put_table_data_confirmed_for_actor_timezone, put_table_data_for_actor_timezone,
+    table_update_impact,
+};
 use common::proto::komp_ac::common::CountResponse;
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
 use common::proto::komp_ac::tables_data::{
@@ -64,16 +63,15 @@ pub(crate) async fn read_authorized_table_data(
         &request.get_ref().table_name,
     )
     .await?;
-    let readable_link_targets = readable_link_targets(
+    let readable_link_targets =
+        readable_link_targets(db_pool, &role, resolved.table_definition_id).await?;
+    let preferences =
+        load_user_table_preferences(db_pool, rbac::guard::claims(&request)?.sub).await?;
+    crate::catalog::shared::table_resolution::require_data_scope(
         db_pool,
-        &role,
-        resolved.table_definition_id,
+        &request.get_ref().profile_name,
     )
     .await?;
-    let preferences = load_user_table_preferences(db_pool, rbac::guard::claims(&request)?.sub).await?;
-    crate::catalog::shared::table_resolution::require_data_scope(
-        db_pool, &request.get_ref().profile_name,
-    ).await?;
     let request = request.into_inner();
     let response = load_table_data_version_with_resolved(
         db_pool,
@@ -103,7 +101,10 @@ pub(crate) async fn authorize_table_action<T>(
     let claims = request
         .extensions()
         .get::<Claims>()
-        .ok_or(crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?;
+        .ok_or(crate::i18n::status(
+            tonic::Code::Unauthenticated,
+            "server-3cef941d4635",
+        ))?;
     Ok(claims.sub)
 }
 
@@ -140,39 +141,55 @@ async fn readable_link_targets(
 /// do that. A timestamp difference must not turn an otherwise safe retry into a payload conflict.
 /// Clients should still preserve the original timestamp so stale operations cannot extend their
 /// own replay window.
-pub(crate) fn require_post_operation<T>(request: &Request<T>, now: Timestamp) -> Result<Uuid, Status> {
+pub(crate) fn require_post_operation<T>(
+    request: &Request<T>,
+    now: Timestamp,
+) -> Result<Uuid, Status> {
     let idempotency_key = request
         .metadata()
         .get(IDEMPOTENCY_KEY_HEADER)
         .ok_or_else(|| {
-            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-8fd58f263b0e", &[("v0", format!("{}", IDEMPOTENCY_KEY_HEADER))])
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-8fd58f263b0e",
+                &[("v0", format!("{}", IDEMPOTENCY_KEY_HEADER))],
+            )
         })?
         .to_str()
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-78c3f34d7749"))
         .and_then(|value| {
-            Uuid::parse_str(value)
-                .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-728842f285b3"))
+            Uuid::parse_str(value).map_err(|_| {
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-728842f285b3")
+            })
         })?;
 
     let operation_created_at = request
         .metadata()
         .get(OPERATION_CREATED_AT_HEADER)
         .ok_or_else(|| {
-            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-8fd58f263b0e", &[("v0", format!("{}", OPERATION_CREATED_AT_HEADER))])
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-8fd58f263b0e",
+                &[("v0", format!("{}", OPERATION_CREATED_AT_HEADER))],
+            )
         })?
         .to_str()
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-b78f705e927b"))?
         .parse::<Timestamp>()
-        .map_err(|_| {
-            crate::i18n::status(tonic::Code::InvalidArgument, "server-8e3e97f951a3")
-        })?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-8e3e97f951a3"))?;
 
     let age = now.duration_since(operation_created_at);
     if age > MAX_OPERATION_AGE {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-f3280b1a34bd"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-f3280b1a34bd",
+        ));
     }
     if age < -MAX_FUTURE_CLOCK_SKEW {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-0085437c4245"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-0085437c4245",
+        ));
     }
 
     Ok(idempotency_key)
@@ -247,11 +264,9 @@ impl TablesData for TablesDataService {
         &self,
         request: Request<PostAccountingTableDataRequest>,
     ) -> Result<Response<PostTableDataResponse>, Status> {
-        let row = request
-            .get_ref()
-            .row
-            .as_ref()
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-4c80be225b13"))?;
+        let row = request.get_ref().row.as_ref().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-4c80be225b13")
+        })?;
         let actor_id = authorize_table_action(
             &self.db_pool,
             &request,
@@ -263,14 +278,17 @@ impl TablesData for TablesDataService {
         let idempotency_key = require_post_operation(&request, Timestamp::now())?;
         let preferences = load_user_table_preferences(&self.db_pool, actor_id).await?;
         let request = request.into_inner();
-        let row = request
-            .row
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-4c80be225b13"))?;
-        let selection = request
-            .conversion_options
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-626549e9da69"))?;
-        let options = crate::capabilities::for_profile(&self.db_pool, &row.profile_name).await?
-            .row_options(&crate::capabilities::RowOptionsRequest::Accounting(selection))?;
+        let row = request.row.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-4c80be225b13")
+        })?;
+        let selection = request.conversion_options.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-626549e9da69")
+        })?;
+        let options = crate::capabilities::for_profile(&self.db_pool, &row.profile_name)
+            .await?
+            .row_options(&crate::capabilities::RowOptionsRequest::Accounting(
+                selection,
+            ))?;
         let response = crate::tables_data::operations::post_table_data::post_table_data_idempotent_with_options_for_timezone(
             &self.db_pool,
             row,
@@ -292,7 +310,10 @@ impl TablesData for TablesDataService {
         let actor_id = request
             .extensions()
             .get::<Claims>()
-            .ok_or(crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?
+            .ok_or(crate::i18n::status(
+                tonic::Code::Unauthenticated,
+                "server-3cef941d4635",
+            ))?
             .sub;
         let import_id = crate::tables_data::import::begin(
             &self.db_pool,
@@ -312,7 +333,10 @@ impl TablesData for TablesDataService {
         let actor_id = request
             .extensions()
             .get::<Claims>()
-            .ok_or(crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?
+            .ok_or(crate::i18n::status(
+                tonic::Code::Unauthenticated,
+                "server-3cef941d4635",
+            ))?
             .sub;
         let import_id = parse_import_id(&request.get_ref().import_id)?;
         let profile_name =
@@ -349,14 +373,20 @@ impl TablesData for TablesDataService {
         let actor_id = request
             .extensions()
             .get::<Claims>()
-            .ok_or(crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?
+            .ok_or(crate::i18n::status(
+                tonic::Code::Unauthenticated,
+                "server-3cef941d4635",
+            ))?
             .sub;
         let import_id = parse_import_id(&request.get_ref().import_id)?;
         let (profile_name, tables, committed_rows) =
             crate::tables_data::import::staged_tables_for_actor(&self.db_pool, import_id, actor_id)
                 .await?;
         if tables.is_empty() && committed_rows.is_none() {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2a721fbefb6f"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-2a721fbefb6f",
+            ));
         }
         for table_name in &tables {
             authorize_table_action(
@@ -389,7 +419,10 @@ impl TablesData for TablesDataService {
         let actor_id = request
             .extensions()
             .get::<Claims>()
-            .ok_or(crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?
+            .ok_or(crate::i18n::status(
+                tonic::Code::Unauthenticated,
+                "server-3cef941d4635",
+            ))?
             .sub;
         let import_id = parse_import_id(&request.get_ref().import_id)?;
         let success = crate::tables_data::import::abort(&self.db_pool, import_id, actor_id).await?;
@@ -426,11 +459,9 @@ impl TablesData for TablesDataService {
         &self,
         request: Request<PutAccountingTableDataRequest>,
     ) -> Result<Response<PutTableDataResponse>, Status> {
-        let update = request
-            .get_ref()
-            .update
-            .as_ref()
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-f474cd7e646b"))?;
+        let update = request.get_ref().update.as_ref().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-f474cd7e646b")
+        })?;
         let actor_id = authorize_table_action(
             &self.db_pool,
             &request,
@@ -441,14 +472,17 @@ impl TablesData for TablesDataService {
         .await?;
         let preferences = load_user_table_preferences(&self.db_pool, actor_id).await?;
         let request = request.into_inner();
-        let update = request
-            .update
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-f474cd7e646b"))?;
-        let selection = request
-            .conversion_options
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-626549e9da69"))?;
-        let options = crate::capabilities::for_profile(&self.db_pool, &update.profile_name).await?
-            .row_options(&crate::capabilities::RowOptionsRequest::Accounting(selection))?;
+        let update = request.update.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-f474cd7e646b")
+        })?;
+        let selection = request.conversion_options.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-626549e9da69")
+        })?;
+        let options = crate::capabilities::for_profile(&self.db_pool, &update.profile_name)
+            .await?
+            .row_options(&crate::capabilities::RowOptionsRequest::Accounting(
+                selection,
+            ))?;
         let response = crate::tables_data::operations::put_table_data::put_table_data_with_confirmation_for_timezone(
             &self.db_pool,
             update,
@@ -468,11 +502,9 @@ impl TablesData for TablesDataService {
         &self,
         request: Request<PutTableDataConfirmedRequest>,
     ) -> Result<Response<PutTableDataResponse>, Status> {
-        let update = request
-            .get_ref()
-            .update
-            .as_ref()
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-b1aac18444bd"))?;
+        let update = request.get_ref().update.as_ref().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-b1aac18444bd")
+        })?;
         let actor_id = authorize_table_action(
             &self.db_pool,
             &request,
@@ -483,9 +515,9 @@ impl TablesData for TablesDataService {
         .await?;
         let preferences = load_user_table_preferences(&self.db_pool, actor_id).await?;
         let request = request.into_inner();
-        let update = request
-            .update
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-b1aac18444bd"))?;
+        let update = request.update.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-b1aac18444bd")
+        })?;
         let response = put_table_data_confirmed_for_actor_timezone(
             &self.db_pool,
             update,
@@ -546,7 +578,8 @@ impl TablesData for TablesDataService {
         )
         .await?;
         let request = request.into_inner();
-        let response = delete_table_data(&self.db_pool, request, &self.indexer_tx, Some(actor_id)).await?;
+        let response =
+            delete_table_data(&self.db_pool, request, &self.indexer_tx, Some(actor_id)).await?;
         Ok(Response::new(response))
     }
 
@@ -570,16 +603,15 @@ impl TablesData for TablesDataService {
             &request.get_ref().table_name,
         )
         .await?;
-        let readable_link_targets = readable_link_targets(
+        let readable_link_targets =
+            readable_link_targets(&self.db_pool, &role, resolved.table_definition_id).await?;
+        let preferences =
+            load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
+        crate::catalog::shared::table_resolution::require_data_scope(
             &self.db_pool,
-            &role,
-            resolved.table_definition_id,
+            &request.get_ref().profile_name,
         )
         .await?;
-        let preferences = load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
-        crate::catalog::shared::table_resolution::require_data_scope(
-            &self.db_pool, &request.get_ref().profile_name,
-        ).await?;
         let request = request.into_inner();
         let response = load_table_data_version_with_resolved(
             &self.db_pool,
@@ -606,10 +638,13 @@ impl TablesData for TablesDataService {
             &role,
             &request.get_ref().profile_name,
             &request.get_ref().table_name,
-        ).await?;
+        )
+        .await?;
         crate::catalog::shared::table_resolution::require_data_scope(
-            &self.db_pool, &request.get_ref().profile_name,
-        ).await?;
+            &self.db_pool,
+            &request.get_ref().profile_name,
+        )
+        .await?;
         let response = get_table_data_count_with_resolved(&self.db_pool, &resolved).await?;
         Ok(Response::new(response))
     }
@@ -627,18 +662,19 @@ impl TablesData for TablesDataService {
             &request.get_ref().table_name,
         )
         .await?;
-        let readable_link_targets = readable_link_targets(
+        let readable_link_targets =
+            readable_link_targets(&self.db_pool, &role, resolved.table_definition_id).await?;
+        let preferences =
+            load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
+        common::proto::komp_ac::tables_data::RowNavigationMode::try_from(
+            request.get_ref().navigation_mode,
+        )
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-c9f3fe2bed27"))?;
+        crate::catalog::shared::table_resolution::require_data_scope(
             &self.db_pool,
-            &role,
-            resolved.table_definition_id,
+            &request.get_ref().profile_name,
         )
         .await?;
-        let preferences = load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
-        common::proto::komp_ac::tables_data::RowNavigationMode::try_from(request.get_ref().navigation_mode)
-            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-c9f3fe2bed27"))?;
-        crate::catalog::shared::table_resolution::require_data_scope(
-            &self.db_pool, &request.get_ref().profile_name,
-        ).await?;
         let response = get_last_table_data_with_resolved(
             &self.db_pool,
             &read_plans,
@@ -664,17 +700,18 @@ impl TablesData for TablesDataService {
             &request.get_ref().table_name,
         )
         .await?;
-        let readable_link_targets = readable_link_targets(
+        let readable_link_targets =
+            readable_link_targets(&self.db_pool, &role, resolved.table_definition_id).await?;
+        let preferences =
+            load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
+        crate::tables_data::operations::get_last_table_data::validate_adjacent_request(
+            request.get_ref(),
+        )?;
+        crate::catalog::shared::table_resolution::require_data_scope(
             &self.db_pool,
-            &role,
-            resolved.table_definition_id,
+            &request.get_ref().profile_name,
         )
         .await?;
-        let preferences = load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
-        crate::tables_data::operations::get_last_table_data::validate_adjacent_request(request.get_ref())?;
-        crate::catalog::shared::table_resolution::require_data_scope(
-            &self.db_pool, &request.get_ref().profile_name,
-        ).await?;
         let response = get_adjacent_table_data_with_resolved(
             &self.db_pool,
             &read_plans,
@@ -700,17 +737,18 @@ impl TablesData for TablesDataService {
             &request.get_ref().table_name,
         )
         .await?;
-        let readable_link_targets = readable_link_targets(
+        let readable_link_targets =
+            readable_link_targets(&self.db_pool, &role, resolved.table_definition_id).await?;
+        let preferences =
+            load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
+        crate::tables_data::operations::get_table_data_by_position::validate_position_request(
+            request.get_ref(),
+        )?;
+        crate::catalog::shared::table_resolution::require_data_scope(
             &self.db_pool,
-            &role,
-            resolved.table_definition_id,
+            &request.get_ref().profile_name,
         )
         .await?;
-        let preferences = load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
-        crate::tables_data::operations::get_table_data_by_position::validate_position_request(request.get_ref())?;
-        crate::catalog::shared::table_resolution::require_data_scope(
-            &self.db_pool, &request.get_ref().profile_name,
-        ).await?;
         let request = request.into_inner();
         let response = get_table_data_by_position_with_resolved(
             &self.db_pool,
@@ -726,7 +764,8 @@ impl TablesData for TablesDataService {
 }
 
 fn parse_import_id(value: &str) -> Result<Uuid, Status> {
-    Uuid::parse_str(value).map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-73baedf5d9b6"))
+    Uuid::parse_str(value)
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-73baedf5d9b6"))
 }
 
 #[cfg(test)]

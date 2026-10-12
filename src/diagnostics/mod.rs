@@ -51,11 +51,7 @@ pub fn init_internal_error_recorder(pool: PgPool) {
     });
 }
 
-pub async fn in_request<F>(
-    user_id: Uuid,
-    grpc_method: String,
-    future: F,
-) -> F::Output
+pub async fn in_request<F>(user_id: Uuid, grpc_method: String, future: F) -> F::Output
 where
     F: Future,
 {

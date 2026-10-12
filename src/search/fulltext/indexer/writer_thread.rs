@@ -30,7 +30,10 @@ impl WriterThread {
                 let finish_result = writers.finish();
                 let result = match result {
                     Ok(()) => finish_result,
-                    Err(payload) => Err(anyhow::anyhow!("Tantivy writer thread panicked: {}", crate::error::panic_detail(payload.as_ref()))),
+                    Err(payload) => Err(anyhow::anyhow!(
+                        "Tantivy writer thread panicked: {}",
+                        crate::error::panic_detail(payload.as_ref())
+                    )),
                 };
                 if let Err(error) = &result {
                     tracing::error!(%error, "Tantivy writer thread stopped with an error");
@@ -53,19 +56,31 @@ impl WriterThread {
 
     pub(super) async fn get_or_open(&self, profile_name: &str) -> anyhow::Result<WriterHandle> {
         let name = profile_name.to_string();
-        self.execute(move |writers| writers.get_or_open(&name).map(|_| ())).await?;
-        Ok(WriterHandle { profile_name: profile_name.to_string(), sender: self.sender.clone() })
+        self.execute(move |writers| writers.get_or_open(&name).map(|_| ()))
+            .await?;
+        Ok(WriterHandle {
+            profile_name: profile_name.to_string(),
+            sender: self.sender.clone(),
+        })
     }
 
-    pub(super) async fn create_at(&self, profile_name: &str, path: PathBuf) -> anyhow::Result<WriterHandle> {
+    pub(super) async fn create_at(
+        &self,
+        profile_name: &str,
+        path: PathBuf,
+    ) -> anyhow::Result<WriterHandle> {
         let name = profile_name.to_string();
         self.execute(move |writers| {
             writers.close(&name)?;
             let writer = ProfileIndexWriter::create_at(&path)?;
             writers.writers.insert(name, (writer, writers.usage_clock));
             Ok(())
-        }).await?;
-        Ok(WriterHandle { profile_name: profile_name.to_string(), sender: self.sender.clone() })
+        })
+        .await?;
+        Ok(WriterHandle {
+            profile_name: profile_name.to_string(),
+            sender: self.sender.clone(),
+        })
     }
 
     pub(super) async fn close(&self, profile_name: &str) -> anyhow::Result<()> {
@@ -90,17 +105,22 @@ impl WriterThread {
             let result = apply(writer).and_then(|()| writer.commit());
             if let Err(error) = result {
                 if let Err(rollback_error) = writers.rollback(&name) {
-                    return Err(anyhow::anyhow!("{error}; writer rollback also failed: {rollback_error}"));
+                    return Err(anyhow::anyhow!(
+                        "{error}; writer rollback also failed: {rollback_error}"
+                    ));
                 }
                 return Err(error);
             }
             Ok(())
-        }).await
+        })
+        .await
     }
 
     pub(super) async fn finish(self) -> anyhow::Result<()> {
         drop(self.sender);
-        self.stopped.await.map_err(|_| anyhow::anyhow!("Tantivy writer shutdown reply was lost"))?
+        self.stopped
+            .await
+            .map_err(|_| anyhow::anyhow!("Tantivy writer shutdown reply was lost"))?
     }
 }
 
@@ -109,14 +129,19 @@ async fn execute<T: Send + 'static>(
     operation: impl FnOnce(&mut IndexWriterRegistry) -> anyhow::Result<T> + Send + 'static,
 ) -> anyhow::Result<T> {
     let (reply, completion) = oneshot::channel();
-    sender.send(Box::new(move |writers| {
-        if reply.is_closed() {
-            return false;
-        }
-        let result = operation(writers);
-        reply.send(result).is_ok()
-    })).await.map_err(|_| anyhow::anyhow!("Tantivy writer thread is not running"))?;
-    completion.await.map_err(|_| anyhow::anyhow!("Tantivy writer command reply was lost"))?
+    sender
+        .send(Box::new(move |writers| {
+            if reply.is_closed() {
+                return false;
+            }
+            let result = operation(writers);
+            reply.send(result).is_ok()
+        }))
+        .await
+        .map_err(|_| anyhow::anyhow!("Tantivy writer thread is not running"))?;
+    completion
+        .await
+        .map_err(|_| anyhow::anyhow!("Tantivy writer command reply was lost"))?
 }
 
 pub(super) struct WriterHandle {
@@ -131,10 +156,13 @@ impl WriterHandle {
     ) -> anyhow::Result<T> {
         let name = self.profile_name.clone();
         execute(&self.sender, move |writers| {
-            let (writer, _) = writers.writers.get_mut(&name)
+            let (writer, _) = writers
+                .writers
+                .get_mut(&name)
                 .ok_or_else(|| anyhow::anyhow!("Search-index writer for '{name}' is closed"))?;
             operation(writer)
-        }).await
+        })
+        .await
     }
 
     pub(super) async fn commit(&self) -> anyhow::Result<()> {
@@ -154,8 +182,8 @@ impl WriterHandle {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::PreparedIndexBatch;
+    use super::*;
     use std::collections::HashSet;
     use tantivy::{Index, Term};
 
@@ -173,13 +201,16 @@ mod tests {
     }
 
     async fn install_index(worker: &WriterThread) -> Index {
-        worker.execute(|writers| {
-            let index = Index::create_in_ram(common::search::create_search_schema());
-            common::search::register_tokenizers(&index)?;
-            let writer = ProfileIndexWriter::from_index(index.clone())?;
-            writers.writers.insert("profile".to_string(), (writer, 0));
-            Ok(index)
-        }).await.expect("in-memory writer should open")
+        worker
+            .execute(|writers| {
+                let index = Index::create_in_ram(common::search::create_search_schema());
+                common::search::register_tokenizers(&index)?;
+                let writer = ProfileIndexWriter::from_index(index.clone())?;
+                writers.writers.insert("profile".to_string(), (writer, 0));
+                Ok(index)
+            })
+            .await
+            .expect("in-memory writer should open")
     }
 
     #[tokio::test]
@@ -189,32 +220,44 @@ mod tests {
         let handle = worker.get_or_open("profile").await.unwrap();
         let caller = std::thread::current().id();
         for _ in 0..2 {
-            worker.apply_and_commit("profile", move |writer| {
-                assert_ne!(std::thread::current().id(), caller);
-                batch("current").apply(writer)
-            }).await.unwrap();
+            worker
+                .apply_and_commit("profile", move |writer| {
+                    assert_ne!(std::thread::current().id(), caller);
+                    batch("current").apply(writer)
+                })
+                .await
+                .unwrap();
             let reader = index.reader().unwrap();
             let searcher = reader.searcher();
             assert_eq!(searcher.num_docs(), 2);
             let field = index.schema().get_field(common::search::F_ROW_KEY).unwrap();
-            assert_eq!(searcher.search(
-                &tantivy::query::TermQuery::new(
-                    Term::from_field_text(field, "customers:7"),
-                    tantivy::schema::IndexRecordOption::Basic,
-                ),
-                &tantivy::collector::Count,
-            ).unwrap(), 1);
+            assert_eq!(
+                searcher
+                    .search(
+                        &tantivy::query::TermQuery::new(
+                            Term::from_field_text(field, "customers:7"),
+                            tantivy::schema::IndexRecordOption::Basic,
+                        ),
+                        &tantivy::collector::Count,
+                    )
+                    .unwrap(),
+                1
+            );
         }
-        worker.apply_and_commit("profile", |writer| {
-            let mut missing = batch("unused");
-            missing.rows.clear();
-            missing.archives.clear();
-            missing.apply(writer)
-        }).await.unwrap();
+        worker
+            .apply_and_commit("profile", |writer| {
+                let mut missing = batch("unused");
+                missing.rows.clear();
+                missing.archives.clear();
+                missing.apply(writer)
+            })
+            .await
+            .unwrap();
         assert_eq!(index.reader().unwrap().searcher().num_docs(), 0);
         handle.finish().await.unwrap();
         worker.finish().await.unwrap();
-        let _reopened = ProfileIndexWriter::from_index(index).expect("shutdown must release the writer lock");
+        let _reopened =
+            ProfileIndexWriter::from_index(index).expect("shutdown must release the writer lock");
     }
 
     #[tokio::test]
@@ -222,23 +265,37 @@ mod tests {
         let worker = WriterThread::start().unwrap();
         let index = install_index(&worker).await;
         let handle = worker.get_or_open("profile").await.unwrap();
-        worker.apply_and_commit("profile", |writer| batch("committed").apply(writer)).await.unwrap();
-        let result = worker.apply_and_commit("profile", |writer| {
-            batch("uncommitted").apply(writer)?;
-            Err(anyhow::anyhow!("injected batch failure"))
-        }).await;
+        worker
+            .apply_and_commit("profile", |writer| batch("committed").apply(writer))
+            .await
+            .unwrap();
+        let result = worker
+            .apply_and_commit("profile", |writer| {
+                batch("uncommitted").apply(writer)?;
+                Err(anyhow::anyhow!("injected batch failure"))
+            })
+            .await;
         assert!(result.is_err());
         handle.commit().await.unwrap();
-        let field = index.schema().get_field(common::search::F_ALL_TEXT).unwrap();
+        let field = index
+            .schema()
+            .get_field(common::search::F_ALL_TEXT)
+            .unwrap();
         let reader = index.reader().unwrap();
         for (value, expected) in [("committed", 1), ("uncommitted", 0)] {
-            assert_eq!(reader.searcher().search(
-                &tantivy::query::TermQuery::new(
-                    Term::from_field_text(field, value),
-                    tantivy::schema::IndexRecordOption::Basic,
-                ),
-                &tantivy::collector::Count,
-            ).unwrap(), expected);
+            assert_eq!(
+                reader
+                    .searcher()
+                    .search(
+                        &tantivy::query::TermQuery::new(
+                            Term::from_field_text(field, value),
+                            tantivy::schema::IndexRecordOption::Basic,
+                        ),
+                        &tantivy::collector::Count,
+                    )
+                    .unwrap(),
+                expected
+            );
         }
         handle.finish().await.unwrap();
         worker.finish().await.unwrap();
@@ -264,7 +321,8 @@ mod tests {
                 let _ = started_tx.send(());
                 release_rx.recv().unwrap();
                 Ok(())
-            }).await
+            })
+            .await
         });
         started_rx.await.unwrap();
         request.abort();

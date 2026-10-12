@@ -13,8 +13,8 @@ use crate::catalog::shared::row_data::PhysicalRow;
 use crate::db::DatabaseContext;
 use crate::modules::accounting::posting::AccountSide;
 use crate::search::{BulkIndexCommandData, IndexCommand, notify_indexer};
-use crate::tables_data::operations::link_display::LinkDisplayCache;
 use crate::tables_data::operations::computed_value::ComputedValues;
+use crate::tables_data::operations::link_display::LinkDisplayCache;
 use crate::tables_data::operations::post_table_data::{
     IncomingRow, TransactionalInsert, insert_row_in_transaction,
 };
@@ -36,7 +36,11 @@ pub(super) struct Writer {
 }
 
 /// The template's target table, for authorizing a request before it runs.
-pub(super) async fn target_table_name(db: &DatabaseContext, profile_name: &str, template_id: i64) -> Result<String, Status> {
+pub(super) async fn target_table_name(
+    db: &DatabaseContext,
+    profile_name: &str,
+    template_id: i64,
+) -> Result<String, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let (_, template) = active_template(&mut tx, profile_name, template_id).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
@@ -48,7 +52,8 @@ pub(super) async fn describe(
     request: api::DescribePostingTemplateRequest,
 ) -> Result<api::PostingTemplateDescription, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let (_, template) = active_template(&mut tx, &request.profile_name, request.template_id).await?;
+    let (_, template) =
+        active_template(&mut tx, &request.profile_name, request.template_id).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
     Ok(api::PostingTemplateDescription {
         template_id: template.id,
@@ -57,15 +62,25 @@ pub(super) async fn describe(
         table_id: template.target.id,
         table_name: template.target.name.clone(),
         currency: template.target.currency.clone(),
-        inputs: template.inputs.iter().map(|input| api::PostingTemplateInput {
-            key: input.key.as_str().to_string(),
-            label: input.label.clone(),
-            kind: input.kind.to_proto() as i32,
-            required: input.required,
-            target_column_id: input.target_column.as_ref().map(|column| column.id),
-            target_column_name: input.target_column.as_ref().map(|column| column.public_name.clone()),
-            linked_table_id: input.target_column.as_ref().and_then(|column| column.linked_table),
-        }).collect(),
+        inputs: template
+            .inputs
+            .iter()
+            .map(|input| api::PostingTemplateInput {
+                key: input.key.as_str().to_string(),
+                label: input.label.clone(),
+                kind: input.kind.to_proto() as i32,
+                required: input.required,
+                target_column_id: input.target_column.as_ref().map(|column| column.id),
+                target_column_name: input
+                    .target_column
+                    .as_ref()
+                    .map(|column| column.public_name.clone()),
+                linked_table_id: input
+                    .target_column
+                    .as_ref()
+                    .and_then(|column| column.linked_table),
+            })
+            .collect(),
     })
 }
 
@@ -74,7 +89,8 @@ pub(super) async fn preview(
     request: api::ApplyPostingTemplateRequest,
 ) -> Result<api::PostingTemplatePreview, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let (_, template) = active_template(&mut tx, &request.profile_name, request.template_id).await?;
+    let (_, template) =
+        active_template(&mut tx, &request.profile_name, request.template_id).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
     let filled = Filled::parse(&template, &request.document, &request.date, &request.inputs)?;
     let generated = generate(&template, &filled).await?;
@@ -89,13 +105,18 @@ pub(super) async fn apply(
 ) -> Result<api::ApplyPostingTemplateResponse, Status> {
     for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
         match apply_attempt(db, indexer_tx, writer, &request).await {
-            Err(status) if attempt < TRANSACTION_MAX_ATTEMPTS && is_retryable_transaction_failure(&status) => {
+            Err(status)
+                if attempt < TRANSACTION_MAX_ATTEMPTS
+                    && is_retryable_transaction_failure(&status) =>
+            {
                 wait_before_transaction_retry(attempt).await;
             }
             result => return result,
         }
     }
-    Err(crate::error::internal("Posting template transaction retry loop exhausted"))
+    Err(crate::error::internal(
+        "Posting template transaction retry loop exhausted",
+    ))
 }
 
 async fn apply_attempt(
@@ -105,17 +126,25 @@ async fn apply_attempt(
     request: &api::ApplyPostingTemplateRequest,
 ) -> Result<api::ApplyPostingTemplateResponse, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let schema_id = crate::catalog::shared::table_resolution::require_data_scope(&mut *tx, &request.profile_name).await?;
+    let schema_id = crate::catalog::shared::table_resolution::require_data_scope(
+        &mut *tx,
+        &request.profile_name,
+    )
+    .await?;
     // A retry returns what the first request booked, even if the template
     // has changed since.
     if let Some(response) = replay(&mut tx, schema_id, writer, request).await? {
         tx.rollback().await.map_err(crate::error::internal)?;
         return Ok(response);
     }
-    let (_, template) = active_template(&mut tx, &request.profile_name, request.template_id).await?;
-    let Some(application_id) = reserve(&mut tx, schema_id, &template, writer, request_hash(request)).await? else {
+    let (_, template) =
+        active_template(&mut tx, &request.profile_name, request.template_id).await?;
+    let Some(application_id) =
+        reserve(&mut tx, schema_id, &template, writer, request_hash(request)).await?
+    else {
         // The same key was committed concurrently.
-        let response = replay(&mut tx, schema_id, writer, request).await?
+        let response = replay(&mut tx, schema_id, writer, request)
+            .await?
             .ok_or_else(|| crate::error::internal("Posting template application vanished"))?;
         tx.rollback().await.map_err(crate::error::internal)?;
         return Ok(response);
@@ -137,14 +166,9 @@ async fn apply_attempt(
             user_timezone: writer.timezone.clone(),
             phone_country: writer.phone_country.clone(),
         };
-        let response = insert_row_in_transaction(
-            db,
-            &mut tx,
-            insert,
-            indexer_tx,
-            &mut link_display_cache,
-        )
-        .await?;
+        let response =
+            insert_row_in_transaction(db, &mut tx, insert, indexer_tx, &mut link_display_cache)
+                .await?;
         inserted_ids.push(response.inserted_id);
     }
     let response = api::ApplyPostingTemplateResponse {
@@ -159,11 +183,14 @@ async fn apply_attempt(
         .map_err(crate::error::internal)?;
     tx.commit().await.map_err(crate::error::internal)?;
     if !response.inserted_ids.is_empty() {
-        notify_indexer(indexer_tx, IndexCommand::BulkAddOrUpdate(BulkIndexCommandData {
-            profile_name: request.profile_name.clone(),
-            table_name: template.target.name.clone(),
-            row_ids: response.inserted_ids.clone(),
-        }));
+        notify_indexer(
+            indexer_tx,
+            IndexCommand::BulkAddOrUpdate(BulkIndexCommandData {
+                profile_name: request.profile_name.clone(),
+                table_name: template.target.name.clone(),
+                row_ids: response.inserted_ids.clone(),
+            }),
+        );
     }
     Ok(response)
 }
@@ -178,15 +205,24 @@ async fn active_template(
     if template_id <= 0 {
         return Err(crate::i18n::status(Code::NotFound, "server-c374838a346a"));
     }
-    let schema_id = crate::catalog::shared::table_resolution::require_data_scope(&mut **tx, profile_name).await?;
+    let schema_id =
+        crate::catalog::shared::table_resolution::require_data_scope(&mut **tx, profile_name)
+            .await?;
     let selected = crate::capabilities::for_profile_on(&mut **tx, profile_name).await?;
     if !selected.contains(ID) || !selected.contains("accounting") {
-        return Err(crate::i18n::status(Code::FailedPrecondition, "server-3e7df335223b"));
+        return Err(crate::i18n::status(
+            Code::FailedPrecondition,
+            "server-3e7df335223b",
+        ));
     }
     storage::lock(tx, schema_id, false).await?;
-    let template = storage::load(&mut **tx, schema_id, template_id, storage::Scripts::Stored).await?;
+    let template =
+        storage::load(&mut **tx, schema_id, template_id, storage::Scripts::Stored).await?;
     if !template.active {
-        return Err(crate::i18n::status(Code::FailedPrecondition, "server-0fb643caba80"));
+        return Err(crate::i18n::status(
+            Code::FailedPrecondition,
+            "server-0fb643caba80",
+        ));
     }
     template.validate_complete()?;
     Ok((schema_id, template))
@@ -232,17 +268,33 @@ async fn replay(
     .bind(writer.idempotency_key)
     .fetch_optional(connection)
     .await
-    .map_err(crate::error::internal)? else {
+    .map_err(crate::error::internal)?
+    else {
         return Ok(None);
     };
-    let same_request = row.try_get::<i64, _>("schema_id").map_err(crate::error::internal)? == schema_id
-        && row.try_get::<Vec<u8>, _>("request_hash").map_err(crate::error::internal)? == request_hash(request);
+    let same_request = row
+        .try_get::<i64, _>("schema_id")
+        .map_err(crate::error::internal)?
+        == schema_id
+        && row
+            .try_get::<Vec<u8>, _>("request_hash")
+            .map_err(crate::error::internal)?
+            == request_hash(request);
     if !same_request {
-        return Err(crate::i18n::status(Code::AlreadyExists, "server-dc841f32a3b8"));
+        return Err(crate::i18n::status(
+            Code::AlreadyExists,
+            "server-dc841f32a3b8",
+        ));
     }
-    let response = row.try_get::<Option<Vec<u8>>, _>("response").map_err(crate::error::internal)?
-        .ok_or_else(|| crate::error::internal("Committed posting template application has no response"))?;
-    api::ApplyPostingTemplateResponse::decode(response.as_slice()).map(Some).map_err(crate::error::internal)
+    let response = row
+        .try_get::<Option<Vec<u8>>, _>("response")
+        .map_err(crate::error::internal)?
+        .ok_or_else(|| {
+            crate::error::internal("Committed posting template application has no response")
+        })?;
+    api::ApplyPostingTemplateResponse::decode(response.as_slice())
+        .map(Some)
+        .map_err(crate::error::internal)
 }
 
 fn request_hash(request: &api::ApplyPostingTemplateRequest) -> Vec<u8> {
@@ -264,18 +316,30 @@ fn request_hash(request: &api::ApplyPostingTemplateRequest) -> Vec<u8> {
     hasher.finalize().to_vec()
 }
 
-fn physical_row(template: &Template, filled: &Filled, row: &super::evaluate::GeneratedRow) -> PhysicalRow<Value> {
-    let text = |value: String| Value { kind: Some(Kind::StringValue(value)) };
+fn physical_row(
+    template: &Template,
+    filled: &Filled,
+    row: &super::evaluate::GeneratedRow,
+) -> PhysicalRow<Value> {
+    let text = |value: String| Value {
+        kind: Some(Kind::StringValue(value)),
+    };
     let target = &template.target;
     let amount_column = match row.line.side() {
         AccountSide::Debit => &target.debit_column,
         AccountSide::Credit => &target.credit_column,
     };
     let mut data = HashMap::from([
-        (target.document_column.clone(), text(filled.document.clone())),
+        (
+            target.document_column.clone(),
+            text(filled.document.clone()),
+        ),
         (target.date_column.clone(), text(filled.date.to_string())),
         // Accounting's value binding resolves the account path to its ledger account.
-        (target.account_column.clone(), text(row.line.account().as_external())),
+        (
+            target.account_column.clone(),
+            text(row.line.account().as_external()),
+        ),
         (amount_column.clone(), text(row.line.amount().to_string())),
     ]);
     for (column, value) in &row.values {
@@ -290,13 +354,21 @@ fn preview_proto(template: &Template, generated: &Generated) -> api::PostingTemp
         template_version: template.version,
         table_name: template.target.name.clone(),
         currency: template.target.currency.clone(),
-        rows: generated.rows.iter().map(|row| api::GeneratedPostingRow {
-            template_line_id: row.line_id,
-            account: row.line.account().as_external(),
-            side: side_to_proto(row.line.side()) as i32,
-            amount: row.line.amount().to_string(),
-            values: row.values.iter().map(|(column, value)| (column.public_name.clone(), value.clone())).collect(),
-        }).collect(),
+        rows: generated
+            .rows
+            .iter()
+            .map(|row| api::GeneratedPostingRow {
+                template_line_id: row.line_id,
+                account: row.line.account().as_external(),
+                side: side_to_proto(row.line.side()) as i32,
+                amount: row.line.amount().to_string(),
+                values: row
+                    .values
+                    .iter()
+                    .map(|(column, value)| (column.public_name.clone(), value.clone()))
+                    .collect(),
+            })
+            .collect(),
         total_debit: generated.posting.total_debit().amount().to_string(),
         total_credit: generated.posting.total_credit().amount().to_string(),
     }

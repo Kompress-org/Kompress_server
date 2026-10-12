@@ -1,11 +1,11 @@
 // src/table_structure/grpc.rs
+use crate::auth::rbac;
 use crate::table_structure::{get_table_import_descriptor, get_table_structure};
 use common::proto::komp_ac::table_structure::table_structure_service_server::TableStructureService;
 use common::proto::komp_ac::table_structure::{
     GetTableImportDescriptorRequest, GetTableImportDescriptorResponse, GetTableStructureRequest,
     GetTableStructureResponse,
 };
-use crate::auth::rbac;
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
@@ -47,7 +47,11 @@ impl TableStructureService for TableStructureHandler {
                     &role,
                     &profile_name,
                     &table_name,
-                    &[rbac::action::READ, rbac::action::EXPORT, rbac::action::IMPORT],
+                    &[
+                        rbac::action::READ,
+                        rbac::action::EXPORT,
+                        rbac::action::IMPORT,
+                    ],
                 )
                 .await?;
             }

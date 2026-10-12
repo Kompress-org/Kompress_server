@@ -2,16 +2,16 @@
 
 use std::collections::BTreeSet;
 
+use crate::column_types::money::{IsoMoney, add_money, money_from_decimal, subtract_money};
 use common::proto::komp_ac::accounting::{
     GetTrialBalanceRequest, GetTrialBalanceResponse, TrialBalanceRow, TrialBalanceTotals,
 };
 use rust_decimal::Decimal;
-use crate::column_types::money::{IsoMoney, add_money, money_from_decimal, subtract_money};
 use sqlx::PgPool;
 use tonic::Status;
 
-use crate::modules::accounting::reports::{PeriodSnapshot, load_period_snapshot};
 use crate::modules::accounting::AccountPath;
+use crate::modules::accounting::reports::{PeriodSnapshot, load_period_snapshot};
 
 struct TrialBalanceAmounts {
     opening_debit: IsoMoney,
@@ -26,7 +26,12 @@ pub async fn get_trial_balance(
     db_pool: &PgPool,
     request: GetTrialBalanceRequest,
 ) -> Result<GetTrialBalanceResponse, Status> {
-    let snapshot = load_period_snapshot(db_pool, crate::capabilities::runtime::Module::FinancialReports(super::ReportsCapability), request.period_id).await?;
+    let snapshot = load_period_snapshot(
+        db_pool,
+        crate::capabilities::runtime::Module::FinancialReports(super::ReportsCapability),
+        request.period_id,
+    )
+    .await?;
     build_trial_balance(snapshot)
 }
 
@@ -46,10 +51,15 @@ pub(super) fn build_trial_balance(
                 .map(|length| balance.account_segments[..length].to_vec())
         })
         .collect::<BTreeSet<_>>();
-    let zero = money_from_decimal(Decimal::ZERO, &snapshot.currency).map_err(crate::error::internal)?;
+    let zero =
+        money_from_decimal(Decimal::ZERO, &snapshot.currency).map_err(crate::error::internal)?;
     let mut totals = TrialBalanceAmounts {
-        opening_debit: zero, opening_credit: zero, period_debit: zero,
-        period_credit: zero, closing_debit: zero, closing_credit: zero,
+        opening_debit: zero,
+        opening_credit: zero,
+        period_debit: zero,
+        period_credit: zero,
+        closing_debit: zero,
+        closing_credit: zero,
     };
     let mut rows = Vec::with_capacity(snapshot.balances.len());
 
@@ -76,11 +86,19 @@ pub(super) fn build_trial_balance(
         let debit = balance.period_debit;
         let credit = balance.period_credit;
         let closing = balance.closing_balance;
-        if [opening, debit, credit, closing].iter().any(|money| money.currency() != zero.currency()) {
-            return Err(crate::error::internal("Trial balance amount uses a different book currency"));
+        if [opening, debit, credit, closing]
+            .iter()
+            .any(|money| money.currency() != zero.currency())
+        {
+            return Err(crate::error::internal(
+                "Trial balance amount uses a different book currency",
+            ));
         }
-        let expected_closing = subtract_money(add_money(opening, debit).map_err(crate::error::internal)?, credit)
-            .map_err(crate::error::internal)?;
+        let expected_closing = subtract_money(
+            add_money(opening, debit).map_err(crate::error::internal)?,
+            credit,
+        )
+        .map_err(crate::error::internal)?;
         if expected_closing != closing {
             return Err(crate::error::internal(format!(
                 "Trial balance row '{}' has an inconsistent closing balance",
@@ -89,7 +107,6 @@ pub(super) fn build_trial_balance(
         }
         let (opening_debit, opening_credit) = split_signed_balance(opening)?;
         let (closing_debit, closing_credit) = split_signed_balance(closing)?;
-
 
         rows.push(TrialBalanceRow {
             account: path.as_external(),
@@ -180,10 +197,7 @@ mod tests {
         }
     }
 
-    fn snapshot(
-        status: AccountingPeriodStatus,
-        balances: Vec<AccountBalance>,
-    ) -> PeriodSnapshot {
+    fn snapshot(status: AccountingPeriodStatus, balances: Vec<AccountBalance>) -> PeriodSnapshot {
         PeriodSnapshot {
             period: period(status),
             currency: "EUR".to_string(),
@@ -228,7 +242,10 @@ mod tests {
         ))
         .unwrap();
 
-        assert_eq!(report.period.unwrap().status, AccountingPeriodStatus::Open as i32);
+        assert_eq!(
+            report.period.unwrap().status,
+            AccountingPeriodStatus::Open as i32
+        );
         assert_eq!(report.rows[0].closing_debit, "10");
     }
 
@@ -247,16 +264,21 @@ mod tests {
     fn rejects_foreign_currency_in_a_leaf_balance() {
         let mut row = balance(&["100", "1"], 0, 10, 0, 10);
         row.period_debit = money_from_decimal(Decimal::from(10), "USD").unwrap();
-        let error = build_trial_balance(snapshot(AccountingPeriodStatus::Closed, vec![row])).unwrap_err();
+        let error =
+            build_trial_balance(snapshot(AccountingPeriodStatus::Closed, vec![row])).unwrap_err();
         assert_eq!(error.code(), tonic::Code::Internal);
     }
     #[test]
     fn opposing_child_balances_are_not_netted_out_of_totals() {
-        let report = build_trial_balance(snapshot(AccountingPeriodStatus::Closed, vec![
-            balance(&["accounts"], 0, 100, 100, 0),
-            balance(&["accounts", "debit"], 0, 100, 0, 100),
-            balance(&["accounts", "credit"], 0, 0, 100, -100),
-        ])).unwrap();
+        let report = build_trial_balance(snapshot(
+            AccountingPeriodStatus::Closed,
+            vec![
+                balance(&["accounts"], 0, 100, 100, 0),
+                balance(&["accounts", "debit"], 0, 100, 0, 100),
+                balance(&["accounts", "credit"], 0, 0, 100, -100),
+            ],
+        ))
+        .unwrap();
         let totals = report.totals.unwrap();
         assert_eq!(totals.closing_debit, "100");
         assert_eq!(totals.closing_credit, "100");
@@ -264,5 +286,4 @@ mod tests {
         assert_eq!(totals.period_credit, "100");
         assert_eq!(report.rows[0].closing_debit, "0");
     }
-
 }

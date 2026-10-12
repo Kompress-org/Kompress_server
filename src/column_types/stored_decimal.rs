@@ -2,23 +2,29 @@ use num_bigint::BigInt;
 use num_rational::BigRational;
 use num_traits::Zero;
 use rust_decimal::Decimal;
-use sqlx::{Decode, Postgres, Row, Type};
 use sqlx::error::BoxDynError;
 use sqlx::postgres::{PgRow, PgTypeInfo, PgValueFormat, PgValueRef};
+use sqlx::{Decode, Postgres, Row, Type};
 
 /// PostgreSQL NUMERIC decoder that rejects any loss before producing a Decimal.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct StoredDecimal(pub Decimal);
 
 impl Type<Postgres> for StoredDecimal {
-    fn type_info() -> PgTypeInfo { <Decimal as Type<Postgres>>::type_info() }
+    fn type_info() -> PgTypeInfo {
+        <Decimal as Type<Postgres>>::type_info()
+    }
 }
 
 impl<'r> Decode<'r, Postgres> for StoredDecimal {
     fn decode(value: PgValueRef<'r>) -> Result<Self, BoxDynError> {
         match value.format() {
-            PgValueFormat::Text => Decimal::from_str_exact(value.as_str()?).map(Self).map_err(Into::into),
-            PgValueFormat::Binary => decode_numeric(value.as_bytes()?).map(Self).map_err(Into::into),
+            PgValueFormat::Text => Decimal::from_str_exact(value.as_str()?)
+                .map(Self)
+                .map_err(Into::into),
+            PgValueFormat::Binary => decode_numeric(value.as_bytes()?)
+                .map(Self)
+                .map_err(Into::into),
         }
     }
 }
@@ -28,11 +34,14 @@ pub(crate) fn read(row: &PgRow, column: &str) -> Result<Decimal, sqlx::Error> {
 }
 
 pub(crate) fn read_optional(row: &PgRow, column: &str) -> Result<Option<Decimal>, sqlx::Error> {
-    row.try_get::<Option<StoredDecimal>, _>(column).map(|value| value.map(|value| value.0))
+    row.try_get::<Option<StoredDecimal>, _>(column)
+        .map(|value| value.map(|value| value.0))
 }
 
 fn decode_numeric(bytes: &[u8]) -> Result<Decimal, String> {
-    if bytes.len() < 8 { return Err("Truncated PostgreSQL numeric".into()); }
+    if bytes.len() < 8 {
+        return Err("Truncated PostgreSQL numeric".into());
+    }
     let word = |offset| u16::from_be_bytes([bytes[offset], bytes[offset + 1]]);
     let count = usize::from(word(0));
     let weight = i32::from(word(2) as i16);
@@ -45,25 +54,36 @@ fn decode_numeric(bytes: &[u8]) -> Result<Decimal, String> {
     if digits.iter().any(|digit| *digit >= 10_000) {
         return Err("Invalid PostgreSQL numeric digit".into());
     }
-    let Some(first) = digits.iter().position(|digit| *digit != 0) else { return Ok(Decimal::ZERO); };
-    let last = digits.iter().rposition(|digit| *digit != 0).ok_or("Missing numeric digit")?;
+    let Some(first) = digits.iter().position(|digit| *digit != 0) else {
+        return Ok(Decimal::ZERO);
+    };
+    let last = digits
+        .iter()
+        .rposition(|digit| *digit != 0)
+        .ok_or("Missing numeric digit")?;
     let first_weight = weight - first as i32;
     let last_weight = weight - last as i32;
     if first_weight > 7 || last_weight < -7 {
         return Err("Stored numeric cannot be represented exactly as Decimal".into());
     }
-    let coefficient = digits[first..=last].iter().fold(BigInt::zero(), |value, digit| value * 10_000 + *digit);
+    let coefficient = digits[first..=last]
+        .iter()
+        .fold(BigInt::zero(), |value, digit| value * 10_000 + *digit);
     let mut exact = if last_weight >= 0 {
         BigRational::from_integer(coefficient * BigInt::from(10_000).pow(last_weight as u32))
     } else {
         BigRational::new(coefficient, BigInt::from(10_000).pow((-last_weight) as u32))
     };
-    if sign == 0x4000 { exact = -exact; }
+    if sign == 0x4000 {
+        exact = -exact;
+    }
     let mut decimal = super::money_calculation::exact_decimal(&exact)?;
     if scale <= 28 {
         let original = decimal;
         decimal.rescale(u32::from(scale));
-        if decimal != original { return Err("Stored numeric scale loses precision".into()); }
+        if decimal != original {
+            return Err("Stored numeric scale loses precision".into());
+        }
     }
     Ok(decimal)
 }
@@ -73,15 +93,33 @@ mod tests {
     use super::*;
 
     fn numeric(weight: i16, scale: u16, digits: &[u16]) -> Vec<u8> {
-        [digits.len() as u16, weight as u16, 0, scale].into_iter()
-            .chain(digits.iter().copied()).flat_map(u16::to_be_bytes).collect()
+        [digits.len() as u16, weight as u16, 0, scale]
+            .into_iter()
+            .chain(digits.iter().copied())
+            .flat_map(u16::to_be_bytes)
+            .collect()
     }
 
     #[test]
     fn stored_money_rejects_inexact_aggregate() {
-        assert!(decode_numeric(&numeric(6, 2, &[792, 2816, 2514, 2643, 3759, 3543, 9503, 3600])).is_err());
-        let exact = decode_numeric(&numeric(6, 2, &[792, 2816, 2514, 2643, 3759, 3543, 9503, 3500])).unwrap();
-        assert_eq!(exact, Decimal::from_str_exact("792281625142643375935439503.35").unwrap());
+        assert!(
+            decode_numeric(&numeric(
+                6,
+                2,
+                &[792, 2816, 2514, 2643, 3759, 3543, 9503, 3600]
+            ))
+            .is_err()
+        );
+        let exact = decode_numeric(&numeric(
+            6,
+            2,
+            &[792, 2816, 2514, 2643, 3759, 3543, 9503, 3500],
+        ))
+        .unwrap();
+        assert_eq!(
+            exact,
+            Decimal::from_str_exact("792281625142643375935439503.35").unwrap()
+        );
     }
 
     #[test]
@@ -89,7 +127,12 @@ mod tests {
         assert!(decode_numeric(&numeric(-8, 32, &[1])).is_err());
         assert!(decode_numeric(&numeric(0, 0, &[10_000])).is_err());
         assert!(decode_numeric(&[0, 0, 0]).is_err());
-        assert_eq!(decode_numeric(&numeric(0, 2, &[12, 5000])).unwrap().to_string(), "12.50");
+        assert_eq!(
+            decode_numeric(&numeric(0, 2, &[12, 5000]))
+                .unwrap()
+                .to_string(),
+            "12.50"
+        );
     }
 
     #[test]
@@ -102,6 +145,9 @@ mod tests {
         let mut nan = numeric(0, 0, &[]);
         nan[4] = 0xc0;
         assert!(decode_numeric(&nan).is_err());
-        assert_eq!(decode_numeric(&numeric(-7, 28, &[1])).unwrap(), Decimal::from_i128_with_scale(1, 28));
+        assert_eq!(
+            decode_numeric(&numeric(-7, 28, &[1])).unwrap(),
+            Decimal::from_i128_with_scale(1, 28)
+        );
     }
 }

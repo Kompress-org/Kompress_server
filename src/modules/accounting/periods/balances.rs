@@ -1,16 +1,16 @@
 //! Shared accounting-period balance calculation and frozen snapshot persistence.
 
+use crate::column_types::stored_money::{read_money_in_currency, read_money_pair};
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
-use crate::column_types::stored_money::{read_money_pair, read_money_in_currency};
 use sqlx::{Postgres, QueryBuilder, Row, Transaction};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use tonic::Status;
 
-use crate::modules::accounting::relations::AccountingRelations;
 use crate::column_types::money::{IsoMoney, add_money, money_from_decimal, subtract_money};
+use crate::modules::accounting::relations::AccountingRelations;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum JournalScope {
@@ -87,7 +87,8 @@ pub(super) async fn create_period_balance_snapshot(
     )
     .await?;
     insert_snapshot_rows(tx, schema_id, period_id, &calculated.balances).await?;
-    insert_denomination_snapshot_rows(tx, schema_id, period_id, &calculated.denomination_balances).await
+    insert_denomination_snapshot_rows(tx, schema_id, period_id, &calculated.denomination_balances)
+        .await
 }
 
 /// Calculates the same balances used by period closing without persisting them.
@@ -104,17 +105,19 @@ pub(crate) async fn calculate_period_balances(
     currency: &str,
     journal_scope: JournalScope,
 ) -> Result<CalculatedPeriodBalances, Status> {
-    let accounts = crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
-        &mut **tx,
-        relations.profile_name(),
-    )
-    .await?;
-    let account_paths = crate::modules::accounting::accounts::tracking::load_account_paths(&mut **tx, &accounts).await?;
+    let accounts =
+        crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
+            &mut **tx,
+            relations.profile_name(),
+        )
+        .await?;
+    let account_paths =
+        crate::modules::accounting::accounts::tracking::load_account_paths(&mut **tx, &accounts)
+            .await?;
     let account_currencies = load_account_currencies(tx, accounts.table()).await?;
     let known_paths: BTreeSet<Vec<String>> = account_paths.values().cloned().collect();
     let mut balances = BTreeMap::<BalanceKey, SnapshotAmounts>::new();
-    let mut denomination_balances =
-        BTreeMap::<DenominationKey, DenominationSnapshotAmounts>::new();
+    let mut denomination_balances = BTreeMap::<DenominationKey, DenominationSnapshotAmounts>::new();
 
     for (account_id, debit, credit) in load_activity(
         tx,
@@ -153,11 +156,7 @@ pub(crate) async fn calculate_period_balances(
             ))
         })?;
         let denomination_currency = debit.currency().iso_alpha_code;
-        ensure_account_denomination(
-            account_id,
-            denomination_currency,
-            &account_currencies,
-        )?;
+        ensure_account_denomination(account_id, denomination_currency, &account_currencies)?;
         if denomination_currency != currency {
             add_denomination_activity(
                 &mut denomination_balances,
@@ -182,14 +181,13 @@ pub(crate) async fn calculate_period_balances(
             for opening in openings {
                 add_opening_at_path(&mut balances, &opening.account_segments, opening.balance)?;
             }
-            for opening in
-                super::balance_carry_forward::period_opening_denomination_balances(
-                    tx,
-                    period_id,
-                    schema_id,
-                    previous_period_id,
-                )
-                .await?
+            for opening in super::balance_carry_forward::period_opening_denomination_balances(
+                tx,
+                period_id,
+                schema_id,
+                previous_period_id,
+            )
+            .await?
             {
                 add_denomination_opening(
                     &mut denomination_balances,
@@ -199,16 +197,28 @@ pub(crate) async fn calculate_period_balances(
             }
         }
         None => {
-            if let Some(initial) = super::balance_carry_forward::initial_openings(tx, period_id, &known_paths).await? {
+            if let Some(initial) =
+                super::balance_carry_forward::initial_openings(tx, period_id, &known_paths).await?
+            {
                 for opening in initial.book {
                     add_opening_at_path(&mut balances, &opening.account_segments, opening.balance)?;
                 }
                 for opening in initial.denomination {
-                    add_denomination_opening(&mut denomination_balances, &opening.account_segments, opening.balance)?;
+                    add_denomination_opening(
+                        &mut denomination_balances,
+                        &opening.account_segments,
+                        opening.balance,
+                    )?;
                 }
             } else {
-                for (account_id, debit, credit) in
-                    load_activity(tx, relations, ActivityRange::Before(period_start), currency, JournalScope::Posted).await?
+                for (account_id, debit, credit) in load_activity(
+                    tx,
+                    relations,
+                    ActivityRange::Before(period_start),
+                    currency,
+                    JournalScope::Posted,
+                )
+                .await?
                 {
                     let path = account_paths.get(&account_id).ok_or_else(|| {
                         crate::error::internal(format!(
@@ -218,9 +228,13 @@ pub(crate) async fn calculate_period_balances(
                     let opening = subtract_money(debit, credit).map_err(money_calculation_error)?;
                     add_opening_to_ancestors(&mut balances, path, opening)?;
                 }
-                for (account_id, debit, credit) in
-                    load_denomination_activity(tx, relations, ActivityRange::Before(period_start), JournalScope::Posted)
-                        .await?
+                for (account_id, debit, credit) in load_denomination_activity(
+                    tx,
+                    relations,
+                    ActivityRange::Before(period_start),
+                    JournalScope::Posted,
+                )
+                .await?
                 {
                     let path = account_paths.get(&account_id).ok_or_else(|| {
                         crate::error::internal(format!(
@@ -274,7 +288,8 @@ pub(crate) async fn calculate_period_balances(
         let closing = subtract_money(
             add_money(amounts.opening, amounts.debit).map_err(money_calculation_error)?,
             amounts.credit,
-        ).map_err(money_calculation_error)?;
+        )
+        .map_err(money_calculation_error)?;
         denomination_rows.push(CalculatedDenominationBalance {
             account_segments,
             denomination_currency,
@@ -405,12 +420,14 @@ async fn load_denomination_activity(
             range.context()
         ))
     })?;
-    rows.into_iter().map(|row| {
-        let account_id: i64 = row.try_get("account_id").map_err(balance_row_error)?;
-        let debit = read_money_pair(&row, "debit", "currency")?;
-        let credit = read_money_pair(&row, "credit", "currency")?;
-        Ok((account_id, debit, credit))
-    }).collect()
+    rows.into_iter()
+        .map(|row| {
+            let account_id: i64 = row.try_get("account_id").map_err(balance_row_error)?;
+            let debit = read_money_pair(&row, "debit", "currency")?;
+            let credit = read_money_pair(&row, "credit", "currency")?;
+            Ok((account_id, debit, credit))
+        })
+        .collect()
 }
 
 fn balance_row_error(error: sqlx::Error) -> Status {
@@ -423,7 +440,9 @@ fn ensure_account_denomination(
     account_currencies: &BTreeMap<i64, String>,
 ) -> Result<(), Status> {
     let account_currency = account_currencies.get(&account_id).ok_or_else(|| {
-        crate::error::internal(format!("Account {account_id} is missing its denomination currency"))
+        crate::error::internal(format!(
+            "Account {account_id} is missing its denomination currency"
+        ))
     })?;
     if account_currency == activity_currency {
         Ok(())
@@ -445,8 +464,13 @@ fn add_denomination_activity(
     ensure_same_currency(&expected, &debit)?;
     ensure_same_currency(&expected, &credit)?;
     let zero = IsoMoney::from_decimal(Decimal::ZERO, debit.currency());
-    let amounts = balances.entry((account_path.to_vec(), currency.to_string()))
-        .or_insert(DenominationSnapshotAmounts { opening: zero, debit: zero, credit: zero });
+    let amounts = balances
+        .entry((account_path.to_vec(), currency.to_string()))
+        .or_insert(DenominationSnapshotAmounts {
+            opening: zero,
+            debit: zero,
+            credit: zero,
+        });
     amounts.debit = add_money(amounts.debit, debit).map_err(money_calculation_error)?;
     amounts.credit = add_money(amounts.credit, credit).map_err(money_calculation_error)?;
     Ok(())
@@ -459,8 +483,13 @@ fn add_denomination_opening(
 ) -> Result<(), Status> {
     let currency = opening.currency().iso_alpha_code;
     let zero = IsoMoney::from_decimal(Decimal::ZERO, opening.currency());
-    let amounts = balances.entry((account_path.to_vec(), currency.to_string()))
-        .or_insert(DenominationSnapshotAmounts { opening: zero, debit: zero, credit: zero });
+    let amounts = balances
+        .entry((account_path.to_vec(), currency.to_string()))
+        .or_insert(DenominationSnapshotAmounts {
+            opening: zero,
+            debit: zero,
+            credit: zero,
+        });
     amounts.opening = add_money(amounts.opening, opening).map_err(money_calculation_error)?;
     Ok(())
 }

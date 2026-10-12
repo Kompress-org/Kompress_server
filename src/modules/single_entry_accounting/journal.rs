@@ -118,7 +118,9 @@ pub(super) async fn record(
     for line in posting.lines() {
         if let Target::Obligation(id) = line.target() {
             let issued = model::date(
-                &storage::obligation(connection, schema, *id, None).await?.issued_on,
+                &storage::obligation(connection, schema, *id, None)
+                    .await?
+                    .issued_on,
                 "issue date",
             )?;
             if kind == Kind::Opening && issued >= period.starts_on {
@@ -170,7 +172,10 @@ async fn line_from_api(
             (Target::Transit(reference), accounting.to_string(), None)
         }
         LineTarget::Obligation => {
-            let id = match (model::optional_id(&input.item_id, "obligation")?, new_obligation) {
+            let id = match (
+                model::optional_id(&input.item_id, "obligation")?,
+                new_obligation,
+            ) {
                 (Some(id), _) | (None, Some(id)) => id,
                 (None, None) => {
                     return Err(Status::invalid_argument("Select a receivable or payable"));
@@ -182,7 +187,11 @@ async fn line_from_api(
         LineTarget::RegisterItem => {
             let id = model::id(&input.item_id, "register item")?;
             let item = storage::register_item(connection, schema, id, None).await?;
-            (Target::Register(id), accounting.to_string(), Some(item.quantity_unit))
+            (
+                Target::Register(id),
+                accounting.to_string(),
+                Some(item.quantity_unit),
+            )
         }
         LineTarget::Category => {
             let id = model::id(&input.category_id, "category")?;
@@ -193,7 +202,11 @@ async fn line_from_api(
                 ));
             }
             let kind = model::choice(category.kind, "category kind")?;
-            (Target::Category(id, Flow::from_api(kind)?), accounting.to_string(), None)
+            (
+                Target::Category(id, Flow::from_api(kind)?),
+                accounting.to_string(),
+                None,
+            )
         }
         LineTarget::Unspecified => {
             return Err(Status::invalid_argument("Select what the line moves"));
@@ -204,7 +217,11 @@ async fn line_from_api(
     if currency != accounting {
         line = line.with_foreign(&currency, model::currency_amount(&input.amount, &currency)?)?;
     } else if !input.amount.is_empty()
-        && !model::same(model::currency_amount(&input.amount, accounting)?, amount_accounting, accounting)?
+        && !model::same(
+            model::currency_amount(&input.amount, accounting)?,
+            amount_accounting,
+            accounting,
+        )?
     {
         return Err(Status::invalid_argument(
             "A line in the accounting currency has no separate currency amount",
@@ -263,7 +280,10 @@ impl Item<'_> {
             Item::Id(_, id) => query.bind(*id),
             Item::Reference(reference) => query.bind(*reference),
         };
-        query.fetch_one(connection).await.map_err(crate::error::internal)
+        query
+            .fetch_one(connection)
+            .await
+            .map_err(crate::error::internal)
     }
 
     /// Whether the running balance of the item, posting by posting in booking
@@ -291,7 +311,10 @@ impl Item<'_> {
             Item::Id(_, id) => query.bind(*id),
             Item::Reference(reference) => query.bind(*reference),
         };
-        query.fetch_one(connection).await.map_err(crate::error::internal)
+        query
+            .fetch_one(connection)
+            .await
+            .map_err(crate::error::internal)
     }
 }
 
@@ -317,7 +340,9 @@ async fn opening(
         ));
     }
     for line in posting.lines() {
-        let Some(item) = Item::of(line.target()) else { continue };
+        let Some(item) = Item::of(line.target()) else {
+            continue;
+        };
         let opened = item.exists(connection, schema,
             "posting.kind = 'opening' AND NOT EXISTS (SELECT 1 FROM single_entry_postings reversal WHERE reversal.schema_id = posting.schema_id AND reversal.reverses_posting_id = posting.id)",
         ).await?;
@@ -393,7 +418,9 @@ async fn store(
             Target::Register(id) => (None, None, None, Some(id), None),
             Target::Category(id, _) => (None, None, None, None, Some(id)),
         };
-        let amount = line.foreign().map_or(line.amount_accounting(), |foreign| *foreign.amount.amount());
+        let amount = line
+            .foreign()
+            .map_or(line.amount_accounting(), |foreign| *foreign.amount.amount());
         sqlx::query(
             "INSERT INTO single_entry_posting_lines
                  (schema_id, posting_id, cash_account_id, transfer_reference, obligation_id, register_item_id, category_id, amount, amount_accounting, quantity)
@@ -405,7 +432,11 @@ async fn store(
     Ok(id)
 }
 
-async fn guard_posting(connection: &mut PgConnection, schema: i64, posting: &Posting) -> Result<(), Status> {
+async fn guard_posting(
+    connection: &mut PgConnection,
+    schema: i64,
+    posting: &Posting,
+) -> Result<(), Status> {
     let mut guarded: Vec<&Target> = Vec::new();
     for line in posting.lines() {
         if !guarded.contains(&line.target()) {
@@ -420,7 +451,9 @@ async fn guard_posting(connection: &mut PgConnection, schema: i64, posting: &Pos
 /// a receivable or payable (which also cannot keep an accounting value once its
 /// currency amount is settled) and a register item.
 async fn guard(connection: &mut PgConnection, schema: i64, target: &Target) -> Result<(), Status> {
-    let Some(item) = Item::of(target) else { return Ok(()) };
+    let Some(item) = Item::of(target) else {
+        return Ok(());
+    };
     let (condition, message) = match target {
         Target::Cash(id) => {
             let account = storage::cash_account(connection, schema, *id, None).await?;
@@ -429,7 +462,10 @@ async fn guard(connection: &mut PgConnection, schema: i64, target: &Target) -> R
             {
                 return Ok(());
             }
-            ("amount < 0", "The cash account would have a negative balance; review the opening balance and transaction dates")
+            (
+                "amount < 0",
+                "The cash account would have a negative balance; review the opening balance and transaction dates",
+            )
         }
         Target::Obligation(_) => (
             "amount < 0 OR amount_accounting < 0 OR (amount = 0 AND amount_accounting <> 0)",
@@ -465,18 +501,33 @@ pub(super) async fn reverse(
         ));
     }
     let booked_on = model::date(&request.booked_on, "correction date")?;
-    let document = model::text(&request.document_number, "correction document number", true, 256)?;
+    let document = model::text(
+        &request.document_number,
+        "correction document number",
+        true,
+        256,
+    )?;
     let reason = model::text(&request.reason, "correction reason", true, 4096)?;
-    let closing: Option<i64> = sqlx::query_scalar("SELECT id FROM single_entry_postings WHERE schema_id = $1 AND closes_posting_id = $2")
-        .bind(schema).bind(original_id).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
+    let closing: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM single_entry_postings WHERE schema_id = $1 AND closes_posting_id = $2",
+    )
+    .bind(schema)
+    .bind(original_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
     let mut reversals = Vec::new();
     let mut original_reversal = None;
     if let Some(closing) = closing {
         // The closing operation of a reversed posting is corrected on the
         // closing date of the period that contains the correction.
-        let ends_on = storage::require_open_date(connection, schema, booked_on).await?.ends_on;
-        let moves_items = storage::lines(connection, schema, closing).await?
-            .iter().any(|line| Item::of(line.target()).is_some() && !line.moves_nothing());
+        let ends_on = storage::require_open_date(connection, schema, booked_on)
+            .await?
+            .ends_on;
+        let moves_items = storage::lines(connection, schema, closing)
+            .await?
+            .iter()
+            .any(|line| Item::of(line.target()).is_some() && !line.moves_nothing());
         let closing = storage::posting(connection, schema, closing).await?;
         if moves_items {
             // A closing operation that moves a book item would stand alone
@@ -487,16 +538,38 @@ pub(super) async fn reverse(
                     "A posting whose closing operation moves a book item is corrected on the closing date of an open period",
                 ));
             }
-            reversals.push(reverse_one(connection, schema, actor, &closing, ends_on, &document, &reason).await?.1);
+            reversals.push(
+                reverse_one(
+                    connection, schema, actor, &closing, ends_on, &document, &reason,
+                )
+                .await?
+                .1,
+            );
         } else {
             // Category lines have no balance, so the posting keeps its own correction date.
-            original_reversal = Some(reverse_one(connection, schema, actor, &original, booked_on, &document, &reason).await?);
-            reversals.push(reverse_one(connection, schema, actor, &closing, ends_on, &document, &reason).await?.1);
+            original_reversal = Some(
+                reverse_one(
+                    connection, schema, actor, &original, booked_on, &document, &reason,
+                )
+                .await?,
+            );
+            reversals.push(
+                reverse_one(
+                    connection, schema, actor, &closing, ends_on, &document, &reason,
+                )
+                .await?
+                .1,
+            );
         }
     }
     let (id, reversal) = match original_reversal {
         Some(value) => value,
-        None => reverse_one(connection, schema, actor, &original, booked_on, &document, &reason).await?,
+        None => {
+            reverse_one(
+                connection, schema, actor, &original, booked_on, &document, &reason,
+            )
+            .await?
+        }
     };
     reversals.push(reversal);
     // Balances are checked once both reversals are recorded.

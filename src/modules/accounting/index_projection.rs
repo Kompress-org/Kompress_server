@@ -70,14 +70,15 @@ pub(crate) fn project_account_path(
         return Ok(raw_json);
     };
     let Value::Object(object) = raw_json else {
-        return Err(crate::error::internal("Indexed storage row is not an object"));
+        return Err(crate::error::internal(
+            "Indexed storage row is not an object",
+        ));
     };
     let mut row = PhysicalRow::from_storage(object.into_iter().collect());
-    let projections =
-        crate::capabilities::IndexProjections::new(vec![AccountIndexProjection {
-            column: column.to_string(),
-            paths: paths.clone(),
-        }]);
+    let projections = crate::capabilities::IndexProjections::new(vec![AccountIndexProjection {
+        column: column.to_string(),
+        paths: paths.clone(),
+    }]);
     projections.apply(1, &mut row)?;
     Ok(Value::Object(row.into_inner().into_iter().collect()))
 }

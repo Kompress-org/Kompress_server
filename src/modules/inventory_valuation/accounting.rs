@@ -3,8 +3,10 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
+use crate::capabilities::runtime::{
+    InventoryAccountingRule as Rule, InventoryDocumentPosting as DocumentPosting,
+};
 use crate::column_types::money::{IsoMoney, subtract_money};
-use crate::capabilities::runtime::{InventoryAccountingRule as Rule, InventoryDocumentPosting as DocumentPosting};
 
 use super::accounting_effects::EffectChange;
 use super::configuration::Settings;
@@ -65,17 +67,29 @@ pub(super) struct PreparedObligation {
 }
 
 pub(crate) async fn capture_document_posting(
-    tx: &mut Transaction<'_, Postgres>, profile: &str, schema: i64, table: i64, row: i64,
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &str,
+    schema: i64,
+    table: i64,
+    row: i64,
 ) -> Result<Option<DocumentPosting>, Status> {
     let enabled: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM profile_modules WHERE scope_name = $1 AND module_id = 'inventory_valuation')")
         .bind(profile).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    if !enabled { return Ok(None); }
+    if !enabled {
+        return Ok(None);
+    }
     let bound: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_bindings WHERE schema_id = $1 AND deleted = FALSE AND (source_table_id = $2 OR header_table_id = $2))")
         .bind(schema).bind(table).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    if !bound || !Settings::load(&mut **tx, schema).await?.accounting_enabled { return Ok(None); }
+    if !bound || !Settings::load(&mut **tx, schema).await?.accounting_enabled {
+        return Ok(None);
+    }
     let selected = crate::capabilities::for_schema_on(&mut **tx, schema).await?;
     match selected.inventory_accounting_provider()? {
-        Some(provider) => provider.inventory_source_posting(tx, schema, table, row).await,
+        Some(provider) => {
+            provider
+                .inventory_source_posting(tx, schema, table, row)
+                .await
+        }
         None => Ok(None),
     }
 }
@@ -89,7 +103,10 @@ pub(super) struct DocumentAccountingChange {
 
 impl PreparedObligation {
     pub(super) fn posting_delta(&self) -> Result<IsoMoney, Status> {
-        self.document_postings.iter().try_fold(self.change.carrying_delta, |amount, posting|
-            subtract_money(amount, posting.amount()).map_err(Status::out_of_range))
+        self.document_postings
+            .iter()
+            .try_fold(self.change.carrying_delta, |amount, posting| {
+                subtract_money(amount, posting.amount()).map_err(Status::out_of_range)
+            })
     }
 }

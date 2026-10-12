@@ -9,7 +9,11 @@ pub(crate) struct DataExportId {
 
 impl DataExportId {
     pub(crate) const fn new(provider: &'static str, name: &'static str, version: u32) -> Self {
-        Self { provider, name, version }
+        Self {
+            provider,
+            name,
+            version,
+        }
     }
 
     pub(crate) const fn provider(self) -> &'static str {
@@ -46,7 +50,11 @@ impl DataExport {
         description: &'static str,
         translations: &'static [(&'static str, &'static str)],
     ) -> Self {
-        Self { id, description, translations }
+        Self {
+            id,
+            description,
+            translations,
+        }
     }
 
     pub(crate) const fn id(self) -> DataExportId {
@@ -65,8 +73,11 @@ impl DataExport {
         ModuleDataExport {
             id: Some(self.id.to_proto()),
             description: self.description.to_string(),
-            translations: self.translations.iter()
-                .map(|(language, text)| (language.to_string(), text.to_string())).collect(),
+            translations: self
+                .translations
+                .iter()
+                .map(|(language, text)| (language.to_string(), text.to_string()))
+                .collect(),
         }
     }
 }

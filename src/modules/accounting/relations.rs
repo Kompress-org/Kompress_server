@@ -24,8 +24,10 @@ pub(crate) struct AccountingRelations {
 impl AccountingRelations {
     fn new(schema_id: i64, profile_name: String, control_schema: String) -> Self {
         let schema = quote_identifier(&control_schema);
-        let general_ledger_storage = format!("{schema}.{}", quote_identifier(GENERAL_LEDGER_TABLE_NAME));
-        let journal_lines_storage = format!("{schema}.{}", quote_identifier(JOURNAL_LINES_TABLE_NAME));
+        let general_ledger_storage =
+            format!("{schema}.{}", quote_identifier(GENERAL_LEDGER_TABLE_NAME));
+        let journal_lines_storage =
+            format!("{schema}.{}", quote_identifier(JOURNAL_LINES_TABLE_NAME));
         Self {
             schema_id,
             profile_name,
@@ -79,10 +81,16 @@ pub(crate) async fn accounting_currency(
     .bind(relations.schema_id())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to resolve accounting currency: {error}")))?
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to resolve accounting currency: {error}"))
+    })?
     .flatten()
     .ok_or_else(|| {
-        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-b7a9b99d2336", &[("v0", format!("{}", relations.profile_name()))])
+        crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-b7a9b99d2336",
+            &[("v0", format!("{}", relations.profile_name()))],
+        )
     })
 }
 
@@ -103,9 +111,15 @@ pub(crate) async fn journal_lines_definition_id(
     .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to resolve journal line metadata: {error}")))?
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to resolve journal line metadata: {error}"))
+    })?
     .ok_or_else(|| {
-        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-4b0ffe877ca5", &[("v0", format!("{}", relations.profile_name()))])
+        crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-4b0ffe877ca5",
+            &[("v0", format!("{}", relations.profile_name()))],
+        )
     })
 }
 
@@ -113,7 +127,8 @@ pub(super) async fn resolve_accounting_relations(
     pool: &PgPool,
     profile_name: &str,
 ) -> Result<AccountingRelations, Status> {
-    crate::capabilities::runtime::selection::require_enabled(pool, profile_name, "accounting").await?;
+    crate::capabilities::runtime::selection::require_enabled(pool, profile_name, "accounting")
+        .await?;
     let profile = sqlx::query_as::<_, (i64, String, String)>(
         r#"SELECT schema_meta.id, schema_meta.name, namespace.nspname
            FROM schemas schema_meta
@@ -134,7 +149,11 @@ pub(super) async fn resolve_accounting_relations(
     .await
     .map_err(|error| crate::error::internal(format!("Accounting lookup failed: {error}")))?
     .ok_or_else(|| {
-        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-4b0ffe877ca5", &[("v0", format!("{}", profile_name))])
+        crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-4b0ffe877ca5",
+            &[("v0", format!("{}", profile_name))],
+        )
     })?;
     Ok(AccountingRelations::new(profile.0, profile.1, profile.2))
 }
@@ -146,7 +165,11 @@ pub(crate) async fn resolve_accounting_relations_in_transaction(
     find_accounting_relations_in_transaction(tx, profile_name)
         .await?
         .ok_or_else(|| {
-            crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-4b0ffe877ca5", &[("v0", format!("{}", profile_name))])
+            crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-4b0ffe877ca5",
+                &[("v0", format!("{}", profile_name))],
+            )
         })
 }
 
@@ -154,7 +177,10 @@ pub(crate) async fn find_accounting_relations_in_transaction(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
 ) -> Result<Option<AccountingRelations>, Status> {
-    if !crate::capabilities::for_profile_on(&mut **tx, profile_name).await?.contains("accounting") {
+    if !crate::capabilities::for_profile_on(&mut **tx, profile_name)
+        .await?
+        .contains("accounting")
+    {
         return Ok(None);
     }
     let profile = sqlx::query_as::<_, (i64, String, String)>(
@@ -205,7 +231,12 @@ pub(crate) async fn resolve_accounting_relations_for_schema_id(
     .await
     .map_err(|error| crate::error::internal(format!("Accounting lookup failed: {error}")))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-441d755b675f"))?;
-    crate::capabilities::runtime::selection::require_enabled_on(&mut **tx, &profile.1, "accounting").await?;
+    crate::capabilities::runtime::selection::require_enabled_on(
+        &mut **tx,
+        &profile.1,
+        "accounting",
+    )
+    .await?;
     Ok(AccountingRelations::new(profile.0, profile.1, profile.2))
 }
 

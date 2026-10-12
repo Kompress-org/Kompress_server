@@ -19,8 +19,13 @@ fn day(day: i8) -> EffectiveTime {
 async fn a_wrong_item_receipt_moves_between_pools_in_one_correction(pool: PgPool) {
     let fixture = setup(&pool).await;
     let mut tx = pool.begin().await.unwrap();
-    crate::quantity_ledger::provision_quantity_ledger_system_table(&mut tx, fixture.operation.schema_id, "inventory_first")
-        .await.unwrap();
+    crate::quantity_ledger::provision_quantity_ledger_system_table(
+        &mut tx,
+        fixture.operation.schema_id,
+        "inventory_first",
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     let (original, applied) = post(
         &pool,
@@ -31,29 +36,45 @@ async fn a_wrong_item_receipt_moves_between_pools_in_one_correction(pool: PgPool
     let event = original.prepared.pools[0].events[0].event.id;
     let db = crate::db::DatabaseContext::uncached(pool.clone());
     sqlx::query("CREATE SCHEMA IF NOT EXISTS inventory_first")
-        .execute(&pool).await.unwrap();
+        .execute(&pool)
+        .await
+        .unwrap();
     crate::table_definition::post_table_definition(
         &db,
         common::proto::komp_ac::table_definition::PostTableDefinitionRequest {
             profile_name: "inventory_first".into(),
             table_name: "items".into(),
             columns: vec![common::proto::komp_ac::table_definition::ColumnDefinition {
-                name: "name".into(), field_type: "text".into(), ..Default::default()
+                name: "name".into(),
+                field_type: "text".into(),
+                ..Default::default()
             }],
             ..Default::default()
         },
-    ).await.unwrap();
-    let item_table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'items'")
-        .bind(fixture.operation.schema_id).fetch_one(&pool).await.unwrap();
+    )
+    .await
+    .unwrap();
+    let item_table: i64 = sqlx::query_scalar(
+        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'items'",
+    )
+    .bind(fixture.operation.schema_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let item = super::configuration_tests::save(
         &pool,
         fixture.operation.actor_id,
         common::proto::komp_ac::tables_data::PostTableDataRequest {
             profile_name: "inventory_first".into(),
             table_name: "items".into(),
-            data: std::collections::HashMap::from([("name".into(), prost_types::Value {
-                kind: Some(prost_types::value::Kind::StringValue("Correct stock item".into())),
-            })]),
+            data: std::collections::HashMap::from([(
+                "name".into(),
+                prost_types::Value {
+                    kind: Some(prost_types::value::Kind::StringValue(
+                        "Correct stock item".into(),
+                    )),
+                },
+            )]),
             ..Default::default()
         },
     )
@@ -242,7 +263,10 @@ async fn dependent_mistakes_are_corrected_atomically_and_originals_remain_readab
         .await
         .unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-template-183490bf9e34");
+    assert_eq!(
+        error.metadata().get("komp-ac-message-key").unwrap(),
+        "server-template-183490bf9e34"
+    );
     assert_eq!(
         latest(&pool, &fixture, 2).await.physical[&Location::Unlocated],
         dec!(20)
@@ -403,9 +427,7 @@ async fn correction_preview_becomes_stale_after_another_stock_change(pool: PgPoo
 }
 
 #[sqlx::test(migrations = false)]
-async fn changing_a_delivery_date_restates_valuation_without_posting_accounting(
-    pool: PgPool,
-) {
+async fn changing_a_delivery_date_restates_valuation_without_posting_accounting(pool: PgPool) {
     let fixture = super::accounting_tests::setup(&pool, false).await;
     let (original, applied) = post(
         &pool,
@@ -482,16 +504,47 @@ async fn correcting_only_the_accounting_date_is_not_lost_as_a_zero_cost_change(p
 #[test]
 fn receipt_detail_changes_cannot_supply_costs_and_preserve_every_cost_revision() {
     let original = receipt(1, dec!(100), dec!(500));
-    let event = Event { id: EventId(1), order: EffectiveOrder { time: day(1), sequence: 1, event: EventId(1) }, movement: original.movement };
+    let event = Event {
+        id: EventId(1),
+        order: EffectiveOrder {
+            time: day(1),
+            sequence: 1,
+            event: EventId(1),
+        },
+        movement: original.movement,
+    };
     let portion = |amount| CostPortion {
-        quantity: dec!(100), total: crate::column_types::money::money_from_decimal(amount, "EUR").unwrap(), finality: CostFinality::Final,
+        quantity: dec!(100),
+        total: crate::column_types::money::money_from_decimal(amount, "EUR").unwrap(),
+        finality: CostFinality::Final,
     };
     let revisions = vec![
-        ReceiptCostRevision { id: 1, receipt: event.id, previous_revision: None, portions: vec![portion(dec!(550))], reason: "First accepted cost".into(), mode: CorrectionMode::RestateHistory },
-        ReceiptCostRevision { id: 2, receipt: event.id, previous_revision: Some(1), portions: vec![portion(dec!(600))], reason: "Latest accepted cost".into(), mode: CorrectionMode::RestateHistory },
+        ReceiptCostRevision {
+            id: 1,
+            receipt: event.id,
+            previous_revision: None,
+            portions: vec![portion(dec!(550))],
+            reason: "First accepted cost".into(),
+            mode: CorrectionMode::RestateHistory,
+        },
+        ReceiptCostRevision {
+            id: 2,
+            receipt: event.id,
+            previous_revision: Some(1),
+            portions: vec![portion(dec!(600))],
+            reason: "Latest accepted cost".into(),
+            mode: CorrectionMode::RestateHistory,
+        },
     ];
-    let destination = Location::Site(RecordIdentity { table_id: 10, row_id: 20 });
-    let change = MovementChange::AmendReceiptDetails { effective: day(3), location: destination, accounting_date: None };
+    let destination = Location::Site(RecordIdentity {
+        table_id: 10,
+        row_id: 20,
+    });
+    let change = MovementChange::AmendReceiptDetails {
+        effective: day(3),
+        location: destination,
+        accounting_date: None,
+    };
     for field in ["portions", "quantity", "amount", "finality"] {
         let mut forged = serde_json::to_value(&change).unwrap();
         forged[field] = serde_json::json!("cost mutation");
@@ -501,19 +554,44 @@ fn receipt_detail_changes_cannot_supply_costs_and_preserve_every_cost_revision()
         let mut events = vec![event.clone()];
         let mut costs = revisions[..count].to_vec();
         let retained = serde_json::to_value(&costs).unwrap();
-        let corrections = super::movement_corrections::revise(Some(7), &mut events, &mut costs, &[
-            MovementCorrection { event: event.id, expected_calculation: 7, change: change.clone() },
-        ]).unwrap();
+        let corrections = super::movement_corrections::revise(
+            Some(7),
+            &mut events,
+            &mut costs,
+            &[MovementCorrection {
+                event: event.id,
+                expected_calculation: 7,
+                change: change.clone(),
+            }],
+        )
+        .unwrap();
         assert_eq!(serde_json::to_value(&costs).unwrap(), retained);
-        let Movement::Receipt { portions: before, .. } = &corrections[0].before.movement else { panic!("Expected receipt"); };
-        let Movement::Receipt { portions: after, location } = &events[0].movement else { panic!("Expected receipt"); };
-        assert_eq!(serde_json::to_value(before).unwrap(), serde_json::to_value(after).unwrap());
+        let Movement::Receipt {
+            portions: before, ..
+        } = &corrections[0].before.movement
+        else {
+            panic!("Expected receipt");
+        };
+        let Movement::Receipt {
+            portions: after,
+            location,
+        } = &events[0].movement
+        else {
+            panic!("Expected receipt");
+        };
+        assert_eq!(
+            serde_json::to_value(before).unwrap(),
+            serde_json::to_value(after).unwrap()
+        );
         assert_eq!(*location, destination);
         assert_eq!(events[0].order.time, day(3));
         assert_eq!(events[0].order.sequence, event.order.sequence);
         assert_eq!(events[0].id, event.id);
         if let Some(latest) = costs.last() {
-            assert_eq!(serde_json::to_value(after).unwrap(), serde_json::to_value(&latest.portions).unwrap());
+            assert_eq!(
+                serde_json::to_value(after).unwrap(),
+                serde_json::to_value(&latest.portions).unwrap()
+            );
         }
     }
 }

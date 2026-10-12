@@ -13,7 +13,10 @@ use std::collections::HashMap;
 // The post_table_data handler is used in the "Arrange" step of each test to create initial data.
 use server::tables_data::post_table_data;
 // The put_table_data handler is the function we are testing.
-use crate::common::{SingleColumnAliasChange, set_single_column_alias, resolve_db_column_name, resolve_db_column_names, setup_isolated_db};
+use crate::common::{
+    SingleColumnAliasChange, resolve_db_column_name, resolve_db_column_names,
+    set_single_column_alias, setup_isolated_db,
+};
 use futures;
 use rand::RngExt;
 use rand::distr::Alphanumeric;
@@ -69,7 +72,9 @@ async fn create_adresar_table(
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { linked_value: None, required: false,
+            TableColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -77,7 +82,9 @@ async fn create_adresar_table(
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            TableColumnDefinition { linked_value: None, required: false,
+            TableColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -85,7 +92,9 @@ async fn create_adresar_table(
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            TableColumnDefinition { linked_value: None, required: false,
+            TableColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -93,7 +102,9 @@ async fn create_adresar_table(
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            TableColumnDefinition { linked_value: None, required: false,
+            TableColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -101,7 +112,9 @@ async fn create_adresar_table(
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            TableColumnDefinition { linked_value: None, required: false,
+            TableColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -713,7 +726,10 @@ async fn renamed_phone_parent_and_companions_remain_connected_on_put() {
             profile_name: profile_name.clone(),
             table_name: table_name.clone(),
             data: HashMap::from([
-                ("work_phone".to_string(), string_to_proto_value("+421905123456")),
+                (
+                    "work_phone".to_string(),
+                    string_to_proto_value("+421905123456"),
+                ),
                 ("klapka".to_string(), string_to_proto_value("204")),
             ]),
         },
@@ -722,9 +738,7 @@ async fn renamed_phone_parent_and_companions_remain_connected_on_put() {
     .await
     .expect("row with aliased phone companions should be created");
 
-    for (old_column_name, new_column_name) in
-        [("work_phone", "mobil"), ("klapka", "pobocka")]
-    {
+    for (old_column_name, new_column_name) in [("work_phone", "mobil"), ("klapka", "pobocka")] {
         set_single_column_alias(
             &pool,
             SingleColumnAliasChange {
@@ -762,11 +776,7 @@ async fn renamed_phone_parent_and_companions_remain_connected_on_put() {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT "{}" AS phone, "{}" AS extension, "{}" AS country
            FROM "{}"."{}" WHERE id = $1"#,
-        physical_columns[0],
-        physical_columns[1],
-        physical_columns[2],
-        profile_name,
-        table_name,
+        physical_columns[0], physical_columns[1], physical_columns[2], profile_name, table_name,
     )))
     .bind(inserted.inserted_id)
     .fetch_one(&pool)

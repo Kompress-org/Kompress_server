@@ -59,7 +59,14 @@ impl AnalyticsServiceImpl {
         let readable = self.readable_tables(role, profile_name, tables).await?;
 
         if readable.is_empty() {
-            return Err(crate::i18n::status_args(tonic::Code::PermissionDenied, "server-template-5a31387d5e68", &[("v0", format!("{}", role)), ("v1", format!("{}", profile_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::PermissionDenied,
+                "server-template-5a31387d5e68",
+                &[
+                    ("v0", format!("{}", role)),
+                    ("v1", format!("{}", profile_name)),
+                ],
+            ));
         }
         Ok(readable)
     }
@@ -94,9 +101,7 @@ impl AnalyticsService for AnalyticsServiceImpl {
     ) -> Result<Response<GetAnalyticsCatalogResponse>, Status> {
         let role = rbac::role_of(self.runtime.db_pool(), &request).await?;
         let request = request.into_inner();
-        let tables = self
-            .readable_catalog(&role, &request.profile_name)
-            .await?;
+        let tables = self.readable_catalog(&role, &request.profile_name).await?;
         let response_tables = tables.iter().map(catalog_table).collect();
 
         Ok(Response::new(GetAnalyticsCatalogResponse {
@@ -111,9 +116,7 @@ impl AnalyticsService for AnalyticsServiceImpl {
     ) -> Result<Response<Self::ExecuteAnalyticsQueryStream>, Status> {
         let role = rbac::role_of(self.runtime.db_pool(), &request).await?;
         let request = request.into_inner();
-        let tables = self
-            .readable_catalog(&role, &request.profile_name)
-            .await?;
+        let tables = self.readable_catalog(&role, &request.profile_name).await?;
         let prepared = self
             .runtime
             .execute_with_catalog(
@@ -231,7 +234,11 @@ pub(crate) async fn stream_query(
             let row_bytes = row.encoded_len();
             if row_bytes > MAX_RESULT_BATCH_BYTES {
                 let _ = sender
-                    .send(Err(crate::i18n::status_args(tonic::Code::ResourceExhausted, "server-template-3ba09ad0ed94", &[("v0", format!("{}", MAX_RESULT_BATCH_BYTES))])))
+                    .send(Err(crate::i18n::status_args(
+                        tonic::Code::ResourceExhausted,
+                        "server-template-3ba09ad0ed94",
+                        &[("v0", format!("{}", MAX_RESULT_BATCH_BYTES))],
+                    )))
                     .await;
                 return;
             }
@@ -320,27 +327,26 @@ fn analytics_value(array: &dyn Array, row: usize) -> Result<AnalyticsValue, Stat
         });
     }
 
-    let kind =
-        match array.data_type() {
-            DataType::Boolean => Kind::BoolValue(typed::<BooleanArray>(array)?.value(row)),
-            DataType::Int8 => Kind::Int64Value(typed::<Int8Array>(array)?.value(row) as i64),
-            DataType::Int16 => Kind::Int64Value(typed::<Int16Array>(array)?.value(row) as i64),
-            DataType::Int32 => Kind::Int64Value(typed::<Int32Array>(array)?.value(row) as i64),
-            DataType::Int64 => Kind::Int64Value(typed::<Int64Array>(array)?.value(row)),
-            DataType::UInt8 => Kind::Uint64Value(typed::<UInt8Array>(array)?.value(row) as u64),
-            DataType::UInt16 => Kind::Uint64Value(typed::<UInt16Array>(array)?.value(row) as u64),
-            DataType::UInt32 => Kind::Uint64Value(typed::<UInt32Array>(array)?.value(row) as u64),
-            DataType::UInt64 => Kind::Uint64Value(typed::<UInt64Array>(array)?.value(row)),
-            DataType::Float32 => Kind::DoubleValue(typed::<Float32Array>(array)?.value(row) as f64),
-            DataType::Float64 => Kind::DoubleValue(typed::<Float64Array>(array)?.value(row)),
-            DataType::Utf8 => checked_string(typed::<StringArray>(array)?.value(row))?,
-            DataType::LargeUtf8 => checked_string(typed::<LargeStringArray>(array)?.value(row))?,
-            DataType::Binary => checked_bytes(typed::<BinaryArray>(array)?.value(row))?,
-            DataType::LargeBinary => checked_bytes(typed::<LargeBinaryArray>(array)?.value(row))?,
-            _ => checked_string(&array_value_to_string(array, row).map_err(|error| {
-                crate::error::internal(format!("Result conversion failed: {}", error))
-            })?)?,
-        };
+    let kind = match array.data_type() {
+        DataType::Boolean => Kind::BoolValue(typed::<BooleanArray>(array)?.value(row)),
+        DataType::Int8 => Kind::Int64Value(typed::<Int8Array>(array)?.value(row) as i64),
+        DataType::Int16 => Kind::Int64Value(typed::<Int16Array>(array)?.value(row) as i64),
+        DataType::Int32 => Kind::Int64Value(typed::<Int32Array>(array)?.value(row) as i64),
+        DataType::Int64 => Kind::Int64Value(typed::<Int64Array>(array)?.value(row)),
+        DataType::UInt8 => Kind::Uint64Value(typed::<UInt8Array>(array)?.value(row) as u64),
+        DataType::UInt16 => Kind::Uint64Value(typed::<UInt16Array>(array)?.value(row) as u64),
+        DataType::UInt32 => Kind::Uint64Value(typed::<UInt32Array>(array)?.value(row) as u64),
+        DataType::UInt64 => Kind::Uint64Value(typed::<UInt64Array>(array)?.value(row)),
+        DataType::Float32 => Kind::DoubleValue(typed::<Float32Array>(array)?.value(row) as f64),
+        DataType::Float64 => Kind::DoubleValue(typed::<Float64Array>(array)?.value(row)),
+        DataType::Utf8 => checked_string(typed::<StringArray>(array)?.value(row))?,
+        DataType::LargeUtf8 => checked_string(typed::<LargeStringArray>(array)?.value(row))?,
+        DataType::Binary => checked_bytes(typed::<BinaryArray>(array)?.value(row))?,
+        DataType::LargeBinary => checked_bytes(typed::<LargeBinaryArray>(array)?.value(row))?,
+        _ => checked_string(&array_value_to_string(array, row).map_err(|error| {
+            crate::error::internal(format!("Result conversion failed: {}", error))
+        })?)?,
+    };
     Ok(AnalyticsValue { kind: Some(kind) })
 }
 
@@ -355,14 +361,22 @@ fn typed<T: Array + 'static>(array: &dyn Array) -> Result<&T, Status> {
 
 fn checked_string(value: &str) -> Result<Kind, Status> {
     if value.len() > MAX_CELL_BYTES {
-        return Err(crate::i18n::status_args(tonic::Code::ResourceExhausted, "server-template-1c460ef2842f", &[("v0", format!("{}", MAX_CELL_BYTES))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::ResourceExhausted,
+            "server-template-1c460ef2842f",
+            &[("v0", format!("{}", MAX_CELL_BYTES))],
+        ));
     }
     Ok(Kind::StringValue(value.to_string()))
 }
 
 fn checked_bytes(value: &[u8]) -> Result<Kind, Status> {
     if value.len() > MAX_CELL_BYTES {
-        return Err(crate::i18n::status_args(tonic::Code::ResourceExhausted, "server-template-1c460ef2842f", &[("v0", format!("{}", MAX_CELL_BYTES))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::ResourceExhausted,
+            "server-template-1c460ef2842f",
+            &[("v0", format!("{}", MAX_CELL_BYTES))],
+        ));
     }
     Ok(Kind::BytesValue(value.to_vec()))
 }

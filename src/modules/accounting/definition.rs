@@ -5,8 +5,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use sqlx::{Postgres, Row, Transaction};
 use sqlx::PgPool;
+use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
 pub(super) fn validate_accounting_columns(
@@ -122,14 +122,26 @@ pub(crate) async fn accounting_columns(
     .bind(table_definition_id)
     .fetch_optional(connection)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load accounting definition: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to load accounting definition: {error}"))
+    })?;
     row.map(|row| {
         Ok(AccountingColumns {
-            name: row.try_get("name_physical_column").map_err(crate::error::internal)?,
-            account: row.try_get("account_physical_column").map_err(crate::error::internal)?,
-            tax_point_date: row.try_get("tax_point_date_physical_column").map_err(crate::error::internal)?,
-            debit: row.try_get("debit_physical_column").map_err(crate::error::internal)?,
-            credit: row.try_get("credit_physical_column").map_err(crate::error::internal)?,
+            name: row
+                .try_get("name_physical_column")
+                .map_err(crate::error::internal)?,
+            account: row
+                .try_get("account_physical_column")
+                .map_err(crate::error::internal)?,
+            tax_point_date: row
+                .try_get("tax_point_date_physical_column")
+                .map_err(crate::error::internal)?,
+            debit: row
+                .try_get("debit_physical_column")
+                .map_err(crate::error::internal)?,
+            credit: row
+                .try_get("credit_physical_column")
+                .map_err(crate::error::internal)?,
             currency: row.try_get("currency").map_err(crate::error::internal)?,
         })
     })

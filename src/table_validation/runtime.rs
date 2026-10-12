@@ -44,13 +44,12 @@ pub async fn load_runtime_validations(
         let display_name = rule.display_name.ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-f195468051d5")
         })?;
-        let validation =
-            deserialize_field_validation(display_name, rule.config).map_err(|e| {
-                crate::error::internal(format!(
-                    "Stored validation config for column '{}' is invalid: {}",
-                    rule.data_key, e
-                ))
-            })?;
+        let validation = deserialize_field_validation(display_name, rule.config).map_err(|e| {
+            crate::error::internal(format!(
+                "Stored validation config for column '{}' is invalid: {}",
+                rule.data_key, e
+            ))
+        })?;
 
         if has_meaningful_validation(&validation) {
             validations.insert(physical_name, validation);
@@ -74,7 +73,11 @@ pub fn validate_post_input(
         })?;
 
         if validation.required && !request_data.contains_key(field_name) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-63eac22b0b25", &[("v0", format!("{}", validation.data_key))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-63eac22b0b25",
+                &[("v0", format!("{}", validation.data_key))],
+            ));
         }
 
         if let Some(value) = request_data.get(field_name) {
@@ -145,11 +148,25 @@ fn validate_field_value(
         let count = count_text(&raw_value, limits.count_mode)?;
 
         if limits.min > 0 && count < limits.min as usize {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-f68f607ac40f", &[("v0", format!("{}", field_name)), ("v1", format!("{}", limits.min))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-f68f607ac40f",
+                &[
+                    ("v0", format!("{}", field_name)),
+                    ("v1", format!("{}", limits.min)),
+                ],
+            ));
         }
 
         if limits.max > 0 && count > limits.max as usize {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-327eda8768b4", &[("v0", format!("{}", field_name)), ("v1", format!("{}", limits.max))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-327eda8768b4",
+                &[
+                    ("v0", format!("{}", field_name)),
+                    ("v1", format!("{}", limits.max)),
+                ],
+            ));
         }
     }
 
@@ -171,7 +188,11 @@ fn validate_field_value(
         };
 
         if !matches {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-bd763efeaab0", &[("v0", format!("{}", field_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-bd763efeaab0",
+                &[("v0", format!("{}", field_name))],
+            ));
         }
     }
 
@@ -180,12 +201,20 @@ fn validate_field_value(
 
 fn validate_empty_value(field_name: &str, validation: &FieldValidation) -> Result<(), Status> {
     if validation.required {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-63eac22b0b25", &[("v0", format!("{}", field_name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-63eac22b0b25",
+            &[("v0", format!("{}", field_name))],
+        ));
     }
 
     if let Some(allowed_values) = &validation.allowed_values {
         if !allowed_values.allow_empty {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-ed5b348e1899", &[("v0", format!("{}", field_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-ed5b348e1899",
+                &[("v0", format!("{}", field_name))],
+            ));
         }
     }
 
@@ -233,8 +262,8 @@ fn compile_mask(
         MaskStorageMode::Raw => CoreMaskStorageMode::Raw,
         MaskStorageMode::Formatted => CoreMaskStorageMode::Formatted,
     };
-    let display_mask = CoreDisplayMask::new(mask.pattern.clone(), input_char)
-        .with_storage_mode(storage_mode);
+    let display_mask =
+        CoreDisplayMask::new(mask.pattern.clone(), input_char).with_storage_mode(storage_mode);
 
     Ok(CompiledMask {
         raw_slot_count,
@@ -255,12 +284,26 @@ fn validate_masked_value(
             .display_mask
             .parse_stored(stored_value)
             .map_err(|error| {
-                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-77f0c6c06fdf", &[("v0", format!("{}", field_name)), ("detail1", format!("{}", error))])
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-77f0c6c06fdf",
+                    &[
+                        ("v0", format!("{}", field_name)),
+                        ("detail1", format!("{}", error)),
+                    ],
+                )
             })?,
     };
 
     if raw_value.chars().count() > compiled_mask.raw_slot_count {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d3a9ecaee1d6", &[("v0", format!("{}", field_name)), ("v1", format!("{}", compiled_mask.raw_slot_count))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-d3a9ecaee1d6",
+            &[
+                ("v0", format!("{}", field_name)),
+                ("v1", format!("{}", compiled_mask.raw_slot_count)),
+            ],
+        ));
     }
 
     if compiled_mask.storage_mode == CoreMaskStorageMode::Raw
@@ -268,7 +311,14 @@ fn validate_masked_value(
             .chars()
             .find(|ch| compiled_mask.literal_chars.contains(ch))
     {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-6cc9552122f8", &[("v0", format!("{}", field_name)), ("v1", format!("{}", literal))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-6cc9552122f8",
+            &[
+                ("v0", format!("{}", field_name)),
+                ("v1", format!("{}", literal)),
+            ],
+        ));
     }
 
     Ok(raw_value)
@@ -300,7 +350,15 @@ fn validate_pattern_rules(
             }
 
             if !constraint_accepts(ch, constraint, &mut compiled_regex)? {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-23fffe63afce", &[("v0", format!("{}", field_name)), ("v1", format!("{}", ch)), ("v2", format!("{}", index))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-23fffe63afce",
+                    &[
+                        ("v0", format!("{}", field_name)),
+                        ("v1", format!("{}", ch)),
+                        ("v2", format!("{}", index)),
+                    ],
+                ));
             }
         }
     }
@@ -313,9 +371,9 @@ fn position_matches(
     position: &common::proto::komp_ac::table_validation::PatternPosition,
 ) -> Result<bool, Status> {
     Ok(
-        match PatternPositionKind::try_from(position.kind)
-            .map_err(|_| crate::error::internal("Stored validation pattern has invalid position kind"))?
-        {
+        match PatternPositionKind::try_from(position.kind).map_err(|_| {
+            crate::error::internal("Stored validation pattern has invalid position kind")
+        })? {
             PatternPositionKind::Unspecified => {
                 return Err(crate::error::internal(
                     "Stored validation pattern has unspecified position kind".to_string(),
@@ -378,14 +436,16 @@ fn constraint_accepts(
             CharacterConstraintKind::CharacterConstraintRegex => {
                 let regex = match compiled_regex {
                     Some(regex) => regex,
-                    None => compiled_regex.insert(Regex::new(
-                        constraint.regex.as_deref().unwrap_or_default(),
-                    ).map_err(|e| {
-                        crate::error::internal(format!(
-                            "Stored validation pattern regex constraint is invalid: {}",
-                            e
-                        ))
-                    })?),
+                    None => compiled_regex.insert(
+                        Regex::new(constraint.regex.as_deref().unwrap_or_default()).map_err(
+                            |e| {
+                                crate::error::internal(format!(
+                                    "Stored validation pattern regex constraint is invalid: {}",
+                                    e
+                                ))
+                            },
+                        )?,
+                    ),
                 };
                 let mut encoded = [0; 4];
                 regex.is_match(ch.encode_utf8(&mut encoded))
@@ -408,8 +468,14 @@ mod tests {
     use super::*;
     use common::proto::komp_ac::table_validation::DisplayMask;
 
-    fn regex_rule(start: u32, end: u32, regex: &str) -> common::proto::komp_ac::table_validation::PatternRule {
-        use common::proto::komp_ac::table_validation::{CharacterConstraint, PatternPosition, PatternRule};
+    fn regex_rule(
+        start: u32,
+        end: u32,
+        regex: &str,
+    ) -> common::proto::komp_ac::table_validation::PatternRule {
+        use common::proto::komp_ac::table_validation::{
+            CharacterConstraint, PatternPosition, PatternRule,
+        };
 
         PatternRule {
             position: Some(PatternPosition {
@@ -449,7 +515,9 @@ mod tests {
         assert!(validate_pattern_rules("code", "", &rules).is_ok());
         assert!(validate_pattern_rules("code", "éŽ", &rules).is_ok());
         assert_eq!(
-            validate_pattern_rules("code", "éŽ1", &rules).unwrap_err().code(),
+            validate_pattern_rules("code", "éŽ1", &rules)
+                .unwrap_err()
+                .code(),
             tonic::Code::Internal,
         );
     }

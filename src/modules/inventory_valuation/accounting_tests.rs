@@ -133,7 +133,12 @@ pub(super) async fn setup(pool: &PgPool, deferred: bool) -> Fixture {
                 data: HashMap::from([
                     ("name".into(), string(effect)),
                     ("effect".into(), string(effect)),
-                    ("enabled".into(), Value { kind: Some(Kind::BoolValue(true)) }),
+                    (
+                        "enabled".into(),
+                        Value {
+                            kind: Some(Kind::BoolValue(true)),
+                        },
+                    ),
                     ("asset_account_id".into(), string(accounts[0])),
                     ("offset_account_id".into(), string(offset)),
                     (
@@ -172,7 +177,8 @@ pub(super) fn correction(fixture: &Fixture, receipt: EventId) -> ManualRequest {
         kind: OperationKind::AcceptCosts,
         reason: "Accepted freight cost".into(),
         accounting: None,
-        pools: vec![PoolChange { corrections: vec![],
+        pools: vec![PoolChange {
+            corrections: vec![],
             pool_id: fixture.pool_id,
             events: vec![],
             costs: vec![CostDraft {
@@ -193,147 +199,404 @@ pub(super) fn correction(fixture: &Fixture, receipt: EventId) -> ManualRequest {
 #[sqlx::test(migrations = false)]
 async fn valuation_activation_and_cost_changes_leave_erp_journals_intact(pool: PgPool) {
     let fixture = setup(&pool, false).await;
-    let before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_lines").fetch_one(&pool).await.unwrap();
-    let (original, _) = post(&pool, &fixture, movements(&fixture, vec![receipt(1, dec!(10), dec!(50))])).await;
+    let before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_lines")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let (original, _) = post(
+        &pool,
+        &fixture,
+        movements(&fixture, vec![receipt(1, dec!(10), dec!(50))]),
+    )
+    .await;
     assert!(original.prepared.pools[0].accounting.is_empty());
-    let (changed, _) = post(&pool, &fixture, correction(&fixture, original.prepared.pools[0].events[0].event.id)).await;
+    let (changed, _) = post(
+        &pool,
+        &fixture,
+        correction(&fixture, original.prepared.pools[0].events[0].event.id),
+    )
+    .await;
     assert!(changed.prepared.pools[0].accounting.is_empty());
-    let after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_lines").fetch_one(&pool).await.unwrap();
+    let after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_lines")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(before, after);
-    let results: Vec<rust_decimal::Decimal> = sqlx::query_scalar("SELECT carrying_change FROM inventory_results WHERE schema_id = $1 ORDER BY id")
-        .bind(fixture.operation.schema_id).fetch_all(&pool).await.unwrap();
+    let results: Vec<rust_decimal::Decimal> = sqlx::query_scalar(
+        "SELECT carrying_change FROM inventory_results WHERE schema_id = $1 ORDER BY id",
+    )
+    .bind(fixture.operation.schema_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
     assert_eq!(results, vec![dec!(50), dec!(10)]);
 }
 
 fn authenticated<T>(fixture: &Fixture, value: T) -> tonic::Request<T> {
     let mut request = tonic::Request::new(value);
     request.extensions_mut().insert(crate::auth::jwt::Claims {
-        sub: fixture.operation.actor_id, exp: i64::MAX, iat: 0, epoch: 0,
+        sub: fixture.operation.actor_id,
+        exp: i64::MAX,
+        iat: 0,
+        epoch: 0,
     });
     request
 }
 
 #[sqlx::test(migrations = false)]
-async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_corrections(pool: PgPool) {
-    use common::proto::komp_ac::single_entry_accounting::{self as single, single_entry_accounting_server::SingleEntryAccounting};
+async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_corrections(
+    pool: PgPool,
+) {
+    use common::proto::komp_ac::single_entry_accounting::{
+        self as single, single_entry_accounting_server::SingleEntryAccounting,
+    };
     let fixture = super::operation_tests::setup(&pool).await;
     let db = crate::db::DatabaseContext::uncached(pool.clone());
-    crate::capabilities::runtime::configuration::set_configuration(&db, td::SetModuleConfigurationRequest {
-        scope: Some(td::ModuleScope { target: Some(td::module_scope::Target::ProfileName("inventory_first".into())) }),
-        enabled_modules: vec!["inventory_valuation".into(), "single_entry_accounting".into()],
-        accounting_currency: "EUR".into(), ..Default::default()
-    }).await.unwrap();
-    update(&pool, &fixture, "inventory_settings", fixture.pool.item.row_id,
-        HashMap::from([("accounting_enabled".into(), Value { kind: Some(Kind::BoolValue(true)) })])).await.unwrap();
-    let service = crate::modules::single_entry_accounting::grpc::SingleEntryAccountingService { db_pool: pool.clone() };
-    let period = service.open_period(authenticated(&fixture, single::OpenPeriodRequest {
-        profile_name: "inventory_first".into(), starts_on: "2026-01-01".into(), ends_on: "2026-12-31".into(),
-    })).await.unwrap().into_inner();
-    let line = service.save_form_line(authenticated(&fixture, single::SaveFormLineRequest {
-        profile_name: "inventory_first".into(), line: Some(single::FormLine {
-            statement: single::Statement::AssetsAndLiabilities as i32, form_row: 1, label: "Goods".into(),
-            section: single::LineSection::Asset as i32, ..Default::default()
-        }),
-    })).await.unwrap().into_inner();
-    let class = service.save_book_class(authenticated(&fixture, single::SaveBookClassRequest {
-        profile_name: "inventory_first".into(), book_class: Some(single::BookClass {
-            name: "Goods".into(), book: single::ClassBook::Register as i32,
-            line_id: line.id, ..Default::default()
-        }),
-    })).await.unwrap().into_inner();
-    let item = service.save_register_item(authenticated(&fixture, single::SaveRegisterItemRequest {
-        profile_name: "inventory_first".into(), item: Some(single::RegisterItem {
-            class_id: class.id, name: "Company stock".into(), reference: "STOCK".into(),
-            quantity_unit: "kg".into(), ..Default::default()
-        }),
-    })).await.unwrap().into_inner();
+    crate::capabilities::runtime::configuration::set_configuration(
+        &db,
+        td::SetModuleConfigurationRequest {
+            scope: Some(td::ModuleScope {
+                target: Some(td::module_scope::Target::ProfileName(
+                    "inventory_first".into(),
+                )),
+            }),
+            enabled_modules: vec![
+                "inventory_valuation".into(),
+                "single_entry_accounting".into(),
+            ],
+            accounting_currency: "EUR".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    update(
+        &pool,
+        &fixture,
+        "inventory_settings",
+        fixture.pool.item.row_id,
+        HashMap::from([(
+            "accounting_enabled".into(),
+            Value {
+                kind: Some(Kind::BoolValue(true)),
+            },
+        )]),
+    )
+    .await
+    .unwrap();
+    let service = crate::modules::single_entry_accounting::grpc::SingleEntryAccountingService {
+        db_pool: pool.clone(),
+    };
+    let period = service
+        .open_period(authenticated(
+            &fixture,
+            single::OpenPeriodRequest {
+                profile_name: "inventory_first".into(),
+                starts_on: "2026-01-01".into(),
+                ends_on: "2026-12-31".into(),
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    let line = service
+        .save_form_line(authenticated(
+            &fixture,
+            single::SaveFormLineRequest {
+                profile_name: "inventory_first".into(),
+                line: Some(single::FormLine {
+                    statement: single::Statement::AssetsAndLiabilities as i32,
+                    form_row: 1,
+                    label: "Goods".into(),
+                    section: single::LineSection::Asset as i32,
+                    ..Default::default()
+                }),
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    let class = service
+        .save_book_class(authenticated(
+            &fixture,
+            single::SaveBookClassRequest {
+                profile_name: "inventory_first".into(),
+                book_class: Some(single::BookClass {
+                    name: "Goods".into(),
+                    book: single::ClassBook::Register as i32,
+                    line_id: line.id,
+                    ..Default::default()
+                }),
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    let item = service
+        .save_register_item(authenticated(
+            &fixture,
+            single::SaveRegisterItemRequest {
+                profile_name: "inventory_first".into(),
+                item: Some(single::RegisterItem {
+                    class_id: class.id,
+                    name: "Company stock".into(),
+                    reference: "STOCK".into(),
+                    quantity_unit: "kg".into(),
+                    ..Default::default()
+                }),
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
     let mut columns = vec![
-        td::ColumnDefinition { name: "Valuation result".into(), field_type: "link(inventory_results)".into(), required: true, ..Default::default() },
-        td::ColumnDefinition { name: "Post".into(), field_type: "boolean".into(), ..Default::default() },
+        td::ColumnDefinition {
+            name: "Valuation result".into(),
+            field_type: "link(inventory_results)".into(),
+            required: true,
+            ..Default::default()
+        },
+        td::ColumnDefinition {
+            name: "Post".into(),
+            field_type: "boolean".into(),
+            ..Default::default()
+        },
     ];
-    for (name, source) in [("Quantity", "quantity_change"), ("Value", "carrying_change"), ("Date", "effective_date"),
-        ("Document", "document_number"), ("Reason", "reason")] {
-        columns.push(td::ColumnDefinition { name: name.into(), linked_value: Some(td::LinkedValueDefinition {
-            link_column: "Valuation result".into(), source_column: source.into(),
-        }), ..Default::default() });
+    for (name, source) in [
+        ("Quantity", "quantity_change"),
+        ("Value", "carrying_change"),
+        ("Date", "effective_date"),
+        ("Document", "document_number"),
+        ("Reason", "reason"),
+    ] {
+        columns.push(td::ColumnDefinition {
+            name: name.into(),
+            linked_value: Some(td::LinkedValueDefinition {
+                link_column: "Valuation result".into(),
+                source_column: source.into(),
+            }),
+            ..Default::default()
+        });
     }
-    crate::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
-        profile_name: "inventory_first".into(), table_name: "stock_recognition".into(), columns,
-        row_display_columns: vec!["Document".into()], ..Default::default()
-    }).await.unwrap();
+    crate::table_definition::post_table_definition(
+        &db,
+        td::PostTableDefinitionRequest {
+            profile_name: "inventory_first".into(),
+            table_name: "stock_recognition".into(),
+            columns,
+            row_display_columns: vec!["Document".into()],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     let table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'stock_recognition'")
         .bind(fixture.operation.schema_id).fetch_one(&pool).await.unwrap();
-    let columns: Vec<(String, i64)> = sqlx::query_as("SELECT display_name, id FROM table_definition_columns WHERE table_definition_id = $1")
-        .bind(table).fetch_all(&pool).await.unwrap();
-    let column = |name: &str| columns.iter().find(|(alias, _)| alias == name).unwrap().1.to_string();
-    save(&pool, fixture.operation.actor_id, data::PostTableDataRequest {
-        profile_name: "inventory_first".into(), table_name: "inventory_result_bindings".into(), data: HashMap::from([
-            ("name".into(), string("Stock register")), ("source_table_id".into(), string(table)),
-            ("result_column_id".into(), string(column("Valuation result"))), ("posting_column_id".into(), string(column("Post"))),
-        ]),
-    }).await.unwrap();
+    let columns: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT display_name, id FROM table_definition_columns WHERE table_definition_id = $1",
+    )
+    .bind(table)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let column = |name: &str| {
+        columns
+            .iter()
+            .find(|(alias, _)| alias == name)
+            .unwrap()
+            .1
+            .to_string()
+    };
+    save(
+        &pool,
+        fixture.operation.actor_id,
+        data::PostTableDataRequest {
+            profile_name: "inventory_first".into(),
+            table_name: "inventory_result_bindings".into(),
+            data: HashMap::from([
+                ("name".into(), string("Stock register")),
+                ("source_table_id".into(), string(table)),
+                (
+                    "result_column_id".into(),
+                    string(column("Valuation result")),
+                ),
+                ("posting_column_id".into(), string(column("Post"))),
+            ]),
+        },
+    )
+    .await
+    .unwrap();
     use single::WorkflowField as F;
     let mut fields = vec![];
-    for (field, value) in [(F::Period, period.id.clone()), (F::Kind, (single::PostingKind::Ordinary as i32).to_string())] {
-        fields.push(single::WorkflowMapping { field: field as i32,
-            value: Some(single::WorkflowValue { constant: value, ..Default::default() }) });
-    }
-    for (field, name) in [(F::Date, "Date"), (F::Document, "Document"), (F::Description, "Reason")] {
-        fields.push(single::WorkflowMapping { field: field as i32,
-            value: Some(single::WorkflowValue { column_id: column(name), ..Default::default() }) });
-    }
-    service.save_table_workflow(authenticated(&fixture, single::SaveTableWorkflowRequest {
-        profile_name: "inventory_first".into(), workflow: Some(single::TableWorkflow {
-            table_id: table.to_string(), enabled: true, operation: single::WorkflowOperation::Post as i32,
-            posting_column_id: column("Post"), fields, lines: vec![single::WorkflowLine {
-                target: single::LineTarget::RegisterItem as i32,
-                item: Some(single::WorkflowValue { constant: item.id.clone(), ..Default::default() }),
-                amount_accounting: Some(single::WorkflowValue { column_id: column("Value"), ..Default::default() }),
-                quantity: Some(single::WorkflowValue { column_id: column("Quantity"), ..Default::default() }),
+    for (field, value) in [
+        (F::Period, period.id.clone()),
+        (F::Kind, (single::PostingKind::Ordinary as i32).to_string()),
+    ] {
+        fields.push(single::WorkflowMapping {
+            field: field as i32,
+            value: Some(single::WorkflowValue {
+                constant: value,
                 ..Default::default()
-            }], ..Default::default()
-        }),
-    })).await.unwrap();
-    let (original, _) = post(&pool, &fixture, movements(&fixture, vec![receipt(1, dec!(10), dec!(50))])).await;
-    operations::apply(&pool, &context(&fixture), original.operation_id, &original.fingerprint).await.unwrap();
-    let original_result: i64 = sqlx::query_scalar("SELECT id FROM inventory_results WHERE schema_id = $1")
-        .bind(fixture.operation.schema_id).fetch_one(&pool).await.unwrap();
+            }),
+        });
+    }
+    for (field, name) in [
+        (F::Date, "Date"),
+        (F::Document, "Document"),
+        (F::Description, "Reason"),
+    ] {
+        fields.push(single::WorkflowMapping {
+            field: field as i32,
+            value: Some(single::WorkflowValue {
+                column_id: column(name),
+                ..Default::default()
+            }),
+        });
+    }
+    service
+        .save_table_workflow(authenticated(
+            &fixture,
+            single::SaveTableWorkflowRequest {
+                profile_name: "inventory_first".into(),
+                workflow: Some(single::TableWorkflow {
+                    table_id: table.to_string(),
+                    enabled: true,
+                    operation: single::WorkflowOperation::Post as i32,
+                    posting_column_id: column("Post"),
+                    fields,
+                    lines: vec![single::WorkflowLine {
+                        target: single::LineTarget::RegisterItem as i32,
+                        item: Some(single::WorkflowValue {
+                            constant: item.id.clone(),
+                            ..Default::default()
+                        }),
+                        amount_accounting: Some(single::WorkflowValue {
+                            column_id: column("Value"),
+                            ..Default::default()
+                        }),
+                        quantity: Some(single::WorkflowValue {
+                            column_id: column("Quantity"),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+            },
+        ))
+        .await
+        .unwrap();
+    let (original, _) = post(
+        &pool,
+        &fixture,
+        movements(&fixture, vec![receipt(1, dec!(10), dec!(50))]),
+    )
+    .await;
+    operations::apply(
+        &pool,
+        &context(&fixture),
+        original.operation_id,
+        &original.fingerprint,
+    )
+    .await
+    .unwrap();
+    let original_result: i64 =
+        sqlx::query_scalar("SELECT id FROM inventory_results WHERE schema_id = $1")
+            .bind(fixture.operation.schema_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     let consume = |id| data::PostTableDataRequest {
-        profile_name: "inventory_first".into(), table_name: "stock_recognition".into(), data: HashMap::from([
-            ("Valuation result".into(), string(id)), ("Post".into(), Value { kind: Some(Kind::BoolValue(true)) }),
+        profile_name: "inventory_first".into(),
+        table_name: "stock_recognition".into(),
+        data: HashMap::from([
+            ("Valuation result".into(), string(id)),
+            (
+                "Post".into(),
+                Value {
+                    kind: Some(Kind::BoolValue(true)),
+                },
+            ),
         ]),
     };
-    save(&pool, fixture.operation.actor_id, consume(original_result)).await.unwrap();
-    assert_eq!(save(&pool, fixture.operation.actor_id, consume(original_result)).await.unwrap_err().code(), tonic::Code::AlreadyExists);
-    post(&pool, &fixture, correction(&fixture, original.prepared.pools[0].events[0].event.id)).await;
+    save(&pool, fixture.operation.actor_id, consume(original_result))
+        .await
+        .unwrap();
+    assert_eq!(
+        save(&pool, fixture.operation.actor_id, consume(original_result))
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::AlreadyExists
+    );
+    post(
+        &pool,
+        &fixture,
+        correction(&fixture, original.prepared.pools[0].events[0].event.id),
+    )
+    .await;
     let (correction_result, previous, quantity, value): (i64, Option<i64>, rust_decimal::Decimal, rust_decimal::Decimal) = sqlx::query_as(
         "SELECT id, previous_result_id, quantity_change, carrying_change FROM inventory_results WHERE schema_id = $1 ORDER BY id DESC LIMIT 1",
     ).bind(fixture.operation.schema_id).fetch_one(&pool).await.unwrap();
     assert_eq!(previous, Some(original_result));
     assert_eq!((quantity, value), (dec!(0), dec!(10)));
-    save(&pool, fixture.operation.actor_id, consume(correction_result)).await.unwrap();
-    let workspace = service.get_workspace(authenticated(&fixture, single::WorkspaceRequest {
-        profile_name: "inventory_first".into(), period_id: period.id.clone(),
-    })).await.unwrap().into_inner();
+    save(
+        &pool,
+        fixture.operation.actor_id,
+        consume(correction_result),
+    )
+    .await
+    .unwrap();
+    let workspace = service
+        .get_workspace(authenticated(
+            &fixture,
+            single::WorkspaceRequest {
+                profile_name: "inventory_first".into(),
+                period_id: period.id.clone(),
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(workspace.register_items[0].quantity, "10");
     assert_eq!(workspace.register_items[0].value_accounting, "60");
     assert_eq!(workspace.postings.len(), 2);
-    assert!(workspace.postings.iter().all(|posting| posting.lines.len() == 1
-        && posting.lines[0].target == single::LineTarget::RegisterItem as i32));
-    let original_value: rust_decimal::Decimal = sqlx::query_scalar("SELECT carrying_change FROM inventory_results WHERE id = $1")
-        .bind(original_result).fetch_one(&pool).await.unwrap();
+    assert!(
+        workspace
+            .postings
+            .iter()
+            .all(|posting| posting.lines.len() == 1
+                && posting.lines[0].target == single::LineTarget::RegisterItem as i32)
+    );
+    let original_value: rust_decimal::Decimal =
+        sqlx::query_scalar("SELECT carrying_change FROM inventory_results WHERE id = $1")
+            .bind(original_result)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(original_value, dec!(50));
-    assert!(update(&pool, &fixture, "inventory_results", original_result,
-        HashMap::from([("reason".into(), string("Overwritten"))])).await.is_err());
-    let uses: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM inventory_result_uses WHERE schema_id = $1")
-        .bind(fixture.operation.schema_id).fetch_one(&pool).await.unwrap();
+    assert!(
+        update(
+            &pool,
+            &fixture,
+            "inventory_results",
+            original_result,
+            HashMap::from([("reason".into(), string("Overwritten"))])
+        )
+        .await
+        .is_err()
+    );
+    let uses: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM inventory_result_uses WHERE schema_id = $1")
+            .bind(fixture.operation.schema_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(uses, 2);
 }
 
 #[sqlx::test(migrations = false)]
-async fn cancelling_an_unapplied_preview_retains_evidence_and_does_not_touch_erp(
-    pool: PgPool,
-) {
+async fn cancelling_an_unapplied_preview_retains_evidence_and_does_not_touch_erp(pool: PgPool) {
     let fixture = setup(&pool, false).await;
     let preview = operations::prepare(
         &pool,

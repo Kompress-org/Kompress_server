@@ -1,8 +1,8 @@
 // src/tables_data/operations/delete_table_data.rs
+use crate::catalog::shared::system_table::reject_system_table_rows_by_id;
 use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
-use crate::catalog::shared::system_table::reject_system_table_rows_by_id;
 use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, DeleteTableDataResponse};
 use sqlx::{PgPool, Row};
 use tokio::sync::mpsc;
@@ -21,7 +21,8 @@ pub async fn delete_table_data(
     actor_id: Option<uuid::Uuid>,
 ) -> Result<DeleteTableDataResponse, Status> {
     for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
-        let result = delete_table_data_attempt(db_pool, request.clone(), indexer_tx, actor_id).await;
+        let result =
+            delete_table_data_attempt(db_pool, request.clone(), indexer_tx, actor_id).await;
         match result {
             Err(status)
                 if attempt < TRANSACTION_MAX_ATTEMPTS
@@ -33,7 +34,9 @@ pub async fn delete_table_data(
             result => return result,
         }
     }
-    Err(crate::error::internal("Serializable delete retry loop exhausted"))
+    Err(crate::error::internal(
+        "Serializable delete retry loop exhausted",
+    ))
 }
 
 async fn delete_table_data_attempt(
@@ -43,14 +46,21 @@ async fn delete_table_data_attempt(
     actor_id: Option<uuid::Uuid>,
 ) -> Result<DeleteTableDataResponse, Status> {
     if request.record_id <= 0 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7c0c276b5d95"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-7c0c276b5d95",
+        ));
     }
 
     let expected_revision = request.expected_revision;
     if expected_revision < 1 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a5be743ab7ed"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-a5be743ab7ed",
+        ));
     }
-    crate::catalog::shared::table_resolution::require_data_scope(db_pool, &request.profile_name).await?;
+    crate::catalog::shared::table_resolution::require_data_scope(db_pool, &request.profile_name)
+        .await?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         db_pool,
         &request.profile_name,
@@ -69,13 +79,18 @@ async fn delete_table_data_attempt(
         })?;
     // Verify table exists in profile
     reject_system_table_rows_by_id(&mut *tx, resolved.table_definition_id).await?;
-    let source = crate::catalog::shared::table_source::load(&mut *tx, resolved.table_definition_id).await?;
+    let source =
+        crate::catalog::shared::table_source::load(&mut *tx, resolved.table_definition_id).await?;
     // Qualify table name with schema
     let qualified_table = source.physical_relation();
     let scope = source.scope_predicate();
-    let version = if source.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::CurrentOnly {
+    let version = if source.history()
+        == crate::catalog::module_tables::table_spec::HistoryPolicy::CurrentOnly
+    {
         "1::BIGINT AS version"
-    } else { "version" };
+    } else {
+        "version"
+    };
     let context_query = format!(
         "SELECT id, deleted, row_revision, {version} FROM {} WHERE id = $1 AND {scope} FOR UPDATE",
         qualified_table,
@@ -97,24 +112,38 @@ async fn delete_table_data_attempt(
         })?;
 
     let Some(previous_row) = previous_row else {
-        return Err(crate::i18n::status_args(tonic::Code::NotFound, "server-template-a01f3bb8d323", &[("v0", format!("{}", request.record_id))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::NotFound,
+            "server-template-a01f3bb8d323",
+            &[("v0", format!("{}", request.record_id))],
+        ));
     };
-    let current_revision: i64 = previous_row
-        .try_get("row_revision")
-        .map_err(|error| crate::error::internal(format!("Failed to decode row revision: {}", error)))?;
-    let deleted: bool = previous_row
-        .try_get("deleted")
-        .map_err(|error| crate::error::internal(format!("Failed to decode deletion state: {}", error)))?;
-    let current_version: i64 = previous_row
-        .try_get("version")
-        .map_err(|error| crate::error::internal(format!("Failed to decode row version: {}", error)))?;
+    let current_revision: i64 = previous_row.try_get("row_revision").map_err(|error| {
+        crate::error::internal(format!("Failed to decode row revision: {}", error))
+    })?;
+    let deleted: bool = previous_row.try_get("deleted").map_err(|error| {
+        crate::error::internal(format!("Failed to decode deletion state: {}", error))
+    })?;
+    let current_version: i64 = previous_row.try_get("version").map_err(|error| {
+        crate::error::internal(format!("Failed to decode row version: {}", error))
+    })?;
 
     if deleted {
-        return Err(row_stale_status(crate::i18n::text_args("server-detail-eebc3813efa8", &[("v0", format!("{}", request.record_id))])));
+        return Err(row_stale_status(crate::i18n::text_args(
+            "server-detail-eebc3813efa8",
+            &[("v0", format!("{}", request.record_id))],
+        )));
     }
 
     if current_revision != expected_revision {
-        return Err(row_stale_status(crate::i18n::text_args("server-detail-d4e05dc6f19d", &[("v0", format!("{}", request.record_id)), ("v1", format!("{}", expected_revision)), ("v2", format!("{}", current_revision))])));
+        return Err(row_stale_status(crate::i18n::text_args(
+            "server-detail-d4e05dc6f19d",
+            &[
+                ("v0", format!("{}", request.record_id)),
+                ("v1", format!("{}", expected_revision)),
+                ("v2", format!("{}", current_revision)),
+            ],
+        )));
     }
     if super::row_versioning::row_version_has_references(
         &mut tx,
@@ -124,7 +153,10 @@ async fn delete_table_data_attempt(
     )
     .await?
     {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-4b2d8d0941a7"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-4b2d8d0941a7",
+        ));
     }
     let capability_context = crate::capabilities::RowContext {
         table: crate::capabilities::TableContext {
@@ -142,9 +174,13 @@ async fn delete_table_data_attempt(
         changes: None,
         options: None,
     };
-    crate::capabilities::registry().row(
-        &mut tx, crate::capabilities::RowPhase::BeforeWrite, &capability_context,
-    ).await?;
+    crate::capabilities::registry()
+        .row(
+            &mut tx,
+            crate::capabilities::RowPhase::BeforeWrite,
+            &capability_context,
+        )
+        .await?;
 
     crate::quantity_ledger::reverse_row_effects(
         &mut tx,
@@ -186,16 +222,23 @@ async fn delete_table_data_attempt(
                     )));
                 }
             }
-            return Err(crate::error::internal(format!("Delete operation failed: {}", e)));
+            return Err(crate::error::internal(format!(
+                "Delete operation failed: {}",
+                e
+            )));
         }
     };
 
     let success = rows_affected > 0;
 
     if success {
-        crate::capabilities::registry().row(
-            &mut tx, crate::capabilities::RowPhase::AfterWrite, &capability_context,
-        ).await?;
+        crate::capabilities::registry()
+            .row(
+                &mut tx,
+                crate::capabilities::RowPhase::AfterWrite,
+                &capability_context,
+            )
+            .await?;
     }
     if success && source.storage.is_none() {
         enqueue_search_index_job(

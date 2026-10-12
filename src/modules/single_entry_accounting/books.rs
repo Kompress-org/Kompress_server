@@ -62,28 +62,57 @@ pub(super) async fn open_period(
     })
 }
 
-pub(super) async fn settings(connection: &mut PgConnection, schema: i64) -> Result<api::Settings, Status> {
+pub(super) async fn settings(
+    connection: &mut PgConnection,
+    schema: i64,
+) -> Result<api::Settings, Status> {
     let value: Option<(i64, bool, Option<i64>)> = sqlx::query_as("SELECT revision, allow_reopening, transit_line_id FROM single_entry_settings_history WHERE schema_id = $1 ORDER BY revision DESC LIMIT 1")
         .bind(schema).fetch_optional(connection).await.map_err(crate::error::internal)?;
-    Ok(value.map(|(revision, allow_reopening, transit)| api::Settings {
-        revision: revision.to_string(),
-        allow_reopening,
-        transit_line_id: transit.map(|id| id.to_string()).unwrap_or_default(),
-    }).unwrap_or_default())
+    Ok(value
+        .map(|(revision, allow_reopening, transit)| api::Settings {
+            revision: revision.to_string(),
+            allow_reopening,
+            transit_line_id: transit.map(|id| id.to_string()).unwrap_or_default(),
+        })
+        .unwrap_or_default())
 }
 
-pub(super) async fn save_settings(connection: &mut PgConnection, schema: i64, actor: Uuid, input: api::Settings) -> Result<api::Settings, Status> {
+pub(super) async fn save_settings(
+    connection: &mut PgConnection,
+    schema: i64,
+    actor: Uuid,
+    input: api::Settings,
+) -> Result<api::Settings, Status> {
     let current = settings(connection, schema).await?;
     if input.revision != current.revision {
-        return Err(Status::aborted("Accounting settings changed; reload them before saving"));
+        return Err(Status::aborted(
+            "Accounting settings changed; reload them before saving",
+        ));
     }
-    if input.allow_reopening == current.allow_reopening && input.transit_line_id == current.transit_line_id { return Ok(current); }
-    let transit = form::optional_line(connection, schema, &input.transit_line_id, &[api::LineSection::Asset], "money in transit").await?;
-    let revision = model::optional_id(&current.revision, "settings revision")?.unwrap_or(0)
-        .checked_add(1).ok_or_else(|| Status::out_of_range("Settings revision exhausted"))?;
+    if input.allow_reopening == current.allow_reopening
+        && input.transit_line_id == current.transit_line_id
+    {
+        return Ok(current);
+    }
+    let transit = form::optional_line(
+        connection,
+        schema,
+        &input.transit_line_id,
+        &[api::LineSection::Asset],
+        "money in transit",
+    )
+    .await?;
+    let revision = model::optional_id(&current.revision, "settings revision")?
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or_else(|| Status::out_of_range("Settings revision exhausted"))?;
     sqlx::query("INSERT INTO single_entry_settings_history (schema_id, revision, allow_reopening, transit_line_id, changed_by) VALUES ($1, $2, $3, $4, $5)")
         .bind(schema).bind(revision).bind(input.allow_reopening).bind(transit).bind(actor).execute(connection).await.map_err(crate::error::internal)?;
-    Ok(api::Settings { revision: revision.to_string(), allow_reopening: input.allow_reopening, transit_line_id: input.transit_line_id })
+    Ok(api::Settings {
+        revision: revision.to_string(),
+        allow_reopening: input.allow_reopening,
+        transit_line_id: input.transit_line_id,
+    })
 }
 
 pub(super) async fn save_cash_account(
@@ -97,8 +126,22 @@ pub(super) async fn save_cash_account(
         .ok_or_else(|| Status::invalid_argument("A cash or bank account is required"))?;
     let id = model::optional_id(&input.id, "cash account")?;
     let kind: api::CashAccountKind = model::choice(input.kind, "cash account kind")?;
-    let line = form::assigned_line(connection, schema, &input.line_id, &[api::LineSection::Asset], "account").await?;
-    let overdraft = form::optional_line(connection, schema, &input.overdraft_line_id, &[api::LineSection::Liability], "overdraft").await?;
+    let line = form::assigned_line(
+        connection,
+        schema,
+        &input.line_id,
+        &[api::LineSection::Asset],
+        "account",
+    )
+    .await?;
+    let overdraft = form::optional_line(
+        connection,
+        schema,
+        &input.overdraft_line_id,
+        &[api::LineSection::Liability],
+        "overdraft",
+    )
+    .await?;
     if kind == api::CashAccountKind::Cash && overdraft.is_some() {
         return Err(Status::invalid_argument("A cash account is not overdrawn"));
     }
@@ -159,7 +202,14 @@ pub(super) async fn save_category(
     let id = model::optional_id(&input.id, "category")?;
     let kind: api::CategoryKind = model::choice(input.kind, "category kind")?;
     // A category without a line stays outside the tax base.
-    let line = form::optional_line(connection, schema, &input.line_id, &[form::category_section(kind)], "category").await?;
+    let line = form::optional_line(
+        connection,
+        schema,
+        &input.line_id,
+        &[form::category_section(kind)],
+        "category",
+    )
+    .await?;
     let name = model::text(&input.name, "category name", true, 256)?;
     if let Some(id) = id {
         let previous = storage::category(connection, schema, id).await?;
@@ -176,7 +226,9 @@ pub(super) async fn save_category(
     let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_categories WHERE schema_id = $1 AND name = $2 AND id IS DISTINCT FROM $3)")
         .bind(schema).bind(&name).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if taken {
-        return Err(Status::already_exists("Another category already has this name"));
+        return Err(Status::already_exists(
+            "Another category already has this name",
+        ));
     }
     let id = if let Some(id) = id {
         // The revision is compared in the update itself so concurrent saves cannot both pass.
@@ -185,7 +237,9 @@ pub(super) async fn save_category(
             .bind(model::id(&input.revision, "revision")?)
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
         if updated.rows_affected() == 0 {
-            return Err(crate::tables_data::status::row_stale("This category has changed; reload it before saving".into()));
+            return Err(crate::tables_data::status::row_stale(
+                "This category has changed; reload it before saving".into(),
+            ));
         }
         id
     } else {
@@ -209,12 +263,19 @@ pub(super) async fn save_book_class(
     actor: Uuid,
     request: api::SaveBookClassRequest,
 ) -> Result<api::BookClass, Status> {
-    let input = request
-        .book_class
-        .ok_or_else(|| Status::invalid_argument("A register, receivable or payable class is required"))?;
+    let input = request.book_class.ok_or_else(|| {
+        Status::invalid_argument("A register, receivable or payable class is required")
+    })?;
     let id = model::optional_id(&input.id, "class")?;
     let book: api::ClassBook = model::choice(input.book, "class book")?;
-    let line = form::assigned_line(connection, schema, &input.line_id, form::class_sections(book), "class").await?;
+    let line = form::assigned_line(
+        connection,
+        schema,
+        &input.line_id,
+        form::class_sections(book),
+        "class",
+    )
+    .await?;
     let name = model::text(&input.name, "class name", true, 256)?;
     if let Some(id) = id {
         let previous = storage::book_class(connection, schema, id).await?;
@@ -234,7 +295,9 @@ pub(super) async fn save_book_class(
     let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_book_classes WHERE schema_id = $1 AND name = $2 AND id IS DISTINCT FROM $3)")
         .bind(schema).bind(&name).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if taken {
-        return Err(Status::already_exists("Another class already has this name"));
+        return Err(Status::already_exists(
+            "Another class already has this name",
+        ));
     }
     let id = if let Some(id) = id {
         // The revision is compared in the update itself so concurrent saves cannot both pass.
@@ -243,7 +306,9 @@ pub(super) async fn save_book_class(
             .bind(model::id(&input.revision, "revision")?)
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
         if updated.rows_affected() == 0 {
-            return Err(crate::tables_data::status::row_stale("This class has changed; reload it before saving".into()));
+            return Err(crate::tables_data::status::row_stale(
+                "This class has changed; reload it before saving".into(),
+            ));
         }
         id
     } else {
@@ -270,10 +335,14 @@ pub(super) async fn assigned_class(
     let id = model::id(value, "class")?;
     let class = storage::book_class(connection, schema, id).await?;
     if class.book != book as i32 {
-        return Err(Status::invalid_argument("Select a class of the item's register, receivables or payables"));
+        return Err(Status::invalid_argument(
+            "Select a class of the item's register, receivables or payables",
+        ));
     }
     if class.archived && previous != Some(value) {
-        return Err(Status::invalid_argument("An archived class is not assigned to further items"));
+        return Err(Status::invalid_argument(
+            "An archived class is not assigned to further items",
+        ));
     }
     Ok(id)
 }
@@ -295,31 +364,56 @@ pub(super) async fn save_revaluation_rule(
     let class = model::optional_id(&input.class_id, "class")?;
     match (account, class) {
         (Some(account), None) => {
-            if storage::cash_account(&mut **tx, schema, account, None).await?.currency
+            if storage::cash_account(&mut **tx, schema, account, None)
+                .await?
+                .currency
                 == storage::accounting_currency(&mut **tx, schema).await?
             {
-                return Err(Status::invalid_argument("Accounts in the accounting currency retain their recorded value"));
+                return Err(Status::invalid_argument(
+                    "Accounts in the accounting currency retain their recorded value",
+                ));
             }
         }
         (None, Some(class)) => {
-            let book = model::choice::<api::ClassBook>(storage::book_class(&mut **tx, schema, class).await?.book, "class book")?;
+            let book = model::choice::<api::ClassBook>(
+                storage::book_class(&mut **tx, schema, class).await?.book,
+                "class book",
+            )?;
             if book == api::ClassBook::Register {
-                return Err(Status::invalid_argument("Only receivables and payables are valued at the closing rate"));
+                return Err(Status::invalid_argument(
+                    "Only receivables and payables are valued at the closing rate",
+                ));
             }
         }
-        _ => return Err(Status::invalid_argument("A revaluation rule applies to one foreign cash account or one receivable or payable class")),
+        _ => {
+            return Err(Status::invalid_argument(
+                "A revaluation rule applies to one foreign cash account or one receivable or payable class",
+            ));
+        }
     }
     let mode: api::RevaluationMode = model::choice(input.mode, "revaluation mode")?;
-    let reason = model::text(&input.reason, "reason", mode == api::RevaluationMode::NotApplicable, 4096)?;
+    let reason = model::text(
+        &input.reason,
+        "reason",
+        mode == api::RevaluationMode::NotApplicable,
+        4096,
+    )?;
     let rate_source = model::text(&input.rate_source, "rate source", false, 256)?;
     let automatic = mode == api::RevaluationMode::Automatic;
     if mode != api::RevaluationMode::NotApplicable && !reason.is_empty() {
-        return Err(Status::invalid_argument("Only items that keep their recorded valuation state a reason"));
+        return Err(Status::invalid_argument(
+            "Only items that keep their recorded valuation state a reason",
+        ));
     }
     let rate_policy = if automatic {
-        Some(model::choice::<api::RatePolicy>(input.rate_policy, "rate policy")?)
+        Some(model::choice::<api::RatePolicy>(
+            input.rate_policy,
+            "rate policy",
+        )?)
     } else if input.rate_policy != 0 || !rate_source.is_empty() {
-        return Err(Status::invalid_argument("Only automatic valuation selects a rate policy and source"));
+        return Err(Status::invalid_argument(
+            "Only automatic valuation selects a rate policy and source",
+        ));
     } else {
         None
     };
@@ -330,21 +424,31 @@ pub(super) async fn save_revaluation_rule(
     let loss = model::optional_id(&input.loss_category_id, "exchange loss category")?;
     if account.is_none() || mode == api::RevaluationMode::NotApplicable {
         if gain.is_some() || loss.is_some() {
-            return Err(Status::invalid_argument("Only a revalued cash account names exchange difference categories"));
+            return Err(Status::invalid_argument(
+                "Only a revalued cash account names exchange difference categories",
+            ));
         }
     } else {
-        for (id, kind) in [(gain, api::CategoryKind::Income), (loss, api::CategoryKind::Expense)] {
+        for (id, kind) in [
+            (gain, api::CategoryKind::Income),
+            (loss, api::CategoryKind::Expense),
+        ] {
             let id = id.ok_or_else(|| Status::invalid_argument("Select the income category for exchange gains and the expense category for losses"))?;
             let category = storage::category(&mut **tx, schema, id).await?;
             if category.archived || category.kind != kind as i32 {
-                return Err(Status::invalid_argument("Select a current income category for exchange gains and an expense category for losses"));
+                return Err(Status::invalid_argument(
+                    "Select a current income category for exchange gains and an expense category for losses",
+                ));
             }
         }
     }
     let id = if let Some(id) = id {
         let previous = storage::revaluation_rule(&mut **tx, schema, id).await?;
-        if previous.cash_account_id != input.cash_account_id || previous.class_id != input.class_id {
-            return Err(Status::invalid_argument("A revaluation rule keeps its account or class"));
+        if previous.cash_account_id != input.cash_account_id || previous.class_id != input.class_id
+        {
+            return Err(Status::invalid_argument(
+                "A revaluation rule keeps its account or class",
+            ));
         }
         // The revision is compared in the update itself so concurrent saves cannot both pass.
         let updated = sqlx::query(
@@ -354,7 +458,9 @@ pub(super) async fn save_revaluation_rule(
             .bind(gain).bind(loss).bind(model::id(&input.revision, "revision")?)
             .execute(&mut **tx).await.map_err(crate::error::internal)?;
         if updated.rows_affected() == 0 {
-            return Err(crate::tables_data::status::row_stale("This revaluation rule has changed; reload it before saving".into()));
+            return Err(crate::tables_data::status::row_stale(
+                "This revaluation rule has changed; reload it before saving".into(),
+            ));
         }
         id
     } else {
@@ -362,7 +468,9 @@ pub(super) async fn save_revaluation_rule(
             "SELECT EXISTS (SELECT 1 FROM single_entry_revaluation_rules WHERE schema_id = $1 AND (cash_account_id = $2 OR class_id = $3))",
         ).bind(schema).bind(account).bind(class).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if taken {
-            return Err(Status::already_exists("This account or class already has a revaluation rule"));
+            return Err(Status::already_exists(
+                "This account or class already has a revaluation rule",
+            ));
         }
         sqlx::query_scalar(
             "INSERT INTO single_entry_revaluation_rules (schema_id, cash_account_id, class_id, mode, reason, rate_policy, rate_source, gain_category_id, loss_category_id)
@@ -391,7 +499,14 @@ pub(super) async fn save_register_item(
         Some(id) => Some(storage::register_item(connection, schema, id, None).await?),
         None => None,
     };
-    let class = assigned_class(connection, schema, &input.class_id, api::ClassBook::Register, previous.as_ref().map(|item| item.class_id.as_str())).await?;
+    let class = assigned_class(
+        connection,
+        schema,
+        &input.class_id,
+        api::ClassBook::Register,
+        previous.as_ref().map(|item| item.class_id.as_str()),
+    )
+    .await?;
     let name = model::text(&input.name, "item name", true, 512)?;
     let reference = model::text(&input.reference, "item reference", true, 256)?;
     let description = model::text(&input.description, "description", false, 4096)?;
@@ -439,7 +554,10 @@ pub(super) async fn workspace(
     let mut result = api::Workspace {
         periods,
         settings: Some(settings(connection, schema).await?),
-        comparatives: match selected { Some(period) => super::statements::comparatives(connection, schema, period.id).await?, None => None },
+        comparatives: match selected {
+            Some(period) => super::statements::comparatives(connection, schema, period.id).await?,
+            None => None,
+        },
         categories: storage::categories(connection, schema).await?,
         classes: storage::book_classes(connection, schema).await?,
         revaluation_rules: storage::revaluation_rules(connection, schema).await?,

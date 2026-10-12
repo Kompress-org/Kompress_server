@@ -10,28 +10,56 @@ pub use model::{PostQuantityEntry, QuantityChange, QuantityLedgerEntry, Quantity
 pub use provisioning::provision_quantity_ledger_system_table;
 pub use relations::QUANTITY_LEDGER_TABLE_NAME;
 
-
 pub(crate) async fn has_source_contribution(
-    connection: &mut sqlx::PgConnection, table: i64, row: i64, header: Option<(i64, i64)>,
+    connection: &mut sqlx::PgConnection,
+    table: i64,
+    row: i64,
+    header: Option<(i64, i64)>,
 ) -> Result<bool, tonic::Status> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM quantity_ledger_script_contributions
          WHERE signed_amount <> 0 AND ((source_table_definition_id = $1 AND source_row_id = $2)
             OR (source_table_definition_id = $3 AND source_row_id = $4)))",
-    ).bind(table).bind(row).bind(header.map(|value| value.0)).bind(header.map(|value| value.1))
-        .fetch_one(connection).await.map_err(crate::error::internal)
+    )
+    .bind(table)
+    .bind(row)
+    .bind(header.map(|value| value.0))
+    .bind(header.map(|value| value.1))
+    .fetch_one(connection)
+    .await
+    .map_err(crate::error::internal)
 }
 
-
 pub(crate) async fn read_column_quantity(
-    connection: &mut sqlx::PgConnection, table: i64, row: i64, physical: &str,
+    connection: &mut sqlx::PgConnection,
+    table: i64,
+    row: i64,
+    physical: &str,
 ) -> Result<rust_decimal::Decimal, tonic::Status> {
-    let source = crate::tables_data::read_source_record(connection, table, row,
-        &[(physical.to_owned(), crate::tables_data::SourceFieldKind::Text)]).await?;
-    if source.deleted { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9fd825e876b5")); }
+    let source = crate::tables_data::read_source_record(
+        connection,
+        table,
+        row,
+        &[(
+            physical.to_owned(),
+            crate::tables_data::SourceFieldKind::Text,
+        )],
+    )
+    .await?;
+    if source.deleted {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-9fd825e876b5",
+        ));
+    }
     match source.fields.get(physical).and_then(|value| value.as_ref()) {
-        Some(crate::tables_data::SourceFieldValue::Text(value)) => crate::column_types::money::parse_decimal_exact(value)
-            .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-186d41addc8e")),
-        _ => Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-6a051de8e9ba")),
+        Some(crate::tables_data::SourceFieldValue::Text(value)) => {
+            crate::column_types::money::parse_decimal_exact(value)
+                .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-186d41addc8e"))
+        }
+        _ => Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-6a051de8e9ba",
+        )),
     }
 }
