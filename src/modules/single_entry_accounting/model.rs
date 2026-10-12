@@ -99,38 +99,42 @@ pub(super) fn currency_amount(value: &str, currency: &str) -> Result<Decimal, St
     Ok(amount)
 }
 
-pub(super) fn eur(value: &str) -> Result<Decimal, Status> {
-    currency_amount(value, "EUR")
-}
-
 pub(super) fn money(value: Decimal, currency: &str) -> Result<IsoMoney, Status> {
     money_from_decimal(value, currency).map_err(Status::invalid_argument)
 }
 
-pub(super) fn add(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
-    Ok(*money(left, "EUR")?.add(money(right, "EUR")?).map_err(Status::out_of_range)?.amount())
+pub(super) fn add(left: Decimal, right: Decimal, currency: &str) -> Result<Decimal, Status> {
+    Ok(*money(left, currency)?.add(money(right, currency)?).map_err(Status::out_of_range)?.amount())
 }
 
-pub(super) fn subtract(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
-    Ok(*money(left, "EUR")?.sub(money(right, "EUR")?).map_err(Status::out_of_range)?.amount())
+pub(super) fn subtract(left: Decimal, right: Decimal, currency: &str) -> Result<Decimal, Status> {
+    Ok(*money(left, currency)?.sub(money(right, currency)?).map_err(Status::out_of_range)?.amount())
+}
+
+/// Whether two values in a currency are equal at its precision.
+pub(super) fn same(left: Decimal, right: Decimal, currency: &str) -> Result<bool, Status> {
+    money(left, currency)?.eq(&money(right, currency)?).map_err(Status::out_of_range)
 }
 
 pub(super) fn add_quantity(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
     exact_add(left, right).ok_or_else(|| Status::out_of_range("Single-entry quantity exceeds supported precision"))
 }
 
-pub(super) fn converted(amount: Decimal, currency: &str, rate: Decimal) -> Result<Decimal, Status> {
+/// The value of an amount in the accounting currency at a rate in
+/// accounting currency per unit of the amount's currency.
+pub(super) fn converted(amount: Decimal, currency: &str, accounting: &str, rate: Decimal) -> Result<Decimal, Status> {
     if rate <= Decimal::ZERO {
         return Err(Status::invalid_argument(
-            "The EUR exchange rate must be positive",
+            "The exchange rate must be positive",
         ));
     }
     let source = money(amount, currency)?;
-    let converted = if currency == "EUR" {
-        if rate != Decimal::ONE { return Err(Status::invalid_argument("The exchange rate for EUR must be one")); }
+    let converted = if currency == accounting {
+        if rate != Decimal::ONE { return Err(Status::invalid_argument("The exchange rate of the accounting currency is one")); }
         source
     } else {
-        let rate = IsoExchangeRate::new(source.currency(), rusty_money::iso::EUR, rate)
+        let target = require_iso_currency_code(accounting).map_err(Status::invalid_argument)?;
+        let rate = IsoExchangeRate::new(source.currency(), target, rate)
             .map_err(|error| Status::invalid_argument(error.to_string()))?;
         source.convert_with_rate(&rate).map_err(Status::out_of_range)?
     };
@@ -145,23 +149,34 @@ mod tests {
     fn boundaries_reject_unknown_choices_and_fractional_cents() {
         assert!(choice::<api::CategoryKind>(999, "category kind").is_err());
         assert!(choice::<api::CategoryKind>(0, "category kind").is_err());
-        assert!(eur("0.001").is_err());
+        assert!(currency_amount("0.001", "EUR").is_err());
         assert!(currency_amount("0.5", "JPY").is_err());
         assert!(id("9007199254740993", "record").is_ok());
         assert!(id("9223372036854775808", "record").is_err());
-        assert!(converted(Decimal::MAX, "USD", Decimal::from(2)).is_err());
+        assert!(converted(Decimal::MAX, "USD", "EUR", Decimal::from(2)).is_err());
     }
 
     #[test]
-    fn native_exchange_values_signed_foreign_amounts_in_eur() {
+    fn native_exchange_values_signed_foreign_amounts_in_accounting_currency() {
         use rust_decimal_macros::dec;
-        assert_eq!(converted(dec!(100), "USD", dec!(0.85)).unwrap(), dec!(85));
-        assert_eq!(converted(dec!(-100), "USD", dec!(0.85)).unwrap(), dec!(-85));
-        assert_eq!(converted(dec!(100), "JPY", dec!(0.0065)).unwrap(), dec!(0.65));
-        assert_eq!(converted(dec!(1.001), "KWD", dec!(0.1)).unwrap(), dec!(0.10));
-        assert_eq!(converted(dec!(10), "EUR", Decimal::ONE).unwrap(), dec!(10));
-        assert!(converted(dec!(10), "EUR", dec!(2)).is_err());
-        assert!(converted(dec!(10), "USD", Decimal::ZERO).is_err());
-        assert!(converted(dec!(10), "AAA", Decimal::ONE).is_err());
+        assert_eq!(converted(dec!(100), "USD", "EUR", dec!(0.85)).unwrap(), dec!(85));
+        assert_eq!(converted(dec!(-100), "USD", "EUR", dec!(0.85)).unwrap(), dec!(-85));
+        assert_eq!(converted(dec!(100), "JPY", "EUR", dec!(0.0065)).unwrap(), dec!(0.65));
+        assert_eq!(converted(dec!(1.001), "KWD", "EUR", dec!(0.1)).unwrap(), dec!(0.10));
+        assert_eq!(converted(dec!(10), "EUR", "EUR", Decimal::ONE).unwrap(), dec!(10));
+        assert!(converted(dec!(10), "EUR", "EUR", dec!(2)).is_err());
+        assert!(converted(dec!(10), "USD", "EUR", Decimal::ZERO).is_err());
+        assert!(converted(dec!(10), "AAA", "EUR", Decimal::ONE).is_err());
+    }
+
+    #[test]
+    fn values_follow_the_accounting_currency() {
+        use rust_decimal_macros::dec;
+        assert_eq!(converted(dec!(10), "EUR", "CZK", dec!(25.123)).unwrap(), dec!(251.23));
+        assert_eq!(converted(dec!(3), "USD", "JPY", dec!(150.4)).unwrap(), dec!(451));
+        assert_eq!(converted(dec!(10), "CZK", "CZK", Decimal::ONE).unwrap(), dec!(10));
+        assert!(add(dec!(1.5), dec!(1), "JPY").is_err());
+        assert_eq!(add(dec!(1.5), dec!(1), "EUR").unwrap(), dec!(2.5));
+        assert!(same(dec!(2.50), dec!(2.5), "EUR").unwrap());
     }
 }

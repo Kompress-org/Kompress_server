@@ -128,8 +128,8 @@ pub(super) fn validate(workflow: &api::TableWorkflow) -> Result<(), Status> {
             _ if category => return Err(Status::invalid_argument("Only a category line names a category")),
             _ => validate_value(line.item.as_ref())?,
         }
-        if line.amount_eur.is_none() && line.quantity.is_none() { return Err(Status::invalid_argument("Bind the EUR amount or quantity of every posting line")); }
-        for value in [&line.amount_eur, &line.amount, &line.quantity].into_iter().flatten() { validate_value(Some(value))?; }
+        if line.amount_accounting.is_none() && line.quantity.is_none() { return Err(Status::invalid_argument("Bind the accounting amount or quantity of every posting line")); }
+        for value in [&line.amount_accounting, &line.amount, &line.quantity].into_iter().flatten() { validate_value(Some(value))?; }
     }
     Ok(())
 }
@@ -174,12 +174,12 @@ pub(super) async fn save(connection: &mut PgConnection, schema: i64, actor: Uuid
 }
 
 fn line_values(line: &api::WorkflowLine) -> impl Iterator<Item = &api::WorkflowValue> {
-    [&line.item, &line.amount_eur, &line.amount, &line.quantity].into_iter().flatten()
+    [&line.item, &line.amount_accounting, &line.amount, &line.quantity].into_iter().flatten()
 }
 
 /// Resolves the bound lines of a row. A line whose values are all blank or
 /// zero is left out; otherwise an explicit zero is kept, such as the foreign
-/// amount of a change in EUR value only.
+/// amount of a change in accounting value only.
 fn lines(workflow: &api::TableWorkflow, resolve: impl Fn(&api::WorkflowValue) -> Result<String, Status>) -> Result<Vec<api::PostingLine>, Status> {
     let value = |mapping: &Option<api::WorkflowValue>, negate: bool| -> Result<Option<Decimal>, Status> {
         let Some(mapping) = mapping else { return Ok(None) };
@@ -191,11 +191,11 @@ fn lines(workflow: &api::TableWorkflow, resolve: impl Fn(&api::WorkflowValue) ->
     let text = |value: Option<Decimal>| value.map(|number| number.normalize().to_string()).unwrap_or_default();
     let mut result = Vec::new();
     for line in &workflow.lines {
-        let amount_eur = value(&line.amount_eur, line.negate)?;
+        let amount_accounting = value(&line.amount_accounting, line.negate)?;
         let amount = value(&line.amount, line.negate)?;
         let quantity = value(&line.quantity, line.negate)?;
-        if [amount_eur, amount, quantity].iter().all(|value| value.is_none_or(|number| number.is_zero())) { continue; }
-        let (amount_eur, amount, quantity) = (text(amount_eur), text(amount), text(quantity));
+        if [amount_accounting, amount, quantity].iter().all(|value| value.is_none_or(|number| number.is_zero())) { continue; }
+        let (amount_accounting, amount, quantity) = (text(amount_accounting), text(amount), text(quantity));
         let item = line.item.as_ref().map(&resolve).transpose()?.unwrap_or_default();
         let transit = line.target == api::LineTarget::Transit as i32;
         result.push(api::PostingLine {
@@ -203,7 +203,7 @@ fn lines(workflow: &api::TableWorkflow, resolve: impl Fn(&api::WorkflowValue) ->
             item_id: if transit { String::new() } else { item.clone() },
             transfer_reference: if transit { item } else { String::new() },
             category_id: line.category_id.clone(),
-            amount_eur: if amount_eur.is_empty() { "0".into() } else { amount_eur },
+            amount_accounting: if amount_accounting.is_empty() { "0".into() } else { amount_accounting },
             amount,
             quantity,
         });
@@ -323,10 +323,10 @@ mod tests {
 
     #[test]
     fn explicit_zero_amounts_are_kept_and_empty_lines_are_left_out() {
-        let line = |amount_eur: &str, amount: &str| api::WorkflowLine {
+        let line = |amount_accounting: &str, amount: &str| api::WorkflowLine {
             target: api::LineTarget::Obligation as i32,
             item: constant("1"),
-            amount_eur: constant(amount_eur),
+            amount_accounting: constant(amount_accounting),
             amount: constant(amount),
             negate: true,
             ..Default::default()
@@ -334,8 +334,8 @@ mod tests {
         let workflow = api::TableWorkflow { lines: vec![line("12.50", "0"), line("0", ""), line("", "")], ..Default::default() };
         let result = lines(&workflow, |value| Ok(value.constant.clone())).unwrap();
         assert_eq!(result.len(), 1);
-        assert_eq!(result[0].amount_eur, "-12.5");
-        assert_eq!(result[0].amount, "0", "a change in EUR value only keeps its zero foreign amount");
+        assert_eq!(result[0].amount_accounting, "-12.5");
+        assert_eq!(result[0].amount, "0", "a change in accounting value only keeps its zero foreign amount");
     }
 
     #[test]

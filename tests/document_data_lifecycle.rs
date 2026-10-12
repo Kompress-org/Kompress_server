@@ -91,10 +91,19 @@ mod single_entry_scenarios {
         F: FnOnce(Fixture) -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
+        scenario_in("EUR", test).await;
+    }
+
+    /// A scenario whose profile keeps its books in `currency`.
+    async fn scenario_in<F, Fut>(currency: &str, test: F)
+    where
+        F: FnOnce(Fixture) -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         use futures::FutureExt;
         let db = setup_isolated_db().await;
         let result = std::panic::AssertUnwindSafe(async {
-            test(Fixture::new(db.clone()).await).await;
+            test(Fixture::new(db.clone(), currency).await).await;
         }).catch_unwind().await;
         test_support::close_isolated_db_and_wait(&db).await;
         if let Err(panic) = result { std::panic::resume_unwind(panic); }
@@ -109,7 +118,7 @@ mod single_entry_scenarios {
     }
 
     impl Fixture {
-        async fn new(db: DatabaseContext) -> Self {
+        async fn new(db: DatabaseContext, currency: &str) -> Self {
             let profile = unique_profile_name();
             post_table_definition(&db, PostTableDefinitionRequest {
                 profile_name: profile.clone(), table_name: "evidence".into(),
@@ -125,7 +134,7 @@ mod single_entry_scenarios {
                 .set_module_configuration(test_support::superadmin_request(td::SetModuleConfigurationRequest {
                     scope: Some(td::ModuleScope { target: Some(td::module_scope::Target::ProfileName(profile.clone())) }),
                     enabled_modules: vec!["single_entry_accounting".into(), "documents_text".into()],
-                    accounting_currency: "EUR".into(), data_access_updates: vec![],
+                    accounting_currency: currency.into(), data_access_updates: vec![],
                 })).await.unwrap();
             let actor = sqlx::query_scalar("INSERT INTO users (username, role, phone_country) VALUES ($1, 'accountant', 'SK') RETURNING id")
                 .bind(format!("scenario_{}", Uuid::new_v4().simple())).fetch_one(&db).await.unwrap();
@@ -253,15 +262,15 @@ mod single_entry_scenarios {
     }
 
     fn category(id: &str, amount: &str) -> book::PostingLine {
-        book::PostingLine { target: book::LineTarget::Category as i32, category_id: id.into(), amount_eur: amount.into(), ..Default::default() }
+        book::PostingLine { target: book::LineTarget::Category as i32, category_id: id.into(), amount_accounting: amount.into(), ..Default::default() }
     }
 
     fn cash(account: &str, amount: &str) -> book::PostingLine {
-        book::PostingLine { target: book::LineTarget::CashAccount as i32, item_id: account.into(), amount_eur: amount.into(), ..Default::default() }
+        book::PostingLine { target: book::LineTarget::CashAccount as i32, item_id: account.into(), amount_accounting: amount.into(), ..Default::default() }
     }
 
     fn transit(reference: &str, amount: &str) -> book::PostingLine {
-        book::PostingLine { target: book::LineTarget::Transit as i32, transfer_reference: reference.into(), amount_eur: amount.into(), ..Default::default() }
+        book::PostingLine { target: book::LineTarget::Transit as i32, transfer_reference: reference.into(), amount_accounting: amount.into(), ..Default::default() }
     }
 
     fn posting(period: &book::Period, date: &str, kind: book::PostingKind, lines: Vec<book::PostingLine>) -> book::Posting {
@@ -272,7 +281,7 @@ mod single_entry_scenarios {
     }
 
     fn amount(lines: &[book::StatementLine], item: S) -> &str {
-        &lines.iter().find(|line| line.label == format!("{item:?}")).unwrap().amount_eur
+        &lines.iter().find(|line| line.label == format!("{item:?}")).unwrap().amount_accounting
     }
 
     async fn assert_midyear_category_only_reversal(fixture: Fixture, zero_book_line: bool) {
@@ -287,13 +296,13 @@ mod single_entry_scenarios {
             }),
         })).await.unwrap().into_inner();
         let original = fixture.post(posting(&period, "2026-02-01", K::Ordinary, vec![book::PostingLine {
-            target: L::RegisterItem as i32, item_id: item.id.clone(), amount_eur: "100".into(),
+            target: L::RegisterItem as i32, item_id: item.id.clone(), amount_accounting: "100".into(),
             quantity: "10".into(), ..Default::default()
         }])).await;
         let mut closing_lines = vec![category(&income, "40"), category(&expense, "40")];
         if zero_book_line {
             closing_lines.push(book::PostingLine {
-                target: L::RegisterItem as i32, item_id: item.id.clone(), amount_eur: "0".into(),
+                target: L::RegisterItem as i32, item_id: item.id.clone(), amount_accounting: "0".into(),
                 quantity: "0".into(), ..Default::default()
             });
         }
@@ -314,7 +323,7 @@ mod single_entry_scenarios {
         assert_eq!(reversal.reverses_posting_id, original.id);
         assert_eq!(reversal.booked_on, "2026-06-15");
         assert_eq!(reversal.kind, K::Reversal as i32);
-        assert_eq!(reversal.lines[0].amount_eur, "-100");
+        assert_eq!(reversal.lines[0].amount_accounting, "-100");
         assert_eq!(reversal.lines[0].quantity, "-10");
         assert_eq!(fixture.service.reverse(fixture.request(request)).await.unwrap().into_inner(), reversal);
 
@@ -327,17 +336,17 @@ mod single_entry_scenarios {
         assert_eq!(closing_reversal.kind, K::Reversal as i32);
         for id in [&income, &expense] {
             let line = closing_reversal.lines.iter().find(|line| line.category_id == *id).unwrap();
-            assert_eq!(line.amount_eur, "-40");
+            assert_eq!(line.amount_accounting, "-40");
         }
         if zero_book_line {
             let line = closing_reversal.lines.iter().find(|line| line.target == L::RegisterItem as i32).unwrap();
-            assert_eq!(line.amount_eur, "0");
+            assert_eq!(line.amount_accounting, "0");
             assert_eq!(line.quantity, "0");
         }
         assert_eq!(workspace.postings.len(), 4, "retrying the reversal must not duplicate either posting");
         let item = workspace.register_items.iter().find(|value| value.id == item.id).unwrap();
         assert_eq!(item.quantity, "0");
-        assert_eq!(item.value_eur, "0");
+        assert_eq!(item.value_accounting, "0");
         let after = fixture.preview(&period).await;
         assert_eq!(amount(&after.income_and_expenses, S::OtherIncome), "0");
         assert_eq!(amount(&after.income_and_expenses, S::OtherExpense), "0");
@@ -488,19 +497,19 @@ mod single_entry_scenarios {
             profile_name: fixture.profile.clone(), comparatives: Some(book::Comparatives {
                 period_id: period.id.clone(), previous_starts_on: "2025-01-01".into(), previous_ends_on: "2025-12-31".into(),
                 source_reference: "Previous signed statement".into(), balances: vec![book::StatementLine {
-                    line_id: fixture.line(S::BankBalances), amount_eur: "777".into(), ..Default::default()
+                    line_id: fixture.line(S::BankBalances), amount_accounting: "777".into(), ..Default::default()
                 }], ..Default::default()
             }),
         })).await.unwrap().into_inner();
         let imported = fixture.preview(&period).await;
         assert_eq!(amount(&imported.assets_and_liabilities, S::BankBalances), "1090");
-        assert_eq!(imported.assets_and_liabilities.iter().find(|line| line.line_id == fixture.line(S::BankBalances)).unwrap().previous_amount_eur, "777");
+        assert_eq!(imported.assets_and_liabilities.iter().find(|line| line.line_id == fixture.line(S::BankBalances)).unwrap().previous_amount_accounting, "777");
         let omit = book::SaveComparativesRequest { profile_name: fixture.profile.clone(), comparatives: Some(book::Comparatives {
             period_id: period.id.clone(), revision: comparison.revision.clone(), omitted: true, source_reference: "Imported into wrong profile".into(), ..Default::default()
         }) };
         fixture.service.save_comparatives(fixture.request(omit.clone())).await.unwrap();
         assert_eq!(fixture.service.save_comparatives(fixture.request(omit)).await.unwrap_err().code(), Code::Aborted);
-        assert!(fixture.preview(&period).await.assets_and_liabilities.iter().all(|line| line.previous_amount_eur.is_empty()));
+        assert!(fixture.preview(&period).await.assets_and_liabilities.iter().all(|line| line.previous_amount_accounting.is_empty()));
         fixture.post(posting(&period, "2026-02-01", K::Ordinary, vec![cash(&bank.id, "25"), transit("PRIOR-TRANSFER", "-25")])).await;
         fixture.post(posting(&period, "2026-12-31", K::Ordinary, vec![cash(&bank.id, "-100"), transit("YEAR-END", "100")])).await;
         assert_eq!(fixture.close(&fixture.preview(&period).await).await.unwrap_err().code(), Code::FailedPrecondition);
@@ -526,13 +535,13 @@ mod single_entry_scenarios {
         let workspace = fixture.workspace(&period).await;
         let foreign = workspace.cash_accounts.iter().find(|account| account.id == usd.id).unwrap();
         assert_eq!(foreign.balance, "100");
-        assert_eq!(foreign.balance_eur, "100");
+        assert_eq!(foreign.balance_accounting, "100");
         let next = fixture.period("2027-01-01", "2027-12-31").await;
         fixture.post(posting(&next, "2027-01-02", K::Ordinary, vec![cash(&deposit.id, "100"), transit("YEAR-END", "-100")])).await;
         // A fee charged on the transfer leaves the transit only through its classification.
         let corrected = fixture.post(posting(&next, "2027-02-01", K::Ordinary, vec![transit("YEAR-END", "-5"), category(&t.services, "5")])).await;
         let after = fixture.preview(&next).await;
-        assert_eq!(after.transfers_in_transit_eur, "-5");
+        assert_eq!(after.transfers_in_transit_accounting, "-5");
         assert_eq!(amount(&after.income_and_expenses, S::TotalIncome), "0");
         assert_eq!(amount(&after.income_and_expenses, S::TotalExpense), "5");
         assert_eq!(amount(&after.assets_and_liabilities, S::BankBalances), "1025");
@@ -540,7 +549,7 @@ mod single_entry_scenarios {
             profile_name: fixture.profile.clone(), posting_id: corrected.id, booked_on: "2027-02-02".into(),
             document_number: "CORRECTION-REVERSAL".into(), reason: "The fee was charged in error".into(), request_key: Uuid::new_v4().to_string(),
         })).await.unwrap();
-        assert_eq!(fixture.preview(&next).await.transfers_in_transit_eur, "0");
+        assert_eq!(fixture.preview(&next).await.transfers_in_transit_accounting, "0");
         assert_eq!(fixture.preview(&period).await, closed);
         }).await;
     }
@@ -578,8 +587,8 @@ mod single_entry_scenarios {
                     table_id: table_id.to_string(), enabled: true, operation: book::WorkflowOperation::Post as i32,
                     posting_column_id: column("Post"), fields,
                     lines: vec![
-                        book::WorkflowLine { target: book::LineTarget::CashAccount as i32, item: constant(&bank.id), amount_eur: gross(), ..Default::default() },
-                        book::WorkflowLine { target: book::LineTarget::Category as i32, category_id: sales.clone(), amount_eur: gross(), ..Default::default() },
+                        book::WorkflowLine { target: book::LineTarget::CashAccount as i32, item: constant(&bank.id), amount_accounting: gross(), ..Default::default() },
+                        book::WorkflowLine { target: book::LineTarget::Category as i32, category_id: sales.clone(), amount_accounting: gross(), ..Default::default() },
                     ], ..Default::default()
             }).await;
             let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
@@ -609,7 +618,7 @@ mod single_entry_scenarios {
             assert_eq!(workspace.postings.len(), 1);
             let posted = &workspace.postings[0];
             assert_eq!(posted.document_number, "RECEIPT-001");
-            assert!(posted.lines.iter().any(|line| line.item_id == bank.id && line.amount_eur == "123"));
+            assert!(posted.lines.iter().any(|line| line.item_id == bank.id && line.amount_accounting == "123"));
             let source = posted.source.as_ref().unwrap();
             assert_eq!(source.table_id, table_id.to_string());
             assert_eq!(source.record_id, inserted.inserted_id.to_string());
@@ -628,25 +637,25 @@ mod single_entry_scenarios {
                 ("2026-12-31", book::PostingKind::Ordinary, "1", "5", "COUNT-002", "Correction of COUNT-001: one additional piece found"),
             ] {
                 fixture.post(book::Posting { document_number: document.into(), description: reason.into(), ..posting(&period, date, kind, vec![book::PostingLine {
-                    target: book::LineTarget::RegisterItem as i32, item_id: stock.id.clone(), amount_eur: value.into(), quantity: quantity.into(), ..Default::default()
+                    target: book::LineTarget::RegisterItem as i32, item_id: stock.id.clone(), amount_accounting: value.into(), quantity: quantity.into(), ..Default::default()
                 }]) }).await;
             }
             let inventory = fixture.workspace(&period).await;
             assert_eq!(inventory.register_items[0].quantity, "9");
-            assert_eq!(inventory.register_items[0].value_eur, "45");
+            assert_eq!(inventory.register_items[0].value_accounting, "45");
             assert_eq!(inventory.postings.len(), 4);
             assert!(inventory.postings.iter().any(|posting| posting.document_number == "COUNT-001" && posting.lines[0].quantity == "-2"));
             assert_eq!(fixture.close(&fixture.preview(&period).await).await.unwrap_err().code(), Code::FailedPrecondition);
-            let count = |counted_quantity: &str, counted_value_eur: &str| book::SaveInventoryCountRequest {
+            let count = |counted_quantity: &str, counted_value_accounting: &str| book::SaveInventoryCountRequest {
                 profile_name: fixture.profile.clone(), request_key: Uuid::new_v4().to_string(), count: Some(book::InventoryCount {
                     period_id: period.id.clone(), counted_on: "2026-12-31".into(), document_number: "INV-2026".into(), responsible: "Store keeper".into(),
                     lines: vec![book::InventoryCountLine { item_id: stock.id.clone(), counted_quantity: counted_quantity.into(),
-                        counted_value_eur: counted_value_eur.into(), ..Default::default() }],
+                        counted_value_accounting: counted_value_accounting.into(), ..Default::default() }],
                     ..Default::default()
                 }),
             };
             let recorded = fixture.service.save_inventory_count(fixture.request(count("8", "40"))).await.unwrap().into_inner();
-            assert_eq!((recorded.lines[0].book_quantity.as_str(), recorded.lines[0].book_value_eur.as_str()), ("9", "45"));
+            assert_eq!((recorded.lines[0].book_quantity.as_str(), recorded.lines[0].book_value_accounting.as_str()), ("9", "45"));
             let checklist = fixture.service.get_closing_checklist(fixture.request(book::StatementsRequest {
                 profile_name: fixture.profile.clone(), period_id: period.id.clone(),
             })).await.unwrap().into_inner();
@@ -658,7 +667,7 @@ mod single_entry_scenarios {
                 profile_name: fixture.profile.clone(), period_id: period.id.clone(),
             })).await.unwrap().into_inner();
             let stock_line = summary.lines.iter().find(|line| line.item_id == stock.id).unwrap();
-            assert_eq!((stock_line.opening_eur.as_str(), stock_line.increases_eur.as_str(), stock_line.decreases_eur.as_str(), stock_line.closing_eur.as_str()), ("50", "5", "10", "45"));
+            assert_eq!((stock_line.opening_accounting.as_str(), stock_line.increases_accounting.as_str(), stock_line.decreases_accounting.as_str(), stock_line.closing_accounting.as_str()), ("50", "5", "10", "45"));
             assert_eq!((stock_line.opening_quantity.as_str(), stock_line.closing_quantity.as_str()), ("10", "9"));
             let closed = fixture.close(&fixture.preview(&period).await).await.unwrap();
             assert_eq!(amount(&closed.income_and_expenses, S::TotalIncome), "123");
@@ -749,7 +758,8 @@ mod single_entry_scenarios {
             fixture.account("Main bank", "EUR", S::BankBalances).await;
 
             let (blueprint, setup) = exported_setup(&fixture.db, &fixture.profile).await;
-            assert_eq!(setup["version"], json!(1));
+            assert_eq!(setup["version"], json!(2));
+            assert_eq!(setup["accounting_currency"], json!("EUR"));
             assert_eq!(setup["lines"].as_array().unwrap().len(), 33);
             assert_eq!(setup["settings"], json!({ "allow_reopening": false, "transit_row": 13 }));
             assert!(setup["categories"].as_array().unwrap().contains(&json!({ "name": "Loan received", "kind": "income", "line_row": null })));
@@ -764,6 +774,9 @@ mod single_entry_scenarios {
                 target_profile_name: imported.clone(), blueprint_json: blueprint.clone(), expected_plan_sha256: plan.plan_sha256,
             }, fixture.actor).await.unwrap();
             assert_eq!(exported_setup(&fixture.db, &imported).await.1, setup);
+            let currency: Option<String> = sqlx::query_scalar("SELECT accounting_currency FROM schemas WHERE name = $1")
+                .bind(&imported).fetch_one(&fixture.db).await.unwrap();
+            assert_eq!(currency.as_deref(), Some("EUR"), "the setup brings the currency its books are kept in");
             let accounts: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM single_entry_cash_accounts account JOIN schemas profile ON profile.id = account.schema_id WHERE profile.name = $1",
             ).bind(&imported).fetch_one(&fixture.db).await.unwrap();
@@ -776,6 +789,70 @@ mod single_entry_scenarios {
             let conflict = plan_import(&fixture.db, &imported, changed.to_string()).await;
             assert!(!conflict.can_import);
             assert!(conflict.actions.iter().any(|action| action.action == "conflict" && action.resource.ends_with("single-entry-setup")), "{:?}", conflict.actions);
+
+            let koruna = unique_profile_name();
+            post_table_definition(&fixture.db, PostTableDefinitionRequest {
+                profile_name: koruna.clone(), table_name: "evidence".into(),
+                columns: vec![ColumnDefinition { name: "Document".into(), field_type: "text".into(), ..Default::default() }],
+                row_display_columns: vec!["Document".into()], ..Default::default()
+            }).await.unwrap();
+            sqlx::query("UPDATE schemas SET accounting_currency = 'CZK' WHERE name = $1").bind(&koruna).execute(&fixture.db).await.unwrap();
+            let other = plan_import(&fixture.db, &koruna, blueprint).await;
+            assert!(!other.can_import);
+            assert!(other.actions.iter().any(|action| action.action == "conflict" && action.resource.ends_with("accounting_currency")), "{:?}", other.actions);
+        }).await;
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
+    async fn books_follow_the_profile_accounting_currency() {
+        use book::PostingKind as K;
+        scenario_in("CZK", |fixture| async move {
+            let t = fixture.categories().await;
+            let period = fixture.period("2026-01-01", "2026-12-31").await;
+            let bank = fixture.account("Koruna bank", "CZK", S::BankBalances).await;
+            let euro = fixture.account("Euro bank", "EUR", S::BankBalances).await;
+            fixture.post(posting(&period, "2026-02-01", K::Ordinary, vec![cash(&bank.id, "1000.50"), category(&t.products_and_services, "1000.50")])).await;
+            fixture.post(book::Posting { exchange_rate_evidence: "Bank statement rate".into(),
+                ..posting(&period, "2026-02-02", K::Ordinary, vec![
+                    book::PostingLine { amount: "100".into(), ..cash(&euro.id, "2512.30") },
+                    category(&t.products_and_services, "2512.30"),
+                ])
+            }).await;
+            let missing = fixture.service.post(fixture.request(book::PostRequest {
+                profile_name: fixture.profile.clone(), request_key: Uuid::new_v4().to_string(),
+                posting: Some(posting(&period, "2026-02-03", K::Ordinary, vec![cash(&euro.id, "25"), category(&t.services, "-25")])),
+            })).await.unwrap_err();
+            assert_eq!(missing.code(), Code::InvalidArgument, "a euro line needs its euro amount in a koruna profile");
+
+            let workspace = fixture.workspace(&period).await;
+            assert_eq!(workspace.accounting_currency, "CZK");
+            let euro = workspace.cash_accounts.iter().find(|account| account.id == euro.id).unwrap();
+            assert_eq!((euro.balance.as_str(), euro.balance_accounting.as_str()), ("100", "2512.3"));
+            let statements = fixture.preview(&period).await;
+            assert_eq!(statements.accounting_currency, "CZK");
+            assert_eq!(statements.bank_balance_accounting, "3512.8");
+            assert_eq!(amount(&statements.assets_and_liabilities, S::BankBalances), "3512.8");
+            assert_eq!(amount(&statements.income_and_expenses, S::TotalIncome), "3512.8");
+            let summary = fixture.service.get_book_summary(fixture.request(book::StatementsRequest {
+                profile_name: fixture.profile.clone(), period_id: period.id.clone(),
+            })).await.unwrap().into_inner();
+            assert_eq!(summary.accounting_currency, "CZK");
+
+            let unset = unique_profile_name();
+            post_table_definition(&fixture.db, PostTableDefinitionRequest {
+                profile_name: unset.clone(), table_name: "evidence".into(),
+                columns: vec![ColumnDefinition { name: "Document".into(), field_type: "text".into(), ..Default::default() }],
+                row_display_columns: vec!["Document".into()], ..Default::default()
+            }).await.unwrap();
+            let refused = server::table_definition::grpc::TableDefinitionService::new(fixture.db.clone())
+                .set_module_configuration(test_support::superadmin_request(td::SetModuleConfigurationRequest {
+                    scope: Some(td::ModuleScope { target: Some(td::module_scope::Target::ProfileName(unset)) }),
+                    enabled_modules: vec!["single_entry_accounting".into()],
+                    accounting_currency: String::new(), data_access_updates: vec![],
+                })).await.unwrap_err();
+            assert_eq!(refused.code(), Code::FailedPrecondition, "single-entry books need an accounting currency");
         }).await;
     }
 }

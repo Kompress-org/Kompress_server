@@ -288,7 +288,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
             posting_column_id: column("Post"), fields, lines: vec![single::WorkflowLine {
                 target: single::LineTarget::RegisterItem as i32,
                 item: Some(single::WorkflowValue { constant: item.id.clone(), ..Default::default() }),
-                amount_eur: Some(single::WorkflowValue { column_id: column("Value"), ..Default::default() }),
+                amount_accounting: Some(single::WorkflowValue { column_id: column("Value"), ..Default::default() }),
                 quantity: Some(single::WorkflowValue { column_id: column("Quantity"), ..Default::default() }),
                 ..Default::default()
             }], ..Default::default()
@@ -316,7 +316,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
         profile_name: "inventory_first".into(), period_id: period.id.clone(),
     })).await.unwrap().into_inner();
     assert_eq!(workspace.register_items[0].quantity, "10");
-    assert_eq!(workspace.register_items[0].value_eur, "60");
+    assert_eq!(workspace.register_items[0].value_accounting, "60");
     assert_eq!(workspace.postings.len(), 2);
     assert!(workspace.postings.iter().all(|posting| posting.lines.len() == 1
         && posting.lines[0].target == single::LineTarget::RegisterItem as i32));

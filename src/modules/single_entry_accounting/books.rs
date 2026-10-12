@@ -295,8 +295,10 @@ pub(super) async fn save_revaluation_rule(
     let class = model::optional_id(&input.class_id, "class")?;
     match (account, class) {
         (Some(account), None) => {
-            if storage::cash_account(&mut **tx, schema, account, None).await?.currency == "EUR" {
-                return Err(Status::invalid_argument("EUR accounts retain their recorded value"));
+            if storage::cash_account(&mut **tx, schema, account, None).await?.currency
+                == storage::accounting_currency(&mut **tx, schema).await?
+            {
+                return Err(Status::invalid_argument("Accounts in the accounting currency retain their recorded value"));
             }
         }
         (None, Some(class)) => {
@@ -442,6 +444,7 @@ pub(super) async fn workspace(
         classes: storage::book_classes(connection, schema).await?,
         revaluation_rules: storage::revaluation_rules(connection, schema).await?,
         form_lines: storage::form_lines(connection, schema).await?,
+        accounting_currency: storage::accounting_currency(connection, schema).await?,
         ..Default::default()
     };
     let ids: Vec<i64> = sqlx::query_scalar(

@@ -32,6 +32,7 @@ async fn closing_rate(
     rule: Option<&api::RevaluationRule>,
     request: &api::RevalueRequest,
     currency: &str,
+    accounting: &str,
     balance: Decimal,
     ends_on: jiff::civil::Date,
 ) -> Result<(Decimal, String), Status> {
@@ -55,7 +56,7 @@ async fn closing_rate(
     let conversion = crate::currency_conversion::preview(tx, &ConversionRequest {
         profile_name: profile.to_string(),
         original,
-        target_currency: rusty_money::iso::EUR,
+        target_currency: crate::column_types::money::require_iso_currency_code(accounting).map_err(Status::invalid_argument)?,
         basis_date: ends_on,
         rounding: common::proto::komp_ac::table_definition::MoneyRounding::HalfUp,
         purpose: ConversionPurpose::ClosingValuation {
@@ -65,15 +66,16 @@ async fn closing_rate(
         },
         options: None,
     }).await?;
-    let (Some(eur), Some(units)) = (conversion.details.target_units, conversion.details.source_units) else {
+    let (Some(accounting_units), Some(units)) = (conversion.details.target_units, conversion.details.source_units) else {
         return Err(Status::failed_precondition("The rate source did not state the closing rate"));
     };
-    let rate = eur.checked_div(units).ok_or_else(|| Status::out_of_range("The closing rate is outside the supported range"))?;
+    let rate = accounting_units.checked_div(units).ok_or_else(|| Status::out_of_range("The closing rate is outside the supported range"))?;
     let evidence = serde_json::json!({
         "module_id": conversion.module_id,
         "source_id": conversion.details.source_id,
         "rate_date": conversion.details.rate_date.map(|date| date.to_string()),
-        "eur_units": eur.to_string(),
+        "accounting_currency": accounting,
+        "accounting_units": accounting_units.to_string(),
         "currency_units": units.to_string(),
         "evidence": conversion.details.evidence,
     }).to_string();
@@ -84,7 +86,7 @@ async fn closing_rate(
 /// period's closing date (§ 8(4) of the decree) under its revaluation rule.
 /// An exchange difference on cash goes to the rule's income category for a
 /// gain or expense category for a loss; a receivable or payable changes its
-/// EUR value only. A zero difference is recorded too.
+/// accounting value only. A zero difference is recorded too.
 pub(super) async fn revalue(
     tx: &mut Transaction<'_, Postgres>,
     schema: i64,
@@ -106,24 +108,25 @@ pub(super) async fn revalue(
             ));
         }
     };
-    let (target, currency, balance, balance_eur, class_id) = if request.target == api::LineTarget::CashAccount as i32 {
+    let accounting = storage::accounting_currency(&mut **tx, schema).await?;
+    let (target, currency, balance, balance_accounting, class_id) = if request.target == api::LineTarget::CashAccount as i32 {
         let account = storage::cash_account(&mut **tx, schema, id, Some(period.ends_on)).await?;
         let balance = model::decimal(&account.balance, "account balance")?;
-        (Target::Cash(id), account.currency, balance, model::eur(&account.balance_eur)?, String::new())
+        (Target::Cash(id), account.currency, balance, model::currency_amount(&account.balance_accounting, &accounting)?, String::new())
     } else {
         let obligation = storage::obligation(&mut **tx, schema, id, Some(period.ends_on)).await?;
         let balance = model::decimal(&obligation.outstanding, "outstanding amount")?;
-        let balance_eur = model::eur(&obligation.outstanding_eur)?;
-        if balance.is_zero() && balance_eur.is_zero() {
+        let balance_accounting = model::currency_amount(&obligation.outstanding_accounting, &accounting)?;
+        if balance.is_zero() && balance_accounting.is_zero() {
             return Err(Status::failed_precondition(
                 "A fully settled obligation does not need revaluation",
             ));
         }
-        (Target::Obligation(id), obligation.currency, balance, balance_eur, obligation.class_id)
+        (Target::Obligation(id), obligation.currency, balance, balance_accounting, obligation.class_id)
     };
-    if currency == "EUR" {
+    if currency == accounting {
         return Err(Status::invalid_argument(
-            "EUR items retain their recorded value",
+            "Items in the accounting currency retain their recorded value",
         ));
     }
     let rules = storage::revaluation_rules(&mut **tx, schema).await?;
@@ -136,11 +139,12 @@ pub(super) async fn revalue(
     }
     let profile: String = sqlx::query_scalar("SELECT name FROM schemas WHERE id = $1")
         .bind(schema).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    let (rate, evidence) = closing_rate(tx, &profile, rule, &request, &currency, balance, period.ends_on).await?;
+    let (rate, evidence) = closing_rate(tx, &profile, rule, &request, &currency, &accounting, balance, period.ends_on).await?;
     let document = model::text(&request.document_number, "valuation document", true, 256)?;
     let description = model::text(&request.description, "description", true, 4096)?;
-    let difference = model::money(model::subtract(model::converted(balance, &currency, rate)?, balance_eur)?, "EUR")?;
-    let mut lines = vec![Line::new(target.clone(), *difference.amount())?.with_foreign(&currency, Decimal::ZERO)?];
+    let value = model::converted(balance, &currency, &accounting, rate)?;
+    let difference = model::money(model::subtract(value, balance_accounting, &accounting)?, &accounting)?;
+    let mut lines = vec![Line::new(target.clone(), *difference.amount(), &accounting)?.with_foreign(&currency, Decimal::ZERO)?];
     if matches!(target, Target::Cash(_)) && !difference.is_zero() {
         let (value, flow) = match rule {
             Some(rule) if difference.is_positive() => (&rule.gain_category_id, Flow::Income),
@@ -156,7 +160,7 @@ pub(super) async fn revalue(
                 "The revaluation rule needs a current income category for an exchange gain and an expense category for a loss",
             ));
         }
-        lines.push(Line::new(Target::Category(id, flow), *difference.abs().amount())?);
+        lines.push(Line::new(Target::Category(id, flow), *difference.abs().amount(), &accounting)?);
     }
     let posting = Plan::new(lines).validate(Kind::Revaluation)?;
     let header = Header {
@@ -188,7 +192,7 @@ fn check(kind: api::ClosingCheckKind, blocking: bool, items: Vec<String>) -> api
     api::ClosingCheck { kind: kind as i32, blocking, passed: items.is_empty(), items }
 }
 
-/// Whether a foreign item's closing balance carries the EUR value of its
+/// Whether a foreign item's closing balance carries the accounting value of its
 /// latest valuation in the period that is unreversed on the closing date, so
 /// a later period's correction leaves the reviewed period's result unchanged. An item with nothing left in
 /// either currency needs no valuation.
@@ -200,12 +204,13 @@ async fn valued(
     column: &'static str,
     id: i64,
     balance: &str,
-    balance_eur: &str,
+    balance_accounting: &str,
     currency: &str,
+    accounting: &str,
 ) -> Result<bool, Status> {
     let balance = model::decimal(balance, "closing balance")?;
-    let balance_eur = model::eur(balance_eur)?;
-    if balance.is_zero() && balance_eur.is_zero() {
+    let balance_accounting = model::currency_amount(balance_accounting, accounting)?;
+    if balance.is_zero() && balance_accounting.is_zero() {
         return Ok(true);
     }
     let rate: Option<StoredDecimal> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -217,8 +222,7 @@ async fn valued(
     )))
     .bind(schema).bind(period).bind(id).bind(ends_on.to_sqlx()).fetch_optional(connection).await.map_err(crate::error::internal)?;
     match rate {
-        Some(rate) => model::money(model::converted(balance, currency, rate.0)?, "EUR")?
-            .eq(&model::money(balance_eur, "EUR")?).map_err(Status::out_of_range),
+        Some(rate) => model::same(model::converted(balance, currency, accounting, rate.0)?, balance_accounting, accounting),
         None => Ok(false),
     }
 }
@@ -233,7 +237,8 @@ pub(super) async fn checklist(
     use api::ClosingCheckKind as Check;
     let period = storage::period(connection, schema, period_id).await?;
     let workspace = super::books::workspace(connection, schema, &period.id.to_string()).await?;
-    // A foreign item is valued when its EUR value on the closing date is its
+    let accounting = &workspace.accounting_currency;
+    // A foreign item is valued when its accounting value on the closing date is its
     // currency balance at the rate of the period's latest unreversed
     // valuation, so a movement recorded after the valuation makes it stale.
     // Items whose rule keeps their recorded valuation are not checked.
@@ -241,18 +246,18 @@ pub(super) async fn checklist(
     let mut stale_cash = Vec::new();
     for account in &workspace.cash_accounts {
         let id = model::id(&account.id, "cash account")?;
-        if account.currency == "EUR" || not_revalued(rule_for(rules, &Target::Cash(id), "")) { continue; }
-        if !valued(connection, schema, period.id, period.ends_on, "cash_account_id", id, &account.balance, &account.balance_eur, &account.currency).await? {
+        if account.currency == *accounting || not_revalued(rule_for(rules, &Target::Cash(id), "")) { continue; }
+        if !valued(connection, schema, period.id, period.ends_on, "cash_account_id", id, &account.balance, &account.balance_accounting, &account.currency, accounting).await? {
             stale_cash.push(account.name.clone());
         }
     }
     let mut stale_debt = Vec::new();
     for obligation in &workspace.obligations {
         let id = model::id(&obligation.id, "obligation")?;
-        if obligation.currency == "EUR" || not_revalued(rule_for(rules, &Target::Obligation(id), &obligation.class_id)) {
+        if obligation.currency == *accounting || not_revalued(rule_for(rules, &Target::Obligation(id), &obligation.class_id)) {
             continue;
         }
-        if !valued(connection, schema, period.id, period.ends_on, "obligation_id", id, &obligation.outstanding, &obligation.outstanding_eur, &obligation.currency).await? {
+        if !valued(connection, schema, period.id, period.ends_on, "obligation_id", id, &obligation.outstanding, &obligation.outstanding_accounting, &obligation.currency, accounting).await? {
             stale_debt.push(obligation.document_number.clone());
         }
     }
@@ -261,7 +266,7 @@ pub(super) async fn checklist(
     let mut disagreeing = Vec::new();
     for item in &workspace.register_items {
         let quantity = model::decimal(&item.quantity, "register quantity")?;
-        let value = model::eur(&item.value_eur)?;
+        let value = model::currency_amount(&item.value_accounting, accounting)?;
         let line = latest.and_then(|count| count.lines.iter().find(|line| line.item_id == item.id));
         let label = format!("{} {}", item.reference, item.name).trim().to_string();
         match line {
@@ -269,8 +274,7 @@ pub(super) async fn checklist(
             None => {}
             Some(line) => {
                 if model::decimal(&line.counted_quantity, "counted quantity")? != quantity
-                    || !model::money(model::eur(&line.counted_value_eur)?, "EUR")?
-                        .eq(&model::money(value, "EUR")?).map_err(Status::out_of_range)?
+                    || !model::same(model::currency_amount(&line.counted_value_accounting, accounting)?, value, accounting)?
                 {
                     disagreeing.push(label);
                 }
@@ -281,7 +285,7 @@ pub(super) async fn checklist(
         "SELECT line.transfer_reference FROM single_entry_posting_lines line
          JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
          WHERE line.schema_id = $1 AND line.transfer_reference IS NOT NULL AND posting.booked_on <= $2
-         GROUP BY line.transfer_reference HAVING SUM(line.amount_eur) <> 0
+         GROUP BY line.transfer_reference HAVING SUM(line.amount_accounting) <> 0
          ORDER BY line.transfer_reference",
     ).bind(schema).bind(period.ends_on.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     let mut overdue = Vec::new();

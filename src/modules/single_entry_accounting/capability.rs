@@ -145,7 +145,7 @@ impl Capability for SingleEntryAccountingCapability {
                     "register_item_id",
                     "category_id",
                     "amount",
-                    "amount_eur",
+                    "amount_accounting",
                     "quantity",
                 ])
                 .display_by("posting_id"),
@@ -197,7 +197,7 @@ impl Capability for SingleEntryAccountingCapability {
                 .columns(["period_id", "counted_on", "document_number", "responsible", "note", "created_by", "created_at"])
                 .display_by("document_number"),
             ExposedTable::shared("single_entry_inventory_count_lines")
-                .columns(["count_id", "item_id", "book_quantity", "book_value_eur", "counted_quantity", "counted_value_eur"])
+                .columns(["count_id", "item_id", "book_quantity", "book_value_accounting", "counted_quantity", "counted_value_accounting"])
                 .display_by("item_id"),
         ]
     }
@@ -222,13 +222,13 @@ impl Capability for SingleEntryAccountingCapability {
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(crate::error::internal)?;
-        if currency.as_deref().is_some_and(|value| value != "EUR") {
+        // Books are kept in the profile accounting currency, as in double-entry;
+        // the profile cannot change it once set.
+        if currency.is_none() {
             return Err(Status::failed_precondition(
-                "Slovak single-entry books use EUR as their accounting currency",
+                "Set the profile accounting currency before enabling single-entry accounting",
             ));
         }
-        sqlx::query("UPDATE schemas SET accounting_currency = 'EUR' WHERE id = $1 AND accounting_currency IS NULL")
-            .bind(context.schema_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
         Ok(())
     }
 
@@ -306,7 +306,7 @@ impl Capability for SingleEntryAccountingCapability {
             let workflow: common::proto::komp_ac::single_entry_accounting::TableWorkflow = serde_json::from_value(workflow).map_err(crate::error::internal)?;
             let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut **tx, table, &[]).await.map_err(crate::error::internal)?;
             let ids: Vec<String> = columns.iter().filter(|column| physicals.contains(&column.physical_name.as_str())).map(|column| column.id.to_string()).collect();
-            if ids.contains(&workflow.posting_column_id) || workflow.fields.iter().filter_map(|mapping| mapping.value.as_ref()).chain(workflow.lines.iter().flat_map(|line| [&line.item, &line.amount_eur, &line.amount, &line.quantity].into_iter().flatten())).any(|value| ids.contains(&value.column_id)) {
+            if ids.contains(&workflow.posting_column_id) || workflow.fields.iter().filter_map(|mapping| mapping.value.as_ref()).chain(workflow.lines.iter().flat_map(|line| [&line.item, &line.amount_accounting, &line.amount, &line.quantity].into_iter().flatten())).any(|value| ids.contains(&value.column_id)) {
                 return Err(Status::failed_precondition("Change the single-entry workflow before removing one of its columns"));
             }
         }

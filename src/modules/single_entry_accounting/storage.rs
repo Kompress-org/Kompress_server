@@ -22,6 +22,14 @@ pub(super) async fn profile(connection: &mut PgConnection, name: &str) -> Result
     Ok(schema)
 }
 
+/// The profile accounting currency every accounting value is kept in. It is
+/// required before the module is enabled and cannot change afterwards.
+pub(super) async fn accounting_currency(connection: &mut PgConnection, schema: i64) -> Result<String, Status> {
+    sqlx::query_scalar::<_, Option<String>>("SELECT accounting_currency FROM schemas WHERE id = $1")
+        .bind(schema).fetch_one(connection).await.map_err(crate::error::internal)?
+        .ok_or_else(|| Status::failed_precondition("Set the profile accounting currency before using single-entry books"))
+}
+
 pub(super) async fn lock(connection: &mut PgConnection, schema: i64) -> Result<(), Status> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('single_entry_accounting', $1))")
         .bind(schema)
@@ -197,7 +205,7 @@ pub(super) async fn cash_account(
 ) -> Result<api::CashAccount, Status> {
     let row = sqlx::query(
         "SELECT account.id, account.name, account.kind, account.currency, account.iban, account.line_id, account.overdraft_line_id,
-                COALESCE(SUM(line.amount), 0) AS balance, COALESCE(SUM(line.amount_eur), 0) AS balance_eur
+                COALESCE(SUM(line.amount), 0) AS balance, COALESCE(SUM(line.amount_accounting), 0) AS balance_accounting
          FROM single_entry_cash_accounts account
          LEFT JOIN (single_entry_posting_lines line JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id)
            ON line.schema_id = account.schema_id AND line.cash_account_id = account.id AND ($3::DATE IS NULL OR posting.booked_on <= $3)
@@ -213,7 +221,7 @@ pub(super) async fn cash_account(
         currency: field(&row, "currency")?,
         iban: field(&row, "iban")?,
         balance: amount_text(&row, "balance")?,
-        balance_eur: amount_text(&row, "balance_eur")?,
+        balance_accounting: amount_text(&row, "balance_accounting")?,
     })
 }
 
@@ -339,9 +347,11 @@ pub(super) async fn lines(
 ) -> Result<Vec<Line>, Status> {
     let rows = sqlx::query(
         "SELECT line.cash_account_id, line.transfer_reference, line.obligation_id, line.register_item_id, line.category_id,
-                category.kind AS category_kind, line.amount, line.amount_eur, line.quantity,
-                COALESCE(account.currency, obligation.currency, 'EUR') AS currency
+                category.kind AS category_kind, line.amount, line.amount_accounting, line.quantity,
+                COALESCE(account.currency, obligation.currency, profile.accounting_currency) AS currency,
+                profile.accounting_currency
          FROM single_entry_posting_lines line
+         JOIN schemas profile ON profile.id = line.schema_id
          LEFT JOIN single_entry_cash_accounts account ON account.schema_id = line.schema_id AND account.id = line.cash_account_id
          LEFT JOIN single_entry_obligations obligation ON obligation.schema_id = line.schema_id AND obligation.id = line.obligation_id
          LEFT JOIN single_entry_categories category ON category.schema_id = line.schema_id AND category.id = line.category_id
@@ -365,9 +375,11 @@ pub(super) async fn lines(
             }
             _ => return Err(Status::data_loss("A single-entry posting line has no single target")),
         };
-        let mut line = Line::new(target, amount(row, "amount_eur")?)?;
+        let accounting: Option<String> = field(row, "accounting_currency")?;
+        let accounting = accounting.ok_or_else(|| Status::data_loss("Single-entry books have no accounting currency"))?;
+        let mut line = Line::new(target, amount(row, "amount_accounting")?, &accounting)?;
         let currency: String = field(row, "currency")?;
-        if currency != "EUR" {
+        if currency != accounting {
             line = line.with_foreign(&currency, amount(row, "amount")?)?;
         }
         if let Some(quantity) = stored_decimal::read_optional(row, "quantity").map_err(crate::error::internal)? {
@@ -379,7 +391,7 @@ pub(super) async fn lines(
 
 pub(super) fn line_to_proto(line: &Line) -> api::PostingLine {
     let mut result = api::PostingLine {
-        amount_eur: line.amount_eur().normalize().to_string(),
+        amount_accounting: line.amount_accounting().normalize().to_string(),
         amount: line.foreign().map(|foreign| foreign.amount.amount().normalize().to_string()).unwrap_or_default(),
         quantity: line.quantity().map(|quantity| quantity.normalize().to_string()).unwrap_or_default(),
         ..Default::default()
@@ -444,7 +456,7 @@ pub(super) async fn obligation(
     as_of: Option<Date>,
 ) -> Result<api::Obligation, Status> {
     let row = sqlx::query(
-        "SELECT obligation.*, COALESCE(SUM(line.amount), 0) AS outstanding, COALESCE(SUM(line.amount_eur), 0) AS outstanding_eur
+        "SELECT obligation.*, COALESCE(SUM(line.amount), 0) AS outstanding, COALESCE(SUM(line.amount_accounting), 0) AS outstanding_accounting
          FROM single_entry_obligations obligation
          LEFT JOIN (single_entry_posting_lines line JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id)
            ON line.schema_id = obligation.schema_id AND line.obligation_id = obligation.id AND ($3::DATE IS NULL OR posting.booked_on <= $3)
@@ -462,7 +474,7 @@ pub(super) async fn obligation(
         description: field(&row, "description")?,
         currency: field(&row, "currency")?,
         outstanding: amount_text(&row, "outstanding")?,
-        outstanding_eur: amount_text(&row, "outstanding_eur")?,
+        outstanding_accounting: amount_text(&row, "outstanding_accounting")?,
         line_id: optional_id_text(&row, "line_id")?,
         class_id: id_text(&row, "class_id")?,
         source: source(&row)?,
@@ -477,7 +489,7 @@ pub(super) async fn register_item(
 ) -> Result<api::RegisterItem, Status> {
     let row = sqlx::query(
         "SELECT item.id, item.class_id, item.name, item.reference, item.description, item.quantity_unit,
-                COALESCE(SUM(line.quantity), 0) AS quantity, COALESCE(SUM(line.amount_eur), 0) AS value_eur
+                COALESCE(SUM(line.quantity), 0) AS quantity, COALESCE(SUM(line.amount_accounting), 0) AS value_accounting
          FROM single_entry_register_items item
          LEFT JOIN (single_entry_posting_lines line JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id)
            ON line.schema_id = item.schema_id AND line.register_item_id = item.id AND ($3::DATE IS NULL OR posting.booked_on <= $3)
@@ -492,7 +504,7 @@ pub(super) async fn register_item(
         description: field(&row, "description")?,
         quantity_unit: field(&row, "quantity_unit")?,
         quantity: amount_text(&row, "quantity")?,
-        value_eur: amount_text(&row, "value_eur")?,
+        value_accounting: amount_text(&row, "value_accounting")?,
     })
 }
 

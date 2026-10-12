@@ -227,6 +227,7 @@ struct Evaluation<'a> {
     details: &'a BTreeMap<String, Decimal>,
     amounts: BTreeMap<&'a str, Decimal>,
     path: Vec<&'a str>,
+    currency: &'a str,
 }
 
 impl<'a> Evaluation<'a> {
@@ -248,7 +249,7 @@ impl<'a> Evaluation<'a> {
         } else {
             for part in &line.parts {
                 let value = self.amount(&part.line_id)?;
-                amount = if part.subtract { model::subtract(amount, value)? } else { model::add(amount, value)? };
+                amount = if part.subtract { model::subtract(amount, value, self.currency)? } else { model::add(amount, value, self.currency)? };
             }
         }
         self.path.pop();
@@ -259,12 +260,14 @@ impl<'a> Evaluation<'a> {
 
 /// The current lines of one statement from the amounts its detail lines
 /// collect, keyed by line id. Each line carries its label and position, so a
-/// closed statement keeps the form it was closed with.
+/// closed statement keeps the form it was closed with. Amounts are in
+/// `currency`, the profile accounting currency.
 pub(super) fn evaluate(
     lines: &[api::FormLine],
     statement: api::Statement,
     details: &BTreeMap<String, Decimal>,
     previous: Option<&[api::StatementLine]>,
+    currency: &str,
 ) -> Result<Vec<api::StatementLine>, Status> {
     let mut current: Vec<&api::FormLine> =
         lines.iter().filter(|line| !line.archived && line.statement == statement as i32).collect();
@@ -278,19 +281,20 @@ pub(super) fn evaluate(
         details,
         amounts: BTreeMap::new(),
         path: Vec::new(),
+        currency,
     };
     current
         .iter()
         .copied()
         .map(|line| {
             Ok(api::StatementLine {
-                amount_eur: evaluation.amount(&line.id)?.normalize().to_string(),
-                previous_amount_eur: previous
+                amount_accounting: evaluation.amount(&line.id)?.normalize().to_string(),
+                previous_amount_accounting: previous
                     .map(|values| {
                         values
                             .iter()
                             .find(|value| value.line_id == line.id)
-                            .map(|value| value.amount_eur.clone())
+                            .map(|value| value.amount_accounting.clone())
                             .unwrap_or_else(|| "0".into())
                     })
                     .unwrap_or_default(),
@@ -304,9 +308,9 @@ pub(super) fn evaluate(
 }
 
 /// Adds an amount to the detail line it feeds.
-pub(super) fn collect(details: &mut BTreeMap<String, Decimal>, line: &str, amount: Decimal) -> Result<(), Status> {
+pub(super) fn collect(details: &mut BTreeMap<String, Decimal>, line: &str, amount: Decimal, currency: &str) -> Result<(), Status> {
     let total = details.entry(line.to_string()).or_default();
-    *total = model::add(*total, amount)?;
+    *total = model::add(*total, amount, currency)?;
     Ok(())
 }
 
@@ -411,12 +415,12 @@ mod tests {
             detail("12", 1, S::Asset),
         ];
         let details = BTreeMap::from([("7".to_string(), dec!(100)), ("8".to_string(), dec!(30))]);
-        let result = evaluate(&lines, St::IncomeAndExpenses, &details, None).unwrap();
+        let result = evaluate(&lines, St::IncomeAndExpenses, &details, None, "EUR").unwrap();
         assert_eq!(result.iter().map(|line| line.line_id.as_str()).collect::<Vec<_>>(), ["7", "8", "10", "9"]);
-        assert_eq!(result.iter().map(|line| line.amount_eur.as_str()).collect::<Vec<_>>(), ["100", "30", "100", "70"]);
+        assert_eq!(result.iter().map(|line| line.amount_accounting.as_str()).collect::<Vec<_>>(), ["100", "30", "100", "70"]);
         assert_eq!(result.iter().map(|line| line.total).collect::<Vec<_>>(), [false, false, true, true]);
         assert_eq!(result[3].label, "Total 9");
-        assert!(result.iter().all(|line| line.previous_amount_eur.is_empty()));
+        assert!(result.iter().all(|line| line.previous_amount_accounting.is_empty()));
     }
 
     #[test]
@@ -425,7 +429,7 @@ mod tests {
         let lines = vec![detail("1", 1, S::Income), total("2", 2, St::IncomeAndExpenses, &[("1", false)]), detail("3", 1, S::Asset)];
         for line in ["2", "3", "4"] {
             let details = BTreeMap::from([(line.to_string(), dec!(1))]);
-            assert!(evaluate(&lines, St::IncomeAndExpenses, &details, None).is_err(), "line {line}");
+            assert!(evaluate(&lines, St::IncomeAndExpenses, &details, None, "EUR").is_err(), "line {line}");
         }
     }
 
@@ -433,11 +437,11 @@ mod tests {
     fn previous_amounts_follow_the_line_and_missing_ones_are_zero() {
         use api::LineSection as S;
         let lines = vec![detail("1", 1, S::Asset), detail("2", 2, S::Liability)];
-        let previous = [api::StatementLine { line_id: "1".into(), amount_eur: "12.34".into(), ..Default::default() }];
-        let result = evaluate(&lines, api::Statement::AssetsAndLiabilities, &BTreeMap::new(), Some(&previous)).unwrap();
-        assert_eq!(result[0].previous_amount_eur, "12.34");
-        assert_eq!(result[1].previous_amount_eur, "0");
-        assert_eq!(result[0].amount_eur, "0");
+        let previous = [api::StatementLine { line_id: "1".into(), amount_accounting: "12.34".into(), ..Default::default() }];
+        let result = evaluate(&lines, api::Statement::AssetsAndLiabilities, &BTreeMap::new(), Some(&previous), "EUR").unwrap();
+        assert_eq!(result[0].previous_amount_accounting, "12.34");
+        assert_eq!(result[1].previous_amount_accounting, "0");
+        assert_eq!(result[0].amount_accounting, "0");
     }
 
     #[test]
@@ -446,7 +450,7 @@ mod tests {
             total("1", 1, api::Statement::AssetsAndLiabilities, &[("2", false)]),
             total("2", 2, api::Statement::AssetsAndLiabilities, &[("1", false)]),
         ];
-        assert!(evaluate(&lines, api::Statement::AssetsAndLiabilities, &BTreeMap::new(), None).is_err());
+        assert!(evaluate(&lines, api::Statement::AssetsAndLiabilities, &BTreeMap::new(), None, "EUR").is_err());
         let graph = BTreeMap::from([
             ("1".to_string(), vec!["2".to_string()]),
             ("2".to_string(), vec!["3".to_string()]),
@@ -461,8 +465,8 @@ mod tests {
     #[test]
     fn standard_form_evaluates_both_statements() {
         let lines = standard_form();
-        let income = evaluate(&lines, api::Statement::IncomeAndExpenses, &BTreeMap::new(), None).unwrap();
-        let assets = evaluate(&lines, api::Statement::AssetsAndLiabilities, &BTreeMap::new(), None).unwrap();
+        let income = evaluate(&lines, api::Statement::IncomeAndExpenses, &BTreeMap::new(), None, "EUR").unwrap();
+        let assets = evaluate(&lines, api::Statement::AssetsAndLiabilities, &BTreeMap::new(), None, "EUR").unwrap();
         assert_eq!((income.len(), assets.len()), (12, 21));
     }
 

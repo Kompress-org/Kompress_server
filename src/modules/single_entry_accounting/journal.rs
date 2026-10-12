@@ -72,9 +72,10 @@ pub(super) async fn record(
             "The booking date is outside the selected period",
         ));
     }
+    let accounting = storage::accounting_currency(connection, schema).await?;
     let mut lines = Vec::with_capacity(input.lines.len());
     for line in &input.lines {
-        lines.push(line_from_api(connection, schema, line, new_obligation).await?);
+        lines.push(line_from_api(connection, schema, &accounting, line, new_obligation).await?);
     }
     let posting = Plan::new(lines).validate(kind)?;
     let foreign = posting.lines().iter().any(|line| line.foreign().is_some());
@@ -139,6 +140,7 @@ pub(super) async fn record(
 async fn line_from_api(
     connection: &mut PgConnection,
     schema: i64,
+    accounting: &str,
     input: &api::PostingLine,
     new_obligation: Option<i64>,
 ) -> Result<Line, Status> {
@@ -165,7 +167,7 @@ async fn line_from_api(
         LineTarget::Transit => {
             let reference =
                 model::text(&input.transfer_reference, "transfer reference", true, 256)?;
-            (Target::Transit(reference), "EUR".into(), None)
+            (Target::Transit(reference), accounting.to_string(), None)
         }
         LineTarget::Obligation => {
             let id = match (model::optional_id(&input.item_id, "obligation")?, new_obligation) {
@@ -180,7 +182,7 @@ async fn line_from_api(
         LineTarget::RegisterItem => {
             let id = model::id(&input.item_id, "register item")?;
             let item = storage::register_item(connection, schema, id, None).await?;
-            (Target::Register(id), "EUR".into(), Some(item.quantity_unit))
+            (Target::Register(id), accounting.to_string(), Some(item.quantity_unit))
         }
         LineTarget::Category => {
             let id = model::id(&input.category_id, "category")?;
@@ -191,20 +193,21 @@ async fn line_from_api(
                 ));
             }
             let kind = model::choice(category.kind, "category kind")?;
-            (Target::Category(id, Flow::from_api(kind)?), "EUR".into(), None)
+            (Target::Category(id, Flow::from_api(kind)?), accounting.to_string(), None)
         }
         LineTarget::Unspecified => {
             return Err(Status::invalid_argument("Select what the line moves"));
         }
     };
-    let amount_eur = model::eur(&input.amount_eur)?;
-    let mut line = Line::new(target, amount_eur)?;
-    if currency != "EUR" {
+    let amount_accounting = model::currency_amount(&input.amount_accounting, accounting)?;
+    let mut line = Line::new(target, amount_accounting, accounting)?;
+    if currency != accounting {
         line = line.with_foreign(&currency, model::currency_amount(&input.amount, &currency)?)?;
-    } else if !input.amount.is_empty() && !model::money(model::eur(&input.amount)?, "EUR")?
-        .eq(&model::money(amount_eur, "EUR")?).map_err(Status::out_of_range)? {
+    } else if !input.amount.is_empty()
+        && !model::same(model::currency_amount(&input.amount, accounting)?, amount_accounting, accounting)?
+    {
         return Err(Status::invalid_argument(
-            "A EUR line has no separate currency amount",
+            "A line in the accounting currency has no separate currency amount",
         ));
     }
     if !input.quantity.is_empty() {
@@ -264,7 +267,7 @@ impl Item<'_> {
     }
 
     /// Whether the running balance of the item, posting by posting in booking
-    /// order, ever meets `condition` over `amount`, `amount_eur` and `quantity`.
+    /// order, ever meets `condition` over `amount`, `amount_accounting` and `quantity`.
     async fn ever(
         &self,
         connection: &mut PgConnection,
@@ -273,7 +276,7 @@ impl Item<'_> {
     ) -> Result<bool, Status> {
         let query = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM (
-                 SELECT SUM(SUM(line.amount)) OVER running AS amount, SUM(SUM(line.amount_eur)) OVER running AS amount_eur,
+                 SELECT SUM(SUM(line.amount)) OVER running AS amount, SUM(SUM(line.amount_accounting)) OVER running AS amount_accounting,
                         SUM(SUM(COALESCE(line.quantity, 0))) OVER running AS quantity
                  FROM single_entry_posting_lines line
                  JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
@@ -390,13 +393,13 @@ async fn store(
             Target::Register(id) => (None, None, None, Some(id), None),
             Target::Category(id, _) => (None, None, None, None, Some(id)),
         };
-        let amount = line.foreign().map_or(line.amount_eur(), |foreign| *foreign.amount.amount());
+        let amount = line.foreign().map_or(line.amount_accounting(), |foreign| *foreign.amount.amount());
         sqlx::query(
             "INSERT INTO single_entry_posting_lines
-                 (schema_id, posting_id, cash_account_id, transfer_reference, obligation_id, register_item_id, category_id, amount, amount_eur, quantity)
+                 (schema_id, posting_id, cash_account_id, transfer_reference, obligation_id, register_item_id, category_id, amount, amount_accounting, quantity)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         ).bind(schema).bind(id).bind(cash).bind(transit).bind(obligation).bind(register).bind(category)
-            .bind(amount).bind(line.amount_eur()).bind(line.quantity())
+            .bind(amount).bind(line.amount_accounting()).bind(line.quantity())
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
     }
     Ok(id)
@@ -414,7 +417,7 @@ async fn guard_posting(connection: &mut PgConnection, schema: i64, posting: &Pos
 }
 
 /// Book items that cannot fall below zero at any booking date: a cash desk,
-/// a receivable or payable (which also cannot keep a EUR value once its
+/// a receivable or payable (which also cannot keep an accounting value once its
 /// currency amount is settled) and a register item.
 async fn guard(connection: &mut PgConnection, schema: i64, target: &Target) -> Result<(), Status> {
     let Some(item) = Item::of(target) else { return Ok(()) };
@@ -429,11 +432,11 @@ async fn guard(connection: &mut PgConnection, schema: i64, target: &Target) -> R
             ("amount < 0", "The cash account would have a negative balance; review the opening balance and transaction dates")
         }
         Target::Obligation(_) => (
-            "amount < 0 OR amount_eur < 0 OR (amount = 0 AND amount_eur <> 0)",
-            "This posting would overpay the receivable or payable or leave a EUR value on a settled one; check its date and later postings",
+            "amount < 0 OR amount_accounting < 0 OR (amount = 0 AND amount_accounting <> 0)",
+            "This posting would overpay the receivable or payable or leave an accounting value on a settled one; check its date and later postings",
         ),
         Target::Register(_) => (
-            "quantity < 0 OR amount_eur < 0",
+            "quantity < 0 OR amount_accounting < 0",
             "The posting would create a negative register quantity or value; check its date and later postings",
         ),
         Target::Transit(_) | Target::Category(..) => return Ok(()),

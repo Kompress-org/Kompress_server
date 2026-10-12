@@ -5,7 +5,7 @@
 //! statement and form row, a category or class by its name — so the contract
 //! carries no database ids. Only current items belong to the setup. Cash
 //! accounts are the entity's own and stay out of it, with the rules that value
-//! them.
+//! them. The setup names the accounting currency its books are kept in.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,6 +16,7 @@ use tonic::Status;
 
 use super::model::StoredChoice;
 use super::{books, form, storage};
+use crate::column_types::money::normalize_currency_code;
 use crate::capabilities::contracts::{
     BlueprintAction, BlueprintActionKind, BlueprintApplyResult, BlueprintImportContext,
     BlueprintImportPhase, BlueprintOperation, BlueprintPlanContext, BlueprintSettings,
@@ -24,9 +25,9 @@ use crate::capabilities::contracts::{
 
 const FIELD: &str = super::ID;
 
-/// Version 1 is the first contract. A later version migrates older ones in
-/// `decode` and keeps reading them.
-const VERSION: u32 = 1;
+/// Version 1 is the first contract; version 2 adds the accounting currency.
+/// `decode` migrates older versions and keeps reading them.
+const VERSION: u32 = 2;
 
 pub(crate) struct SingleEntryBlueprint;
 
@@ -53,6 +54,8 @@ impl<'de, T: StoredChoice> Deserialize<'de> for Choice<T> {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Contract {
     version: u32,
+    /// The profile accounting currency, as an ISO 4217 code.
+    accounting_currency: String,
     settings: SettingsContract,
     lines: Vec<LineContract>,
     categories: Vec<CategoryContract>,
@@ -245,8 +248,15 @@ fn decode(settings: &BlueprintSettings) -> Result<Contract, Status> {
             "Unsupported single-entry setup version {version}; this server reads versions 1 to {VERSION}"
         )));
     }
-    let contract: Contract = serde_json::from_value(value.clone())
+    let mut value = value.clone();
+    // Version 1 books were always kept in EUR.
+    if let Some(object) = value.as_object_mut().filter(|_| version == 1) {
+        object.entry("accounting_currency").or_insert_with(|| "EUR".into());
+    }
+    let mut contract: Contract = serde_json::from_value(value)
         .map_err(|error| Status::invalid_argument(format!("Invalid single-entry setup: {error}")))?;
+    contract.version = VERSION;
+    contract.accounting_currency = normalize_currency_code(&contract.accounting_currency)?;
     contract.order()?;
     Ok(contract.normalized())
 }
@@ -322,6 +332,7 @@ async fn export_contract(connection: &mut PgConnection, schema: i64) -> Result<C
     }
     Ok(Contract {
         version: VERSION,
+        accounting_currency: storage::accounting_currency(&mut *connection, schema).await?,
         settings: SettingsContract {
             allow_reopening: settings.allow_reopening,
             transit_row: optional_row(&settings.transit_line_id)?,
@@ -379,8 +390,31 @@ impl ProfileBlueprint for SingleEntryBlueprint {
         settings: &BlueprintSettings,
     ) -> Result<Vec<BlueprintStep<SingleEntryOperation>>, Status> {
         let contract = decode(settings)?;
+        let mut steps = Vec::new();
+        let target_currency = match context.target_schema_id {
+            Some(schema) => sqlx::query_scalar::<_, Option<String>>("SELECT accounting_currency FROM schemas WHERE id = $1")
+                .bind(schema)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(crate::error::internal)?,
+            None => None,
+        };
+        match target_currency {
+            None => steps.push(BlueprintStep::Execute(SingleEntryOperation::SetCurrency(contract.accounting_currency.clone()))),
+            Some(currency) if currency != contract.accounting_currency => {
+                steps.push(BlueprintStep::Conflict {
+                    resource: format!("profile/{}/accounting_currency", context.target_profile_name),
+                    detail: format!(
+                        "the single-entry books are kept in {} and the profile in {currency}",
+                        contract.accounting_currency,
+                    ),
+                });
+                return Ok(steps);
+            }
+            Some(_) => {}
+        }
         if contract.is_empty() {
-            return Ok(Vec::new());
+            return Ok(steps);
         }
         let installed: bool = sqlx::query_scalar("SELECT to_regclass('single_entry_form_lines') IS NOT NULL")
             .fetch_one(&mut **tx)
@@ -389,32 +423,49 @@ impl ProfileBlueprint for SingleEntryBlueprint {
         if let Some(schema) = context.target_schema_id.filter(|_| installed) {
             if configured(&mut **tx, schema).await? {
                 let resource = format!("profile/{}/single-entry-setup", context.target_profile_name);
-                return Ok(vec![if export_contract(&mut **tx, schema).await? == contract {
+                steps.push(if export_contract(&mut **tx, schema).await? == contract {
                     BlueprintStep::Reuse { resource, detail: "the profile already has this single-entry setup".into() }
                 } else {
                     BlueprintStep::Conflict {
                         resource,
                         detail: "the profile already has a different single-entry setup; import into a profile without one".into(),
                     }
-                }]);
+                });
+                return Ok(steps);
             }
         }
-        Ok(vec![BlueprintStep::Execute(SingleEntryOperation::Import(contract))])
+        steps.push(BlueprintStep::Execute(SingleEntryOperation::Import(contract)));
+        Ok(steps)
     }
 }
 
 #[derive(Serialize)]
 pub(crate) enum SingleEntryOperation {
+    /// Sets the accounting currency of a profile without one before the
+    /// module is enabled, which requires it.
+    SetCurrency(String),
     Import(Contract),
 }
 
 impl BlueprintOperation for SingleEntryOperation {
     fn phase(&self) -> BlueprintImportPhase {
-        BlueprintImportPhase::AfterTables
+        match self {
+            Self::SetCurrency(_) => BlueprintImportPhase::BeforeTables,
+            Self::Import(_) => BlueprintImportPhase::AfterTables,
+        }
     }
 
     fn action(&self) -> BlueprintAction {
-        let Self::Import(contract) = self;
+        let contract = match self {
+            Self::SetCurrency(currency) => {
+                return BlueprintAction {
+                    action: BlueprintActionKind::Add,
+                    resource: "profile/accounting_currency".into(),
+                    detail: format!("keep the books in {currency}"),
+                };
+            }
+            Self::Import(contract) => contract,
+        };
         BlueprintAction {
             action: BlueprintActionKind::Add,
             resource: "profile/single-entry-setup".into(),
@@ -433,8 +484,25 @@ impl BlueprintOperation for SingleEntryOperation {
         tx: &mut Transaction<'_, Postgres>,
         context: &BlueprintImportContext<'_>,
     ) -> Result<BlueprintApplyResult, Status> {
-        let Self::Import(contract) = self;
-        import(tx, context, contract).await?;
+        match self {
+            // A currency set since planning is kept and must match.
+            Self::SetCurrency(currency) => {
+                let stored: Option<String> = sqlx::query_scalar(
+                    "UPDATE schemas SET accounting_currency = COALESCE(accounting_currency, $2) WHERE id = $1 RETURNING accounting_currency",
+                )
+                .bind(context.target_schema_id)
+                .bind(currency)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(crate::error::internal)?;
+                if stored.as_ref() != Some(currency) {
+                    return Err(Status::failed_precondition(
+                        "The profile accounting currency differs from the currency of the single-entry books",
+                    ));
+                }
+            }
+            Self::Import(contract) => import(tx, context, contract).await?,
+        }
         Ok(BlueprintApplyResult::default())
     }
 }
@@ -580,6 +648,7 @@ mod tests {
     #[test]
     fn version_one_setups_stay_readable_and_round_trip() {
         let contract = decode(&settings(version_one())).unwrap();
+        assert_eq!((contract.version, contract.accounting_currency.as_str()), (VERSION, "EUR"));
         assert_eq!(contract.lines.len(), 6);
         assert_eq!(contract.revaluation_rules[0].rate_policy, Some(Choice(api::RatePolicy::Published)));
         let encoded = encode(&contract).unwrap();
@@ -613,6 +682,7 @@ mod tests {
         let row = |id: &str| lines.iter().find(|line| line.id == id).unwrap().form_row;
         let contract = Contract {
             version: VERSION,
+            accounting_currency: "EUR".into(),
             settings: SettingsContract::default(),
             lines: lines.iter().map(|line| LineContract {
                 statement: stored(line.statement).unwrap(),
@@ -631,7 +701,7 @@ mod tests {
 
     #[test]
     fn invalid_setups_are_rejected_before_import() {
-        assert!(rejected(|value| value["version"] = 2.into()));
+        assert!(rejected(|value| value["version"] = 3.into()));
         assert!(rejected(|value| value["version"] = 0.into()));
         assert!(rejected(|value| value["extra"] = true.into()));
         assert!(rejected(|value| value["lines"][0]["statement"] = "unspecified".into()));
@@ -656,6 +726,24 @@ mod tests {
     }
 
     #[test]
+    fn version_two_names_a_valid_accounting_currency() {
+        let current = |currency: Option<&str>| {
+            let mut value = version_one();
+            value["version"] = 2.into();
+            if let Some(currency) = currency {
+                value["accounting_currency"] = currency.into();
+            }
+            decode(&settings(value))
+        };
+        assert_eq!(current(Some("CZK")).unwrap().accounting_currency, "CZK");
+        assert!(current(None).is_err(), "only version 1 implies EUR");
+        assert!(current(Some("XYZ")).is_err());
+        let mut explicit = version_one();
+        explicit["accounting_currency"] = "USD".into();
+        assert_eq!(decode(&settings(explicit)).unwrap().accounting_currency, "USD");
+    }
+
+    #[test]
     fn circular_totals_are_rejected() {
         assert!(rejected(|value| {
             value["lines"].as_array_mut().unwrap().push(serde_json::json!({
@@ -673,6 +761,7 @@ mod tests {
     fn an_empty_setup_imports_nothing() {
         let empty = Contract {
             version: VERSION,
+            accounting_currency: "EUR".into(),
             settings: SettingsContract::default(),
             lines: Vec::new(),
             categories: Vec::new(),
