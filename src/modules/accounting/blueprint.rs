@@ -472,6 +472,16 @@ mod tests {
     use crate::capabilities::contracts::{LinkContract, ScriptContract};
 
     #[test]
+    fn the_currency_setting_is_the_planned_accounting_currency() {
+        let currency = |value: serde_json::Value| {
+            AccountingBlueprint.accounting_currency(&BlueprintSettings::from([("accounting_currency".into(), value)]))
+        };
+        assert_eq!(currency("CZK".into()).unwrap(), Some(rusty_money::iso::CZK));
+        assert_eq!(currency(serde_json::Value::Null).unwrap(), None);
+        assert_eq!(currency("XYZ".into()).unwrap_err().code(), tonic::Code::InvalidArgument);
+    }
+
+    #[test]
     fn typed_binding_roles_resolve_physical_columns() {
         use super::super::AccountingColumnRole;
         use crate::capabilities::contracts::ModuleColumnRole;

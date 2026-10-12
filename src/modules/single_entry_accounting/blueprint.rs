@@ -750,6 +750,19 @@ mod tests {
     }
 
     #[test]
+    fn the_setup_currency_is_the_planned_accounting_currency() {
+        let mut value = version_one();
+        value["version"] = 2.into();
+        value["accounting_currency"] = "CZK".into();
+        assert_eq!(SingleEntryBlueprint.accounting_currency(&settings(value)).unwrap(), Some(rusty_money::iso::CZK));
+        assert_eq!(
+            SingleEntryBlueprint.accounting_currency(&settings(version_one())).unwrap(),
+            Some(rusty_money::iso::EUR),
+            "version 1 books were kept in EUR",
+        );
+    }
+
+    #[test]
     fn circular_totals_are_rejected() {
         assert!(rejected(|value| {
             value["lines"].as_array_mut().unwrap().push(serde_json::json!({
