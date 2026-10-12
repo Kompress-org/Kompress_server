@@ -247,20 +247,21 @@ async fn concurrent_first_entries_do_not_lose_a_change() {
 
 #[tokio::test]
 #[serial]
-async fn money_precision_failure_preserves_the_previous_ledger_entry() {
+async fn money_balance_follows_rusty_money_rounding_at_decimal_precision_limit() {
     let (pool, profile_name) = setup_quantity_ledger().await;
     let initial = post_quantity_entry(&pool, entry(
         &profile_name, "exact-money", QuantityType::Money, "EUR",
         QuantityChange::Add(dec!(792281625142643375935439503.35)),
     )).await.unwrap();
-    let error = post_quantity_entry(&pool, entry(
+    let rounded = post_quantity_entry(&pool, entry(
         &profile_name, "exact-money", QuantityType::Money, "EUR",
         QuantityChange::Add(dec!(0.01)),
-    )).await.unwrap_err();
-    assert_eq!(error.code(), Code::OutOfRange);
+    )).await.unwrap();
+    assert_eq!(rounded.balance, dec!(792281625142643375935439503.4));
     let current = get_current_quantity(&pool, &profile_name, "exact-money").await.unwrap();
-    assert_eq!(current.id, initial.id);
-    assert_eq!(current.balance, initial.balance);
+    assert_ne!(current.id, initial.id);
+    assert_eq!(current.id, rounded.id);
+    assert_eq!(current.balance, rounded.balance);
     assert_eq!(current.unit, "EUR");
 }
 

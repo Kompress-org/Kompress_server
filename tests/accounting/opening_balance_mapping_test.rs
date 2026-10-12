@@ -107,6 +107,7 @@ async fn account_id(pool: &DatabaseContext, profile_name: &str, path: &str) -> i
 }
 
 /// Rows of one carry-forward line, so a test can remove it again.
+#[derive(Debug)]
 struct Carried {
     line_id: i64,
     condition_ids: Vec<i64>,
@@ -128,6 +129,11 @@ async fn carry(
         ("transfer_id", text(&transfer_id.to_string())),
         ("target_account", text(&target_id.to_string())),
     ];
+    for (key, value) in [("kind", "query"), ("group_by", "total"), ("when_sign", "any"), ("target_mode", "fixed")] {
+        if !line.iter().any(|(name, _)| *name == key) {
+            data.push((key, text(value)));
+        }
+    }
     data.extend(line);
     let line_id = post_row(pool, profile_name, LINES, data).await?;
     let mut carried = Carried { line_id, condition_ids: Vec::new() };

@@ -681,7 +681,7 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
 
     assert_eq!(response.original_amount, "100");
     assert_eq!(response.original_currency, "USD");
-    assert_eq!(response.converted_amount, "50");
+    assert_eq!(response.converted_amount, "50.00");
     assert_eq!(response.rate_date.as_deref(), Some("2026-07-03"));
     assert_eq!(response.foreign_units.as_deref(), Some("2"));
     assert_eq!(response.source_endpoint.as_deref(), Some("test"));
@@ -845,7 +845,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     assert_eq!(evidence.row_revision, 7);
     assert_eq!(evidence.original_amount, "100");
     assert_eq!(evidence.original_currency, "USD");
-    assert_eq!(evidence.converted_amount, "50");
+    assert_eq!(evidence.converted_amount, "50.00");
     assert_eq!(evidence.rate_date.as_deref(), Some("2026-07-03"));
     assert_eq!(evidence.foreign_units, "2");
     assert_eq!(evidence.official_observation_id, Some(observation_id));
