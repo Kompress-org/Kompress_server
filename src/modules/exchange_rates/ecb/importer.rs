@@ -8,7 +8,7 @@ use sqlx::{Acquire, PgConnection, PgPool, Postgres, QueryBuilder, Row, Transacti
 
 use super::{
     EcbImportOutcome, ExchangeRateError, ParsedEcbPayload, ecb_history_start,
-    latest_verifiable_date, parse_ecb_csv, sha256_hex,
+    latest_verifiable_date, parse_ecb_csv,
 };
 
 pub const ECB_DATA_ENDPOINT: &str = "https://data-api.ecb.europa.eu/service/data/EXR/D..EUR.SP00.A";
@@ -126,7 +126,7 @@ impl EcbImporter {
                 return Err(error);
             }
         };
-        let payload_hash = sha256_hex(&payload);
+        let payload_hash = crate::digest::sha256_hex(&payload);
         let parsed = match parse_ecb_csv(&payload, from, through) {
             Ok(parsed) => parsed,
             Err(error) => {

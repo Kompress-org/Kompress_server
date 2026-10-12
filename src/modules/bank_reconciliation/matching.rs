@@ -29,7 +29,7 @@ fn mapping_fingerprint(binding: &api::Binding, kind: api::SourceKind) -> String 
     evidence
         .sources
         .sort_by(|left, right| left.table_id.cmp(&right.table_id));
-    model::sha256(&evidence.encode_to_vec())
+    crate::digest::sha256_hex(&evidence.encode_to_vec())
 }
 
 pub(super) async fn allocated(
@@ -407,7 +407,7 @@ pub(super) async fn confirm(
     let (binding_id, entry) = storage::entry(connection, schema, &input.entry_id).await?;
     let binding = storage::binding(connection, schema, &binding_id.to_string()).await?;
     bindings::authorize(connection, schema, role, &binding).await?;
-    let hash = model::sha256(&input.encode_to_vec());
+    let hash = crate::digest::sha256_hex(&input.encode_to_vec());
     if let Some(row) = sqlx::query("SELECT request_sha256, decision FROM bank_matches WHERE schema_id = $1 AND operation_id = $2")
         .bind(schema).bind(operation).fetch_optional(&mut *connection).await.map_err(crate::error::internal)? {
         if row.try_get::<String, _>("request_sha256").map_err(crate::error::internal)? != hash { return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-104a0fbdb982")); }

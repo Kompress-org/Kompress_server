@@ -1,50 +1,27 @@
 use email_address::EmailAddress;
-use prost_types::{Value, value::Kind};
+use prost_types::Value;
 use std::collections::HashMap;
 use tonic::Status;
+
+use super::string_values::{column_status, validate_string_values};
 
 pub fn validate_email_address_values(
     data: &mut HashMap<String, Value>,
     logical_types: &HashMap<String, String>,
 ) -> Result<(), Status> {
-    for (column_name, field_type) in logical_types {
-        if !field_type.eq_ignore_ascii_case("email_address") {
-            continue;
-        }
-        let Some(value) = data.get(column_name) else {
-            continue;
-        };
-
-        match &value.kind {
-            Some(Kind::StringValue(email_address)) if email_address.is_empty() => {
-                data.insert(column_name.clone(), null_value());
+    validate_string_values(
+        data,
+        logical_types,
+        |field_type| field_type.eq_ignore_ascii_case("email_address").then_some(()),
+        |(), column_name, email_address| {
+            if EmailAddress::is_valid(email_address) {
+                Ok(())
+            } else {
+                Err(column_status("server-template-0c44194e3368", column_name))
             }
-            Some(Kind::StringValue(email_address)) if EmailAddress::is_valid(email_address) => {}
-            Some(Kind::StringValue(_)) => {
-                return Err(crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-template-0c44194e3368",
-                    &[("v0", format!("{}", column_name))],
-                ));
-            }
-            Some(Kind::NullValue(_)) | None => {}
-            _ => {
-                return Err(crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-template-d7246f4f14eb",
-                    &[("v0", format!("{}", column_name))],
-                ));
-            }
-        }
-    }
-
-    Ok(())
-}
-
-fn null_value() -> Value {
-    Value {
-        kind: Some(Kind::NullValue(0)),
-    }
+        },
+        "server-template-d7246f4f14eb",
+    )
 }
 
 #[cfg(test)]

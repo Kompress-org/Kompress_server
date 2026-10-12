@@ -37,7 +37,7 @@ No Cargo builds/checks, linters, formatters, existing tests, dependency fetching
 | S16 | P2 | Security-token generation/hash validation has separate contracts |
 | S17 | P2 | Phone diagnostics reimplement metadata logic and duplicate canvas |
 | S18 | P2 | **DONE** — IBAN normalization duplicated inside server and in canvas |
-| S19 | P2 | Simple string-validator row traversal copied three times |
+| S19 | P2 | **DONE** — Simple string-validator row traversal copied three times |
 | S20 | P2 | Decimal script transformation duplicates steel-decimal intentionally |
 | S21 | P2 | Script function registration and allowlists maintained separately |
 | S22 | P2 | Money/decimal/temporal snapshot codecs wrap library serialization |
@@ -49,7 +49,7 @@ No Cargo builds/checks, linters, formatters, existing tests, dependency fetching
 | S28 | P3 | SQLx migration orchestration adds transaction/schema behavior |
 | S29 | P2 | Embedded PostgreSQL ownership/install/password extensions |
 | S30 | P2 | **DONE** — CAMT builds its own XML tree and resolves named entities |
-| S31 | P2 | Canonical JSON fingerprinting is repeated with different policies |
+| S31 | P2 | **DONE** — Canonical JSON fingerprinting is repeated with different policies |
 | S32 | P1 | **DONE** — PostgreSQL connection URL assembled despite SQLx options builder |
 | S33 | P2 | Business modules each load their own catalog-column descriptor |
 | S34 | P1 | Business row readers duplicate version selection and temporal transport |
@@ -269,7 +269,9 @@ All remove whitespace and ASCII-uppercase before the library parser. The reconci
 
 **Verify:** paper/electronic spelling, Unicode whitespace, lowercase country codes, invalid checksums, unknown countries, and correct nulling of renamed companion fields.
 
-### S19 — P2 / Confirmed: three logical string validators copy the same row walk
+### S19 — P2 / Confirmed: three logical string validators copy the same row walk — **DONE**
+
+**Status (2026-10-13):** New `column_types::string_values::validate_string_values` owns the walk (empty → null, null/absent skipped, non-string rejected). Each validator passes a recognizer, a check that returns its own error, and its non-string message key; `column_status` builds the shared one-column error.
 
 **Read:** [credit_card.rs](src/column_types/credit_card.rs), [email_address.rs](src/column_types/email_address.rs), and [gtin.rs](src/column_types/gtin.rs), the top-level validators and `null_value` constructors.
 
@@ -393,7 +395,9 @@ The parser uses the crate's namespace-aware event reader correctly, but then own
 
 **Verify:** namespaces, duplicate singleton paths, escaped entities and numeric references, text/CDATA mixtures, UTF-8 declaration, DTD rejection, depth/node/file-size bounds, and both supported CAMT versions.
 
-### S31 — P2 / Confirmed: canonical JSON hashing has several owners
+### S31 — P2 / Confirmed: canonical JSON hashing has several owners — **DONE**
+
+**Status (2026-10-13):** Hashing already used the `sha2` crate; only the hex encoding repeated. New `crate::digest::sha256_hex` (crate-private; the ECB integration test hashes with `sha2` itself) replaces it everywhere (documents, blueprint import, bank reconciliation, ECB, inventory, pricing, single-entry, companies). Canonicalization per domain is unchanged, so no stored hash changes. `dump/runner.rs` streams a file and keeps its own hasher.
 
 **Read:** [inventory_valuation/snapshot.rs](src/modules/inventory_valuation/snapshot.rs), `fingerprint` at line 187; [pricing/snapshot.rs](src/modules/pricing/snapshot.rs), `encode` at line 89; [copy_profile/portable.rs](src/table_definition/operations/copy_profile/portable.rs), `plan_hash` and `digest`; [ecb/parser.rs](src/modules/exchange_rates/ecb/parser.rs), `sha256_hex`; [post_table_data.rs](src/tables_data/operations/post_table_data.rs), `post_request_hash` at line 203.
 

@@ -18,14 +18,14 @@ pub(super) fn fingerprint(entry: &api::Entry) -> String {
     if let Ok(amount) = model::decimal(&stable.amount) {
         stable.amount = amount.normalize().to_string();
     }
-    model::sha256(&stable.encode_to_vec())
+    crate::digest::sha256_hex(&stable.encode_to_vec())
 }
 
 fn weak_fingerprint(entry: &api::Entry) -> String {
     let amount = model::decimal(&entry.amount)
         .map(|amount| amount.normalize().to_string())
         .unwrap_or_else(|_| entry.amount.clone());
-    model::sha256(
+    crate::digest::sha256_hex(
         &serde_json::to_vec(&[
             &entry.booking_date,
             &amount,
@@ -224,7 +224,7 @@ pub(super) async fn preview(
     let binding = storage::binding(connection, schema, &binding_id).await?;
     bindings::authorize(connection, schema, role, &binding).await?;
     storage::lock(connection, schema).await?;
-    let hash = model::sha256(&input.contents);
+    let hash = crate::digest::sha256_hex(&input.contents);
     let old = sqlx::query("SELECT id, committed, token, actor FROM bank_imports
         WHERE schema_id = $1 AND binding_id = $2 AND sha256 = $3 AND (committed = TRUE OR actor = $4)
         ORDER BY committed DESC LIMIT 1")

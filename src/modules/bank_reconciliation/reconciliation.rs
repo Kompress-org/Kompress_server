@@ -341,7 +341,7 @@ pub(super) async fn run(
             });
         }
     }
-    report.source_fingerprint = model::sha256(&fingerprint);
+    report.source_fingerprint = crate::digest::sha256_hex(&fingerprint);
     let id: i64 = sqlx::query_scalar("INSERT INTO bank_reconciliation_runs (schema_id, binding_id, report, actor) VALUES ($1, $2, $3, $4) RETURNING id")
         .bind(schema).bind(model::id(&binding.id)?).bind(report.encode_to_vec()).bind(actor).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     report.id = id.to_string();

@@ -1,7 +1,7 @@
 use anyhow::Result;
 use jiff::Timestamp;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use crate::digest::sha256_hex;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
@@ -344,7 +344,7 @@ pub async fn finalize_document(db: &PgPool, input: FinalizeDocumentInput) -> Res
             input.rendered_output
         }
     };
-    let output_hash = sha256_bytes(&output);
+    let output_hash = sha256_hex(&output);
     let archive_id: i64 = sqlx::query_scalar(
         r#"INSERT INTO document_archive
               (schema_id, document_run_id, snapshot_id, version_number, template_version_id, format,
@@ -498,7 +498,7 @@ async fn insert_snapshot(
     change: DocumentDataChangeKind,
     actor: Option<Uuid>,
 ) -> Result<DocumentDataSnapshotRow> {
-    let hash = sha256_bytes(&serde_json::to_vec(data)?);
+    let hash = sha256_hex(&serde_json::to_vec(data)?);
     let _: i64 = sqlx::query_scalar(
         "INSERT INTO document_snapshots (document_run_id, template_version_id, source_records, data, data_sha256, change_kind, version_number, created_by, schema_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
     ).bind(run).bind(template).bind(serde_json::to_value(sources)?).bind(data).bind(hash).bind(change).bind(version).bind(actor).bind(context.schema_id)
@@ -637,10 +637,6 @@ fn validate_field(data: &Value, path: &str) -> Result<()> {
         validate_field(value, remaining)?;
     }
     Ok(())
-}
-
-pub(crate) fn sha256_bytes(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
 }
 
 pub(crate) fn status(error: anyhow::Error) -> Status {

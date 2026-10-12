@@ -1,5 +1,4 @@
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 use tonic::Status;
 
@@ -366,8 +365,7 @@ fn record_id(context: &RowContext<'_, ()>) -> Result<i64, Status> {
 }
 
 fn fingerprint(value: &Value) -> Result<String, Status> {
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(value).map_err(crate::error::internal)?)
+    Ok(crate::digest::sha256_hex(
+        &serde_json::to_vec(value).map_err(crate::error::internal)?,
     ))
 }

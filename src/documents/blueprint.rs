@@ -6,6 +6,7 @@ use crate::capabilities::contracts::{
     BlueprintImportPhase, BlueprintOperation, BlueprintPlanContext, BlueprintSettings,
     BlueprintStep, BlueprintTableIds, ProfileBlueprint, TableContract,
 };
+use crate::digest::sha256_hex;
 use crate::table_definition::operations::post_table_definition::{
     TableIdentifierKind, validate_table_identifier,
 };
@@ -49,7 +50,7 @@ impl ProfileBlueprint for DocumentBlueprint {
         for template in &contract.templates {
             self.0.fields(&template.source_code)?;
             self.0.validate_renderer(&template.renderer_version)?;
-            if digest(template.source_code.as_bytes()) != template.source_sha256 {
+            if sha256_hex(template.source_code.as_bytes()) != template.source_sha256 {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
                     "server-1cb0d6d73ecb",
@@ -399,7 +400,7 @@ fn validate_contract(
                 label: "Blueprint template input table",
             },
         )?;
-        if digest(template.source_code.as_bytes()) != template.source_sha256 {
+        if sha256_hex(template.source_code.as_bytes()) != template.source_sha256 {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-0204e47e00e7",
@@ -1130,9 +1131,6 @@ async fn find_column_id(
         .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-d7c30389fe8b", &[("v0", format!("{}", physical_name))]))
 }
 
-fn digest(bytes: &[u8]) -> String {
-    repo::sha256_bytes(bytes)
-}
 fn internal(prefix: &'static str) -> impl FnOnce(sqlx::Error) -> Status {
     move |error| crate::error::internal(format!("{prefix}: {error}"))
 }
@@ -1292,7 +1290,7 @@ mod operation_tests {
             name: "Invoice".into(),
             input_table_name: "invoice".into(),
             source_code: "Invoice".into(),
-            source_sha256: digest(b"Invoice"),
+            source_sha256: sha256_hex(b"Invoice"),
             renderer_version: "test".into(),
         };
         let operation = |version_id| {

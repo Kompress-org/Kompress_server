@@ -17,6 +17,7 @@ pub mod currency_conversion;
 pub mod database_admin;
 pub mod db;
 pub mod diagnostics;
+pub(crate) mod digest;
 pub mod documents;
 pub mod dump;
 pub mod error;

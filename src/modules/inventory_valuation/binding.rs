@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rust_decimal::Decimal;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Row};
 use tonic::Status;
 
@@ -505,6 +504,6 @@ impl Binding {
 
     pub fn fingerprint(&self) -> Result<String, Status> {
         let bytes = serde_json::to_vec(self).map_err(crate::error::internal)?;
-        Ok(format!("{:x}", Sha256::digest(bytes)))
+        Ok(crate::digest::sha256_hex(&bytes))
     }
 }

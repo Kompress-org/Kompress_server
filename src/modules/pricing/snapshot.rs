@@ -1,6 +1,5 @@
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use tonic::Status;
 
 use crate::column_types::money::{money_from_strings, parse_decimal_exact};
@@ -90,7 +89,7 @@ impl RevisionSnapshot {
         let canonical = Self::capture(&self.restore()?)?;
         let value = serde_json::to_value(canonical).map_err(crate::error::internal)?;
         let bytes = serde_json::to_vec(&value).map_err(crate::error::internal)?;
-        Ok((value, format!("{:x}", Sha256::digest(bytes))))
+        Ok((value, crate::digest::sha256_hex(&bytes)))
     }
 
     pub(super) fn decode(value: serde_json::Value, fingerprint: &str) -> Result<Self, Status> {

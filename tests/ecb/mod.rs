@@ -11,9 +11,10 @@ use common::proto::komp_ac::exchange_rates::{
 use jiff::civil::{Date, date};
 use jiff_sqlx::ToSqlx;
 use rust_decimal_macros::dec;
+use sha2::{Digest, Sha256};
 use server::modules::exchange_rates::ecb::{
     ECB_DATA_ENDPOINT, ecb_pipeline_status, observation_on as ecb_observation_on, parse_ecb_csv,
-    required_publication_date, sha256_hex,
+    required_publication_date,
 };
 use server::modules::exchange_rates::list_conversion_evidence;
 use server::modules::exchange_rates::{
@@ -100,7 +101,7 @@ async fn live_ecb_response_matches_the_import_contract() {
     let parsed = parse_ecb_csv(&payload, rate_date, rate_date)
         .expect("live ECB CSV must satisfy the importer contract");
 
-    assert_eq!(parsed.source_payload_hash, sha256_hex(&payload));
+    assert_eq!(parsed.source_payload_hash, format!("{:x}", Sha256::digest(&payload)));
     assert!(parsed.observations.len() >= 20);
     assert!(
         parsed

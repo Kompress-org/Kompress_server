@@ -127,11 +127,6 @@ pub(super) fn issue(
     }
 }
 
-pub(super) fn sha256(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(bytes))
-}
-
 pub(super) fn allocation_total(
     currency: &str,
     allocations: &[api::Allocation],

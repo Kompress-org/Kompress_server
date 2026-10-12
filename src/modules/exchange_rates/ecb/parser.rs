@@ -3,7 +3,8 @@ use std::collections::{HashMap, HashSet};
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
+
+use crate::digest::sha256_hex;
 
 use super::{
     CurrencyCode, ExchangeRateError, ParsedEcbObservation, ParsedEcbPayload,
@@ -110,10 +111,6 @@ pub fn parse_ecb_csv(
         source_payload_hash,
         observations,
     })
-}
-
-pub fn sha256_hex(value: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(value))
 }
 
 struct ParsedCsvRow {

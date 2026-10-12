@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 
@@ -193,7 +192,7 @@ pub(super) struct QuoteEvidence {
 impl QuoteEvidence {
     pub(super) fn fingerprint(&self) -> Result<String, Status> {
         let encoded = serde_json::to_vec(self).map_err(crate::error::internal)?;
-        Ok(format!("{:x}", Sha256::digest(encoded)))
+        Ok(crate::digest::sha256_hex(&encoded))
     }
 }
 

@@ -2,7 +2,6 @@ use common::proto::komp_ac::single_entry_accounting as api;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
-use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Row, postgres::PgRow};
 use tonic::Status;
 use uuid::Uuid;
@@ -610,9 +609,8 @@ pub(super) async fn register_item(
 }
 
 pub(super) fn fingerprint(value: &impl serde::Serialize) -> Result<String, Status> {
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(value).map_err(crate::error::internal)?)
+    Ok(crate::digest::sha256_hex(
+        &serde_json::to_vec(value).map_err(crate::error::internal)?,
     ))
 }
 

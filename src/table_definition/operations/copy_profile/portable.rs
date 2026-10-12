@@ -2,6 +2,7 @@ use super::*;
 use crate::capabilities::contracts::{BlueprintActionKind, BlueprintOperation, BlueprintStep};
 use crate::capabilities::runtime::ModuleImportPlan;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
+use crate::digest::sha256_hex;
 use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::table_definition::operations::post_table_definition::validate_column_alias;
@@ -13,7 +14,6 @@ use common::proto::komp_ac::table_definition::{
     PlanProfileBlueprintImportResponse, ProfileBlueprintImportAction,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 const FORMAT: &str = "komp-ac-profile-blueprint";
 /// Version 4 removed the ACCOUNTING_TRANSFER column type; older blueprints are
@@ -197,7 +197,7 @@ pub async fn export_profile_blueprint(
         .filter(|table| !table.global && table.create)
         .count() as i32;
     Ok(ExportProfileBlueprintResponse {
-        blueprint_sha256: digest(json.as_bytes()),
+        blueprint_sha256: sha256_hex(json.as_bytes()),
         blueprint_json: json,
         tables,
         required_local_tables,
@@ -1805,7 +1805,7 @@ async fn plan_in_tx(
         &module_tables,
     ))
     .map_err(crate::error::internal)?;
-    let hash = digest(&operations);
+    let hash = sha256_hex(&operations);
     Ok(Plan {
         tables: table_operations,
         enable_modules,
@@ -1833,7 +1833,7 @@ fn plan_hash(
     hash_input.extend_from_slice(&canonical_blueprint);
     hash_input.extend_from_slice(target.as_bytes());
     hash_input.extend_from_slice(&action_json);
-    Ok(digest(&hash_input))
+    Ok(sha256_hex(&hash_input))
 }
 
 async fn lock_import_resources(
@@ -2620,10 +2620,6 @@ async fn insert_scripts(
     Ok(())
 }
 
-fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
 fn internal(prefix: &'static str) -> impl FnOnce(sqlx::Error) -> Status {
     move |error| crate::error::internal(format!("{prefix}: {error}"))
 }
@@ -3203,14 +3199,6 @@ mod tests {
     }
 
     #[test]
-    fn digest_matches_standard_sha256_vector() {
-        assert_eq!(
-            digest(b"abc"),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-    }
-
-    #[test]
     fn plan_hash_uses_canonical_blueprint_not_input_whitespace() {
         let compact = serde_json::to_string(&blueprint(vec![table("orders", true)])).unwrap();
         let pretty =
@@ -3334,7 +3322,7 @@ mod tests {
         blueprint.modules.push("documents_typst".into());
         blueprint.profile.settings.insert("documents_typst".into(), serde_json::json!({
             "templates": [{"name": "invoice", "input_table_name": "invoices", "source_code": source,
-                "source_sha256": digest(source.as_bytes()), "renderer_version": "test"}],
+                "source_sha256": sha256_hex(source.as_bytes()), "renderer_version": "test"}],
             "enabled_templates": [], "invoice_bindings": [],
         }));
         assert!(validate_contract(&blueprint).is_err());

@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 
 use common::company_registry::{RegistryClient, RegistryRecord, merge_suggestions, validate_key};
 use common::proto::komp_ac::companies::{companies_server::Companies, *};
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use tonic::{Request, Response, Status};
 
@@ -248,17 +247,14 @@ impl Companies for CompaniesService {
             ))).bind(source as i32).bind(&record.key.id).bind(&company.name).bind(&company.registration_number).bind(&company.country_code)
                 .bind(&company.address).bind(record.payload).execute(&mut *tx).await.map_err(db)?;
         }
-        let hash = format!(
-            "{:x}",
-            Sha256::digest(
-                serde_json::to_vec(&[
-                    &company.name,
-                    &company.registration_number,
-                    &company.country_code,
-                    &company.address,
-                ])
-                .map_err(crate::error::internal)?
-            )
+        let hash = crate::digest::sha256_hex(
+            &serde_json::to_vec(&[
+                &company.name,
+                &company.registration_number,
+                &company.country_code,
+                &company.address,
+            ])
+            .map_err(crate::error::internal)?,
         );
         let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "INSERT INTO {} (schema_id, source, source_id, name, registration_number, country_code, address, content_hash)

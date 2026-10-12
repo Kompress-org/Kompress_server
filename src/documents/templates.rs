@@ -112,7 +112,7 @@ pub(crate) async fn register_on(
             "INSERT INTO document_templates (template_name, input_table_name, format, created_by) VALUES ($1, $2, $3, $4) RETURNING id",
         ).bind(name).bind(&table).bind(input.format).bind(input.created_by).fetch_one(&mut *connection).await?,
     };
-    let hash = super::repo::sha256_bytes(input.source_code.as_bytes());
+    let hash = crate::digest::sha256_hex(input.source_code.as_bytes());
     let latest: Option<(i64, i32, String, String, String)> = sqlx::query_as(
         "SELECT id, version, source_sha256, source_code, renderer_version FROM document_template_versions WHERE template_id = $1 ORDER BY version DESC LIMIT 1",
     ).bind(template_id).fetch_optional(&mut *connection).await?;

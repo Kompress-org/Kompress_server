@@ -1,47 +1,34 @@
 use gtin_validate::{gtin8, gtin12, gtin13, gtin14};
-use prost_types::{Value, value::Kind};
+use prost_types::Value;
 use std::collections::HashMap;
 use tonic::Status;
+
+use super::string_values::{column_status, validate_string_values};
 
 pub fn validate_gtin_values(
     data: &mut HashMap<String, Value>,
     logical_types: &HashMap<String, String>,
 ) -> Result<(), Status> {
-    for (column_name, field_type) in logical_types {
-        let Some(gtin_format) = GtinFormat::from_field_type(field_type) else {
-            continue;
-        };
-        let Some(value) = data.get(column_name) else {
-            continue;
-        };
-
-        match &value.kind {
-            Some(Kind::StringValue(gtin)) if gtin.is_empty() => {
-                data.insert(column_name.clone(), null_value());
-            }
-            Some(Kind::StringValue(gtin)) if gtin_format.check(gtin) => {}
-            Some(Kind::StringValue(_)) => {
-                return Err(crate::i18n::status_args(
+    validate_string_values(
+        data,
+        logical_types,
+        GtinFormat::from_field_type,
+        |gtin_format, column_name, gtin| {
+            if gtin_format.check(gtin) {
+                Ok(())
+            } else {
+                Err(crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
                     "server-extra-f26bec2ed0e5",
                     &[
                         ("v0", format!("{}", gtin_format.name())),
                         ("v1", format!("{}", column_name)),
                     ],
-                ));
+                ))
             }
-            Some(Kind::NullValue(_)) | None => {}
-            _ => {
-                return Err(crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-template-a2e3d548a199",
-                    &[("v0", format!("{}", column_name))],
-                ));
-            }
-        }
-    }
-
-    Ok(())
+        },
+        "server-template-a2e3d548a199",
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -79,12 +66,6 @@ impl GtinFormat {
             Self::Gtin13 => "GTIN-13",
             Self::Gtin14 => "GTIN-14",
         }
-    }
-}
-
-fn null_value() -> Value {
-    Value {
-        kind: Some(Kind::NullValue(0)),
     }
 }
 

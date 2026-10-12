@@ -8,6 +8,7 @@ pub(crate) mod phone_number;
 pub(crate) mod registry;
 pub(crate) mod stored_decimal;
 pub(crate) mod stored_money;
+mod string_values;
 pub(crate) mod temporal;
 
 pub use credit_card::validate_credit_card_values;
@@ -24,7 +25,7 @@ pub use phone_number::{
     validate_phone_extension,
 };
 pub use temporal::{
-    InstantText, SqlxTemporalValue, TemporalKind, TemporalType, add_null_for_sqlx, format_interval_for_kind,
-    format_timestamp_for_user, is_temporal_sql_type, parse_for_sqlx, read_temporal_text,
-    validate_timezone,
+    InstantText, SqlxTemporalValue, TemporalKind, TemporalType, add_null_for_sqlx,
+    format_interval_for_kind, format_timestamp_for_user, is_temporal_sql_type, parse_for_sqlx,
+    read_temporal_text, validate_timezone,
 };

@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tonic::Status;
 
 use crate::column_types::money::IsoMoney;
@@ -215,7 +214,7 @@ pub(super) fn fingerprint(value: &Value) -> Result<String, Status> {
     let mut canonical = value.clone();
     canonical.sort_all_objects();
     let bytes = serde_json::to_vec(&canonical).map_err(crate::error::internal)?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    Ok(crate::digest::sha256_hex(&bytes))
 }
 
 fn amount(value: IsoMoney) -> Value {
