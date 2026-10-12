@@ -358,7 +358,9 @@ async fn an_identifier_matching_two_accounts_is_rejected() {
 #[tokio::test]
 async fn registration_rejects_cross_namespace_identity_collisions() {
     let pool = setup_isolated_db().await;
-    let suffix = Uuid::new_v4();
+    // Short enough that `existing-{suffix}@example.test` fits the username limit.
+    let mut suffix = Uuid::new_v4().simple().to_string();
+    suffix.truncate(8);
     let username = format!("existing-{suffix}");
     let email = format!("existing-{suffix}@example.test");
 

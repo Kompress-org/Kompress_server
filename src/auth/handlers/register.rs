@@ -5,6 +5,7 @@ use crate::db::PgPool;
 use crate::column_types::phone_number::validate_phone_country;
 use crate::column_types::temporal::validate_timezone;
 use crate::auth::identity::hash_password;
+use email_address::EmailAddress;
 use common::proto::komp_ac::auth::{AuthResponse, RegisterRequest};
 use tonic::{Response, Status};
 
@@ -12,6 +13,8 @@ use tonic::{Response, Status};
 /// what a user may do is an administrative act, so the role is never taken
 /// from the request -- otherwise anyone could register as an admin.
 const DEFAULT_ROLE: &str = crate::auth::rbac::GUEST;
+
+const MAX_USERNAME_CHARS: usize = 30;
 
 #[derive(sqlx::FromRow)]
 struct RegisteredUser {
@@ -26,8 +29,17 @@ pub async fn register(
     payload: RegisterRequest,
 ) -> Result<Response<AuthResponse>, Status> {
     // Validate required fields
+    if payload.username.trim().is_empty() {
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d18de1563a61"));
+    }
+    if payload.username.chars().count() > MAX_USERNAME_CHARS {
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-af4ec43563df", &[("v0", MAX_USERNAME_CHARS.to_string())]));
+    }
     if payload.email.trim().is_empty() {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-aae929110124"));
+    }
+    if !EmailAddress::is_valid(&payload.email) {
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4eaf1d802905"));
     }
     if payload.username == payload.email {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-72479a77c0bb"));

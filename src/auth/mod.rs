@@ -4,7 +4,6 @@
 // end to end and `handlers` stays the thin gRPC edge that composes them:
 //
 //   error       the module's error type
-//   models      request DTOs
 //   audit       the append-only record of what was attempted and by whom
 //   identity    how a caller proves who they are
 //   jwt         minting and verifying access tokens
@@ -21,7 +20,6 @@ pub mod handlers;
 pub mod identity;
 pub mod jwt;
 pub mod middleware;
-pub mod models;
 pub mod rbac;
 pub mod sessions;
 pub mod security_policy;
