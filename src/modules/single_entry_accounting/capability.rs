@@ -92,7 +92,7 @@ impl Capability for SingleEntryAccountingCapability {
     type ValueBinding = ();
     type IndexProjection = ();
     type PublicProjection = ();
-    type ProfileBlueprint = ();
+    type ProfileBlueprint = super::blueprint::SingleEntryBlueprint;
 
     fn id(&self) -> &'static str {
         super::ID
@@ -238,6 +238,10 @@ impl Capability for SingleEntryAccountingCapability {
         context: ModuleContext<'_>,
     ) -> Result<(), Status> {
         guard_history(tx, context.schema_id).await
+    }
+
+    fn profile_blueprint(&self) -> Option<Self::ProfileBlueprint> {
+        Some(super::blueprint::SingleEntryBlueprint)
     }
 
     async fn delete_profile(

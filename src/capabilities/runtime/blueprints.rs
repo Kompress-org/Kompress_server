@@ -13,6 +13,7 @@ use crate::modules::pricing::PricingCapability;
 use crate::modules::sales::SalesCapability;
 use crate::modules::documents_typst::TypstCapability;
 use crate::modules::documents_text::TextCapability;
+use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
 
 
 pub(crate) enum ModuleBlueprint {
@@ -22,6 +23,7 @@ pub(crate) enum ModuleBlueprint {
     Sales(<SalesCapability as Capability>::ProfileBlueprint),
     DocumentsTypst(<TypstCapability as Capability>::ProfileBlueprint),
     DocumentsText(<TextCapability as Capability>::ProfileBlueprint),
+    SingleEntryAccounting(<SingleEntryAccountingCapability as Capability>::ProfileBlueprint),
 }
 
 #[derive(Serialize)]
@@ -32,6 +34,7 @@ pub(crate) enum ModuleImportPlan {
     Sales(Vec<BlueprintStep<<<SalesCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
     DocumentsTypst(Vec<BlueprintStep<<<TypstCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
     DocumentsText(Vec<BlueprintStep<<<TextCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
+    SingleEntryAccounting(Vec<BlueprintStep<<<SingleEntryAccountingCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
 }
 
 impl ModuleImportPlan {
@@ -42,6 +45,7 @@ impl ModuleImportPlan {
             Self::Pricing(steps) => steps.iter().map(BlueprintStep::action).collect(),
             Self::Sales(steps) => steps.iter().map(BlueprintStep::action).collect(),
             Self::DocumentsTypst(steps) | Self::DocumentsText(steps) => steps.iter().map(BlueprintStep::action).collect(),
+            Self::SingleEntryAccounting(steps) => steps.iter().map(BlueprintStep::action).collect(),
         }
     }
 
@@ -66,6 +70,7 @@ impl ModuleImportPlan {
             Self::Pricing(steps) => execute_steps(steps, tx, phase, context).await,
             Self::Sales(steps) => execute_steps(steps, tx, phase, context).await,
             Self::DocumentsTypst(steps) | Self::DocumentsText(steps) => execute_steps(steps, tx, phase, context).await,
+            Self::SingleEntryAccounting(steps) => execute_steps(steps, tx, phase, context).await,
         }
     }
 }
@@ -79,6 +84,7 @@ impl ModuleBlueprint {
             Self::Sales(module) => ProfileBlueprint::template_count(module, settings),
             Self::DocumentsTypst(module) => ProfileBlueprint::template_count(module, settings),
             Self::DocumentsText(module) => ProfileBlueprint::template_count(module, settings),
+            Self::SingleEntryAccounting(module) => ProfileBlueprint::template_count(module, settings),
         }
     }
 
@@ -90,6 +96,7 @@ impl ModuleBlueprint {
             Self::Sales(module) => ProfileBlueprint::validate_tables(module, settings, tables),
             Self::DocumentsTypst(module) => ProfileBlueprint::validate_tables(module, settings, tables),
             Self::DocumentsText(module) => ProfileBlueprint::validate_tables(module, settings, tables),
+            Self::SingleEntryAccounting(module) => ProfileBlueprint::validate_tables(module, settings, tables),
         }
     }
 
@@ -101,6 +108,7 @@ impl ModuleBlueprint {
             Self::Sales(module) => ProfileBlueprint::fields(module),
             Self::DocumentsTypst(module) => ProfileBlueprint::fields(module),
             Self::DocumentsText(module) => ProfileBlueprint::fields(module),
+            Self::SingleEntryAccounting(module) => ProfileBlueprint::fields(module),
         }
     }
 
@@ -112,6 +120,7 @@ impl ModuleBlueprint {
             Self::Sales(module) => ProfileBlueprint::table_fields(module),
             Self::DocumentsTypst(module) => ProfileBlueprint::table_fields(module),
             Self::DocumentsText(module) => ProfileBlueprint::table_fields(module),
+            Self::SingleEntryAccounting(module) => ProfileBlueprint::table_fields(module),
         }
     }
 
@@ -123,6 +132,7 @@ impl ModuleBlueprint {
             Self::Sales(module) => ProfileBlueprint::provisioned_local_tables(module),
             Self::DocumentsTypst(module) => ProfileBlueprint::provisioned_local_tables(module),
             Self::DocumentsText(module) => ProfileBlueprint::provisioned_local_tables(module),
+            Self::SingleEntryAccounting(module) => ProfileBlueprint::provisioned_local_tables(module),
         }
     }
 
@@ -146,6 +156,9 @@ impl ModuleBlueprint {
                 ProfileBlueprint::validate_table(module, table, settings)
             }
             Self::DocumentsText(module) => {
+                ProfileBlueprint::validate_table(module, table, settings)
+            }
+            Self::SingleEntryAccounting(module) => {
                 ProfileBlueprint::validate_table(module, table, settings)
             }
         }
@@ -173,6 +186,9 @@ impl ModuleBlueprint {
             Self::DocumentsText(module) => {
                 ProfileBlueprint::binding_column(module, settings, role)
             }
+            Self::SingleEntryAccounting(module) => {
+                ProfileBlueprint::binding_column(module, settings, role)
+            }
         }
     }
 
@@ -184,6 +200,7 @@ impl ModuleBlueprint {
             Self::Sales(module) => ProfileBlueprint::validate(module, settings),
             Self::DocumentsTypst(module) => ProfileBlueprint::validate(module, settings),
             Self::DocumentsText(module) => ProfileBlueprint::validate(module, settings),
+            Self::SingleEntryAccounting(module) => ProfileBlueprint::validate(module, settings),
         }
     }
 
@@ -198,6 +215,7 @@ impl ModuleBlueprint {
             Self::Sales(module) => ProfileBlueprint::normalize(module, settings),
             Self::DocumentsTypst(module) => ProfileBlueprint::normalize(module, settings),
             Self::DocumentsText(module) => ProfileBlueprint::normalize(module, settings),
+            Self::SingleEntryAccounting(module) => ProfileBlueprint::normalize(module, settings),
         }
     }
 
@@ -212,6 +230,7 @@ impl ModuleBlueprint {
             Self::Sales(module) => ProfileBlueprint::normalize_table(module, settings),
             Self::DocumentsTypst(module) => ProfileBlueprint::normalize_table(module, settings),
             Self::DocumentsText(module) => ProfileBlueprint::normalize_table(module, settings),
+            Self::SingleEntryAccounting(module) => ProfileBlueprint::normalize_table(module, settings),
         }
     }
 
@@ -228,6 +247,7 @@ impl ModuleBlueprint {
             Self::Sales(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
             Self::DocumentsTypst(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
             Self::DocumentsText(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
+            Self::SingleEntryAccounting(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
         }
     }
 
@@ -251,6 +271,9 @@ impl ModuleBlueprint {
                 ProfileBlueprint::export_table(module, tx, table_id).await
             }
             Self::DocumentsText(module) => {
+                ProfileBlueprint::export_table(module, tx, table_id).await
+            }
+            Self::SingleEntryAccounting(module) => {
                 ProfileBlueprint::export_table(module, tx, table_id).await
             }
         }
@@ -281,6 +304,9 @@ impl ModuleBlueprint {
             Self::DocumentsText(module) => {
                 ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
             }
+            Self::SingleEntryAccounting(module) => {
+                ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
+            }
         }
     }
 
@@ -297,6 +323,7 @@ impl ModuleBlueprint {
             Self::Sales(module) => ModuleImportPlan::Sales(module.plan(tx, context, settings).await?),
             Self::DocumentsTypst(module) => ModuleImportPlan::DocumentsTypst(module.plan(tx, context, settings).await?),
             Self::DocumentsText(module) => ModuleImportPlan::DocumentsText(module.plan(tx, context, settings).await?),
+            Self::SingleEntryAccounting(module) => ModuleImportPlan::SingleEntryAccounting(module.plan(tx, context, settings).await?),
         })
     }
 

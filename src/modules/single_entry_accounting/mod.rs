@@ -1,3 +1,4 @@
+mod blueprint;
 mod books;
 pub(crate) mod capability;
 mod closing;

@@ -1177,7 +1177,7 @@ async fn apply_blueprint(
     let initial = crate::capabilities::registry().execute_profile_blueprint(
         tx, crate::capabilities::BlueprintImportPhase::BeforeTables,
         &crate::capabilities::BlueprintImportContext {
-            target_schema_id, target_profile_name: target,
+            target_schema_id, target_profile_name: target, actor,
             tables: &blueprint.tables, table_ids: &HashMap::new(),
         }, &plan.modules,
     ).await?;
@@ -1228,7 +1228,7 @@ async fn apply_blueprint(
     crate::capabilities::registry().execute_profile_blueprint(
         tx, crate::capabilities::BlueprintImportPhase::TablesCreated,
         &crate::capabilities::BlueprintImportContext {
-            target_schema_id, target_profile_name: target,
+            target_schema_id, target_profile_name: target, actor,
             tables: &blueprint.tables, table_ids: &ids,
         }, &plan.modules,
     ).await?;
@@ -1282,7 +1282,7 @@ async fn apply_blueprint(
     let completed = crate::capabilities::registry().execute_profile_blueprint(
         tx, crate::capabilities::BlueprintImportPhase::AfterTables,
         &crate::capabilities::BlueprintImportContext {
-            target_schema_id, target_profile_name: target,
+            target_schema_id, target_profile_name: target, actor,
             tables: &blueprint.tables, table_ids: &ids,
         }, &plan.modules,
     ).await?;
@@ -1305,7 +1305,7 @@ async fn apply_blueprint(
     for operation in &plan.module_tables {
         operation.execute(tx, crate::capabilities::BlueprintImportPhase::AfterTables,
             &crate::capabilities::BlueprintImportContext {
-                target_schema_id, target_profile_name: target,
+                target_schema_id, target_profile_name: target, actor,
                 tables: &blueprint.tables, table_ids: &ids,
             }).await?;
     }
@@ -1314,7 +1314,7 @@ async fn apply_blueprint(
     let after_scripts = crate::capabilities::registry().execute_profile_blueprint(
         tx, crate::capabilities::BlueprintImportPhase::AfterScripts,
         &crate::capabilities::BlueprintImportContext {
-            target_schema_id, target_profile_name: target,
+            target_schema_id, target_profile_name: target, actor,
             tables: &blueprint.tables, table_ids: &ids,
         }, &plan.modules,
     ).await?;

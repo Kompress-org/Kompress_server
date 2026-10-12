@@ -452,7 +452,9 @@ impl Module {
             Self::PostingTemplates(_) => None,
             Self::Eshop(_) => None,
             Self::BankReconciliation(_) => None,
-            Self::SingleEntryAccounting(_) => None,
+            Self::SingleEntryAccounting(module) => {
+                Capability::profile_blueprint(module).map(ModuleBlueprint::SingleEntryAccounting)
+            }
             Self::Sales(module) => Capability::profile_blueprint(module).map(ModuleBlueprint::Sales),
             Self::Companies(_) => None,
             Self::InventoryValuation(_) => None,

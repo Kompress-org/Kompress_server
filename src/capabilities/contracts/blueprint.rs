@@ -34,6 +34,7 @@ pub(crate) enum BlueprintImportPhase {
 pub(crate) struct BlueprintImportContext<'a> {
     pub target_schema_id: i64,
     pub target_profile_name: &'a str,
+    pub actor: uuid::Uuid,
     pub tables: &'a [super::TableContract],
     pub table_ids: &'a BlueprintTableIds,
 }

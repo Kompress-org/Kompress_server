@@ -713,6 +713,71 @@ mod single_entry_scenarios {
             assert_eq!(get_archived_document(&fixture.db, &fixture.profile, archive_id).await.unwrap().unwrap().output, archive.output);
         }).await;
     }
+    /// The profile blueprint section and full JSON of a profile's export.
+    async fn exported_setup(db: &DatabaseContext, profile: &str) -> (String, serde_json::Value) {
+        let exported = server::table_definition::export_profile_blueprint(db, td::ExportProfileBlueprintRequest {
+            profile_name: profile.into(), table_names: vec![],
+        }).await.unwrap();
+        let contract: serde_json::Value = serde_json::from_str(&exported.blueprint_json).unwrap();
+        (exported.blueprint_json, contract["profile"]["single_entry_accounting"].clone())
+    }
+
+    async fn plan_import(db: &DatabaseContext, target: &str, blueprint: String) -> td::PlanProfileBlueprintImportResponse {
+        server::table_definition::plan_profile_blueprint_import(db, td::PlanProfileBlueprintImportRequest {
+            target_profile_name: target.into(), blueprint_json: blueprint,
+        }).await.unwrap()
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
+    async fn blueprint_carries_the_setup_into_another_profile() {
+        scenario(|fixture| async move {
+            fixture.categories().await;
+            fixture.service.save_category(fixture.request(book::SaveCategoryRequest {
+                profile_name: fixture.profile.clone(), category: Some(book::Category {
+                    name: "Loan received".into(), kind: book::CategoryKind::Income as i32, ..Default::default()
+                }),
+            })).await.unwrap();
+            let customers = fixture.book_class("Customers", book::ClassBook::Receivable, S::Receivables).await;
+            fixture.book_class("Suppliers", book::ClassBook::Payable, S::Payables).await;
+            fixture.service.save_revaluation_rule(fixture.request(book::SaveRevaluationRuleRequest {
+                profile_name: fixture.profile.clone(), rule: Some(book::RevaluationRule {
+                    class_id: customers, mode: book::RevaluationMode::Manual as i32, ..Default::default()
+                }),
+            })).await.unwrap();
+            fixture.account("Main bank", "EUR", S::BankBalances).await;
+
+            let (blueprint, setup) = exported_setup(&fixture.db, &fixture.profile).await;
+            assert_eq!(setup["version"], json!(1));
+            assert_eq!(setup["lines"].as_array().unwrap().len(), 33);
+            assert_eq!(setup["settings"], json!({ "allow_reopening": false, "transit_row": 13 }));
+            assert!(setup["categories"].as_array().unwrap().contains(&json!({ "name": "Loan received", "kind": "income", "line_row": null })));
+            assert_eq!(setup["revaluation_rules"], json!([
+                { "class": "Customers", "mode": "manual", "reason": "", "rate_policy": null, "rate_source": "" }
+            ]));
+
+            let imported = unique_profile_name();
+            let plan = plan_import(&fixture.db, &imported, blueprint.clone()).await;
+            assert!(plan.can_import, "{:?}", plan.actions);
+            server::table_definition::import_profile_blueprint(&fixture.db, td::ImportProfileBlueprintRequest {
+                target_profile_name: imported.clone(), blueprint_json: blueprint.clone(), expected_plan_sha256: plan.plan_sha256,
+            }, fixture.actor).await.unwrap();
+            assert_eq!(exported_setup(&fixture.db, &imported).await.1, setup);
+            let accounts: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM single_entry_cash_accounts account JOIN schemas profile ON profile.id = account.schema_id WHERE profile.name = $1",
+            ).bind(&imported).fetch_one(&fixture.db).await.unwrap();
+            assert_eq!(accounts, 0, "cash accounts are the entity's own and are not copied");
+
+            let again = plan_import(&fixture.db, &imported, blueprint.clone()).await;
+            assert!(again.actions.iter().any(|action| action.action == "reuse" && action.resource.ends_with("single-entry-setup")), "{:?}", again.actions);
+            let mut changed: serde_json::Value = serde_json::from_str(&blueprint).unwrap();
+            changed["profile"]["single_entry_accounting"]["settings"]["allow_reopening"] = json!(true);
+            let conflict = plan_import(&fixture.db, &imported, changed.to_string()).await;
+            assert!(!conflict.can_import);
+            assert!(conflict.actions.iter().any(|action| action.action == "conflict" && action.resource.ends_with("single-entry-setup")), "{:?}", conflict.actions);
+        }).await;
+    }
 }
 
 #[tokio::test]
