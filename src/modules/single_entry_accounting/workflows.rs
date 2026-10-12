@@ -84,7 +84,7 @@ fn allowed(operation: api::WorkflowOperation, field: Field) -> bool {
     use api::WorkflowOperation as Op;
     match operation {
         Op::Post => matches!(field, Field::Period | Field::Date | Field::Document | Field::Description | Field::Kind | Field::RateEvidence),
-        Op::SaveObligation => matches!(field, Field::Period | Field::Date | Field::Document | Field::Description | Field::Kind | Field::RateEvidence | Field::ObligationKind | Field::Counterparty | Field::DueDate | Field::Currency | Field::Classification | Field::StatementItem | Field::IssueDate),
+        Op::SaveObligation => matches!(field, Field::Period | Field::Date | Field::Document | Field::Description | Field::Kind | Field::RateEvidence | Field::ObligationKind | Field::Counterparty | Field::DueDate | Field::Currency | Field::Classification | Field::StatementLine | Field::IssueDate),
         Op::Reverse => matches!(field, Field::Date | Field::Document | Field::Description | Field::OriginalPosting),
         Op::Unspecified => false,
     }
@@ -226,7 +226,7 @@ fn command(workflow: &api::TableWorkflow, values: &BTreeMap<Field, String>, line
                 kind: number(Field::ObligationKind)?, document_number: text(Field::Document), counterparty: text(Field::Counterparty),
                 issued_on: Some(text(Field::IssueDate)).filter(|value| !value.is_empty()).unwrap_or_else(|| text(Field::Date)), due_on: text(Field::DueDate),
                 description: text(Field::Description), currency: text(Field::Currency), class_id: text(Field::Classification),
-                statement_item: if text(Field::StatementItem).is_empty() { 0 } else { number(Field::StatementItem)? }, source: source.clone(), ..Default::default()
+                line_id: text(Field::StatementLine), source: source.clone(), ..Default::default()
             }),
             posting: if lines.is_empty() { None } else { Some(posting()?) },
             ..Default::default()

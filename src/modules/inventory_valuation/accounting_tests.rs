@@ -229,10 +229,16 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
     let period = service.open_period(authenticated(&fixture, single::OpenPeriodRequest {
         profile_name: "inventory_first".into(), starts_on: "2026-01-01".into(), ends_on: "2026-12-31".into(),
     })).await.unwrap().into_inner();
+    let line = service.save_form_line(authenticated(&fixture, single::SaveFormLineRequest {
+        profile_name: "inventory_first".into(), line: Some(single::FormLine {
+            statement: single::Statement::AssetsAndLiabilities as i32, form_row: 1, label: "Goods".into(),
+            section: single::LineSection::Asset as i32, ..Default::default()
+        }),
+    })).await.unwrap().into_inner();
     let class = service.save_book_class(authenticated(&fixture, single::SaveBookClassRequest {
         profile_name: "inventory_first".into(), book_class: Some(single::BookClass {
             name: "Goods".into(), book: single::ClassBook::Register as i32,
-            statement_item: single::StatementItem::InventoryGoods as i32, ..Default::default()
+            line_id: line.id, ..Default::default()
         }),
     })).await.unwrap().into_inner();
     let item = service.save_register_item(authenticated(&fixture, single::SaveRegisterItemRequest {

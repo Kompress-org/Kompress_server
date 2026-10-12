@@ -6,7 +6,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::model::{self, StoredChoice};
-use super::storage;
+use super::{form, storage};
 
 fn period_dates(starts: &str, ends: &str, previous: Option<Date>) -> Result<(Date, Date), Status> {
     let starts = model::date(starts, "period start")?;
@@ -63,9 +63,13 @@ pub(super) async fn open_period(
 }
 
 pub(super) async fn settings(connection: &mut PgConnection, schema: i64) -> Result<api::Settings, Status> {
-    let value: Option<(i64, bool)> = sqlx::query_as("SELECT revision, allow_reopening FROM single_entry_settings_history WHERE schema_id = $1 ORDER BY revision DESC LIMIT 1")
+    let value: Option<(i64, bool, Option<i64>)> = sqlx::query_as("SELECT revision, allow_reopening, transit_line_id FROM single_entry_settings_history WHERE schema_id = $1 ORDER BY revision DESC LIMIT 1")
         .bind(schema).fetch_optional(connection).await.map_err(crate::error::internal)?;
-    Ok(value.map(|(revision, allow_reopening)| api::Settings { revision: revision.to_string(), allow_reopening }).unwrap_or_default())
+    Ok(value.map(|(revision, allow_reopening, transit)| api::Settings {
+        revision: revision.to_string(),
+        allow_reopening,
+        transit_line_id: transit.map(|id| id.to_string()).unwrap_or_default(),
+    }).unwrap_or_default())
 }
 
 pub(super) async fn save_settings(connection: &mut PgConnection, schema: i64, actor: Uuid, input: api::Settings) -> Result<api::Settings, Status> {
@@ -73,24 +77,13 @@ pub(super) async fn save_settings(connection: &mut PgConnection, schema: i64, ac
     if input.revision != current.revision {
         return Err(Status::aborted("Accounting settings changed; reload them before saving"));
     }
-    if input.allow_reopening == current.allow_reopening { return Ok(current); }
+    if input.allow_reopening == current.allow_reopening && input.transit_line_id == current.transit_line_id { return Ok(current); }
+    let transit = form::optional_line(connection, schema, &input.transit_line_id, &[api::LineSection::Asset], "money in transit").await?;
     let revision = model::optional_id(&current.revision, "settings revision")?.unwrap_or(0)
         .checked_add(1).ok_or_else(|| Status::out_of_range("Settings revision exhausted"))?;
-    sqlx::query("INSERT INTO single_entry_settings_history (schema_id, revision, allow_reopening, changed_by) VALUES ($1, $2, $3, $4)")
-        .bind(schema).bind(revision).bind(input.allow_reopening).bind(actor).execute(connection).await.map_err(crate::error::internal)?;
-    Ok(api::Settings { revision: revision.to_string(), allow_reopening: input.allow_reopening })
-}
-
-pub(super) fn cash_statement_item(kind: api::CashAccountKind, selected: i32) -> Result<api::StatementItem, Status> {
-    use api::StatementItem as Item;
-    let item = if selected == Item::Unspecified as i32 {
-        if kind == api::CashAccountKind::Cash { Item::Cash } else { Item::BankBalances }
-    } else { model::choice(selected, "cash account statement category")? };
-    if !matches!((kind, item), (api::CashAccountKind::Cash, Item::Cash)
-        | (api::CashAccountKind::Bank, Item::BankBalances | Item::FinancialAssets | Item::OtherShortTermFinancialAssets)) {
-        return Err(Status::invalid_argument("Choose a statement category appropriate for this cash or bank account"));
-    }
-    Ok(item)
+    sqlx::query("INSERT INTO single_entry_settings_history (schema_id, revision, allow_reopening, transit_line_id, changed_by) VALUES ($1, $2, $3, $4, $5)")
+        .bind(schema).bind(revision).bind(input.allow_reopening).bind(transit).bind(actor).execute(connection).await.map_err(crate::error::internal)?;
+    Ok(api::Settings { revision: revision.to_string(), allow_reopening: input.allow_reopening, transit_line_id: input.transit_line_id })
 }
 
 pub(super) async fn save_cash_account(
@@ -104,7 +97,11 @@ pub(super) async fn save_cash_account(
         .ok_or_else(|| Status::invalid_argument("A cash or bank account is required"))?;
     let id = model::optional_id(&input.id, "cash account")?;
     let kind: api::CashAccountKind = model::choice(input.kind, "cash account kind")?;
-    cash_statement_item(kind, input.statement_item)?;
+    let line = form::assigned_line(connection, schema, &input.line_id, &[api::LineSection::Asset], "account").await?;
+    let overdraft = form::optional_line(connection, schema, &input.overdraft_line_id, &[api::LineSection::Liability], "overdraft").await?;
+    if kind == api::CashAccountKind::Cash && overdraft.is_some() {
+        return Err(Status::invalid_argument("A cash account is not overdrawn"));
+    }
     let name = model::text(&input.name, "account name", true, 256)?;
     crate::column_types::money::require_iso_currency_code(&input.currency)
         .map_err(Status::invalid_argument)?;
@@ -131,13 +128,13 @@ pub(super) async fn save_cash_account(
                 "An account with recorded movements must retain its kind, currency and IBAN; create another account",
             ));
         }
-        sqlx::query("UPDATE single_entry_cash_accounts SET name = $3, kind = $4, currency = $5, iban = $6, statement_item = $7 WHERE schema_id = $1 AND id = $2")
-            .bind(schema).bind(id).bind(name).bind(kind.storage()).bind(&input.currency).bind(iban).bind(input.statement_item)
+        sqlx::query("UPDATE single_entry_cash_accounts SET name = $3, kind = $4, currency = $5, iban = $6, line_id = $7, overdraft_line_id = $8 WHERE schema_id = $1 AND id = $2")
+            .bind(schema).bind(id).bind(name).bind(kind.storage()).bind(&input.currency).bind(iban).bind(line).bind(overdraft)
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
         id
     } else {
-        sqlx::query_scalar("INSERT INTO single_entry_cash_accounts (schema_id, name, kind, currency, iban, statement_item) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id")
-            .bind(schema).bind(name).bind(kind.storage()).bind(&input.currency).bind(iban).bind(input.statement_item)
+        sqlx::query_scalar("INSERT INTO single_entry_cash_accounts (schema_id, name, kind, currency, iban, line_id, overdraft_line_id) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id")
+            .bind(schema).bind(name).bind(kind.storage()).bind(&input.currency).bind(iban).bind(line).bind(overdraft)
             .fetch_one(&mut *connection).await.map_err(crate::error::internal)?
     };
     let account = storage::cash_account(connection, schema, id, None).await?;
@@ -161,7 +158,8 @@ pub(super) async fn save_category(
         .ok_or_else(|| Status::invalid_argument("An income or expense category is required"))?;
     let id = model::optional_id(&input.id, "category")?;
     let kind: api::CategoryKind = model::choice(input.kind, "category kind")?;
-    model::category_statement_item(kind, input.statement_item)?;
+    // A category without a line stays outside the tax base.
+    let line = form::optional_line(connection, schema, &input.line_id, &[form::category_section(kind)], "category").await?;
     let name = model::text(&input.name, "category name", true, 256)?;
     if let Some(id) = id {
         let previous = storage::category(connection, schema, id).await?;
@@ -182,8 +180,8 @@ pub(super) async fn save_category(
     }
     let id = if let Some(id) = id {
         // The revision is compared in the update itself so concurrent saves cannot both pass.
-        let updated = sqlx::query("UPDATE single_entry_categories SET name = $3, kind = $4, statement_item = $5, archived = $6 WHERE schema_id = $1 AND id = $2 AND row_revision = $7")
-            .bind(schema).bind(id).bind(name).bind(kind.storage()).bind(input.statement_item).bind(input.archived)
+        let updated = sqlx::query("UPDATE single_entry_categories SET name = $3, kind = $4, line_id = $5, archived = $6 WHERE schema_id = $1 AND id = $2 AND row_revision = $7")
+            .bind(schema).bind(id).bind(name).bind(kind.storage()).bind(line).bind(input.archived)
             .bind(model::id(&input.revision, "revision")?)
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
         if updated.rows_affected() == 0 {
@@ -191,8 +189,8 @@ pub(super) async fn save_category(
         }
         id
     } else {
-        sqlx::query_scalar("INSERT INTO single_entry_categories (schema_id, name, kind, statement_item, archived) VALUES ($1, $2, $3, $4, $5) RETURNING id")
-            .bind(schema).bind(name).bind(kind.storage()).bind(input.statement_item).bind(input.archived)
+        sqlx::query_scalar("INSERT INTO single_entry_categories (schema_id, name, kind, line_id, archived) VALUES ($1, $2, $3, $4, $5) RETURNING id")
+            .bind(schema).bind(name).bind(kind.storage()).bind(line).bind(input.archived)
             .fetch_one(&mut *connection).await.map_err(crate::error::internal)?
     };
     let category = storage::category(connection, schema, id).await?;
@@ -216,7 +214,7 @@ pub(super) async fn save_book_class(
         .ok_or_else(|| Status::invalid_argument("A register, receivable or payable class is required"))?;
     let id = model::optional_id(&input.id, "class")?;
     let book: api::ClassBook = model::choice(input.book, "class book")?;
-    model::class_statement_item(book, input.statement_item)?;
+    let line = form::assigned_line(connection, schema, &input.line_id, form::class_sections(book), "class").await?;
     let name = model::text(&input.name, "class name", true, 256)?;
     if let Some(id) = id {
         let previous = storage::book_class(connection, schema, id).await?;
@@ -240,8 +238,8 @@ pub(super) async fn save_book_class(
     }
     let id = if let Some(id) = id {
         // The revision is compared in the update itself so concurrent saves cannot both pass.
-        let updated = sqlx::query("UPDATE single_entry_book_classes SET name = $3, book = $4, statement_item = $5, archived = $6 WHERE schema_id = $1 AND id = $2 AND row_revision = $7")
-            .bind(schema).bind(id).bind(name).bind(book.storage()).bind(input.statement_item).bind(input.archived)
+        let updated = sqlx::query("UPDATE single_entry_book_classes SET name = $3, book = $4, line_id = $5, archived = $6 WHERE schema_id = $1 AND id = $2 AND row_revision = $7")
+            .bind(schema).bind(id).bind(name).bind(book.storage()).bind(line).bind(input.archived)
             .bind(model::id(&input.revision, "revision")?)
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
         if updated.rows_affected() == 0 {
@@ -249,8 +247,8 @@ pub(super) async fn save_book_class(
         }
         id
     } else {
-        sqlx::query_scalar("INSERT INTO single_entry_book_classes (schema_id, name, book, statement_item, archived) VALUES ($1, $2, $3, $4, $5) RETURNING id")
-            .bind(schema).bind(name).bind(book.storage()).bind(input.statement_item).bind(input.archived)
+        sqlx::query_scalar("INSERT INTO single_entry_book_classes (schema_id, name, book, line_id, archived) VALUES ($1, $2, $3, $4, $5) RETURNING id")
+            .bind(schema).bind(name).bind(book.storage()).bind(line).bind(input.archived)
             .fetch_one(&mut *connection).await.map_err(crate::error::internal)?
     };
     let class = storage::book_class(connection, schema, id).await?;
@@ -443,6 +441,7 @@ pub(super) async fn workspace(
         categories: storage::categories(connection, schema).await?,
         classes: storage::book_classes(connection, schema).await?,
         revaluation_rules: storage::revaluation_rules(connection, schema).await?,
+        form_lines: storage::form_lines(connection, schema).await?,
         ..Default::default()
     };
     let ids: Vec<i64> = sqlx::query_scalar(
@@ -504,16 +503,5 @@ mod tests {
             )
             .is_ok()
         );
-    }
-
-    #[test]
-    fn bank_statement_classification_accepts_deposits_but_rejects_unrelated_assets() {
-        use api::{CashAccountKind as Kind, StatementItem as Item};
-        assert_eq!(cash_statement_item(Kind::Bank, 0).unwrap(), Item::BankBalances);
-        assert_eq!(cash_statement_item(Kind::Bank, Item::FinancialAssets as i32).unwrap(), Item::FinancialAssets);
-        assert!(cash_statement_item(Kind::Bank, Item::OtherShortTermFinancialAssets as i32).is_ok());
-        assert!(cash_statement_item(Kind::Bank, Item::Inventory as i32).is_err());
-        assert!(cash_statement_item(Kind::Cash, Item::FinancialAssets as i32).is_err());
-        assert!(cash_statement_item(Kind::Bank, 999).is_err());
     }
 }

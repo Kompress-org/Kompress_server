@@ -196,7 +196,7 @@ pub(super) async fn cash_account(
     as_of: Option<Date>,
 ) -> Result<api::CashAccount, Status> {
     let row = sqlx::query(
-        "SELECT account.id, account.name, account.kind, account.currency, account.iban, account.statement_item,
+        "SELECT account.id, account.name, account.kind, account.currency, account.iban, account.line_id, account.overdraft_line_id,
                 COALESCE(SUM(line.amount), 0) AS balance, COALESCE(SUM(line.amount_eur), 0) AS balance_eur
          FROM single_entry_cash_accounts account
          LEFT JOIN (single_entry_posting_lines line JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id)
@@ -205,7 +205,8 @@ pub(super) async fn cash_account(
     ).bind(schema).bind(id).bind(as_of.map(|date| date.to_sqlx())).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::not_found("Cash or bank account not found"))?;
     Ok(api::CashAccount {
-        statement_item: field(&row, "statement_item")?,
+        line_id: id_text(&row, "line_id")?,
+        overdraft_line_id: optional_id_text(&row, "overdraft_line_id")?,
         id: id_text(&row, "id")?,
         name: field(&row, "name")?,
         kind: api::CashAccountKind::from_storage(&field::<String>(&row, "kind")?)? as i32,
@@ -221,21 +222,21 @@ pub(super) fn category_from_row(row: &PgRow) -> Result<api::Category, Status> {
         id: id_text(row, "id")?,
         name: field(row, "name")?,
         kind: api::CategoryKind::from_storage(&field::<String>(row, "kind")?)? as i32,
-        statement_item: field(row, "statement_item")?,
+        line_id: optional_id_text(row, "line_id")?,
         archived: field(row, "archived")?,
         revision: id_text(row, "row_revision")?,
     })
 }
 
 pub(super) async fn category(connection: &mut PgConnection, schema: i64, id: i64) -> Result<api::Category, Status> {
-    let row = sqlx::query("SELECT id, name, kind, statement_item, archived, row_revision FROM single_entry_categories WHERE schema_id = $1 AND id = $2")
+    let row = sqlx::query("SELECT id, name, kind, line_id, archived, row_revision FROM single_entry_categories WHERE schema_id = $1 AND id = $2")
         .bind(schema).bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::not_found("Income or expense category not found"))?;
     category_from_row(&row)
 }
 
 pub(super) async fn categories(connection: &mut PgConnection, schema: i64) -> Result<Vec<api::Category>, Status> {
-    sqlx::query("SELECT id, name, kind, statement_item, archived, row_revision FROM single_entry_categories WHERE schema_id = $1 ORDER BY kind DESC, name, id")
+    sqlx::query("SELECT id, name, kind, line_id, archived, row_revision FROM single_entry_categories WHERE schema_id = $1 ORDER BY kind DESC, name, id")
         .bind(schema).fetch_all(connection).await.map_err(crate::error::internal)?
         .iter().map(category_from_row).collect()
 }
@@ -245,27 +246,58 @@ pub(super) fn book_class_from_row(row: &PgRow) -> Result<api::BookClass, Status>
         id: id_text(row, "id")?,
         name: field(row, "name")?,
         book: api::ClassBook::from_storage(&field::<String>(row, "book")?)? as i32,
-        statement_item: field(row, "statement_item")?,
+        line_id: id_text(row, "line_id")?,
         archived: field(row, "archived")?,
         revision: id_text(row, "row_revision")?,
     })
 }
 
 pub(super) async fn book_class(connection: &mut PgConnection, schema: i64, id: i64) -> Result<api::BookClass, Status> {
-    let row = sqlx::query("SELECT id, name, book, statement_item, archived, row_revision FROM single_entry_book_classes WHERE schema_id = $1 AND id = $2")
+    let row = sqlx::query("SELECT id, name, book, line_id, archived, row_revision FROM single_entry_book_classes WHERE schema_id = $1 AND id = $2")
         .bind(schema).bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::not_found("Register, receivable or payable class not found"))?;
     book_class_from_row(&row)
 }
 
 pub(super) async fn book_classes(connection: &mut PgConnection, schema: i64) -> Result<Vec<api::BookClass>, Status> {
-    sqlx::query("SELECT id, name, book, statement_item, archived, row_revision FROM single_entry_book_classes WHERE schema_id = $1 ORDER BY book, name, id")
+    sqlx::query("SELECT id, name, book, line_id, archived, row_revision FROM single_entry_book_classes WHERE schema_id = $1 ORDER BY book, name, id")
         .bind(schema).fetch_all(connection).await.map_err(crate::error::internal)?
         .iter().map(book_class_from_row).collect()
 }
 
-fn optional_id_text(row: &PgRow, name: &str) -> Result<String, Status> {
-    Ok(field::<Option<i64>>(row, name)?.map(|id| id.to_string()).unwrap_or_default())
+fn form_line_from_row(row: &PgRow) -> Result<api::FormLine, Status> {
+    Ok(api::FormLine {
+        id: id_text(row, "id")?,
+        revision: id_text(row, "row_revision")?,
+        statement: api::Statement::from_storage(&field::<String>(row, "statement")?)? as i32,
+        form_row: field(row, "form_row")?,
+        label: field(row, "label")?,
+        section: field::<Option<String>>(row, "section")?
+            .map(|value| api::LineSection::from_storage(&value)).transpose()?.map_or(0, |value| value as i32),
+        parts: Vec::new(),
+        archived: field(row, "archived")?,
+    })
+}
+
+/// The lines of the statement form with their total parts, in form order.
+pub(super) async fn form_lines(connection: &mut PgConnection, schema: i64) -> Result<Vec<api::FormLine>, Status> {
+    let mut lines: Vec<api::FormLine> = sqlx::query(
+        "SELECT id, row_revision, statement, form_row, label, section, archived FROM single_entry_form_lines WHERE schema_id = $1 ORDER BY statement DESC, archived, form_row, id",
+    ).bind(schema).fetch_all(&mut *connection).await.map_err(crate::error::internal)?
+        .iter().map(form_line_from_row).collect::<Result<_, _>>()?;
+    let parts: Vec<(i64, i64, bool)> = sqlx::query_as("SELECT line_id, part_id, subtract FROM single_entry_form_line_parts WHERE schema_id = $1 ORDER BY line_id, part_id")
+        .bind(schema).fetch_all(connection).await.map_err(crate::error::internal)?;
+    for (line, part, subtract) in parts {
+        let line = lines.iter_mut().find(|value| value.id == line.to_string())
+            .ok_or_else(|| Status::data_loss("A statement form total part has no line"))?;
+        line.parts.push(api::FormLinePart { line_id: part.to_string(), subtract });
+    }
+    Ok(lines)
+}
+
+pub(super) async fn form_line(connection: &mut PgConnection, schema: i64, id: i64) -> Result<api::FormLine, Status> {
+    form_lines(connection, schema).await?.into_iter().find(|line| line.id == id.to_string())
+        .ok_or_else(|| Status::not_found("Statement form line not found"))
 }
 
 fn revaluation_rule_from_row(row: &PgRow) -> Result<api::RevaluationRule, Status> {
@@ -431,7 +463,7 @@ pub(super) async fn obligation(
         currency: field(&row, "currency")?,
         outstanding: amount_text(&row, "outstanding")?,
         outstanding_eur: amount_text(&row, "outstanding_eur")?,
-        statement_item: field(&row, "statement_item")?,
+        line_id: optional_id_text(&row, "line_id")?,
         class_id: id_text(&row, "class_id")?,
         source: source(&row)?,
     })

@@ -5,61 +5,14 @@ use rust_decimal::Decimal;
 use sqlx::PgConnection;
 use tonic::Status;
 
+use super::form::{self, collect};
 use super::{books, model, storage};
 
-type Totals = BTreeMap<api::StatementItem, Decimal>;
-
-fn add(totals: &mut Totals, item: api::StatementItem, amount: Decimal) -> Result<(), Status> {
-    let prior = totals.entry(item).or_default();
-    *prior = model::add(*prior, amount)?;
-    Ok(())
-}
-
-fn subtotal(
-    totals: &mut Totals,
-    item: api::StatementItem,
-    parts: &[api::StatementItem],
-) -> Result<(), Status> {
-    let amount = parts.iter().try_fold(Decimal::ZERO, |sum, part| {
-        model::add(sum, *totals.get(part).unwrap_or(&Decimal::ZERO))
-    })?;
-    totals.insert(item, amount);
-    Ok(())
-}
-
-fn lines(
-    totals: &Totals,
-    previous: Option<&[api::StatementLine]>,
-    items: &[api::StatementItem],
-) -> Vec<api::StatementLine> {
-    items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| api::StatementLine {
-            item: *item as i32,
-            form_row: index as i32 + 1,
-            amount_eur: totals
-                .get(item)
-                .unwrap_or(&Decimal::ZERO)
-                .normalize()
-                .to_string(),
-            previous_amount_eur: previous
-                .map(|lines| {
-                    lines
-                        .iter()
-                        .find(|line| line.item == *item as i32)
-                        .map(|line| line.amount_eur.clone())
-                        .unwrap_or_else(|| "0".into())
-                })
-                .unwrap_or_default(),
-        })
-        .collect()
-}
+type Details = BTreeMap<String, Decimal>;
 
 fn income(
     workspace: &api::Workspace,
 ) -> Result<(Vec<api::StatementLine>, Vec<api::CategoryTotal>), Status> {
-    use api::StatementItem as Item;
     let mut amounts: BTreeMap<String, Decimal> = BTreeMap::new();
     for posting in &workspace.postings {
         for line in &posting.lines {
@@ -70,69 +23,26 @@ fn income(
             *value = model::add(*value, model::eur(&line.amount_eur)?)?;
         }
     }
-    let mut totals = Totals::new();
+    let mut details = Details::new();
     let mut categories = Vec::new();
     for category in &workspace.categories {
         let Some(amount) = amounts.remove(&category.id) else { continue };
-        let kind = model::choice(category.kind, "category kind")?;
-        if let Some(item) = model::category_statement_item(kind, category.statement_item)? {
-            add(&mut totals, item, amount)?;
+        // A category without a line stays outside the tax base.
+        if !category.line_id.is_empty() {
+            collect(&mut details, &category.line_id, amount)?;
         }
         categories.push(api::CategoryTotal {
             category_id: category.id.clone(),
             name: category.name.clone(),
             kind: category.kind,
-            statement_item: category.statement_item,
+            line_id: category.line_id.clone(),
             amount_eur: amount.normalize().to_string(),
         });
     }
     if !amounts.is_empty() {
         return Err(Status::data_loss("A posting line refers to an unknown category"));
     }
-    subtotal(
-        &mut totals,
-        Item::TotalIncome,
-        &[
-            Item::GoodsSales,
-            Item::ProductsAndServices,
-            Item::OtherIncome,
-        ],
-    )?;
-    subtotal(
-        &mut totals,
-        Item::TotalExpense,
-        &[
-            Item::StockPurchases,
-            Item::Services,
-            Item::Wages,
-            Item::InsuranceAndContributions,
-            Item::SocialFundExpense,
-            Item::OtherExpense,
-        ],
-    )?;
-    let difference = model::subtract(totals[&Item::TotalIncome], totals[&Item::TotalExpense])?;
-    totals.insert(Item::IncomeLessExpense, difference);
-    Ok((
-        lines(
-            &totals,
-            None,
-            &[
-                Item::GoodsSales,
-                Item::ProductsAndServices,
-                Item::OtherIncome,
-                Item::TotalIncome,
-                Item::StockPurchases,
-                Item::Services,
-                Item::Wages,
-                Item::InsuranceAndContributions,
-                Item::SocialFundExpense,
-                Item::OtherExpense,
-                Item::TotalExpense,
-                Item::IncomeLessExpense,
-            ],
-        ),
-        categories,
-    ))
+    Ok((form::evaluate(&workspace.form_lines, api::Statement::IncomeAndExpenses, &details, None)?, categories))
 }
 
 /// The profile class an item names.
@@ -140,114 +50,51 @@ pub(super) fn item_class<'a>(classes: &'a [api::BookClass], id: &str) -> Result<
     classes.iter().find(|class| class.id == id).ok_or_else(|| Status::data_loss("A book item names a missing class"))
 }
 
+/// The line of money in transit, required once money is in transit.
+fn transit_line(workspace: &api::Workspace, transit: Decimal) -> Result<Option<&str>, Status> {
+    let line = workspace.settings.as_ref().map(|settings| settings.transit_line_id.as_str()).unwrap_or_default();
+    if line.is_empty() && !transit.is_zero() {
+        return Err(Status::failed_precondition("Select the statement line of money in transit in the accounting settings"));
+    }
+    Ok((!line.is_empty()).then_some(line))
+}
+
 fn assets(
     workspace: &api::Workspace,
     transit: Decimal,
     previous: Option<&api::Statements>,
 ) -> Result<Vec<api::StatementLine>, Status> {
-    use api::StatementItem as Item;
-    let mut totals = Totals::new();
+    let mut details = Details::new();
     for account in &workspace.cash_accounts {
         let amount = model::eur(&account.balance_eur)?;
-        match model::choice::<api::CashAccountKind>(account.kind, "cash account kind")? {
-            api::CashAccountKind::Cash => add(&mut totals, Item::Cash, amount)?,
-            api::CashAccountKind::Bank if model::money(amount, "EUR")?.is_negative() => {
-                add(&mut totals, Item::Loans, model::negate(amount, "EUR")?)?
+        let bank = model::choice::<api::CashAccountKind>(account.kind, "cash account kind")? == api::CashAccountKind::Bank;
+        if bank && model::money(amount, "EUR")?.is_negative() {
+            // An overdrawn bank account is a liability, not a negative asset.
+            if account.overdraft_line_id.is_empty() {
+                return Err(Status::failed_precondition(format!("Select the overdraft line of the overdrawn account {}", account.name)));
             }
-            api::CashAccountKind::Bank => add(&mut totals, books::cash_statement_item(api::CashAccountKind::Bank, account.statement_item)?, amount)?,
-            api::CashAccountKind::Unspecified => {
-                return Err(Status::data_loss("An account has an unspecified kind"));
-            }
+            collect(&mut details, &account.overdraft_line_id, model::subtract(Decimal::ZERO, amount)?)?;
+        } else {
+            collect(&mut details, &account.line_id, amount)?;
         }
     }
     for obligation in &workspace.obligations {
-        let kind: api::ObligationKind = model::choice(obligation.kind, "obligation kind")?;
         let class = item_class(&workspace.classes, &obligation.class_id)?;
-        let item = super::obligations::statement_item(kind, class, obligation.statement_item)?;
-        add(&mut totals, item, model::eur(&obligation.outstanding_eur)?)?;
+        collect(&mut details, super::obligations::line_id(obligation, class), model::eur(&obligation.outstanding_eur)?)?;
     }
     for register in &workspace.register_items {
         let class = item_class(&workspace.classes, &register.class_id)?;
-        let item = model::class_statement_item(api::ClassBook::Register, class.statement_item)?;
-        add(&mut totals, item, model::eur(&register.value_eur)?)?;
+        collect(&mut details, &class.line_id, model::eur(&register.value_eur)?)?;
     }
-    totals.insert(Item::TransfersInTransit, transit);
-    asset_lines(totals, previous)
-}
-
-fn asset_lines(mut totals: Totals, previous: Option<&api::Statements>) -> Result<Vec<api::StatementLine>, Status> {
-    use api::StatementItem as Item;
-    subtotal(
-        &mut totals,
-        Item::Inventory,
-        &[
-            Item::InventoryMaterials,
-            Item::InventoryGoods,
-            Item::InventoryOther,
-        ],
-    )?;
-    subtotal(
-        &mut totals,
-        Item::ShortTermFinancialAssets,
-        &[
-            Item::Cash,
-            Item::BankBalances,
-            Item::OtherShortTermFinancialAssets,
-        ],
-    )?;
-    subtotal(
-        &mut totals,
-        Item::TotalAssets,
-        &[
-            Item::IntangibleAssets,
-            Item::TangibleAssets,
-            Item::FinancialAssets,
-            Item::Inventory,
-            Item::Receivables,
-            Item::ShortTermFinancialAssets,
-            Item::TransfersInTransit,
-            Item::ActiveValuationAdjustment,
-        ],
-    )?;
-    subtotal(
-        &mut totals,
-        Item::TotalLiabilities,
-        &[
-            Item::Provisions,
-            Item::Payables,
-            Item::Loans,
-            Item::PassiveValuationAdjustment,
-        ],
-    )?;
-    let difference = model::subtract(totals[&Item::TotalAssets], totals[&Item::TotalLiabilities])?;
-    totals.insert(Item::AssetsLessLiabilities, difference);
-    Ok(lines(
-        &totals,
+    if let Some(line) = transit_line(workspace, transit)? {
+        collect(&mut details, line, transit)?;
+    }
+    form::evaluate(
+        &workspace.form_lines,
+        api::Statement::AssetsAndLiabilities,
+        &details,
         previous.map(|value| value.assets_and_liabilities.as_slice()),
-        &[
-            Item::IntangibleAssets,
-            Item::TangibleAssets,
-            Item::FinancialAssets,
-            Item::Inventory,
-            Item::InventoryMaterials,
-            Item::InventoryGoods,
-            Item::InventoryOther,
-            Item::Receivables,
-            Item::ShortTermFinancialAssets,
-            Item::Cash,
-            Item::BankBalances,
-            Item::OtherShortTermFinancialAssets,
-            Item::TransfersInTransit,
-            Item::ActiveValuationAdjustment,
-            Item::TotalAssets,
-            Item::Provisions,
-            Item::Payables,
-            Item::Loans,
-            Item::PassiveValuationAdjustment,
-            Item::TotalLiabilities,
-            Item::AssetsLessLiabilities,
-        ],
-    ))
+    )
 }
 
 pub(super) async fn comparatives(connection: &mut PgConnection, schema: i64, period: i64) -> Result<Option<api::Comparatives>, Status> {
@@ -256,34 +103,32 @@ pub(super) async fn comparatives(connection: &mut PgConnection, schema: i64, per
     value.map(serde_json::from_value).transpose().map_err(crate::error::internal)
 }
 
-fn normalize_comparatives(values: &[api::StatementLine]) -> Result<Vec<api::StatementLine>, Status> {
-    use api::StatementItem as Item;
-    let mut supplied = Totals::new();
-    let mut totals = Totals::new();
-    for line in values {
-        let item = model::choice(line.item, "comparative statement item")?;
-        let amount = model::eur(&line.amount_eur)?;
-        if supplied.insert(item, amount).is_some() {
-            return Err(Status::invalid_argument("A comparative statement item is repeated"));
+/// Comparative balances on the current form: detail asset and liability lines
+/// are entered, totals are calculated and checked when supplied. Only money in
+/// transit may be negative.
+fn normalize_comparatives(lines: &[api::FormLine], transit_line: &str, values: &[api::StatementLine]) -> Result<Vec<api::StatementLine>, Status> {
+    let mut supplied = Details::new();
+    let mut details = Details::new();
+    for value in values {
+        let amount = model::eur(&value.amount_eur)?;
+        if supplied.insert(value.line_id.clone(), amount).is_some() {
+            return Err(Status::invalid_argument("A comparative statement line is repeated"));
         }
-        match item {
-            Item::IntangibleAssets | Item::TangibleAssets | Item::FinancialAssets | Item::InventoryMaterials
-            | Item::InventoryGoods | Item::InventoryOther | Item::Receivables | Item::Cash | Item::BankBalances
-            | Item::OtherShortTermFinancialAssets | Item::TransfersInTransit | Item::ActiveValuationAdjustment
-            | Item::Provisions | Item::Payables | Item::Loans | Item::PassiveValuationAdjustment => {
-                if model::money(amount, "EUR")?.is_negative() && item != Item::TransfersInTransit {
-                    return Err(Status::invalid_argument("Comparative assets and liabilities must be nonnegative; use the appropriate liability category for an overdraft"));
-                }
-                totals.insert(item, amount);
-            }
-            Item::Inventory | Item::ShortTermFinancialAssets | Item::TotalAssets | Item::TotalLiabilities | Item::AssetsLessLiabilities => {}
-            _ => return Err(Status::invalid_argument("Use an asset or liability statement item for comparative balances")),
+        let line = lines
+            .iter()
+            .find(|line| line.id == value.line_id && !line.archived && line.statement == api::Statement::AssetsAndLiabilities as i32)
+            .ok_or_else(|| Status::invalid_argument("Use a current asset or liability line of the statement form for comparative balances"))?;
+        if line.section == 0 {
+            continue;
         }
+        if model::money(amount, "EUR")?.is_negative() && line.id != transit_line {
+            return Err(Status::invalid_argument("Comparative assets and liabilities must be nonnegative; use the appropriate liability line for an overdraft"));
+        }
+        details.insert(line.id.clone(), amount);
     }
-    let result = asset_lines(totals, None)?;
+    let result = form::evaluate(lines, api::Statement::AssetsAndLiabilities, &details, None)?;
     for line in &result {
-        let item = model::choice(line.item, "comparative statement item")?;
-        if let Some(amount) = supplied.get(&item) {
+        if let Some(amount) = supplied.get(&line.line_id) {
             if !model::money(*amount, "EUR")?.eq(&model::money(model::eur(&line.amount_eur)?, "EUR")?).map_err(Status::out_of_range)? {
                 return Err(Status::invalid_argument("Comparative totals do not match the individual balances"));
             }
@@ -292,7 +137,7 @@ fn normalize_comparatives(values: &[api::StatementLine]) -> Result<Vec<api::Stat
     Ok(result)
 }
 
-fn normalize_comparative_input(input: &mut api::Comparatives, starts_on: jiff::civil::Date) -> Result<(), Status> {
+fn normalize_comparative_input(input: &mut api::Comparatives, starts_on: jiff::civil::Date, lines: &[api::FormLine], transit_line: &str) -> Result<(), Status> {
     input.source_reference = model::text(&input.source_reference, "previous statement reference or reason for omission", !input.omitted, 4096)?;
     if input.omitted {
         if !input.previous_starts_on.is_empty() || !input.previous_ends_on.is_empty() || !input.balances.is_empty() {
@@ -305,7 +150,7 @@ fn normalize_comparative_input(input: &mut api::Comparatives, starts_on: jiff::c
     if starts > ends || ends.tomorrow().map_err(|_| Status::out_of_range("Previous period end is out of range"))? != starts_on {
         return Err(Status::invalid_argument("The comparative period must immediately precede the initial period"));
     }
-    input.balances = normalize_comparatives(&input.balances)?;
+    input.balances = normalize_comparatives(lines, transit_line, &input.balances)?;
     Ok(())
 }
 
@@ -318,7 +163,9 @@ pub(super) async fn save_comparatives(connection: &mut PgConnection, schema: i64
     let current = comparatives(connection, schema, period.id).await?;
     let revision = current.as_ref().map(|value| value.revision.as_str()).unwrap_or("");
     if input.revision != revision { return Err(Status::aborted("Comparative balances changed; reload them before saving")); }
-    normalize_comparative_input(&mut input, period.starts_on)?;
+    let lines = storage::form_lines(connection, schema).await?;
+    let settings = books::settings(connection, schema).await?;
+    normalize_comparative_input(&mut input, period.starts_on, &lines, &settings.transit_line_id)?;
     let revision = model::optional_id(revision, "comparatives revision")?.unwrap_or(0)
         .checked_add(1).ok_or_else(|| Status::out_of_range("Comparatives revision exhausted"))?;
     input.revision = revision.to_string();
@@ -413,53 +260,53 @@ mod tests {
     use super::*;
     use rust_decimal_macros::dec;
 
+    use super::form::standard_form;
+
+    fn amount(lines: &[api::StatementLine], line: u32) -> Decimal {
+        model::eur(&lines.iter().find(|value| value.line_id == line.to_string()).unwrap().amount_eur).unwrap()
+    }
+
+    fn balance(line: u32, value: &str) -> api::StatementLine {
+        api::StatementLine { line_id: line.to_string(), amount_eur: value.into(), ..Default::default() }
+    }
+
     #[test]
     fn comparative_omission_is_explicit_and_does_not_mean_zero_balances() {
+        let lines = standard_form();
         let starts = "2026-01-01".parse().unwrap();
         let mut input = api::Comparatives { period_id: "1".into(), revision: "3".into(), omitted: true, source_reference: "New business".into(), ..Default::default() };
-        normalize_comparative_input(&mut input, starts).unwrap();
+        normalize_comparative_input(&mut input, starts, &lines, "21").unwrap();
         assert!(input.balances.is_empty());
         assert!(input.previous_starts_on.is_empty());
         assert!(input.previous_ends_on.is_empty());
         assert_eq!(input.revision, "3");
-        input.balances.push(api::StatementLine { item: api::StatementItem::Cash as i32, amount_eur: "0".into(), ..Default::default() });
-        assert!(normalize_comparative_input(&mut input, starts).is_err());
+        input.balances.push(balance(18, "0"));
+        assert!(normalize_comparative_input(&mut input, starts, &lines, "21").is_err());
         input.balances.clear();
         input.previous_starts_on = "2025-01-01".into();
         input.previous_ends_on = "2025-12-31".into();
-        assert!(normalize_comparative_input(&mut input, starts).is_err());
+        assert!(normalize_comparative_input(&mut input, starts, &lines, "21").is_err());
         input.omitted = false;
-        normalize_comparative_input(&mut input, starts).unwrap();
+        normalize_comparative_input(&mut input, starts, &lines, "21").unwrap();
         assert_eq!(input.balances.len(), 21);
         assert!(input.balances.iter().all(|line| line.amount_eur == "0"));
     }
 
     #[test]
     fn comparative_totals_are_calculated_without_double_counting_and_checked_when_supplied() {
-        use api::StatementItem as Item;
-        let line = |item: Item, value: &str| api::StatementLine { item: item as i32, amount_eur: value.into(), ..Default::default() };
-        let mut supplied = vec![line(Item::Cash, "100"), line(Item::InventoryGoods, "300"), line(Item::TransfersInTransit, "-10"), line(Item::Loans, "500")];
-        let result = normalize_comparatives(&supplied).unwrap();
-        assert_eq!(amount(&result, Item::TotalAssets), dec!(390));
-        assert_eq!(amount(&result, Item::TotalLiabilities), dec!(500));
-        assert_eq!(amount(&result, Item::AssetsLessLiabilities), dec!(-110));
-        assert_eq!(normalize_comparatives(&result).unwrap(), result);
-        supplied.push(line(Item::TotalAssets, "400"));
-        assert!(normalize_comparatives(&supplied).is_err());
-        assert!(normalize_comparatives(&[line(Item::Cash, "-1")]).is_err());
-        assert!(normalize_comparatives(&[line(Item::Cash, "1"), line(Item::Cash, "1")]).is_err());
-        assert!(normalize_comparatives(&[line(Item::GoodsSales, "1")]).is_err());
-    }
-
-    fn amount(lines: &[api::StatementLine], item: api::StatementItem) -> Decimal {
-        model::eur(
-            &lines
-                .iter()
-                .find(|line| line.item == item as i32)
-                .unwrap()
-                .amount_eur,
-        )
-        .unwrap()
+        let lines = standard_form();
+        let mut supplied = vec![balance(18, "100"), balance(28, "300"), balance(21, "-10"), balance(35, "500")];
+        let result = normalize_comparatives(&lines, "21", &supplied).unwrap();
+        assert_eq!(amount(&result, 22), dec!(390));
+        assert_eq!(amount(&result, 25), dec!(500));
+        assert_eq!(amount(&result, 26), dec!(-110));
+        assert_eq!(normalize_comparatives(&lines, "21", &result).unwrap(), result);
+        supplied.push(balance(22, "400"));
+        assert!(normalize_comparatives(&lines, "21", &supplied).is_err());
+        assert!(normalize_comparatives(&lines, "21", &[balance(18, "-1")]).is_err());
+        assert!(normalize_comparatives(&lines, "", &[balance(21, "-1")]).is_err(), "only the selected transit line may be negative");
+        assert!(normalize_comparatives(&lines, "21", &[balance(18, "1"), balance(18, "1")]).is_err());
+        assert!(normalize_comparatives(&lines, "21", &[balance(1, "1")]).is_err());
     }
 
     #[test]
@@ -470,19 +317,20 @@ mod tests {
             amount_eur: amount.into(),
             ..Default::default()
         };
-        let row = |id: &str, kind: api::CategoryKind, item: i32| api::Category {
+        let row = |id: &str, kind: api::CategoryKind, line: &str| api::Category {
             id: id.into(),
             name: format!("Category {id}"),
             kind: kind as i32,
-            statement_item: item,
+            line_id: line.into(),
             archived: false,
             revision: "1".into(),
         };
         let workspace = api::Workspace {
+            form_lines: standard_form(),
             categories: vec![
-                row("1", api::CategoryKind::Income, api::StatementItem::ProductsAndServices as i32),
-                row("2", api::CategoryKind::Income, 0),
-                row("3", api::CategoryKind::Expense, api::StatementItem::OtherExpense as i32),
+                row("1", api::CategoryKind::Income, "2"),
+                row("2", api::CategoryKind::Income, ""),
+                row("3", api::CategoryKind::Expense, "10"),
             ],
             postings: vec![
                 api::Posting {
@@ -498,117 +346,86 @@ mod tests {
                     ],
                     ..Default::default()
                 },
-                api::Posting {
-                    lines: vec![category("1", "-20")],
-                    ..Default::default()
-                },
-                api::Posting {
-                    lines: vec![category("3", "30")],
-                    ..Default::default()
-                },
+                api::Posting { lines: vec![category("1", "-20")], ..Default::default() },
+                api::Posting { lines: vec![category("3", "30")], ..Default::default() },
             ],
             ..Default::default()
         };
         let (lines, categories) = income(&workspace).unwrap();
         // The category outside the tax base is reported but not in the result.
         assert_eq!(categories.iter().map(|total| total.amount_eur.as_str()).collect::<Vec<_>>(), ["80", "23", "30"]);
-        assert_eq!(amount(&lines, api::StatementItem::TotalIncome), dec!(80));
-        assert_eq!(amount(&lines, api::StatementItem::TotalExpense), dec!(30));
-        assert_eq!(
-            amount(&lines, api::StatementItem::IncomeLessExpense),
-            dec!(50)
-        );
+        assert_eq!(amount(&lines, 4), dec!(80));
+        assert_eq!(amount(&lines, 11), dec!(30));
+        assert_eq!(amount(&lines, 12), dec!(50));
+        assert_eq!(lines.len(), 12);
         assert_eq!(lines.last().unwrap().form_row, 12);
+    }
+
+    fn class(id: &str, line: u32) -> api::BookClass {
+        api::BookClass { id: id.into(), book: api::ClassBook::Register as i32, line_id: line.to_string(), ..Default::default() }
     }
 
     #[test]
     fn overdrafts_are_liabilities_and_inventory_subtotals_are_not_counted_twice() {
-        let workspace = api::Workspace {
+        let register = |class: &str, value: &str| api::RegisterItem { class_id: class.into(), value_eur: value.into(), ..Default::default() };
+        let mut workspace = api::Workspace {
+            form_lines: standard_form(),
+            settings: Some(api::Settings { transit_line_id: "21".into(), ..Default::default() }),
             cash_accounts: vec![api::CashAccount {
                 kind: api::CashAccountKind::Bank as i32,
+                line_id: "19".into(),
+                overdraft_line_id: "35".into(),
                 balance_eur: "-10".into(),
                 ..Default::default()
             }],
-            register_items: vec![
-                api::RegisterItem {
-                    class_id: "1".into(),
-                    value_eur: "100".into(),
-                    ..Default::default()
-                },
-                api::RegisterItem {
-                    class_id: "2".into(),
-                    value_eur: "20".into(),
-                    ..Default::default()
-                },
-                api::RegisterItem {
-                    class_id: "3".into(),
-                    value_eur: "5".into(),
-                    ..Default::default()
-                },
-            ],
-            classes: [api::StatementItem::InventoryGoods, api::StatementItem::InventoryMaterials, api::StatementItem::Payables]
-                .into_iter().enumerate().map(|(index, item)| api::BookClass {
-                    id: (index + 1).to_string(),
-                    book: api::ClassBook::Register as i32,
-                    statement_item: item as i32,
-                    ..Default::default()
-                }).collect(),
+            register_items: vec![register("1", "100"), register("2", "20"), register("3", "5")],
+            classes: vec![class("1", 28), class("2", 27), class("3", 23)],
             ..Default::default()
         };
         let lines = assets(&workspace, dec!(7), None).unwrap();
-        assert_eq!(amount(&lines, api::StatementItem::Inventory), dec!(120));
-        assert_eq!(
-            amount(&lines, api::StatementItem::BankBalances),
-            Decimal::ZERO
-        );
-        assert_eq!(amount(&lines, api::StatementItem::Loans), dec!(10));
-        assert_eq!(amount(&lines, api::StatementItem::TotalAssets), dec!(127));
-        assert_eq!(
-            amount(&lines, api::StatementItem::TotalLiabilities),
-            dec!(15)
-        );
-        assert_eq!(
-            amount(&lines, api::StatementItem::AssetsLessLiabilities),
-            dec!(112)
-        );
+        assert_eq!(amount(&lines, 16), dec!(120));
+        assert_eq!(amount(&lines, 19), Decimal::ZERO);
+        assert_eq!(amount(&lines, 35), dec!(10));
+        assert_eq!(amount(&lines, 22), dec!(127));
+        assert_eq!(amount(&lines, 25), dec!(15));
+        assert_eq!(amount(&lines, 26), dec!(112));
+        assert_eq!(lines.len(), 21);
         assert_eq!(lines.last().unwrap().form_row, 21);
         assert!(lines.iter().all(|line| line.previous_amount_eur.is_empty()));
+        workspace.cash_accounts[0].overdraft_line_id.clear();
+        assert!(assets(&workspace, dec!(7), None).is_err(), "an overdraft needs its line");
+        workspace.cash_accounts[0].balance_eur = "0".into();
+        workspace.settings = None;
+        assert!(assets(&workspace, dec!(7), None).is_err(), "money in transit needs its line");
+        assert!(assets(&workspace, Decimal::ZERO, None).is_ok());
     }
 
     #[test]
     fn previous_period_values_come_from_the_closed_snapshot() {
-        let previous = api::Statements {
-            assets_and_liabilities: vec![api::StatementLine {
-                item: api::StatementItem::Cash as i32,
-                amount_eur: "12.34".into(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let lines = assets(&api::Workspace::default(), Decimal::ZERO, Some(&previous)).unwrap();
-        let cash = lines
-            .iter()
-            .find(|line| line.item == api::StatementItem::Cash as i32)
-            .unwrap();
+        let previous = api::Statements { assets_and_liabilities: vec![balance(18, "12.34")], ..Default::default() };
+        let workspace = api::Workspace { form_lines: standard_form(), ..Default::default() };
+        let lines = assets(&workspace, Decimal::ZERO, Some(&previous)).unwrap();
+        let cash = lines.iter().find(|line| line.line_id == "18").unwrap();
         assert_eq!(cash.previous_amount_eur, "12.34");
         assert_eq!(cash.amount_eur, "0");
+        assert_eq!(cash.label, "Line 18");
     }
 
     #[test]
-    fn term_deposit_is_reported_once_in_the_selected_category() {
-        use api::StatementItem as Item;
+    fn term_deposit_is_reported_once_in_the_selected_line() {
         let workspace = api::Workspace {
+            form_lines: standard_form(),
             cash_accounts: vec![api::CashAccount {
                 kind: api::CashAccountKind::Bank as i32,
-                statement_item: Item::FinancialAssets as i32,
+                line_id: "15".into(),
                 balance_eur: "10000".into(),
                 ..Default::default()
             }],
             ..Default::default()
         };
         let lines = assets(&workspace, Decimal::ZERO, None).unwrap();
-        assert_eq!(amount(&lines, Item::FinancialAssets), dec!(10000));
-        assert_eq!(amount(&lines, Item::BankBalances), Decimal::ZERO);
-        assert_eq!(amount(&lines, Item::TotalAssets), dec!(10000));
+        assert_eq!(amount(&lines, 15), dec!(10000));
+        assert_eq!(amount(&lines, 19), Decimal::ZERO);
+        assert_eq!(amount(&lines, 22), dec!(10000));
     }
 }

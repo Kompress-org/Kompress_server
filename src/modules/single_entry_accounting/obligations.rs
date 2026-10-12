@@ -18,10 +18,8 @@ pub(super) fn class_book(kind: api::ObligationKind) -> api::ClassBook {
 
 /// The statement line of an obligation: its own when it names one, otherwise
 /// its class's.
-pub(super) fn statement_item(kind: api::ObligationKind, class: &api::BookClass, value: i32) -> Result<api::StatementItem, Status> {
-    let selected = if value == 0 { class.statement_item } else { value };
-    model::class_statement_item(class_book(kind), selected)
-        .map_err(|_| Status::invalid_argument("The statement classification must match the obligation's asset or liability side"))
+pub(super) fn line_id<'a>(obligation: &'a api::Obligation, class: &'a api::BookClass) -> &'a str {
+    if obligation.line_id.is_empty() { &class.line_id } else { &obligation.line_id }
 }
 
 /// Saves a receivable or payable. Its value comes from posting lines; a new
@@ -56,8 +54,8 @@ pub(super) async fn save(
         None => None,
     };
     let class = super::books::assigned_class(connection, schema, &input.class_id, class_book(kind), previous.as_ref().map(|value| value.class_id.as_str())).await?;
-    // Zero follows the class's statement line, also after the class changes.
-    statement_item(kind, &storage::book_class(connection, schema, class).await?, input.statement_item)?;
+    // An empty line follows the class's statement line, also after the class changes.
+    let line = super::form::optional_line(connection, schema, &input.line_id, super::form::class_sections(class_book(kind)), "receivable or payable").await?;
     let id = if let (Some(id), Some(previous)) = (id, previous) {
         if request.posting.is_some() {
             return Err(Status::invalid_argument(
@@ -88,12 +86,12 @@ pub(super) async fn save(
         sqlx::query(
             "UPDATE single_entry_obligations SET kind = $3, document_number = $4, counterparty = $5, issued_on = $6, due_on = $7,
                 description = $8, currency = $9, source_table_id = $10, source_record_id = $11, source_revision = $12,
-                class_id = $13, statement_item = $14, revision = revision + 1
+                class_id = $13, line_id = $14, revision = revision + 1
              WHERE schema_id = $1 AND id = $2",
         ).bind(schema).bind(id).bind(kind.storage()).bind(document).bind(counterparty).bind(issued.to_sqlx()).bind(due.to_sqlx())
             .bind(description).bind(&input.currency)
             .bind(source.map(|value| value.table)).bind(source.map(|value| value.record)).bind(source.map(|value| value.revision))
-            .bind(class).bind(input.statement_item)
+            .bind(class).bind(line)
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
         id
     } else {
@@ -105,12 +103,12 @@ pub(super) async fn save(
         sqlx::query_scalar(
             "INSERT INTO single_entry_obligations
                 (schema_id, kind, document_number, counterparty, issued_on, due_on, description, currency,
-                 source_table_id, source_record_id, source_revision, created_by, class_id, statement_item)
+                 source_table_id, source_record_id, source_revision, created_by, class_id, line_id)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id",
         ).bind(schema).bind(kind.storage()).bind(document).bind(counterparty).bind(issued.to_sqlx()).bind(due.to_sqlx())
             .bind(description).bind(&input.currency)
             .bind(source.map(|value| value.table)).bind(source.map(|value| value.record)).bind(source.map(|value| value.revision)).bind(actor)
-            .bind(class).bind(input.statement_item)
+            .bind(class).bind(line)
             .fetch_one(&mut *connection).await.map_err(crate::error::internal)?
     };
     record_revision(connection, schema, id, actor).await?;

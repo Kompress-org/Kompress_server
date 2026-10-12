@@ -27,6 +27,65 @@ mod single_entry_scenarios {
     use tonic::{Code, Request};
     use uuid::Uuid;
 
+    /// The lines of the standard Slovak form, created as the client's standard set would be.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    enum S {
+        GoodsSales, ProductsAndServices, OtherIncome, TotalIncome, StockPurchases, Services, Wages,
+        InsuranceAndContributions, SocialFundExpense, OtherExpense, TotalExpense, IncomeLessExpense,
+        IntangibleAssets, TangibleAssets, FinancialAssets, Inventory, InventoryMaterials, InventoryGoods,
+        InventoryOther, Receivables, ShortTermFinancialAssets, Cash, BankBalances, OtherShortTermFinancialAssets,
+        TransfersInTransit, ActiveValuationAdjustment, TotalAssets, Provisions, Payables, Loans,
+        PassiveValuationAdjustment, TotalLiabilities, AssetsLessLiabilities,
+    }
+
+    /// Form lines in form order with their section, or with their parts for a
+    /// total. Totals follow the lines they add.
+    fn standard_form() -> Vec<(book::Statement, Option<book::LineSection>, S, Vec<(S, bool)>)> {
+        use book::{LineSection as L, Statement as St};
+        let detail = |statement, section, line| (statement, Some(section), line, Vec::new());
+        let total = |statement, line, parts: &[(S, bool)]| (statement, None, line, parts.to_vec());
+        let income = St::IncomeAndExpenses;
+        let assets = St::AssetsAndLiabilities;
+        vec![
+            detail(income, L::Income, S::GoodsSales),
+            detail(income, L::Income, S::ProductsAndServices),
+            detail(income, L::Income, S::OtherIncome),
+            total(income, S::TotalIncome, &[(S::GoodsSales, false), (S::ProductsAndServices, false), (S::OtherIncome, false)]),
+            detail(income, L::Expense, S::StockPurchases),
+            detail(income, L::Expense, S::Services),
+            detail(income, L::Expense, S::Wages),
+            detail(income, L::Expense, S::InsuranceAndContributions),
+            detail(income, L::Expense, S::SocialFundExpense),
+            detail(income, L::Expense, S::OtherExpense),
+            total(income, S::TotalExpense, &[(S::StockPurchases, false), (S::Services, false), (S::Wages, false),
+                (S::InsuranceAndContributions, false), (S::SocialFundExpense, false), (S::OtherExpense, false)]),
+            total(income, S::IncomeLessExpense, &[(S::TotalIncome, false), (S::TotalExpense, true)]),
+            detail(assets, L::Asset, S::IntangibleAssets),
+            detail(assets, L::Asset, S::TangibleAssets),
+            detail(assets, L::Asset, S::FinancialAssets),
+            detail(assets, L::Asset, S::InventoryMaterials),
+            detail(assets, L::Asset, S::InventoryGoods),
+            detail(assets, L::Asset, S::InventoryOther),
+            total(assets, S::Inventory, &[(S::InventoryMaterials, false), (S::InventoryGoods, false), (S::InventoryOther, false)]),
+            detail(assets, L::Asset, S::Receivables),
+            detail(assets, L::Asset, S::Cash),
+            detail(assets, L::Asset, S::BankBalances),
+            detail(assets, L::Asset, S::OtherShortTermFinancialAssets),
+            total(assets, S::ShortTermFinancialAssets, &[(S::Cash, false), (S::BankBalances, false), (S::OtherShortTermFinancialAssets, false)]),
+            detail(assets, L::Asset, S::TransfersInTransit),
+            detail(assets, L::Asset, S::ActiveValuationAdjustment),
+            total(assets, S::TotalAssets, &[(S::IntangibleAssets, false), (S::TangibleAssets, false), (S::FinancialAssets, false),
+                (S::Inventory, false), (S::Receivables, false), (S::ShortTermFinancialAssets, false),
+                (S::TransfersInTransit, false), (S::ActiveValuationAdjustment, false)]),
+            detail(assets, L::Liability, S::Provisions),
+            detail(assets, L::Liability, S::Payables),
+            detail(assets, L::Liability, S::Loans),
+            detail(assets, L::Liability, S::PassiveValuationAdjustment),
+            total(assets, S::TotalLiabilities, &[(S::Provisions, false), (S::Payables, false), (S::Loans, false), (S::PassiveValuationAdjustment, false)]),
+            total(assets, S::AssetsLessLiabilities, &[(S::TotalAssets, false), (S::TotalLiabilities, true)]),
+        ]
+    }
+
     async fn scenario<F, Fut>(test: F)
     where
         F: FnOnce(Fixture) -> Fut,
@@ -46,6 +105,7 @@ mod single_entry_scenarios {
         profile: String,
         actor: Uuid,
         service: SingleEntryAccountingService,
+        lines: std::collections::BTreeMap<S, String>,
     }
 
     impl Fixture {
@@ -73,7 +133,30 @@ mod single_entry_scenarios {
                 .bind(format!("data:{profile}/*")).execute(&db).await.unwrap();
             rbac::reload(&db).await.unwrap();
             let service = SingleEntryAccountingService { db_pool: db.pool().clone() };
-            Self { db, profile, actor, service }
+            let mut fixture = Self { db, profile, actor, service, lines: Default::default() };
+            let mut rows = std::collections::BTreeMap::new();
+            for (statement, section, line, parts) in standard_form() {
+                let row = rows.entry(statement as i32).or_insert(0);
+                *row += 1;
+                let saved = fixture.service.save_form_line(fixture.request(book::SaveFormLineRequest {
+                    profile_name: fixture.profile.clone(), line: Some(book::FormLine {
+                        statement: statement as i32, form_row: *row, label: format!("{line:?}"),
+                        section: section.map_or(0, |value| value as i32),
+                        parts: parts.iter().map(|(part, subtract)| book::FormLinePart { line_id: fixture.line(*part), subtract: *subtract }).collect(),
+                        ..Default::default()
+                    }),
+                })).await.unwrap().into_inner();
+                fixture.lines.insert(line, saved.id);
+            }
+            fixture.service.save_settings(fixture.request(book::SaveSettingsRequest {
+                profile_name: fixture.profile.clone(),
+                settings: Some(book::Settings { transit_line_id: fixture.line(S::TransfersInTransit), ..Default::default() }),
+            })).await.unwrap();
+            fixture
+        }
+
+        fn line(&self, line: S) -> String {
+            self.lines[&line].clone()
         }
 
         fn request<T>(&self, input: T) -> Request<T> {
@@ -88,34 +171,34 @@ mod single_entry_scenarios {
             })).await.unwrap().into_inner()
         }
 
-        async fn account(&self, name: &str, currency: &str, item: book::StatementItem) -> book::CashAccount {
+        async fn account(&self, name: &str, currency: &str, item: S) -> book::CashAccount {
             self.service.save_cash_account(self.request(book::SaveCashAccountRequest {
                 profile_name: self.profile.clone(), account: Some(book::CashAccount {
                     name: name.into(), currency: currency.into(), kind: book::CashAccountKind::Bank as i32,
-                    statement_item: item as i32, ..Default::default()
+                    line_id: self.line(item), overdraft_line_id: self.line(S::Loans), ..Default::default()
                 }),
             })).await.unwrap().into_inner()
         }
 
-        async fn category(&self, name: &str, kind: book::CategoryKind, item: book::StatementItem) -> String {
+        async fn category(&self, name: &str, kind: book::CategoryKind, item: S) -> String {
             self.service.save_category(self.request(book::SaveCategoryRequest {
                 profile_name: self.profile.clone(), category: Some(book::Category {
-                    name: name.into(), kind: kind as i32, statement_item: item as i32, ..Default::default()
+                    name: name.into(), kind: kind as i32, line_id: self.line(item), ..Default::default()
                 }),
             })).await.unwrap().into_inner().id
         }
 
-        async fn book_class(&self, name: &str, book: book::ClassBook, item: book::StatementItem) -> String {
+        async fn book_class(&self, name: &str, book: book::ClassBook, item: S) -> String {
             self.service.save_book_class(self.request(book::SaveBookClassRequest {
                 profile_name: self.profile.clone(), book_class: Some(book::BookClass {
-                    name: name.into(), book: book as i32, statement_item: item as i32, ..Default::default()
+                    name: name.into(), book: book as i32, line_id: self.line(item), ..Default::default()
                 }),
             })).await.unwrap().into_inner().id
         }
 
         /// The categories of the scenarios, created as the client's standard set would be.
         async fn categories(&self) -> Categories {
-            use book::{CategoryKind as C, StatementItem as S};
+            use book::CategoryKind as C;
             Categories {
                 goods_sales: self.category("Goods sales", C::Income, S::GoodsSales).await,
                 products_and_services: self.category("Products and services", C::Income, S::ProductsAndServices).await,
@@ -188,12 +271,12 @@ mod single_entry_scenarios {
         }
     }
 
-    fn amount(lines: &[book::StatementLine], item: book::StatementItem) -> &str {
-        &lines.iter().find(|line| line.item == item as i32).unwrap().amount_eur
+    fn amount(lines: &[book::StatementLine], item: S) -> &str {
+        &lines.iter().find(|line| line.label == format!("{item:?}")).unwrap().amount_eur
     }
 
     async fn assert_midyear_category_only_reversal(fixture: Fixture, zero_book_line: bool) {
-        use book::{CategoryKind as C, LineTarget as L, PostingKind as K, StatementItem as S};
+        use book::{CategoryKind as C, LineTarget as L, PostingKind as K};
         let period = fixture.period("2026-01-01", "2026-12-31").await;
         let income = fixture.category("Closing income", C::Income, S::OtherIncome).await;
         let expense = fixture.category("Closing expense", C::Expense, S::OtherExpense).await;
@@ -268,7 +351,7 @@ mod single_entry_scenarios {
             let created = fixture.service.save_category(fixture.request(book::SaveCategoryRequest {
                 profile_name: fixture.profile.clone(), category: Some(book::Category {
                     name: "Consulting".into(), kind: book::CategoryKind::Income as i32,
-                    statement_item: book::StatementItem::ProductsAndServices as i32, ..Default::default()
+                    line_id: fixture.line(S::ProductsAndServices), ..Default::default()
                 }),
             })).await.unwrap().into_inner();
             assert_eq!(created.revision, "1");
@@ -322,7 +405,7 @@ mod single_entry_scenarios {
     #[serial_test::serial]
     #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
     async fn refunds_are_corrected_at_closing_and_closed_statements_remain_unchanged() {
-        use book::{PostingKind as K, StatementItem as S};
+        use book::PostingKind as K;
         scenario(|fixture| async move {
         let t = fixture.categories().await;
         let prior = fixture.period("2025-01-01", "2025-12-31").await;
@@ -361,7 +444,7 @@ mod single_entry_scenarios {
     #[serial_test::serial]
     #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
     async fn negative_categories_close_without_reclassification_and_preserve_signed_amounts() {
-        use book::{PostingKind as K, StatementItem as S};
+        use book::PostingKind as K;
         scenario(|fixture| async move {
         let t = fixture.categories().await;
         let period = fixture.period("2026-01-01", "2026-12-31").await;
@@ -389,7 +472,7 @@ mod single_entry_scenarios {
     #[serial_test::serial]
     #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
     async fn currencies_transit_comparatives_and_next_year_preserve_separate_balances() {
-        use book::{PostingKind as K, StatementItem as S};
+        use book::PostingKind as K;
         scenario(|fixture| async move {
         let t = fixture.categories().await;
         let period = fixture.period("2026-01-01", "2026-12-31").await;
@@ -405,13 +488,13 @@ mod single_entry_scenarios {
             profile_name: fixture.profile.clone(), comparatives: Some(book::Comparatives {
                 period_id: period.id.clone(), previous_starts_on: "2025-01-01".into(), previous_ends_on: "2025-12-31".into(),
                 source_reference: "Previous signed statement".into(), balances: vec![book::StatementLine {
-                    item: S::BankBalances as i32, amount_eur: "777".into(), ..Default::default()
+                    line_id: fixture.line(S::BankBalances), amount_eur: "777".into(), ..Default::default()
                 }], ..Default::default()
             }),
         })).await.unwrap().into_inner();
         let imported = fixture.preview(&period).await;
         assert_eq!(amount(&imported.assets_and_liabilities, S::BankBalances), "1090");
-        assert_eq!(imported.assets_and_liabilities.iter().find(|line| line.item == S::BankBalances as i32).unwrap().previous_amount_eur, "777");
+        assert_eq!(imported.assets_and_liabilities.iter().find(|line| line.line_id == fixture.line(S::BankBalances)).unwrap().previous_amount_eur, "777");
         let omit = book::SaveComparativesRequest { profile_name: fixture.profile.clone(), comparatives: Some(book::Comparatives {
             period_id: period.id.clone(), revision: comparison.revision.clone(), omitted: true, source_reference: "Imported into wrong profile".into(), ..Default::default()
         }) };
@@ -465,7 +548,7 @@ mod single_entry_scenarios {
     #[serial_test::serial]
     #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
     async fn company_tables_inventory_and_document_modules_preserve_accounting_evidence() {
-        use book::{StatementItem as S, WorkflowField as F};
+        use book::WorkflowField as F;
         use common::proto::komp_ac::{document_data::SourceRecord, tables_data::{PostTableDataRequest, GetTableDataCountRequest}};
         scenario(|fixture| async move {
             let period = fixture.period("2026-01-01", "2026-12-31").await;
@@ -534,7 +617,7 @@ mod single_entry_scenarios {
 
             let stock = fixture.service.save_register_item(fixture.request(book::SaveRegisterItemRequest {
                 profile_name: fixture.profile.clone(), item: Some(book::RegisterItem {
-                    class_id: fixture.book_class("Goods", book::ClassBook::Register, book::StatementItem::InventoryGoods).await,
+                    class_id: fixture.book_class("Goods", book::ClassBook::Register, S::InventoryGoods).await,
                     name: "Stock counted by accountant".into(),
                     reference: "STOCK-001".into(), quantity_unit: "pieces".into(), ..Default::default()
                 }),

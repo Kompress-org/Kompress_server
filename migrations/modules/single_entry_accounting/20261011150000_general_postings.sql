@@ -37,21 +37,77 @@ ALTER TABLE single_entry_obligations
     DROP COLUMN exchange_rate_evidence,
     DROP COLUMN opening_period_id;
 
+-- The profile's statement form, the counterpart of a double-entry report
+-- definition. A detail line has a `section` and collects the items assigned
+-- to it; a total has none and adds or subtracts its parts. Sections, parts and
+-- archiving are checked in Rust.
+CREATE TABLE single_entry_form_lines (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id),
+    statement TEXT NOT NULL,
+    form_row INTEGER NOT NULL,
+    label TEXT NOT NULL,
+    section TEXT,
+    archived BOOLEAN NOT NULL DEFAULT FALSE,
+    row_revision BIGINT NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (schema_id, id)
+);
+
+-- A form row places one current line, also under concurrent writers.
+CREATE UNIQUE INDEX single_entry_form_lines_row ON single_entry_form_lines (schema_id, statement, form_row) WHERE NOT archived;
+
+CREATE TRIGGER single_entry_form_lines_bump_revision BEFORE UPDATE ON single_entry_form_lines
+FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision();
+
+CREATE TABLE single_entry_form_line_parts (
+    schema_id BIGINT NOT NULL REFERENCES schemas(id),
+    line_id BIGINT NOT NULL,
+    part_id BIGINT NOT NULL,
+    subtract BOOLEAN NOT NULL,
+    PRIMARY KEY (schema_id, line_id, part_id),
+    FOREIGN KEY (schema_id, line_id) REFERENCES single_entry_form_lines(schema_id, id),
+    FOREIGN KEY (schema_id, part_id) REFERENCES single_entry_form_lines(schema_id, id)
+);
+
+CREATE TABLE single_entry_form_line_history (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id),
+    line_id BIGINT NOT NULL,
+    snapshot JSONB NOT NULL,
+    changed_by UUID NOT NULL REFERENCES users(id),
+    changed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (schema_id, line_id) REFERENCES single_entry_form_lines(schema_id, id)
+);
+
+-- Money in transit feeds the profile's selected asset line.
+ALTER TABLE single_entry_settings_history
+    ADD COLUMN transit_line_id BIGINT,
+    ADD FOREIGN KEY (schema_id, transit_line_id) REFERENCES single_entry_form_lines(schema_id, id);
+
+ALTER TABLE single_entry_cash_accounts
+    DROP COLUMN statement_item,
+    ADD COLUMN line_id BIGINT NOT NULL,
+    ADD COLUMN overdraft_line_id BIGINT,
+    ADD FOREIGN KEY (schema_id, line_id) REFERENCES single_entry_form_lines(schema_id, id),
+    ADD FOREIGN KEY (schema_id, overdraft_line_id) REFERENCES single_entry_form_lines(schema_id, id);
+
 -- The profile's income and expense categories, the counterpart of double-entry
--- revenue and expense accounts. `statement_item` is the statement line the
--- category feeds; 0 keeps it outside the tax base.
+-- revenue and expense accounts. `line_id` is the statement line the category
+-- feeds; none keeps it outside the tax base.
 CREATE TABLE single_entry_categories (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     name TEXT NOT NULL,
     kind TEXT NOT NULL,
-    statement_item INTEGER NOT NULL DEFAULT 0,
+    line_id BIGINT,
     archived BOOLEAN NOT NULL DEFAULT FALSE,
     row_revision BIGINT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     -- Names identify categories to people, also under concurrent writers.
     UNIQUE (schema_id, name),
-    UNIQUE (schema_id, id)
+    UNIQUE (schema_id, id),
+    FOREIGN KEY (schema_id, line_id) REFERENCES single_entry_form_lines(schema_id, id)
 );
 
 CREATE TRIGGER single_entry_categories_bump_revision BEFORE UPDATE ON single_entry_categories
@@ -69,20 +125,21 @@ CREATE TABLE single_entry_category_history (
 
 -- The profile's classes of register items, receivables and payables, the
 -- balance-side counterpart of the double-entry account catalogue. `book` is
--- the book whose items a class groups; `statement_item` is the statement line
--- they feed unless an obligation names its own.
+-- the book whose items a class groups; `line_id` is the statement line they
+-- feed unless an obligation names its own.
 CREATE TABLE single_entry_book_classes (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     name TEXT NOT NULL,
     book TEXT NOT NULL,
-    statement_item INTEGER NOT NULL,
+    line_id BIGINT NOT NULL,
     archived BOOLEAN NOT NULL DEFAULT FALSE,
     row_revision BIGINT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     -- Names identify classes to people, also under concurrent writers.
     UNIQUE (schema_id, name),
-    UNIQUE (schema_id, id)
+    UNIQUE (schema_id, id),
+    FOREIGN KEY (schema_id, line_id) REFERENCES single_entry_form_lines(schema_id, id)
 );
 
 CREATE TRIGGER single_entry_book_classes_bump_revision BEFORE UPDATE ON single_entry_book_classes
@@ -105,8 +162,11 @@ ALTER TABLE single_entry_register_items
 
 ALTER TABLE single_entry_obligations
     DROP COLUMN classification,
+    DROP COLUMN statement_item,
     ADD COLUMN class_id BIGINT NOT NULL,
-    ADD FOREIGN KEY (schema_id, class_id) REFERENCES single_entry_book_classes(schema_id, id);
+    ADD COLUMN line_id BIGINT,
+    ADD FOREIGN KEY (schema_id, class_id) REFERENCES single_entry_book_classes(schema_id, id),
+    ADD FOREIGN KEY (schema_id, line_id) REFERENCES single_entry_form_lines(schema_id, id);
 
 -- How a foreign cash account or the obligations of a class are valued at the
 -- closing rate, the counterpart of double-entry currency revaluation rules.

@@ -35,6 +35,8 @@ stored_choice!(ObligationKind { Receivable => "receivable", Payable => "payable"
 stored_choice!(ClassBook { Register => "register", Receivable => "receivable", Payable => "payable" });
 stored_choice!(RevaluationMode { Manual => "manual", Automatic => "automatic", NotApplicable => "not_applicable" });
 stored_choice!(RatePolicy { Published => "published", Saved => "saved" });
+stored_choice!(Statement { IncomeAndExpenses => "income_and_expenses", AssetsAndLiabilities => "assets_and_liabilities" });
+stored_choice!(LineSection { Income => "income", Expense => "expense", Asset => "asset", Liability => "liability" });
 
 pub(super) fn choice<T: TryFrom<i32>>(value: i32, label: &str) -> Result<T, Status> {
     if value == 0 {
@@ -135,56 +137,6 @@ pub(super) fn converted(amount: Decimal, currency: &str, rate: Decimal) -> Resul
     Ok(*round_money(converted, common::proto::komp_ac::table_definition::MoneyRounding::HalfUp).amount())
 }
 
-/// The statement line an income or expense category feeds, or `None` when it
-/// stays outside the tax base.
-pub(super) fn category_statement_item(kind: api::CategoryKind, value: i32) -> Result<Option<api::StatementItem>, Status> {
-    use api::StatementItem as Item;
-    if value == Item::Unspecified as i32 {
-        return Ok(None);
-    }
-    let item: Item = choice(value, "statement item")?;
-    let valid = match kind {
-        api::CategoryKind::Income => matches!(item, Item::GoodsSales | Item::ProductsAndServices | Item::OtherIncome),
-        api::CategoryKind::Expense => matches!(
-            item,
-            Item::StockPurchases | Item::Services | Item::Wages | Item::InsuranceAndContributions
-                | Item::SocialFundExpense | Item::OtherExpense
-        ),
-        api::CategoryKind::Unspecified => false,
-    };
-    if !valid {
-        return Err(Status::invalid_argument(
-            "An income category feeds an income line and an expense category an expense line of the statement",
-        ));
-    }
-    Ok(Some(item))
-}
-
-/// The statement line the items of a class feed. Register items may be
-/// assets or liabilities; receivables and payables stay on their own side.
-pub(super) fn class_statement_item(book: api::ClassBook, value: i32) -> Result<api::StatementItem, Status> {
-    use api::StatementItem as Item;
-    let item: Item = choice(value, "statement item")?;
-    let valid = match book {
-        api::ClassBook::Register => matches!(
-            item,
-            Item::TangibleAssets | Item::IntangibleAssets | Item::FinancialAssets | Item::InventoryMaterials
-                | Item::InventoryGoods | Item::InventoryOther | Item::Cash | Item::OtherShortTermFinancialAssets
-                | Item::Receivables | Item::Payables | Item::ActiveValuationAdjustment
-                | Item::PassiveValuationAdjustment | Item::Provisions
-        ),
-        api::ClassBook::Receivable => matches!(item, Item::Receivables | Item::FinancialAssets | Item::OtherShortTermFinancialAssets),
-        api::ClassBook::Payable => matches!(item, Item::Payables | Item::Loans),
-        api::ClassBook::Unspecified => false,
-    };
-    if !valid {
-        return Err(Status::invalid_argument(
-            "The statement line must suit the class's register, receivables or payables",
-        ));
-    }
-    Ok(item)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,29 +163,5 @@ mod tests {
         assert!(converted(dec!(10), "EUR", dec!(2)).is_err());
         assert!(converted(dec!(10), "USD", Decimal::ZERO).is_err());
         assert!(converted(dec!(10), "AAA", Decimal::ONE).is_err());
-    }
-
-    #[test]
-    fn categories_feed_only_statement_lines_of_their_own_side() {
-        use api::{CategoryKind as Kind, StatementItem as Item};
-        assert_eq!(category_statement_item(Kind::Income, 0).unwrap(), None);
-        assert_eq!(category_statement_item(Kind::Expense, Item::Services as i32).unwrap(), Some(Item::Services));
-        assert_eq!(category_statement_item(Kind::Income, Item::OtherIncome as i32).unwrap(), Some(Item::OtherIncome));
-        assert!(category_statement_item(Kind::Income, Item::Services as i32).is_err());
-        assert!(category_statement_item(Kind::Expense, Item::TotalExpense as i32).is_err());
-        assert!(category_statement_item(Kind::Expense, Item::Cash as i32).is_err());
-        assert!(category_statement_item(Kind::Income, 999).is_err());
-    }
-
-    #[test]
-    fn classes_feed_only_statement_lines_of_their_book() {
-        use api::{ClassBook as Book, StatementItem as Item};
-        assert_eq!(class_statement_item(Book::Register, Item::Provisions as i32).unwrap(), Item::Provisions);
-        assert_eq!(class_statement_item(Book::Register, Item::Payables as i32).unwrap(), Item::Payables);
-        assert_eq!(class_statement_item(Book::Payable, Item::Loans as i32).unwrap(), Item::Loans);
-        assert!(class_statement_item(Book::Receivable, Item::Loans as i32).is_err());
-        assert!(class_statement_item(Book::Payable, Item::Receivables as i32).is_err());
-        assert!(class_statement_item(Book::Register, Item::Services as i32).is_err());
-        assert!(class_statement_item(Book::Register, 0).is_err(), "a class always names its statement line");
     }
 }

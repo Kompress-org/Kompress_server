@@ -129,26 +129,25 @@ pub(super) async fn summary(
         .bind(schema).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     for id in ids {
         let account = storage::cash_account(connection, schema, id, Some(period.ends_on)).await?;
-        let kind: api::CashAccountKind = model::choice(account.kind, "cash account kind")?;
-        let statement_item = books::cash_statement_item(kind, account.statement_item)?;
         let base = api::BookLine {
             book: api::BookKind::CashAccount as i32,
             item_id: account.id,
             label: account.name,
             currency: account.currency,
-            statement_item: statement_item as i32,
+            line_id: account.line_id,
             ..Default::default()
         };
         lines.push(line(base, cash.get(&id).unwrap_or(&Item::default()), false)?);
     }
 
+    let transit_line = books::settings(connection, schema).await?.transit_line_id;
     for (reference, item) in transit.into_iter().filter(|(_, item)| !item.eur.is_empty()) {
         let base = api::BookLine {
             book: api::BookKind::Transit as i32,
             item_id: reference.clone(),
             label: reference,
             currency: "EUR".into(),
-            statement_item: api::StatementItem::TransfersInTransit as i32,
+            line_id: transit_line.clone(),
             ..Default::default()
         };
         lines.push(line(base, &item, false)?);
@@ -165,6 +164,7 @@ pub(super) async fn summary(
         let obligation = storage::obligation(connection, schema, id, Some(period.ends_on)).await?;
         let kind: api::ObligationKind = model::choice(obligation.kind, "obligation kind")?;
         let class = statements::item_class(&classes, &obligation.class_id)?;
+        let line_id = super::obligations::line_id(&obligation, class).to_string();
         let base = api::BookLine {
             book: if kind == api::ObligationKind::Receivable {
                 api::BookKind::Receivable as i32
@@ -175,7 +175,7 @@ pub(super) async fn summary(
             label: obligation.document_number,
             currency: obligation.currency,
             counterparty: obligation.counterparty,
-            statement_item: super::obligations::statement_item(kind, class, obligation.statement_item)? as i32,
+            line_id,
             class_id: obligation.class_id,
             ..Default::default()
         };
@@ -196,7 +196,7 @@ pub(super) async fn summary(
             label: format!("{} {}", register.reference, register.name).trim().to_string(),
             currency: "EUR".into(),
             quantity_unit: register.quantity_unit,
-            statement_item: model::class_statement_item(api::ClassBook::Register, class.statement_item)? as i32,
+            line_id: class.line_id.clone(),
             class_id: register.class_id,
             ..Default::default()
         };
