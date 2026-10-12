@@ -14,3 +14,4 @@ dumps/
 .postgres-data/
 docs/reviews/
 **/*.md
+!/reuse_review.md
