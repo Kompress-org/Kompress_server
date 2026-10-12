@@ -76,6 +76,12 @@ impl ProfileBlueprint for AccountingBlueprint {
         super::tables::CATALOG_TABLES
     }
 
+    fn accounting_currency(&self, settings: &BlueprintSettings) -> Result<Option<&'static rusty_money::iso::Currency>, Status> {
+        decode::<CurrencySettings>(settings)?.accounting_currency.as_deref()
+            .map(|code| crate::column_types::money::require_iso_currency_code(code).map_err(Status::invalid_argument))
+            .transpose()
+    }
+
     fn validate(&self, settings: &BlueprintSettings) -> Result<(), Status> {
         decode::<CurrencySettings>(settings).map(|_| ())
     }

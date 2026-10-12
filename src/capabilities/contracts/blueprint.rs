@@ -17,7 +17,8 @@ pub(crate) struct BlueprintApplyResult {
 
 pub(crate) struct BlueprintPlanContext<'a> {
     pub target_schema_id: Option<i64>,
-    pub profile_settings: &'a BlueprintSettings,
+    /// The destination profile's currency, or else the one the blueprint's accounting engine sets.
+    pub accounting_currency: Option<&'static rusty_money::iso::Currency>,
     pub target_profile_name: &'a str,
     pub tables: &'a [super::TableContract],
     pub created_tables: &'a [&'a super::TableContract],
@@ -144,6 +145,11 @@ pub(crate) trait ProfileBlueprint {
         _settings: &BlueprintSettings,
         _role: super::ModuleColumnRole,
     ) -> Result<Option<String>, Status> {
+        Ok(None)
+    }
+
+    /// The accounting currency the settings set; only an accounting engine reports one.
+    fn accounting_currency(&self, _settings: &BlueprintSettings) -> Result<Option<&'static rusty_money::iso::Currency>, Status> {
         Ok(None)
     }
 

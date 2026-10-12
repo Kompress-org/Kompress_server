@@ -974,9 +974,10 @@ async fn plan_in_tx(
 
     let created_tables = blueprint.tables.iter().zip(&table_operations)
         .filter_map(|(table, operation)| matches!(operation, TableImportOperation::Create).then_some(table)).collect::<Vec<_>>();
+    let accounting_currency = prospective.plan_accounting_currency(tx, target_schema_id, &blueprint.profile.settings).await?;
     let modules = prospective.plan_profile_blueprint(tx, &crate::capabilities::BlueprintPlanContext {
         target_schema_id, target_profile_name: target, tables: &blueprint.tables,
-        created_tables: &created_tables, profile_settings: &blueprint.profile.settings,
+        created_tables: &created_tables, accounting_currency,
     }, &blueprint.profile.settings).await?;
     actions.extend(modules.iter().flat_map(ModuleImportPlan::actions));
     let installed = match target_schema_id {

@@ -55,14 +55,8 @@ impl ProfileBlueprint for RateBlueprint {
         source.validate()?;
         let mut accounting_code = String::new();
         if !source.foreign_currency_sources.is_empty() {
-            let accounting = if let Some(id) = context.target_schema_id {
-                sqlx::query_scalar::<_, Option<String>>("SELECT accounting_currency FROM schemas WHERE id = $1")
-                    .bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?
-            } else { None };
-            let accounting = accounting.or_else(|| context.profile_settings.get("accounting_currency").and_then(serde_json::Value::as_str).map(str::to_owned));
-            let accounting = super::CurrencyCode::from_stored_code(accounting.as_deref()
-                .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-7638d49e15e8"))?)
-                .map_err(|error| Status::invalid_argument(error.to_string()))?;
+            let accounting = super::CurrencyCode::from_iso(context.accounting_currency
+                .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-7638d49e15e8"))?);
             accounting_code = accounting.code().to_owned();
             for binding in &source.foreign_currency_sources {
                 let foreign = super::CurrencyCode::from_stored_code(&binding.currency)

@@ -136,6 +136,18 @@ impl ModuleBlueprint {
         }
     }
 
+    pub(crate) fn accounting_currency(&self, settings: &BlueprintSettings) -> Result<Option<&'static rusty_money::iso::Currency>, Status> {
+        match self {
+            Self::Accounting(module) => ProfileBlueprint::accounting_currency(module, settings),
+            Self::ExchangeRates(module) => ProfileBlueprint::accounting_currency(module, settings),
+            Self::Pricing(module) => ProfileBlueprint::accounting_currency(module, settings),
+            Self::Sales(module) => ProfileBlueprint::accounting_currency(module, settings),
+            Self::DocumentsTypst(module) => ProfileBlueprint::accounting_currency(module, settings),
+            Self::DocumentsText(module) => ProfileBlueprint::accounting_currency(module, settings),
+            Self::SingleEntryAccounting(module) => ProfileBlueprint::accounting_currency(module, settings),
+        }
+    }
+
     pub(crate) fn validate_table(
         &self,
         table: &super::TableContract,
@@ -545,6 +557,30 @@ impl CapabilityRegistry {
             settings.extend(exported);
         }
         Ok(settings)
+    }
+
+    /// The currency import planning sees: the destination profile's own, or
+    /// else the one the blueprint's accounting engine sets. Exclusive roles
+    /// leave at most one engine to report it.
+    pub(crate) async fn plan_accounting_currency(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        target_schema_id: Option<i64>,
+        settings: &BlueprintSettings,
+    ) -> Result<Option<&'static rusty_money::iso::Currency>, Status> {
+        if let Some(schema_id) = target_schema_id {
+            let stored: Option<String> = sqlx::query_scalar("SELECT accounting_currency FROM schemas WHERE id = $1")
+                .bind(schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            if let Some(code) = stored {
+                return crate::column_types::money::require_iso_currency_code(&code).map(Some).map_err(crate::error::internal);
+            }
+        }
+        for provider in self.blueprints() {
+            let owned = owned_settings(&provider, settings);
+            if owned.is_empty() { continue; }
+            if let Some(currency) = provider.accounting_currency(&owned)? { return Ok(Some(currency)); }
+        }
+        Ok(None)
     }
 
     pub(crate) async fn plan_profile_blueprint(

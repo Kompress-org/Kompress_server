@@ -366,6 +366,12 @@ impl ProfileBlueprint for SingleEntryBlueprint {
         &[FIELD]
     }
 
+    fn accounting_currency(&self, settings: &BlueprintSettings) -> Result<Option<&'static rusty_money::iso::Currency>, Status> {
+        crate::column_types::money::require_iso_currency_code(&decode(settings)?.accounting_currency)
+            .map(Some)
+            .map_err(Status::invalid_argument)
+    }
+
     fn validate(&self, settings: &BlueprintSettings) -> Result<(), Status> {
         decode(settings).map(|_| ())
     }
