@@ -632,12 +632,7 @@ fn normalize_data_type(field_type: &str) -> String {
 }
 
 fn ensure_identifier(identifier: &str, kind: &str) -> Result<(), Status> {
-    let valid = !identifier.is_empty()
-        && identifier.len() <= 63
-        && identifier
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
-    if valid {
+    if crate::catalog::shared::object_naming::is_physical_identifier(identifier) {
         Ok(())
     } else {
         Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-910e1ce262c8", &[("v0", format!("{}", kind)), ("v1", format!("{}", identifier))]))

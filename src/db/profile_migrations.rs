@@ -17,7 +17,7 @@ pub(crate) async fn migrate_profile_module(
     let history_name = format!("_sqlx_migrations_{migration_id}");
     if migration_id.is_empty()
         || !migration_id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-        || history_name.len() > 63
+        || history_name.len() > crate::catalog::shared::object_naming::MAX_IDENTIFIER_LENGTH
     {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-94db0bbc586e"));
     }

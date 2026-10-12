@@ -572,7 +572,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
 }
 
 fn validate_physical_identifier(value: &str, kind: &str) -> Result<(), Status> {
-    if value.is_empty() || value.len() > 63 || !value.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_') {
+    if !crate::catalog::shared::object_naming::is_physical_identifier(value) {
         return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-7d0b2b63e80c", &[("v0", format!("{}", kind)), ("v1", format!("{}", value))]));
     }
     Ok(())

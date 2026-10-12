@@ -155,6 +155,30 @@ mod tests {
         }
     }
 
+    /// A computed integer must reach the SQL binder unchanged at every boundary
+    /// of its column type, including past the 2^53 limit of a NumberValue.
+    #[test]
+    fn computed_integers_reach_the_binder_unchanged() {
+        use super::super::integer_value::{bigint_column, integer_column};
+
+        for expected in [i32::MIN, -1, 0, 1, i32::MAX] {
+            let value = request_value("INTEGER", &expected.to_string()).unwrap();
+            assert_eq!(integer_column(value.kind.as_ref().unwrap(), "c").unwrap(), expected);
+        }
+        for expected in [
+            i64::MIN,
+            -9_007_199_254_740_993,
+            0,
+            9_007_199_254_740_993,
+            i64::MAX,
+        ] {
+            let value = request_value("BIGINT", &expected.to_string()).unwrap();
+            assert_eq!(bigint_column(value.kind.as_ref().unwrap(), "c").unwrap(), expected);
+        }
+        assert!(request_value("INTEGER", "2147483648").is_err());
+        assert!(request_value("BIGINT", "9223372036854775808").is_err());
+    }
+
     #[test]
     fn decimals_compare_by_exact_numeric_value() {
         let mapping = mapping("numeric");

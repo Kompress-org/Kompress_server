@@ -22,9 +22,9 @@ No Cargo builds/checks, linters, formatters, existing tests, dependency fetching
 | S01 | P1 | Handwritten Scheme safety parser still precedes Steel AST validation |
 | S02 | P1 | Shared validation crate and server disagree on character semantics |
 | S03 | P1 | SQLx PostgreSQL NUMERIC protocol reimplemented for exact decoding |
-| S04 | P1 | SQL errors converted to strings and reparsed to decide retries |
+| S04 | P1 | **TODO** — SQL errors converted to strings and reparsed to decide retries |
 | S05 | P1 | Insert/update validation preparation has already diverged |
-| S06 | P1 | Integer conversion duplicated; computed BIGINT goes through f64 |
+| S06 | P1 | **DONE** — Integer conversion duplicated; computed BIGINT goes through f64 |
 | S07 | P1 | Structured-search temporal filters bypass typed Jiff bindings |
 | S08 | P2 | SQL identifier escaping copied throughout the server |
 | S09 | P2 | Table resolution and storage lookup repeated |
@@ -58,7 +58,7 @@ No Cargo builds/checks, linters, formatters, existing tests, dependency fetching
 | S37 | P2 | Account aggregate-to-direct balance algebra repeated |
 | S38 | P2 | Live profile copy and portable blueprint import overlap |
 | S39 | P2 | Module blueprint JSON decoding/encoding repeated |
-| S40 | P2 | Physical identifier validators copied across boundaries |
+| S40 | P2 | **DONE** — Physical identifier validators copied across boundaries |
 | S41 | P1 | Idempotency state machines repeated across business APIs |
 | S42 | P2 | Protobuf enum/ID boundary helpers overlap with shared helpers |
 | S43 | P2 | Bounded reqwest body collection copied between integrations |
@@ -66,7 +66,7 @@ No Cargo builds/checks, linters, formatters, existing tests, dependency fetching
 | S45 | P2 | Currency precision checks and scalar money adapters repeated |
 | S46 | P2 | Boolean/quantity script-ledger reconciliation shares plumbing |
 | S47 | P2 | Public row projection/display preparation repeated across read APIs |
-| S48 | P1 | Several numeric boundaries bypass the shared exact decimal parser |
+| S48 | P1 | **DONE** — Several numeric boundaries bypass the shared exact decimal parser |
 | S49 | P1 | rusty-money allocation weights converted by repeated custom logic |
 | S50 | P2 | Steel engine pool adds its own state-contamination contract |
 | S51 | P1 | Custom keyed rate limiter has no hard cardinality limit |
@@ -109,7 +109,9 @@ The server imports validation-core for character counts and display masks, and a
 
 **Verify:** binary and text protocol, sign, zero, extreme scale/weight, malformed payloads, NaN/infinities, values exceeding the coefficient, and sums whose rows fit but whose total does not. Review callers for direct Decimal decoding that bypasses this implementation. Do not remove the exactness requirement merely to reduce code.
 
-### S04 — P1 / Confirmed / LIBRARY ALARM: retry classification reparses diagnostic text
+### S04 — P1 / Confirmed / LIBRARY ALARM: retry classification reparses diagnostic text — **TODO**
+
+**Status (2026-10-13):** TODO, left for later. The text check works today. Planned fix: classify `sqlx::Error` by SQLSTATE (40001/40P01 → `Aborted`) at conversion through `crate::error::database` / `database_context("…")` closures, convert ~1,000 direct `map_err(crate::error::internal)` and ~700 `internal(format!("…{error}"))` database sites plus ~20 local `fn(sqlx::Error) -> Status` helpers, make `from_error` classify wrapped `sqlx::Error`, then delete `is_retryable_transaction_detail` and stop `internal()` from accepting `sqlx::Error` so regressions fail to compile. A sample on `delete_table_data` was built and reverted; the rollout needs `cargo check` to find every site.
 
 **Read:** [error.rs](src/error.rs), lines 10–17 and 109–128; [tables_data/retry.rs](src/tables_data/retry.rs), lines 1–17; insert/update retry loops in [post_table_data.rs](src/tables_data/operations/post_table_data.rs) and [put_table_data.rs](src/tables_data/operations/put_table_data.rs).
 
@@ -129,7 +131,9 @@ Both paths resolve scope/table, deserialize definitions, load mappings/bindings,
 
 **Verify:** account rules on both mutations, aliases renamed or resembling physical names, unknown/duplicate aliases, omitted versus null values, companions, import paths, and script projections. This is a high-value consolidation with a concrete divergence to resolve.
 
-### S06 — P1 / Confirmed: scalar parsing is repeated, and computed BIGINT values lose their exact transport
+### S06 — P1 / Confirmed: scalar parsing is repeated, and computed BIGINT values lose their exact transport — **DONE**
+
+**Status (2026-10-13):** Protobuf integer rules live once in `tables_data/operations/integer_value.rs` (whole numbers, ±(2^53−1) for numbers, full i64 as strings, i32 range), used by insert, update and link `proto_i64`. Computed BIGINT results are passed as exact strings; computed INTEGER results go through the lossless `f64::from(i32)`. A unit test checks i32/i64 bounds and 2^53+1 survive the computed→binder path unchanged.
 
 **Read:** [computed_value.rs](src/tables_data/operations/computed_value.rs), lines 21–37; [post_table_data.rs](src/tables_data/operations/post_table_data.rs), lines 899–946; corresponding put bindings; [link_projections.rs](src/tables_data/operations/link_projections.rs), lines 416–432.
 
@@ -475,7 +479,9 @@ Modules repeat generic map→JSON→typed decoding, typed→JSON→settings enco
 
 **Verify:** missing/default fields, unknown fields, duplicate JSON keys, settings belonging to other modules, legacy normalization, and import/export content preservation. Reuse must not discard fields merely because the current module does not recognize them.
 
-### S40 — P2 / Confirmed: physical identifier validation copied across storage/script/blueprint code
+### S40 — P2 / Confirmed: physical identifier validation copied across storage/script/blueprint code — **DONE**
+
+**Status (2026-10-13):** `object_naming::is_physical_identifier` (built on `MAX_IDENTIFIER_LENGTH`) replaces the identical copies in `copy_profile/portable.rs`, `documents/blueprint.rs` and `steel/snapshot.rs`; each keeps its own error. `profile_migrations.rs` uses the constant instead of `63`. Deliberately different contracts stay separate: `table_structure/query.rs`, capability data-export names (128 bytes, leading letter) and capability registry names.
 
 **Read:** [copy_profile/portable.rs](src/table_definition/operations/copy_profile/portable.rs), `validate_physical_identifier` at line 574; [documents/blueprint.rs](src/documents/blueprint.rs), the same helper at line 812; [steel/snapshot.rs](src/steel/snapshot.rs), `ensure_identifier` at line 634; [table_structure/query.rs](src/table_structure/query.rs), `is_valid_identifier`; [object_naming.rs](src/catalog/shared/object_naming.rs), identifier limits.
 
@@ -555,7 +561,9 @@ Each path loads mappings, capability public projections, value bindings, option 
 
 **Verify:** hidden fields, renamed option aliases, module projections/bindings, empty/null display slots, display-column/value alignment, large integers/decimals, temporal spelling/timezones, archived hits, and search hit counts after authorization filtering.
 
-### S48 — P1 / Confirmed: generic Decimal parsing bypasses a canonical implementation already in common
+### S48 — P1 / Confirmed: generic Decimal parsing bypasses a canonical implementation already in common — **DONE**
+
+**Status (2026-10-13):** Quantity ledger reads, eshop `to_cents`, the inventory API `decimal`, and search exact constraints/number terms now use `parse_decimal_exact`. Script literals, PostgreSQL NUMERIC text and the ECB exponent format remain separate grammars.
 
 **Read:** [quantity_ledger/mod.rs](src/quantity_ledger/mod.rs), `read_column_quantity` at line 25; [eshop/mapping.rs](src/modules/eshop/mapping.rs), `to_cents` at line 191; [common/search.rs](../common/src/search.rs), `canonical_exact_search_value` at line 94 and `canonical_search_number` at line 114; [common/search_light.rs](../common/src/search_light.rs), counterparts; [inventory_valuation/api_contract.rs](src/modules/inventory_valuation/api_contract.rs), `decimal` at line 31. Compare [common/decimal.rs](../common/src/decimal.rs), `parse_decimal_exact`.
 
