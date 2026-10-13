@@ -1,7 +1,6 @@
 -- Received Peppol BIS Billing 3.0 invoices and credit notes. Every value
 -- the standard defines has a column, and every part that can repeat has
--- its own table. The catalog shows the columns by the names given in
--- src/modules/einvoicing/received.rs.
+-- its own table. Users give the columns their own names in the catalog.
 
 CREATE TABLE received_invoices (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

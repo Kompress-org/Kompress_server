@@ -1776,8 +1776,9 @@ mod database {
   </cac:CreditNoteLine>
 </CreditNote>"#;
 
-    /// Switching the module on shows its received tables and adds their
-    /// mappings; switching it off and on again keeps what the user changed.
+    /// Switching the module on shows its received tables by readable names
+    /// and adds their mappings; switching it off and on again keeps what the
+    /// user changed, and a mapping added again uses the user's names.
     #[sqlx::test(migrations = false)]
     async fn switching_the_module_on_creates_the_received_tables(pool: sqlx::PgPool) {
         use crate::modules::xml::service as xml_service;
@@ -1805,6 +1806,40 @@ mod database {
         assert_eq!(changed.table_name, RECEIVED);
         changed.nodes.truncate(3);
         xml_service::put_mapping(&db, changed).await.unwrap();
+        let (table_id, row_version): (i64, i64) = sqlx::query_as(
+            "SELECT id, row_revision FROM table_definitions WHERE table_name = $1 AND deleted = FALSE",
+        )
+        .bind(RECEIVED)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let columns: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, display_name FROM table_definition_columns
+             WHERE table_definition_id = $1 ORDER BY ordinal",
+        )
+        .bind(table_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(columns.iter().any(|(_, name)| name == "Buyer VAT ID"), "{columns:?}");
+        crate::table_definition::set_column_presentation(
+            &db,
+            td::SetColumnPresentationRequest {
+                profile_name: PROFILE.into(),
+                table_name: RECEIVED.into(),
+                columns: columns
+                    .into_iter()
+                    .map(|(column_id, name)| td::ColumnPresentation {
+                        column_id,
+                        alias: if name == "Issue date" { "Datum vystavenia".into() } else { name },
+                    })
+                    .collect(),
+                expected_row_version: row_version,
+            },
+        )
+        .await
+        .unwrap();
+        xml_service::delete_mapping(&db, PROFILE, RECEIVED_CREDIT_NOTE).await.unwrap();
 
         let configure = |modules: &[&str]| {
             crate::capabilities::runtime::configuration::set_configuration(
@@ -1824,6 +1859,8 @@ mod database {
         assert_eq!(kept.nodes.len(), 3);
         let credit_note = xml_service::get_mapping(&db, PROFILE, RECEIVED_CREDIT_NOTE).await.unwrap();
         assert_eq!(credit_note.root_element, "CreditNote");
+        let issue_date = credit_note.nodes.iter().find(|node| node.path == "cbc:IssueDate").unwrap();
+        assert_eq!(issue_date.column, "Datum vystavenia");
     }
 
     /// Every value of a full invoice and of a credit note lands in the
@@ -1912,10 +1949,10 @@ mod database {
         assert_eq!(row("received_invoice_tax_totals", tax_totals[1]).await["Currency"], "CZK");
         let exempt = row("received_invoice_vat", ids["received_invoice_vat"][1]).await;
         assert_eq!(exempt["Exemption reason code"], "VATEX-EU-132");
-        assert_eq!(exempt["Tax total"], tax_totals[0].to_string());
+        assert_eq!(exempt["Tax total ID"], tax_totals[0].to_string());
         let property = row("received_invoice_line_properties", ids["received_invoice_line_properties"][0]).await;
         assert_eq!(property["Value"], "Blue");
-        assert_eq!(property["Line"], ids["received_invoice_lines"][0].to_string());
+        assert_eq!(property["Line ID"], ids["received_invoice_lines"][0].to_string());
 
         let credit_note = import(RECEIVED_CREDIT_NOTE, FULL_CREDIT_NOTE.into()).await;
         let kept = credit_note.import.as_ref().unwrap();

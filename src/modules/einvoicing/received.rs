@@ -6,6 +6,8 @@
 //! migration owns the tables; the catalog shows them like any other table,
 //! and users read, write, link to and search them.
 
+use std::collections::HashMap;
+
 use common::proto::komp_ac::xml as xml_api;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
@@ -40,367 +42,48 @@ pub(super) const RESERVED: &[&str] = &[
     "received_invoice_line_properties",
 ];
 
-/// A table of the migration, with the names its columns are shown by.
-struct Table {
-    name: &'static str,
-    /// The stored column rows are labelled by.
-    display: &'static str,
-    /// The column linking a repeated part to the part it repeats in.
-    link: Option<Link>,
-    /// (stored, shown) in storage order.
-    columns: &'static [(&'static str, &'static str)],
-}
+/// Words shown in capitals in the default column names.
+const CAPITALS: [&str; 4] = ["id", "vat", "mime", "uri"];
 
-struct Link {
-    column: &'static str,
-    version: &'static str,
-    shown: &'static str,
-    target: &'static str,
-}
+/// Each table with the column its rows are labelled by and, for a part that
+/// repeats, its (link, link version, parent) columns. The columns themselves
+/// come from the migration and are shown by readable names, which users
+/// rename like any other alias.
+type Link = (&'static str, &'static str, &'static str);
 
-const TABLES: &[Table] = &[
-    Table {
-        name: "received_invoices",
-        display: "number",
-        link: None,
-        columns: &[
-            ("specification_id", "Specification ID"),
-            ("business_process", "Business process"),
-            ("number", "Number"),
-            ("issue_date", "Issue date"),
-            ("due_date", "Due date"),
-            ("type_code", "Type code"),
-            ("note", "Note"),
-            ("vat_point_date", "VAT point date"),
-            ("currency_code", "Currency code"),
-            ("vat_currency_code", "VAT currency code"),
-            ("buyer_accounting_reference", "Buyer accounting reference"),
-            ("buyer_reference", "Buyer reference"),
-            ("period_start", "Period start"),
-            ("period_end", "Period end"),
-            ("vat_point_date_code", "VAT point date code"),
-            ("order_reference", "Order reference"),
-            ("sales_order_reference", "Sales order reference"),
-            ("despatch_advice_reference", "Despatch advice reference"),
-            ("receiving_advice_reference", "Receiving advice reference"),
-            ("tender_or_lot_reference", "Tender or lot reference"),
-            ("contract_reference", "Contract reference"),
-            ("project_reference", "Project reference"),
-            ("seller_electronic_address", "Seller electronic address"),
-            ("seller_electronic_address_scheme", "Seller electronic address scheme"),
-            ("seller_trading_name", "Seller trading name"),
-            ("seller_street", "Seller street"),
-            ("seller_additional_street", "Seller additional street"),
-            ("seller_city", "Seller city"),
-            ("seller_postal_code", "Seller postal code"),
-            ("seller_country_subdivision", "Seller country subdivision"),
-            ("seller_address_line_3", "Seller address line 3"),
-            ("seller_country", "Seller country"),
-            ("seller_name", "Seller name"),
-            ("seller_registration_id", "Seller registration ID"),
-            ("seller_registration_id_scheme", "Seller registration ID scheme"),
-            ("seller_legal_information", "Seller legal information"),
-            ("seller_contact", "Seller contact"),
-            ("seller_phone", "Seller phone"),
-            ("seller_email", "Seller email"),
-            ("buyer_electronic_address", "Buyer electronic address"),
-            ("buyer_electronic_address_scheme", "Buyer electronic address scheme"),
-            ("buyer_identifier", "Buyer identifier"),
-            ("buyer_identifier_scheme", "Buyer identifier scheme"),
-            ("buyer_trading_name", "Buyer trading name"),
-            ("buyer_street", "Buyer street"),
-            ("buyer_additional_street", "Buyer additional street"),
-            ("buyer_city", "Buyer city"),
-            ("buyer_postal_code", "Buyer postal code"),
-            ("buyer_country_subdivision", "Buyer country subdivision"),
-            ("buyer_address_line_3", "Buyer address line 3"),
-            ("buyer_country", "Buyer country"),
-            ("buyer_vat_id", "Buyer VAT ID"),
-            ("buyer_name", "Buyer name"),
-            ("buyer_registration_id", "Buyer registration ID"),
-            ("buyer_registration_id_scheme", "Buyer registration ID scheme"),
-            ("buyer_contact", "Buyer contact"),
-            ("buyer_phone", "Buyer phone"),
-            ("buyer_email", "Buyer email"),
-            ("payee_identifier", "Payee identifier"),
-            ("payee_identifier_scheme", "Payee identifier scheme"),
-            ("payee_name", "Payee name"),
-            ("payee_registration_id", "Payee registration ID"),
-            ("payee_registration_id_scheme", "Payee registration ID scheme"),
-            ("tax_representative_name", "Tax representative name"),
-            ("tax_representative_street", "Tax representative street"),
-            ("tax_representative_additional_street", "Tax representative additional street"),
-            ("tax_representative_city", "Tax representative city"),
-            ("tax_representative_postal_code", "Tax representative postal code"),
-            ("tax_representative_country_subdivision", "Tax representative country subdivision"),
-            ("tax_representative_address_line_3", "Tax representative address line 3"),
-            ("tax_representative_country", "Tax representative country"),
-            ("tax_representative_vat_id", "Tax representative VAT ID"),
-            ("delivery_date", "Delivery date"),
-            ("delivery_location_id", "Delivery location ID"),
-            ("delivery_location_id_scheme", "Delivery location ID scheme"),
-            ("delivery_street", "Delivery street"),
-            ("delivery_additional_street", "Delivery additional street"),
-            ("delivery_city", "Delivery city"),
-            ("delivery_postal_code", "Delivery postal code"),
-            ("delivery_country_subdivision", "Delivery country subdivision"),
-            ("delivery_address_line_3", "Delivery address line 3"),
-            ("delivery_country", "Delivery country"),
-            ("delivery_party_name", "Delivery party name"),
-            ("payment_terms", "Payment terms"),
-            ("line_total", "Line total"),
-            ("tax_exclusive_total", "Tax exclusive total"),
-            ("tax_inclusive_total", "Tax inclusive total"),
-            ("allowance_total", "Allowance total"),
-            ("charge_total", "Charge total"),
-            ("prepaid_amount", "Prepaid amount"),
-            ("rounding_amount", "Rounding amount"),
-            ("payable_amount", "Payable amount"),
-        ],
-    },
-    Table {
-        name: "received_invoice_seller_ids",
-        display: "identifier",
-        link: Some(Link {
-            column: "invoice_id",
-            version: "invoice_version",
-            shown: "Invoice",
-            target: "received_invoices",
-        }),
-        columns: &[
-            ("identifier", "Identifier"),
-            ("scheme", "Scheme"),
-        ],
-    },
-    Table {
-        name: "received_invoice_seller_tax_ids",
-        display: "tax_id",
-        link: Some(Link {
-            column: "invoice_id",
-            version: "invoice_version",
-            shown: "Invoice",
-            target: "received_invoices",
-        }),
-        columns: &[
-            ("tax_id", "Tax ID"),
-            ("tax_scheme", "Tax scheme"),
-        ],
-    },
-    Table {
-        name: "received_invoice_references",
-        display: "invoice_number",
-        link: Some(Link {
-            column: "invoice_id",
-            version: "invoice_version",
-            shown: "Invoice",
-            target: "received_invoices",
-        }),
-        columns: &[
-            ("invoice_number", "Invoice number"),
-            ("issue_date", "Issue date"),
-        ],
-    },
-    Table {
-        name: "received_invoice_documents",
-        display: "document_id",
-        link: Some(Link {
-            column: "invoice_id",
-            version: "invoice_version",
-            shown: "Invoice",
-            target: "received_invoices",
-        }),
-        columns: &[
-            ("document_id", "Document ID"),
-            ("document_id_scheme", "Document ID scheme"),
-            ("type_code", "Type code"),
-            ("description", "Description"),
-            ("content", "Content"),
-            ("mime_type", "MIME type"),
-            ("file_name", "File name"),
-            ("uri", "URI"),
-        ],
-    },
-    Table {
-        name: "received_invoice_payments",
-        display: "means_code",
-        link: Some(Link {
-            column: "invoice_id",
-            version: "invoice_version",
-            shown: "Invoice",
-            target: "received_invoices",
-        }),
-        columns: &[
-            ("means_code", "Means code"),
-            ("means_name", "Means name"),
-            ("due_date", "Due date"),
-            ("payment_id", "Payment ID"),
-            ("card_number", "Card number"),
-            ("card_network", "Card network"),
-            ("card_holder", "Card holder"),
-            ("account_number", "Account number"),
-            ("account_name", "Account name"),
-            ("bank", "Bank"),
-            ("mandate_reference", "Mandate reference"),
-            ("debited_account", "Debited account"),
-        ],
-    },
-    Table {
-        name: "received_invoice_charges",
-        display: "reason",
-        link: Some(Link {
-            column: "invoice_id",
-            version: "invoice_version",
-            shown: "Invoice",
-            target: "received_invoices",
-        }),
-        columns: &[
-            ("charge", "Charge"),
-            ("reason_code", "Reason code"),
-            ("reason", "Reason"),
-            ("percentage", "Percentage"),
-            ("amount", "Amount"),
-            ("base_amount", "Base amount"),
-            ("currency", "Currency"),
-            ("vat_category", "VAT category"),
-            ("vat_rate", "VAT rate"),
-        ],
-    },
-    Table {
-        name: "received_invoice_tax_totals",
-        display: "tax_amount",
-        link: Some(Link {
-            column: "invoice_id",
-            version: "invoice_version",
-            shown: "Invoice",
-            target: "received_invoices",
-        }),
-        columns: &[
-            ("tax_amount", "Tax amount"),
-            ("currency", "Currency"),
-        ],
-    },
-    Table {
-        name: "received_invoice_vat",
-        display: "taxable_amount",
-        link: Some(Link {
-            column: "tax_total_id",
-            version: "tax_total_version",
-            shown: "Tax total",
-            target: "received_invoice_tax_totals",
-        }),
-        columns: &[
-            ("taxable_amount", "Taxable amount"),
-            ("tax_amount", "Tax amount"),
-            ("currency", "Currency"),
-            ("vat_category", "VAT category"),
-            ("vat_rate", "VAT rate"),
-            ("exemption_reason_code", "Exemption reason code"),
-            ("exemption_reason", "Exemption reason"),
-        ],
-    },
-    Table {
-        name: "received_invoice_lines",
-        display: "line_id",
-        link: Some(Link {
-            column: "invoice_id",
-            version: "invoice_version",
-            shown: "Invoice",
-            target: "received_invoices",
-        }),
-        columns: &[
-            ("line_id", "Line ID"),
-            ("note", "Note"),
-            ("quantity", "Quantity"),
-            ("unit", "Unit"),
-            ("line_amount", "Line amount"),
-            ("currency", "Currency"),
-            ("buyer_accounting_reference", "Buyer accounting reference"),
-            ("period_start", "Period start"),
-            ("period_end", "Period end"),
-            ("order_line_reference", "Order line reference"),
-            ("object_id", "Object ID"),
-            ("object_id_scheme", "Object ID scheme"),
-            ("object_type_code", "Object type code"),
-            ("description", "Description"),
-            ("item", "Item"),
-            ("buyer_item_id", "Buyer item ID"),
-            ("seller_item_id", "Seller item ID"),
-            ("standard_item_id", "Standard item ID"),
-            ("standard_item_id_scheme", "Standard item ID scheme"),
-            ("origin_country", "Origin country"),
-            ("vat_category", "VAT category"),
-            ("vat_rate", "VAT rate"),
-            ("price", "Price"),
-            ("base_quantity", "Base quantity"),
-            ("base_quantity_unit", "Base quantity unit"),
-            ("price_discount", "Price discount"),
-            ("gross_price", "Gross price"),
-        ],
-    },
-    Table {
-        name: "received_invoice_line_charges",
-        display: "reason",
-        link: Some(Link {
-            column: "line_id",
-            version: "line_version",
-            shown: "Line",
-            target: "received_invoice_lines",
-        }),
-        columns: &[
-            ("charge", "Charge"),
-            ("reason_code", "Reason code"),
-            ("reason", "Reason"),
-            ("percentage", "Percentage"),
-            ("amount", "Amount"),
-            ("base_amount", "Base amount"),
-            ("currency", "Currency"),
-        ],
-    },
-    Table {
-        name: "received_invoice_line_classes",
-        display: "code",
-        link: Some(Link {
-            column: "line_id",
-            version: "line_version",
-            shown: "Line",
-            target: "received_invoice_lines",
-        }),
-        columns: &[
-            ("code", "Code"),
-            ("scheme", "Scheme"),
-            ("scheme_version", "Scheme version"),
-        ],
-    },
-    Table {
-        name: "received_invoice_line_properties",
-        display: "name",
-        link: Some(Link {
-            column: "line_id",
-            version: "line_version",
-            shown: "Line",
-            target: "received_invoice_lines",
-        }),
-        columns: &[
-            ("name", "Name"),
-            ("value", "Value"),
-        ],
-    },
+const IN_INVOICE: Option<Link> = Some(("invoice_id", "invoice_version", INVOICES));
+const IN_LINE: Option<Link> = Some(("line_id", "line_version", "received_invoice_lines"));
+const IN_TAX_TOTAL: Option<Link> =
+    Some(("tax_total_id", "tax_total_version", "received_invoice_tax_totals"));
+
+const TABLES: &[(&str, &str, Option<Link>)] = &[
+    (INVOICES, "number", None),
+    ("received_invoice_seller_ids", "identifier", IN_INVOICE),
+    ("received_invoice_seller_tax_ids", "tax_id", IN_INVOICE),
+    ("received_invoice_references", "invoice_number", IN_INVOICE),
+    ("received_invoice_documents", "document_id", IN_INVOICE),
+    ("received_invoice_payments", "means_code", IN_INVOICE),
+    ("received_invoice_charges", "reason", IN_INVOICE),
+    ("received_invoice_tax_totals", "tax_amount", IN_INVOICE),
+    ("received_invoice_vat", "taxable_amount", IN_TAX_TOTAL),
+    ("received_invoice_lines", "line_id", IN_INVOICE),
+    ("received_invoice_line_charges", "reason", IN_LINE),
+    ("received_invoice_line_classes", "code", IN_LINE),
+    ("received_invoice_line_properties", "name", IN_LINE),
 ];
 
 pub(super) fn declarations() -> Vec<ExposedTable> {
     TABLES
         .iter()
-        .map(|table| {
-            let mut exposed = ExposedTable::shared(table.name).catalog_managed();
-            if let Some(link) = &table.link {
-                exposed = exposed
-                    .link(link.column, link.target, link.version)
-                    .alias(link.column, link.shown);
+        .map(|(name, display, link)| {
+            let mut exposed = ExposedTable::shared(*name)
+                .catalog_managed()
+                .readable_names(CAPITALS)
+                .display_by(*display);
+            if let Some((column, version, parent)) = link {
+                exposed = exposed.link(*column, *parent, *version);
             }
-            for (stored, shown) in table.columns {
-                exposed = exposed.alias(*stored, *shown);
-            }
-            exposed.display_by(table.display)
+            exposed
         })
         .collect()
 }
@@ -414,25 +97,79 @@ enum Document {
 }
 
 /// Adds the mappings the profile does not have yet, so switching the module
-/// off and on again keeps what the user changed.
+/// off and on again keeps what the user changed. The mappings name stored
+/// columns; each is given the name the column has now.
 pub(super) async fn install(
     tx: &mut Transaction<'_, Postgres>,
     context: ModuleContext<'_>,
 ) -> Result<(), Status> {
+    let names = current_names(tx, context.schema_id).await?;
     for document in [Document::Invoice, Document::CreditNote] {
-        let mapping = mapping(context.profile_name, document);
+        let mut mapping = mapping(context.profile_name, document);
+        rename_columns(&mut mapping, &names);
         crate::modules::xml::service::add_mapping_on(&mut **tx, &mapping).await?;
     }
     Ok(())
 }
 
+/// (table, stored column) to the name the column is shown by.
+type Names = HashMap<(String, String), String>;
+
+async fn current_names(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+) -> Result<Names, Status> {
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT definition.table_name, column_meta.physical_name, column_meta.display_name
+         FROM table_definition_columns column_meta
+         JOIN table_definitions definition ON definition.id = column_meta.table_definition_id
+         WHERE definition.schema_id = $1 AND definition.deleted = FALSE
+           AND definition.table_name = ANY($2)",
+    )
+    .bind(schema_id)
+    .bind(&RESERVED[1..])
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    Ok(rows
+        .into_iter()
+        .map(|(table, stored, shown)| ((table, stored), shown))
+        .collect())
+}
+
+/// A node's column is in the table of the innermost repeat around it, or
+/// in the mapping's table.
+fn rename_columns(mapping: &mut xml_api::XmlMapping, names: &Names) {
+    let repeats = mapping
+        .nodes
+        .iter()
+        .filter(|node| !node.repeat_table.is_empty())
+        .map(|node| (node.path.clone(), node.repeat_table.clone()))
+        .collect::<Vec<_>>();
+    for node in &mut mapping.nodes {
+        if node.column.is_empty() {
+            continue;
+        }
+        let table = repeats
+            .iter()
+            .filter(|(path, _)| {
+                node.path == *path || node.path.starts_with(&format!("{path}/"))
+            })
+            .max_by_key(|(path, _)| path.len())
+            .map_or(mapping.table_name.as_str(), |(_, table)| table.as_str());
+        if let Some(shown) = names.get(&(table.to_string(), node.column.clone())) {
+            node.column = shown.clone();
+        }
+    }
+}
+
 const ADDRESS_PARTS: [(&str, &str); 7] = [
     ("cbc:StreetName", "street"),
-    ("cbc:AdditionalStreetName", "additional street"),
+    ("cbc:AdditionalStreetName", "additional_street"),
     ("cbc:CityName", "city"),
-    ("cbc:PostalZone", "postal code"),
-    ("cbc:CountrySubentity", "country subdivision"),
-    ("cac:AddressLine/cbc:Line", "address line 3"),
+    ("cbc:PostalZone", "postal_code"),
+    ("cbc:CountrySubentity", "country_subdivision"),
+    ("cac:AddressLine/cbc:Line", "address_line_3"),
     ("cac:Country/cbc:IdentificationCode", "country"),
 ];
 
@@ -465,26 +202,26 @@ fn repeat(path: &str, table: &str, link: &str) -> xml_api::XmlMappingNode {
 fn address(path: &str, who: &str) -> Vec<xml_api::XmlMappingNode> {
     ADDRESS_PARTS
         .iter()
-        .map(|(place, part)| node(&format!("{path}/{place}"), &format!("{who} {part}")))
+        .map(|(place, part)| node(&format!("{path}/{place}"), &format!("{who}_{part}")))
         .collect()
 }
 
 fn charge(path: &str, vat: bool) -> Vec<xml_api::XmlMappingNode> {
     let at = |rest: &str| format!("{path}/{rest}");
     let mut nodes = vec![
-        node(&at("cbc:ChargeIndicator"), "Charge"),
-        node(&at("cbc:AllowanceChargeReasonCode"), "Reason code"),
-        node(&at("cbc:AllowanceChargeReason"), "Reason"),
-        node(&at("cbc:MultiplierFactorNumeric"), "Percentage"),
-        node(&at("cbc:Amount"), "Amount"),
-        node(&at("cbc:Amount/@currencyID"), "Currency"),
-        node(&at("cbc:BaseAmount"), "Base amount"),
-        node(&at("cbc:BaseAmount/@currencyID"), "Currency"),
+        node(&at("cbc:ChargeIndicator"), "charge"),
+        node(&at("cbc:AllowanceChargeReasonCode"), "reason_code"),
+        node(&at("cbc:AllowanceChargeReason"), "reason"),
+        node(&at("cbc:MultiplierFactorNumeric"), "percentage"),
+        node(&at("cbc:Amount"), "amount"),
+        node(&at("cbc:Amount/@currencyID"), "currency"),
+        node(&at("cbc:BaseAmount"), "base_amount"),
+        node(&at("cbc:BaseAmount/@currencyID"), "currency"),
     ];
     if vat {
         nodes.extend([
-            node(&at("cac:TaxCategory/cbc:ID"), "VAT category"),
-            node(&at("cac:TaxCategory/cbc:Percent"), "VAT rate"),
+            node(&at("cac:TaxCategory/cbc:ID"), "vat_category"),
+            node(&at("cac:TaxCategory/cbc:Percent"), "vat_rate"),
             constant(&at("cac:TaxCategory/cac:TaxScheme/cbc:ID"), "VAT"),
         ]);
     }
@@ -497,188 +234,188 @@ fn charge(path: &str, vat: bool) -> Vec<xml_api::XmlMappingNode> {
 fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
     let credit = document == Document::CreditNote;
     let mut nodes = vec![
-        node("cbc:CustomizationID", "Specification ID"),
-        node("cbc:ProfileID", "Business process"),
-        node("cbc:ID", "Number"),
-        node("cbc:IssueDate", "Issue date"),
+        node("cbc:CustomizationID", "specification_id"),
+        node("cbc:ProfileID", "business_process"),
+        node("cbc:ID", "number"),
+        node("cbc:IssueDate", "issue_date"),
     ];
     if credit {
         nodes.extend([
-            node("cbc:TaxPointDate", "VAT point date"),
-            node("cbc:CreditNoteTypeCode", "Type code"),
-            node("cbc:Note", "Note"),
+            node("cbc:TaxPointDate", "vat_point_date"),
+            node("cbc:CreditNoteTypeCode", "type_code"),
+            node("cbc:Note", "note"),
         ]);
     } else {
         nodes.extend([
-            node("cbc:DueDate", "Due date"),
-            node("cbc:InvoiceTypeCode", "Type code"),
-            node("cbc:Note", "Note"),
-            node("cbc:TaxPointDate", "VAT point date"),
+            node("cbc:DueDate", "due_date"),
+            node("cbc:InvoiceTypeCode", "type_code"),
+            node("cbc:Note", "note"),
+            node("cbc:TaxPointDate", "vat_point_date"),
         ]);
     }
     let attachment = |rest: &str| format!("cac:AdditionalDocumentReference/cac:Attachment/{rest}");
     let preceding =
         |rest: &str| format!("cac:BillingReference/cac:InvoiceDocumentReference/{rest}");
     nodes.extend([
-        node("cbc:DocumentCurrencyCode", "Currency code"),
-        node("cbc:TaxCurrencyCode", "VAT currency code"),
-        node("cbc:AccountingCost", "Buyer accounting reference"),
-        node("cbc:BuyerReference", "Buyer reference"),
-        node("cac:InvoicePeriod/cbc:StartDate", "Period start"),
-        node("cac:InvoicePeriod/cbc:EndDate", "Period end"),
-        node("cac:InvoicePeriod/cbc:DescriptionCode", "VAT point date code"),
-        node("cac:OrderReference/cbc:ID", "Order reference"),
-        node("cac:OrderReference/cbc:SalesOrderID", "Sales order reference"),
-        repeat("cac:BillingReference", "received_invoice_references", "Invoice"),
-        node(&preceding("cbc:ID"), "Invoice number"),
-        node(&preceding("cbc:IssueDate"), "Issue date"),
-        node("cac:DespatchDocumentReference/cbc:ID", "Despatch advice reference"),
-        node("cac:ReceiptDocumentReference/cbc:ID", "Receiving advice reference"),
-        node("cac:OriginatorDocumentReference/cbc:ID", "Tender or lot reference"),
-        node("cac:ContractDocumentReference/cbc:ID", "Contract reference"),
-        repeat("cac:AdditionalDocumentReference", "received_invoice_documents", "Invoice"),
-        node("cac:AdditionalDocumentReference/cbc:ID", "Document ID"),
-        node("cac:AdditionalDocumentReference/cbc:ID/@schemeID", "Document ID scheme"),
-        node("cac:AdditionalDocumentReference/cbc:DocumentTypeCode", "Type code"),
-        node("cac:AdditionalDocumentReference/cbc:DocumentDescription", "Description"),
-        node(&attachment("cbc:EmbeddedDocumentBinaryObject"), "Content"),
-        node(&attachment("cbc:EmbeddedDocumentBinaryObject/@mimeCode"), "MIME type"),
-        node(&attachment("cbc:EmbeddedDocumentBinaryObject/@filename"), "File name"),
-        node(&attachment("cac:ExternalReference/cbc:URI"), "URI"),
-        node("cac:ProjectReference/cbc:ID", "Project reference"),
+        node("cbc:DocumentCurrencyCode", "currency_code"),
+        node("cbc:TaxCurrencyCode", "vat_currency_code"),
+        node("cbc:AccountingCost", "buyer_accounting_reference"),
+        node("cbc:BuyerReference", "buyer_reference"),
+        node("cac:InvoicePeriod/cbc:StartDate", "period_start"),
+        node("cac:InvoicePeriod/cbc:EndDate", "period_end"),
+        node("cac:InvoicePeriod/cbc:DescriptionCode", "vat_point_date_code"),
+        node("cac:OrderReference/cbc:ID", "order_reference"),
+        node("cac:OrderReference/cbc:SalesOrderID", "sales_order_reference"),
+        repeat("cac:BillingReference", "received_invoice_references", "invoice_id"),
+        node(&preceding("cbc:ID"), "invoice_number"),
+        node(&preceding("cbc:IssueDate"), "issue_date"),
+        node("cac:DespatchDocumentReference/cbc:ID", "despatch_advice_reference"),
+        node("cac:ReceiptDocumentReference/cbc:ID", "receiving_advice_reference"),
+        node("cac:OriginatorDocumentReference/cbc:ID", "tender_or_lot_reference"),
+        node("cac:ContractDocumentReference/cbc:ID", "contract_reference"),
+        repeat("cac:AdditionalDocumentReference", "received_invoice_documents", "invoice_id"),
+        node("cac:AdditionalDocumentReference/cbc:ID", "document_id"),
+        node("cac:AdditionalDocumentReference/cbc:ID/@schemeID", "document_id_scheme"),
+        node("cac:AdditionalDocumentReference/cbc:DocumentTypeCode", "type_code"),
+        node("cac:AdditionalDocumentReference/cbc:DocumentDescription", "description"),
+        node(&attachment("cbc:EmbeddedDocumentBinaryObject"), "content"),
+        node(&attachment("cbc:EmbeddedDocumentBinaryObject/@mimeCode"), "mime_type"),
+        node(&attachment("cbc:EmbeddedDocumentBinaryObject/@filename"), "file_name"),
+        node(&attachment("cac:ExternalReference/cbc:URI"), "uri"),
+        node("cac:ProjectReference/cbc:ID", "project_reference"),
     ]);
 
     let seller = |rest: &str| format!("cac:AccountingSupplierParty/cac:Party/{rest}");
     nodes.extend([
-        node(&seller("cbc:EndpointID"), "Seller electronic address"),
-        node(&seller("cbc:EndpointID/@schemeID"), "Seller electronic address scheme"),
-        repeat(&seller("cac:PartyIdentification"), "received_invoice_seller_ids", "Invoice"),
-        node(&seller("cac:PartyIdentification/cbc:ID"), "Identifier"),
-        node(&seller("cac:PartyIdentification/cbc:ID/@schemeID"), "Scheme"),
-        node(&seller("cac:PartyName/cbc:Name"), "Seller trading name"),
+        node(&seller("cbc:EndpointID"), "seller_electronic_address"),
+        node(&seller("cbc:EndpointID/@schemeID"), "seller_electronic_address_scheme"),
+        repeat(&seller("cac:PartyIdentification"), "received_invoice_seller_ids", "invoice_id"),
+        node(&seller("cac:PartyIdentification/cbc:ID"), "identifier"),
+        node(&seller("cac:PartyIdentification/cbc:ID/@schemeID"), "scheme"),
+        node(&seller("cac:PartyName/cbc:Name"), "seller_trading_name"),
     ]);
-    nodes.extend(address(&seller("cac:PostalAddress"), "Seller"));
+    nodes.extend(address(&seller("cac:PostalAddress"), "seller"));
     nodes.extend([
-        repeat(&seller("cac:PartyTaxScheme"), "received_invoice_seller_tax_ids", "Invoice"),
-        node(&seller("cac:PartyTaxScheme/cbc:CompanyID"), "Tax ID"),
-        node(&seller("cac:PartyTaxScheme/cac:TaxScheme/cbc:ID"), "Tax scheme"),
-        node(&seller("cac:PartyLegalEntity/cbc:RegistrationName"), "Seller name"),
-        node(&seller("cac:PartyLegalEntity/cbc:CompanyID"), "Seller registration ID"),
+        repeat(&seller("cac:PartyTaxScheme"), "received_invoice_seller_tax_ids", "invoice_id"),
+        node(&seller("cac:PartyTaxScheme/cbc:CompanyID"), "tax_id"),
+        node(&seller("cac:PartyTaxScheme/cac:TaxScheme/cbc:ID"), "tax_scheme"),
+        node(&seller("cac:PartyLegalEntity/cbc:RegistrationName"), "seller_name"),
+        node(&seller("cac:PartyLegalEntity/cbc:CompanyID"), "seller_registration_id"),
         node(
             &seller("cac:PartyLegalEntity/cbc:CompanyID/@schemeID"),
-            "Seller registration ID scheme",
+            "seller_registration_id_scheme",
         ),
-        node(&seller("cac:PartyLegalEntity/cbc:CompanyLegalForm"), "Seller legal information"),
-        node(&seller("cac:Contact/cbc:Name"), "Seller contact"),
-        node(&seller("cac:Contact/cbc:Telephone"), "Seller phone"),
-        node(&seller("cac:Contact/cbc:ElectronicMail"), "Seller email"),
+        node(&seller("cac:PartyLegalEntity/cbc:CompanyLegalForm"), "seller_legal_information"),
+        node(&seller("cac:Contact/cbc:Name"), "seller_contact"),
+        node(&seller("cac:Contact/cbc:Telephone"), "seller_phone"),
+        node(&seller("cac:Contact/cbc:ElectronicMail"), "seller_email"),
     ]);
 
     let buyer = |rest: &str| format!("cac:AccountingCustomerParty/cac:Party/{rest}");
     nodes.extend([
-        node(&buyer("cbc:EndpointID"), "Buyer electronic address"),
-        node(&buyer("cbc:EndpointID/@schemeID"), "Buyer electronic address scheme"),
-        node(&buyer("cac:PartyIdentification/cbc:ID"), "Buyer identifier"),
-        node(&buyer("cac:PartyIdentification/cbc:ID/@schemeID"), "Buyer identifier scheme"),
-        node(&buyer("cac:PartyName/cbc:Name"), "Buyer trading name"),
+        node(&buyer("cbc:EndpointID"), "buyer_electronic_address"),
+        node(&buyer("cbc:EndpointID/@schemeID"), "buyer_electronic_address_scheme"),
+        node(&buyer("cac:PartyIdentification/cbc:ID"), "buyer_identifier"),
+        node(&buyer("cac:PartyIdentification/cbc:ID/@schemeID"), "buyer_identifier_scheme"),
+        node(&buyer("cac:PartyName/cbc:Name"), "buyer_trading_name"),
     ]);
-    nodes.extend(address(&buyer("cac:PostalAddress"), "Buyer"));
+    nodes.extend(address(&buyer("cac:PostalAddress"), "buyer"));
     let payee = |rest: &str| format!("cac:PayeeParty/{rest}");
     nodes.extend([
-        node(&buyer("cac:PartyTaxScheme/cbc:CompanyID"), "Buyer VAT ID"),
+        node(&buyer("cac:PartyTaxScheme/cbc:CompanyID"), "buyer_vat_id"),
         constant(&buyer("cac:PartyTaxScheme/cac:TaxScheme/cbc:ID"), "VAT"),
-        node(&buyer("cac:PartyLegalEntity/cbc:RegistrationName"), "Buyer name"),
-        node(&buyer("cac:PartyLegalEntity/cbc:CompanyID"), "Buyer registration ID"),
+        node(&buyer("cac:PartyLegalEntity/cbc:RegistrationName"), "buyer_name"),
+        node(&buyer("cac:PartyLegalEntity/cbc:CompanyID"), "buyer_registration_id"),
         node(
             &buyer("cac:PartyLegalEntity/cbc:CompanyID/@schemeID"),
-            "Buyer registration ID scheme",
+            "buyer_registration_id_scheme",
         ),
-        node(&buyer("cac:Contact/cbc:Name"), "Buyer contact"),
-        node(&buyer("cac:Contact/cbc:Telephone"), "Buyer phone"),
-        node(&buyer("cac:Contact/cbc:ElectronicMail"), "Buyer email"),
-        node(&payee("cac:PartyIdentification/cbc:ID"), "Payee identifier"),
-        node(&payee("cac:PartyIdentification/cbc:ID/@schemeID"), "Payee identifier scheme"),
-        node(&payee("cac:PartyName/cbc:Name"), "Payee name"),
-        node(&payee("cac:PartyLegalEntity/cbc:CompanyID"), "Payee registration ID"),
+        node(&buyer("cac:Contact/cbc:Name"), "buyer_contact"),
+        node(&buyer("cac:Contact/cbc:Telephone"), "buyer_phone"),
+        node(&buyer("cac:Contact/cbc:ElectronicMail"), "buyer_email"),
+        node(&payee("cac:PartyIdentification/cbc:ID"), "payee_identifier"),
+        node(&payee("cac:PartyIdentification/cbc:ID/@schemeID"), "payee_identifier_scheme"),
+        node(&payee("cac:PartyName/cbc:Name"), "payee_name"),
+        node(&payee("cac:PartyLegalEntity/cbc:CompanyID"), "payee_registration_id"),
         node(
             &payee("cac:PartyLegalEntity/cbc:CompanyID/@schemeID"),
-            "Payee registration ID scheme",
+            "payee_registration_id_scheme",
         ),
     ]);
 
     let representative = |rest: &str| format!("cac:TaxRepresentativeParty/{rest}");
-    nodes.push(node(&representative("cac:PartyName/cbc:Name"), "Tax representative name"));
-    nodes.extend(address(&representative("cac:PostalAddress"), "Tax representative"));
+    nodes.push(node(&representative("cac:PartyName/cbc:Name"), "tax_representative_name"));
+    nodes.extend(address(&representative("cac:PostalAddress"), "tax_representative"));
     let location = |rest: &str| format!("cac:Delivery/cac:DeliveryLocation/{rest}");
     nodes.extend([
-        node(&representative("cac:PartyTaxScheme/cbc:CompanyID"), "Tax representative VAT ID"),
+        node(&representative("cac:PartyTaxScheme/cbc:CompanyID"), "tax_representative_vat_id"),
         constant(&representative("cac:PartyTaxScheme/cac:TaxScheme/cbc:ID"), "VAT"),
-        node("cac:Delivery/cbc:ActualDeliveryDate", "Delivery date"),
-        node(&location("cbc:ID"), "Delivery location ID"),
-        node(&location("cbc:ID/@schemeID"), "Delivery location ID scheme"),
+        node("cac:Delivery/cbc:ActualDeliveryDate", "delivery_date"),
+        node(&location("cbc:ID"), "delivery_location_id"),
+        node(&location("cbc:ID/@schemeID"), "delivery_location_id_scheme"),
     ]);
-    nodes.extend(address(&location("cac:Address"), "Delivery"));
+    nodes.extend(address(&location("cac:Address"), "delivery"));
 
     let payment = |rest: &str| format!("cac:PaymentMeans/{rest}");
     nodes.extend([
-        node("cac:Delivery/cac:DeliveryParty/cac:PartyName/cbc:Name", "Delivery party name"),
-        repeat("cac:PaymentMeans", "received_invoice_payments", "Invoice"),
-        node(&payment("cbc:PaymentMeansCode"), "Means code"),
-        node(&payment("cbc:PaymentMeansCode/@name"), "Means name"),
+        node("cac:Delivery/cac:DeliveryParty/cac:PartyName/cbc:Name", "delivery_party_name"),
+        repeat("cac:PaymentMeans", "received_invoice_payments", "invoice_id"),
+        node(&payment("cbc:PaymentMeansCode"), "means_code"),
+        node(&payment("cbc:PaymentMeansCode/@name"), "means_name"),
     ]);
     if credit {
-        nodes.push(node(&payment("cbc:PaymentDueDate"), "Due date"));
+        nodes.push(node(&payment("cbc:PaymentDueDate"), "due_date"));
     }
     nodes.extend([
-        node(&payment("cbc:PaymentID"), "Payment ID"),
-        node(&payment("cac:CardAccount/cbc:PrimaryAccountNumberID"), "Card number"),
-        node(&payment("cac:CardAccount/cbc:NetworkID"), "Card network"),
-        node(&payment("cac:CardAccount/cbc:HolderName"), "Card holder"),
-        node(&payment("cac:PayeeFinancialAccount/cbc:ID"), "Account number"),
-        node(&payment("cac:PayeeFinancialAccount/cbc:Name"), "Account name"),
+        node(&payment("cbc:PaymentID"), "payment_id"),
+        node(&payment("cac:CardAccount/cbc:PrimaryAccountNumberID"), "card_number"),
+        node(&payment("cac:CardAccount/cbc:NetworkID"), "card_network"),
+        node(&payment("cac:CardAccount/cbc:HolderName"), "card_holder"),
+        node(&payment("cac:PayeeFinancialAccount/cbc:ID"), "account_number"),
+        node(&payment("cac:PayeeFinancialAccount/cbc:Name"), "account_name"),
         node(
             &payment("cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID"),
-            "Bank",
+            "bank",
         ),
-        node(&payment("cac:PaymentMandate/cbc:ID"), "Mandate reference"),
+        node(&payment("cac:PaymentMandate/cbc:ID"), "mandate_reference"),
         node(
             &payment("cac:PaymentMandate/cac:PayerFinancialAccount/cbc:ID"),
-            "Debited account",
+            "debited_account",
         ),
-        node("cac:PaymentTerms/cbc:Note", "Payment terms"),
-        repeat("cac:AllowanceCharge", "received_invoice_charges", "Invoice"),
+        node("cac:PaymentTerms/cbc:Note", "payment_terms"),
+        repeat("cac:AllowanceCharge", "received_invoice_charges", "invoice_id"),
     ]);
     nodes.extend(charge("cac:AllowanceCharge", true));
 
     let subtotal = |rest: &str| format!("cac:TaxTotal/cac:TaxSubtotal/{rest}");
     nodes.extend([
-        repeat("cac:TaxTotal", "received_invoice_tax_totals", "Invoice"),
-        node("cac:TaxTotal/cbc:TaxAmount", "Tax amount"),
-        node("cac:TaxTotal/cbc:TaxAmount/@currencyID", "Currency"),
-        repeat("cac:TaxTotal/cac:TaxSubtotal", "received_invoice_vat", "Tax total"),
-        node(&subtotal("cbc:TaxableAmount"), "Taxable amount"),
-        node(&subtotal("cbc:TaxableAmount/@currencyID"), "Currency"),
-        node(&subtotal("cbc:TaxAmount"), "Tax amount"),
-        node(&subtotal("cbc:TaxAmount/@currencyID"), "Currency"),
-        node(&subtotal("cac:TaxCategory/cbc:ID"), "VAT category"),
-        node(&subtotal("cac:TaxCategory/cbc:Percent"), "VAT rate"),
-        node(&subtotal("cac:TaxCategory/cbc:TaxExemptionReasonCode"), "Exemption reason code"),
-        node(&subtotal("cac:TaxCategory/cbc:TaxExemptionReason"), "Exemption reason"),
+        repeat("cac:TaxTotal", "received_invoice_tax_totals", "invoice_id"),
+        node("cac:TaxTotal/cbc:TaxAmount", "tax_amount"),
+        node("cac:TaxTotal/cbc:TaxAmount/@currencyID", "currency"),
+        repeat("cac:TaxTotal/cac:TaxSubtotal", "received_invoice_vat", "tax_total_id"),
+        node(&subtotal("cbc:TaxableAmount"), "taxable_amount"),
+        node(&subtotal("cbc:TaxableAmount/@currencyID"), "currency"),
+        node(&subtotal("cbc:TaxAmount"), "tax_amount"),
+        node(&subtotal("cbc:TaxAmount/@currencyID"), "currency"),
+        node(&subtotal("cac:TaxCategory/cbc:ID"), "vat_category"),
+        node(&subtotal("cac:TaxCategory/cbc:Percent"), "vat_rate"),
+        node(&subtotal("cac:TaxCategory/cbc:TaxExemptionReasonCode"), "exemption_reason_code"),
+        node(&subtotal("cac:TaxCategory/cbc:TaxExemptionReason"), "exemption_reason"),
         constant(&subtotal("cac:TaxCategory/cac:TaxScheme/cbc:ID"), "VAT"),
     ]);
     for (place, column) in [
-        ("LineExtensionAmount", "Line total"),
-        ("TaxExclusiveAmount", "Tax exclusive total"),
-        ("TaxInclusiveAmount", "Tax inclusive total"),
-        ("AllowanceTotalAmount", "Allowance total"),
-        ("ChargeTotalAmount", "Charge total"),
-        ("PrepaidAmount", "Prepaid amount"),
-        ("PayableRoundingAmount", "Rounding amount"),
-        ("PayableAmount", "Payable amount"),
+        ("LineExtensionAmount", "line_total"),
+        ("TaxExclusiveAmount", "tax_exclusive_total"),
+        ("TaxInclusiveAmount", "tax_inclusive_total"),
+        ("AllowanceTotalAmount", "allowance_total"),
+        ("ChargeTotalAmount", "charge_total"),
+        ("PrepaidAmount", "prepaid_amount"),
+        ("PayableRoundingAmount", "rounding_amount"),
+        ("PayableAmount", "payable_amount"),
     ] {
         let path = format!("cac:LegalMonetaryTotal/cbc:{place}");
         nodes.push(node(&path, column));
-        nodes.push(node(&format!("{path}/@currencyID"), "Currency code"));
+        nodes.push(node(&format!("{path}/@currencyID"), "currency_code"));
     }
 
     let (line_element, quantity) = if credit {
@@ -690,51 +427,51 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
     let item = |rest: &str| format!("{line_element}/cac:Item/{rest}");
     let price = |rest: &str| format!("{line_element}/cac:Price/{rest}");
     nodes.extend([
-        repeat(line_element, "received_invoice_lines", "Invoice"),
-        node(&line("cbc:ID"), "Line ID"),
-        node(&line("cbc:Note"), "Note"),
-        node(&line(quantity), "Quantity"),
-        node(&line(&format!("{quantity}/@unitCode")), "Unit"),
-        node(&line("cbc:LineExtensionAmount"), "Line amount"),
-        node(&line("cbc:LineExtensionAmount/@currencyID"), "Currency"),
-        node(&line("cbc:AccountingCost"), "Buyer accounting reference"),
-        node(&line("cac:InvoicePeriod/cbc:StartDate"), "Period start"),
-        node(&line("cac:InvoicePeriod/cbc:EndDate"), "Period end"),
-        node(&line("cac:OrderLineReference/cbc:LineID"), "Order line reference"),
-        node(&line("cac:DocumentReference/cbc:ID"), "Object ID"),
-        node(&line("cac:DocumentReference/cbc:ID/@schemeID"), "Object ID scheme"),
-        node(&line("cac:DocumentReference/cbc:DocumentTypeCode"), "Object type code"),
-        repeat(&line("cac:AllowanceCharge"), "received_invoice_line_charges", "Line"),
+        repeat(line_element, "received_invoice_lines", "invoice_id"),
+        node(&line("cbc:ID"), "line_id"),
+        node(&line("cbc:Note"), "note"),
+        node(&line(quantity), "quantity"),
+        node(&line(&format!("{quantity}/@unitCode")), "unit"),
+        node(&line("cbc:LineExtensionAmount"), "line_amount"),
+        node(&line("cbc:LineExtensionAmount/@currencyID"), "currency"),
+        node(&line("cbc:AccountingCost"), "buyer_accounting_reference"),
+        node(&line("cac:InvoicePeriod/cbc:StartDate"), "period_start"),
+        node(&line("cac:InvoicePeriod/cbc:EndDate"), "period_end"),
+        node(&line("cac:OrderLineReference/cbc:LineID"), "order_line_reference"),
+        node(&line("cac:DocumentReference/cbc:ID"), "object_id"),
+        node(&line("cac:DocumentReference/cbc:ID/@schemeID"), "object_id_scheme"),
+        node(&line("cac:DocumentReference/cbc:DocumentTypeCode"), "object_type_code"),
+        repeat(&line("cac:AllowanceCharge"), "received_invoice_line_charges", "line_id"),
     ]);
     nodes.extend(charge(&line("cac:AllowanceCharge"), false));
     let classification = |rest: &str| item(&format!("cac:CommodityClassification/{rest}"));
     nodes.extend([
-        node(&item("cbc:Description"), "Description"),
-        node(&item("cbc:Name"), "Item"),
-        node(&item("cac:BuyersItemIdentification/cbc:ID"), "Buyer item ID"),
-        node(&item("cac:SellersItemIdentification/cbc:ID"), "Seller item ID"),
-        node(&item("cac:StandardItemIdentification/cbc:ID"), "Standard item ID"),
-        node(&item("cac:StandardItemIdentification/cbc:ID/@schemeID"), "Standard item ID scheme"),
-        node(&item("cac:OriginCountry/cbc:IdentificationCode"), "Origin country"),
-        repeat(&item("cac:CommodityClassification"), "received_invoice_line_classes", "Line"),
-        node(&classification("cbc:ItemClassificationCode"), "Code"),
-        node(&classification("cbc:ItemClassificationCode/@listID"), "Scheme"),
-        node(&classification("cbc:ItemClassificationCode/@listVersionID"), "Scheme version"),
-        node(&item("cac:ClassifiedTaxCategory/cbc:ID"), "VAT category"),
-        node(&item("cac:ClassifiedTaxCategory/cbc:Percent"), "VAT rate"),
+        node(&item("cbc:Description"), "description"),
+        node(&item("cbc:Name"), "item"),
+        node(&item("cac:BuyersItemIdentification/cbc:ID"), "buyer_item_id"),
+        node(&item("cac:SellersItemIdentification/cbc:ID"), "seller_item_id"),
+        node(&item("cac:StandardItemIdentification/cbc:ID"), "standard_item_id"),
+        node(&item("cac:StandardItemIdentification/cbc:ID/@schemeID"), "standard_item_id_scheme"),
+        node(&item("cac:OriginCountry/cbc:IdentificationCode"), "origin_country"),
+        repeat(&item("cac:CommodityClassification"), "received_invoice_line_classes", "line_id"),
+        node(&classification("cbc:ItemClassificationCode"), "code"),
+        node(&classification("cbc:ItemClassificationCode/@listID"), "scheme"),
+        node(&classification("cbc:ItemClassificationCode/@listVersionID"), "scheme_version"),
+        node(&item("cac:ClassifiedTaxCategory/cbc:ID"), "vat_category"),
+        node(&item("cac:ClassifiedTaxCategory/cbc:Percent"), "vat_rate"),
         constant(&item("cac:ClassifiedTaxCategory/cac:TaxScheme/cbc:ID"), "VAT"),
-        repeat(&item("cac:AdditionalItemProperty"), "received_invoice_line_properties", "Line"),
-        node(&item("cac:AdditionalItemProperty/cbc:Name"), "Name"),
-        node(&item("cac:AdditionalItemProperty/cbc:Value"), "Value"),
-        node(&price("cbc:PriceAmount"), "Price"),
-        node(&price("cbc:PriceAmount/@currencyID"), "Currency"),
-        node(&price("cbc:BaseQuantity"), "Base quantity"),
-        node(&price("cbc:BaseQuantity/@unitCode"), "Base quantity unit"),
+        repeat(&item("cac:AdditionalItemProperty"), "received_invoice_line_properties", "line_id"),
+        node(&item("cac:AdditionalItemProperty/cbc:Name"), "name"),
+        node(&item("cac:AdditionalItemProperty/cbc:Value"), "value"),
+        node(&price("cbc:PriceAmount"), "price"),
+        node(&price("cbc:PriceAmount/@currencyID"), "currency"),
+        node(&price("cbc:BaseQuantity"), "base_quantity"),
+        node(&price("cbc:BaseQuantity/@unitCode"), "base_quantity_unit"),
         constant(&price("cac:AllowanceCharge/cbc:ChargeIndicator"), "false"),
-        node(&price("cac:AllowanceCharge/cbc:Amount"), "Price discount"),
-        node(&price("cac:AllowanceCharge/cbc:Amount/@currencyID"), "Currency"),
-        node(&price("cac:AllowanceCharge/cbc:BaseAmount"), "Gross price"),
-        node(&price("cac:AllowanceCharge/cbc:BaseAmount/@currencyID"), "Currency"),
+        node(&price("cac:AllowanceCharge/cbc:Amount"), "price_discount"),
+        node(&price("cac:AllowanceCharge/cbc:Amount/@currencyID"), "currency"),
+        node(&price("cac:AllowanceCharge/cbc:BaseAmount"), "gross_price"),
+        node(&price("cac:AllowanceCharge/cbc:BaseAmount/@currencyID"), "currency"),
     ]);
 
     let (name, root, namespace) = if credit {

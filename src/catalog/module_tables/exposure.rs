@@ -30,6 +30,7 @@ pub struct ExposedTable {
     schema: StorageSchema,
     columns: Option<Vec<String>>,
     aliases: Vec<(String, String)>,
+    readable_names: Option<Vec<String>>,
     logical_types: Vec<(String, String)>,
     display_columns: Vec<String>,
     row_scope: RowScope,
@@ -53,6 +54,7 @@ impl ExposedTable {
             schema: StorageSchema::Profile,
             columns: None,
             aliases: Vec::new(),
+            readable_names: None,
             logical_types: Vec::new(),
             display_columns: Vec::new(),
             row_scope: RowScope::All,
@@ -119,6 +121,15 @@ impl ExposedTable {
 
     pub fn alias(mut self, physical: impl Into<String>, display: impl Into<String>) -> Self {
         self.aliases.push((physical.into(), display.into()));
+        self
+    }
+
+    /// Shows each column without an [`alias`](Self::alias) by its stored name
+    /// as a sentence, with the given words in capitals: `buyer_vat_id` with
+    /// `vat` and `id` is shown as "Buyer VAT ID". Users rename them like any
+    /// alias.
+    pub fn readable_names(mut self, capitals: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.readable_names = Some(capitals.into_iter().map(Into::into).collect());
         self
     }
 
@@ -293,7 +304,10 @@ impl ExposedTable {
             .iter()
             .map(|column| ColumnDefaults {
                 physical_name: column.physical_name.clone(),
-                display_name: column.physical_name.clone(),
+                display_name: match &self.readable_names {
+                    Some(capitals) => readable_name(&column.physical_name, capitals),
+                    None => column.physical_name.clone(),
+                },
                 required: column.not_null,
                 logical_type: None,
             })
@@ -398,6 +412,28 @@ impl ExposedTable {
     }
 }
 
+fn readable_name(physical: &str, capitals: &[String]) -> String {
+    let words = physical
+        .split('_')
+        .filter(|word| !word.is_empty())
+        .enumerate()
+        .map(|(index, word)| {
+            if capitals.iter().any(|capital| capital == word) {
+                word.to_ascii_uppercase()
+            } else if index == 0 {
+                let mut letters = word.chars();
+                letters
+                    .next()
+                    .map(|first| first.to_uppercase().chain(letters).collect())
+                    .unwrap_or_default()
+            } else {
+                word.to_string()
+            }
+        })
+        .collect::<Vec<_>>();
+    words.join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,6 +500,28 @@ mod tests {
         assert_eq!(spec.storage.history, HistoryPolicy::CurrentOnly);
         assert_eq!(spec.storage.navigation, NavigationPolicy::Direct);
         assert!(spec.defaults.row_display_columns.is_empty());
+    }
+
+    #[test]
+    fn readable_names_are_defaults_an_alias_overrides() {
+        let columns = stored(&[
+            ("id", "int8", true),
+            ("buyer_vat_id", "text", false),
+            ("address_line_3", "text", false),
+            ("note", "text", false),
+        ]);
+        let spec = ExposedTable::profile("received")
+            .readable_names(["vat", "id"])
+            .alias("note", "Remark")
+            .resolve_columns("billing", &columns)
+            .unwrap();
+        let names = spec
+            .defaults
+            .columns
+            .iter()
+            .map(|column| column.display_name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["Buyer VAT ID", "Address line 3", "Remark"]);
     }
 
     #[test]
