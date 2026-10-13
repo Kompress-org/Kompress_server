@@ -48,7 +48,7 @@ pub struct DocumentDataSnapshotRow {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub state: DocumentState,
-    pub archive_id: Option<i64>,
+    pub finalized_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug)]
@@ -81,20 +81,15 @@ pub struct FinalizeDocumentInput {
     pub profile_name: String,
     pub document_run_id: i64,
     pub expected_version_number: i32,
-    pub rendered_output: Vec<u8>,
-    pub renderer_version: String,
-    pub finalized_by: Option<Uuid>,
 }
 
+/// A finalized revision with its output, ready for the legal archive.
 #[derive(Clone, Debug)]
-pub struct ArchivedDocumentRow {
-    pub id: i64,
+pub(crate) struct FrozenDocument {
     pub snapshot: DocumentDataSnapshotRow,
     pub template_version: DocumentTemplateVersionRow,
     pub format: DocumentFormat,
     pub output: Vec<u8>,
-    pub output_sha256: String,
-    pub finalized_at: Timestamp,
 }
 
 pub(crate) struct ProfileContext {
@@ -239,8 +234,8 @@ async fn lock_draft(
     context: &ProfileContext,
     run: i64,
 ) -> Result<()> {
-    let row: Option<(Option<i64>,)> = sqlx::query_as(
-        "SELECT archive_id FROM document_runs WHERE id = $1 AND schema_id = $2 FOR UPDATE",
+    let row: Option<(Option<jiff_sqlx::Timestamp>,)> = sqlx::query_as(
+        "SELECT finalized_at FROM document_runs WHERE id = $1 AND schema_id = $2 FOR UPDATE",
     )
     .bind(run)
     .bind(context.schema_id)
@@ -300,7 +295,8 @@ pub async fn render_text_document(
     Ok((output, snapshot.data_sha256))
 }
 
-pub async fn finalize_document(db: &PgPool, input: FinalizeDocumentInput) -> Result<(i64, String)> {
+/// Freezes the document at its current revision.
+pub async fn finalize_document(db: &PgPool, input: FinalizeDocumentInput) -> Result<Timestamp> {
     let mut tx = db.begin().await?;
     let context = profile_context(&mut tx, &input.profile_name).await?;
     lock_draft(&mut tx, &context, input.document_run_id).await?;
@@ -308,13 +304,61 @@ pub async fn finalize_document(db: &PgPool, input: FinalizeDocumentInput) -> Res
         .await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
     require_version(&snapshot, input.expected_version_number)?;
-    let template = templates::get_on(&mut tx, snapshot.template_version_id)
+    let finalized_at = mark_finalized(&mut tx, &context, input.document_run_id).await?;
+    tx.commit().await?;
+    Ok(finalized_at)
+}
+
+async fn mark_finalized(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &ProfileContext,
+    run: i64,
+) -> Result<Timestamp> {
+    let finalized_at: jiff_sqlx::Timestamp = sqlx::query_scalar(
+        "UPDATE document_runs SET finalized_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1 AND schema_id = $2 RETURNING finalized_at",
+    )
+    .bind(run)
+    .bind(context.schema_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(finalized_at.to_jiff())
+}
+
+/// The output of the expected revision, finalizing the document first when
+/// it is a draft. Plain text is rendered here; Typst output is the caller's
+/// PDF, checked against the pinned renderer version. Runs in the caller's
+/// transaction so the archive entry and the finalization commit together.
+pub(crate) async fn freeze_document(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &str,
+    run: i64,
+    expected: i32,
+    rendered_output: Vec<u8>,
+    renderer_version: &str,
+) -> Result<FrozenDocument> {
+    let context = profile_context(tx, profile).await?;
+    let finalized: Option<(Option<jiff_sqlx::Timestamp>,)> = sqlx::query_as(
+        "SELECT finalized_at FROM document_runs WHERE id = $1 AND schema_id = $2 FOR UPDATE",
+    )
+    .bind(run)
+    .bind(context.schema_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((finalized,)) = finalized else {
+        return Err(crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde").into());
+    };
+    let mut snapshot = snapshot_on(tx, &context, run, None)
+        .await?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
+    require_version(&snapshot, expected)?;
+    let template = templates::get_on(tx, snapshot.template_version_id)
         .await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-138a80aa6486"))?;
     ensure_format(&context, &template)?;
     let output = match context.format {
         DocumentFormat::PlainText => {
-            if !input.rendered_output.is_empty() || !input.renderer_version.is_empty() {
+            if !rendered_output.is_empty() || !renderer_version.is_empty() {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
                     "server-9610f6fca09e",
@@ -325,15 +369,14 @@ pub async fn finalize_document(db: &PgPool, input: FinalizeDocumentInput) -> Res
                 .into_bytes()
         }
         DocumentFormat::Typst => {
-            if input.renderer_version != template.renderer_version {
+            if renderer_version != template.renderer_version {
                 return Err(crate::i18n::status(
                     tonic::Code::FailedPrecondition,
                     "server-b743e2e42990",
                 )
                 .into());
             }
-            if !input.rendered_output.starts_with(b"%PDF-")
-                || input.rendered_output.len() > 32 * 1024 * 1024
+            if !rendered_output.starts_with(b"%PDF-") || rendered_output.len() > 32 * 1024 * 1024
             {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
@@ -341,82 +384,21 @@ pub async fn finalize_document(db: &PgPool, input: FinalizeDocumentInput) -> Res
                 )
                 .into());
             }
-            input.rendered_output
+            rendered_output
         }
     };
-    let output_hash = sha256_hex(&output);
-    let archive_id: i64 = sqlx::query_scalar(
-        r#"INSERT INTO document_archive
-              (schema_id, document_run_id, snapshot_id, version_number, template_version_id, format,
-               source_records, data, data_sha256, change_kind, snapshot_created_at,
-               template_source, template_source_sha256, renderer_version, output, output_sha256, finalized_by)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-           RETURNING id"#,
-    ).bind(context.schema_id).bind(snapshot.document_run_id).bind(snapshot.id).bind(snapshot.version_number)
-        .bind(template.id).bind(context.format).bind(serde_json::to_value(&snapshot.source_records)?)
-        .bind(&snapshot.data).bind(&snapshot.data_sha256).bind(snapshot.change_kind).bind(jiff_sqlx::Timestamp::from(snapshot.created_at))
-        .bind(&template.source_code).bind(&template.source_sha256).bind(&template.renderer_version)
-        .bind(output).bind(&output_hash).bind(input.finalized_by).fetch_one(&mut *tx).await?;
-    sqlx::query("UPDATE document_runs SET archive_id = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 AND schema_id = $3")
-        .bind(archive_id).bind(snapshot.document_run_id).bind(context.schema_id).execute(&mut *tx).await?;
-    tx.commit().await?;
-    Ok((archive_id, output_hash))
-}
-
-pub async fn get_archived_document(
-    db: &PgPool,
-    profile: &str,
-    id: i64,
-) -> Result<Option<ArchivedDocumentRow>> {
-    let mut tx = db.begin().await?;
-    let context = profile_context(&mut tx, profile).await?;
-    let row = sqlx::query("SELECT * FROM document_archive WHERE id = $1 AND schema_id = $2")
-        .bind(id)
-        .bind(context.schema_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-    let Some(row) = row else {
-        return Ok(None);
+    let finalized_at = match finalized {
+        Some(at) => at.to_jiff(),
+        None => mark_finalized(tx, &context, run).await?,
     };
-    let template_id: i64 = row.try_get("template_version_id")?;
-    let mut template = templates::get_on(&mut tx, template_id)
-        .await?
-        .ok_or_else(|| crate::error::data_loss("Archived template version is missing"))?;
-    ensure_format(&context, &template)?;
-    template.source_code = row.try_get("template_source")?;
-    template.source_sha256 = row.try_get("template_source_sha256")?;
-    template.renderer_version = row.try_get("renderer_version")?;
-    let created = row
-        .try_get::<jiff_sqlx::Timestamp, _>("snapshot_created_at")?
-        .to_jiff();
-    let archive = ArchivedDocumentRow {
-        id,
-        format: row.try_get("format")?,
-        output: row.try_get("output")?,
-        output_sha256: row.try_get("output_sha256")?,
-        finalized_at: row
-            .try_get::<jiff_sqlx::Timestamp, _>("finalized_at")?
-            .to_jiff(),
+    snapshot.state = DocumentState::Finalized;
+    snapshot.finalized_at = Some(finalized_at);
+    Ok(FrozenDocument {
+        snapshot,
         template_version: template,
-        snapshot: DocumentDataSnapshotRow {
-            id: row.try_get("snapshot_id")?,
-            document_run_id: row.try_get("document_run_id")?,
-            schema_id: context.schema_id,
-            profile_name: context.profile_name,
-            source_records: serde_json::from_value(row.try_get("source_records")?)?,
-            template_version_id: template_id,
-            data: row.try_get("data")?,
-            data_sha256: row.try_get("data_sha256")?,
-            change_kind: row.try_get("change_kind")?,
-            version_number: row.try_get("version_number")?,
-            created_at: created,
-            updated_at: created,
-            state: DocumentState::Finalized,
-            archive_id: Some(id),
-        },
-    };
-    tx.commit().await?;
-    Ok(Some(archive))
+        format: context.format,
+        output,
+    })
 }
 
 pub async fn get_latest_snapshot_for_run(
@@ -456,7 +438,7 @@ pub async fn list_documents(
     let mut tx = db.begin().await?;
     let context = profile_context(&mut tx, profile).await?;
     let rows = sqlx::query(
-        r#"SELECT snapshot.*, run.archive_id FROM document_runs run
+        r#"SELECT snapshot.*, run.finalized_at FROM document_runs run
            JOIN LATERAL (SELECT * FROM document_snapshots candidate WHERE candidate.schema_id = run.schema_id AND candidate.document_run_id = run.id ORDER BY version_number DESC LIMIT 1) snapshot ON TRUE
            JOIN document_template_versions version ON version.id = snapshot.template_version_id
            JOIN document_templates template ON template.id = version.template_id
@@ -482,7 +464,7 @@ async fn snapshot_on(
     version: Option<i32>,
 ) -> Result<Option<DocumentDataSnapshotRow>> {
     let row = sqlx::query(
-        "SELECT snapshot.*, run.archive_id FROM document_snapshots snapshot JOIN document_runs run ON run.id = snapshot.document_run_id AND run.schema_id = snapshot.schema_id WHERE run.schema_id = $3 AND run.id = $1 AND ($2::integer IS NULL OR snapshot.version_number = $2) ORDER BY snapshot.version_number DESC LIMIT 1",
+        "SELECT snapshot.*, run.finalized_at FROM document_snapshots snapshot JOIN document_runs run ON run.id = snapshot.document_run_id AND run.schema_id = snapshot.schema_id WHERE run.schema_id = $3 AND run.id = $1 AND ($2::integer IS NULL OR snapshot.version_number = $2) ORDER BY snapshot.version_number DESC LIMIT 1",
     ).bind(run).bind(version).bind(context.schema_id).fetch_optional(&mut **tx).await?;
     row.map(|row| decode_snapshot(row, context)).transpose()
 }
@@ -519,7 +501,9 @@ fn decode_snapshot(
     row: sqlx::postgres::PgRow,
     context: &ProfileContext,
 ) -> Result<DocumentDataSnapshotRow> {
-    let archive_id: Option<i64> = row.try_get("archive_id")?;
+    let finalized_at = row
+        .try_get::<Option<jiff_sqlx::Timestamp>, _>("finalized_at")?
+        .map(|at| at.to_jiff());
     let created = row
         .try_get::<jiff_sqlx::Timestamp, _>("created_at")?
         .to_jiff();
@@ -536,12 +520,12 @@ fn decode_snapshot(
         version_number: row.try_get("version_number")?,
         created_at: created,
         updated_at: created,
-        state: if archive_id.is_some() {
+        state: if finalized_at.is_some() {
             DocumentState::Finalized
         } else {
             DocumentState::Draft
         },
-        archive_id,
+        finalized_at,
     })
 }
 

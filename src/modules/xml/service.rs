@@ -111,9 +111,21 @@ pub(crate) async fn export_on(
     mapping: &str,
     record_id: i64,
 ) -> Result<String, Status> {
+    Ok(export_record_on(connection, schema_id, mapping, record_id)
+        .await?
+        .0)
+}
+
+/// Renders one record and names the table it came from (by id).
+pub(crate) async fn export_record_on(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    mapping: &str,
+    record_id: i64,
+) -> Result<(String, i64), Status> {
     let (_, template) = storage::load(connection, &mut Catalog::new(schema_id), mapping).await?;
     let record = data::load_record(connection, &template, record_id).await?;
-    render(&template, &record)
+    Ok((render(&template, &record)?, template.scopes[0].table_id))
 }
 
 pub(crate) async fn export(

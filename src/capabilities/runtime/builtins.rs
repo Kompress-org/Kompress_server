@@ -25,6 +25,8 @@ static MODULES: &[Module] = &[
     Module::Xml(crate::modules::xml::XmlCapability),
     // After xml: its channels reference XML mappings.
     Module::Einvoicing(crate::modules::einvoicing::EinvoicingCapability),
+    // Last: its migration takes over the documents archive.
+    Module::LegalArchive(crate::modules::legal_archive::LegalArchiveCapability),
 ];
 
 pub(crate) fn registry() -> CapabilityRegistry {

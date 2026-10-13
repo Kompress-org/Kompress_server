@@ -16,6 +16,7 @@ use crate::modules::exchange_rates::application::capability::ExchangeRatesCapabi
 use crate::modules::financial_reports_basic::ReportsCapability;
 use crate::modules::inventory_valuation::InventoryValuationCapability;
 use crate::modules::posting_templates::PostingTemplatesCapability;
+use crate::modules::legal_archive::LegalArchiveCapability;
 use crate::modules::xml::XmlCapability;
 use crate::modules::einvoicing::EinvoicingCapability;
 use crate::modules::pricing::PricingCapability;
@@ -117,6 +118,7 @@ pub(crate) enum ModuleValueBinding {
     DocumentsText(<TextCapability as Capability>::ValueBinding),
     FinancialReports(<ReportsCapability as Capability>::ValueBinding),
     PostingTemplates(<PostingTemplatesCapability as Capability>::ValueBinding),
+    LegalArchive(<LegalArchiveCapability as Capability>::ValueBinding),
     Xml(<XmlCapability as Capability>::ValueBinding),
     Einvoicing(<EinvoicingCapability as Capability>::ValueBinding),
     BankReconciliation(<BankReconciliationCapability as Capability>::ValueBinding),
@@ -135,6 +137,7 @@ impl ModuleValueBinding {
             Self::DocumentsText(module) => ValueBinding::add_input_names(module, names),
             Self::FinancialReports(module) => ValueBinding::add_input_names(module, names),
             Self::PostingTemplates(module) => ValueBinding::add_input_names(module, names),
+            Self::LegalArchive(module) => ValueBinding::add_input_names(module, names),
             Self::Xml(module) => ValueBinding::add_input_names(module, names),
             Self::Einvoicing(module) => ValueBinding::add_input_names(module, names),
             Self::BankReconciliation(module) => ValueBinding::add_input_names(module, names),
@@ -153,6 +156,7 @@ impl ModuleValueBinding {
             Self::DocumentsText(module) => ValueBinding::import_binding(module),
             Self::FinancialReports(module) => ValueBinding::import_binding(module),
             Self::PostingTemplates(module) => ValueBinding::import_binding(module),
+            Self::LegalArchive(module) => ValueBinding::import_binding(module),
             Self::Xml(module) => ValueBinding::import_binding(module),
             Self::Einvoicing(module) => ValueBinding::import_binding(module),
             Self::BankReconciliation(module) => ValueBinding::import_binding(module),
@@ -171,6 +175,7 @@ impl ModuleValueBinding {
             Self::DocumentsText(module) => ValueBinding::expose_name(module, name),
             Self::FinancialReports(module) => ValueBinding::expose_name(module, name),
             Self::PostingTemplates(module) => ValueBinding::expose_name(module, name),
+            Self::LegalArchive(module) => ValueBinding::expose_name(module, name),
             Self::Xml(module) => ValueBinding::expose_name(module, name),
             Self::Einvoicing(module) => ValueBinding::expose_name(module, name),
             Self::BankReconciliation(module) => ValueBinding::expose_name(module, name),
@@ -205,6 +210,9 @@ impl ModuleValueBinding {
                 ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
             }
             Self::PostingTemplates(module) => {
+                ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
+            }
+            Self::LegalArchive(module) => {
                 ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
             }
             Self::Xml(module) => {
@@ -254,6 +262,9 @@ impl ModuleValueBinding {
                 ValueBinding::expose_search_output(module, pool, profile_name, data).await
             }
             Self::PostingTemplates(module) => {
+                ValueBinding::expose_search_output(module, pool, profile_name, data).await
+            }
+            Self::LegalArchive(module) => {
                 ValueBinding::expose_search_output(module, pool, profile_name, data).await
             }
             Self::Xml(module) => {
@@ -345,6 +356,17 @@ impl ModuleValueBinding {
                 .await
             }
             Self::PostingTemplates(module) => {
+                ValueBinding::decorate_read_response(
+                    module,
+                    pool,
+                    profile_name,
+                    table_definition_id,
+                    record_id,
+                    response,
+                )
+                .await
+            }
+            Self::LegalArchive(module) => {
                 ValueBinding::decorate_read_response(
                     module,
                     pool,

@@ -2597,3 +2597,7 @@ server-2e7b9c4a1f60 = Formát používá kanál; nejprve odstraňte kanál
 server-7c3e9a1d5b26 = Kanály výměny patří samostatnému profilu
 server-4b9d2f7e1a35 = Před vypnutím modulu odstraňte kanály výměny profilu
 server-0d6a8c3f9e71 = Formáty dokumentů může měnit pouze superadmin
+server-template-2a9d6f4c8e17 = Neplatný archivní záznam: { $v0 }
+server-3e8b1d7f2c64 = Archivovaný záznam neexistuje
+server-1c7e4b9a2f85 = Zákonný archiv patří samostatnému profilu
+server-8f2a6c1e9d53 = Profil uchovává archivované záznamy a nelze ho odstranit

@@ -9,7 +9,7 @@ use serde_json::json;
 use server::documents::{
     DocumentDataSnapshotInput, DocumentFormat, DocumentState, DocumentTemplateVersionInput,
     FinalizeDocumentInput, GeneratedDocumentInput, finalize_document, generate_document,
-    get_archived_document, get_latest_snapshot_for_run, get_snapshot_version_for_run,
+    get_latest_snapshot_for_run, get_snapshot_version_for_run,
     list_enabled_document_templates, register_document_template_version, save_snapshot_version,
 };
 use server::table_definition::{apply_invoice_template_table, post_table_definition};
@@ -1281,20 +1281,19 @@ mod single_entry_scenarios {
                 source_records: vec![SourceRecord { profile_name: fixture.profile.clone(), table_name: "statement_evidence".into(), table_def_id: statement_table, record_id: statement_row.inserted_id }],
                 data: json!({"statement": values.into_iter().map(|(name, value)| (name.to_owned(), json!(value))).collect::<serde_json::Map<_, _>>() }), created_by: Some(fixture.actor),
             }).await.unwrap().snapshot;
-            let (archive_id, _) = finalize_document(&fixture.db, FinalizeDocumentInput {
+            let finalized_at = finalize_document(&fixture.db, FinalizeDocumentInput {
                 profile_name: fixture.profile.clone(), document_run_id: draft.document_run_id, expected_version_number: 1,
-                rendered_output: vec![], renderer_version: String::new(), finalized_by: Some(fixture.actor),
             }).await.unwrap();
-            let archive = get_archived_document(&fixture.db, &fixture.profile, archive_id).await.unwrap().unwrap();
-            assert_eq!(archive.output, b"Income EUR 123; inventory EUR 45; assets EUR 168");
-            assert_eq!(archive.snapshot.state, DocumentState::Finalized);
-            assert_eq!(archive.template_version.id, template.id);
+            let (output, _) = server::documents::render_text_document(&fixture.db, &fixture.profile, draft.document_run_id, 1).await.unwrap();
+            assert_eq!(output, "Income EUR 123; inventory EUR 45; assets EUR 168");
+            let frozen = get_latest_snapshot_for_run(&fixture.db, &fixture.profile, draft.document_run_id).await.unwrap().unwrap();
+            assert_eq!(frozen.state, DocumentState::Finalized);
+            assert_eq!(frozen.finalized_at, Some(finalized_at));
+            assert_eq!(frozen.template_version_id, template.id);
             assert!(save_snapshot_version(&fixture.db, DocumentDataSnapshotInput {
                 profile_name: fixture.profile.clone(), document_run_id: draft.document_run_id, expected_version_number: 1,
                 data: json!({"statement": {"income": "999", "inventory": "45", "assets": "168"}}), changed_by: Some(fixture.actor),
             }).await.is_err());
-            assert!(sqlx::query("DELETE FROM document_archive WHERE id = $1").bind(archive_id).execute(&fixture.db).await.is_err());
-            assert_eq!(get_archived_document(&fixture.db, &fixture.profile, archive_id).await.unwrap().unwrap().output, archive.output);
         }).await;
     }
     /// The profile blueprint section and full JSON of a profile's export.
@@ -1530,13 +1529,14 @@ mod single_entry_scenarios {
 }
 
 #[tokio::test]
-async fn profile_scoped_drafts_finalize_into_an_immutable_global_archive() {
+async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
     use common::proto::komp_ac::document_data::SourceRecord;
     use common::proto::komp_ac::tables_data::PostTableDataRequest;
 
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
-    test_support::enable_profile_modules(&pool, &profile_name, &["documents_text"]).await;
+    test_support::enable_profile_modules(&pool, &profile_name, &["documents_text", "legal_archive"])
+        .await;
     let template_name = format!("invoice_{}", uuid::Uuid::new_v4().simple());
     let input = DocumentTemplateVersionInput {
         template_name: template_name.clone(),
@@ -1629,12 +1629,10 @@ async fn profile_scoped_drafts_finalize_into_an_immutable_global_archive() {
     .unwrap()
     .snapshot;
     assert_eq!(draft.state, DocumentState::Draft);
-    let archived: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM document_archive WHERE document_run_id = $1")
-            .bind(draft.document_run_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let archived: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM legal_archive")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(archived, 0);
     let update = DocumentDataSnapshotInput {
         profile_name: profile_name.clone(),
@@ -1656,17 +1654,20 @@ async fn profile_scoped_drafts_finalize_into_an_immutable_global_archive() {
         profile_name: profile_name.clone(),
         document_run_id: draft.document_run_id,
         expected_version_number: 1,
-        rendered_output: vec![],
-        renderer_version: String::new(),
-        finalized_by: None,
     };
     assert!(finalize_document(&pool, finalize.clone()).await.is_err());
     let finalize = FinalizeDocumentInput {
         expected_version_number: 2,
         ..finalize
     };
-    let (archive_id, _) = finalize_document(&pool, finalize.clone()).await.unwrap();
+    finalize_document(&pool, finalize.clone()).await.unwrap();
     assert!(finalize_document(&pool, finalize).await.is_err());
+    // Finalizing keeps nothing; the archive stores on request.
+    let archived: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM legal_archive")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(archived, 0);
     assert!(
         save_snapshot_version(
             &pool,
@@ -1681,15 +1682,27 @@ async fn profile_scoped_drafts_finalize_into_an_immutable_global_archive() {
         .await
         .is_err()
     );
-    let archive = get_archived_document(&pool, &profile_name, archive_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(archive.output, b"Invoice INV-002");
-    assert_eq!(archive.template_version.id, template.id);
-    assert_eq!(archive.snapshot.state, DocumentState::Finalized);
+    let db = server::db::DatabaseContext::uncached(pool.pool().clone());
+    let archive = |profile: &str| common::proto::komp_ac::legal_archive::StoreDocumentRequest {
+        profile_name: profile.into(),
+        document_id: draft.document_run_id,
+        expected_version_number: 2,
+        ..Default::default()
+    };
+    let entry =
+        server::modules::legal_archive::service::store_document(&db, archive(&profile_name), None)
+            .await
+            .unwrap();
+    let archive_id = entry.id;
+    assert_eq!(entry.content, b"Invoice INV-002");
+    assert_eq!(entry.media_type, "text/plain");
+    assert_eq!(entry.search_text, "Invoice INV-002");
+    assert_eq!(entry.source.unwrap().table_name, "sales_invoice");
+    let metadata: serde_json::Value = serde_json::from_str(&entry.metadata_json).unwrap();
+    assert_eq!(metadata["template_version_id"], template.id);
+    assert_eq!(metadata["data"]["invoice"]["number"], "INV-002");
     assert!(
-        sqlx::query("UPDATE document_archive SET output = $1 WHERE id = $2")
+        sqlx::query("UPDATE legal_archive SET content = $1 WHERE id = $2")
             .bind(b"changed".as_slice())
             .bind(archive_id)
             .execute(&pool)
@@ -1697,7 +1710,7 @@ async fn profile_scoped_drafts_finalize_into_an_immutable_global_archive() {
             .is_err()
     );
     assert!(
-        sqlx::query("DELETE FROM document_archive WHERE id = $1")
+        sqlx::query("DELETE FROM legal_archive WHERE id = $1")
             .bind(archive_id)
             .execute(&pool)
             .await
@@ -1712,7 +1725,8 @@ async fn profile_scoped_drafts_finalize_into_an_immutable_global_archive() {
     );
 
     let other_profile = unique_profile_name();
-    test_support::enable_profile_modules(&pool, &other_profile, &["documents_typst"]).await;
+    test_support::enable_profile_modules(&pool, &other_profile, &["documents_typst", "legal_archive"])
+        .await;
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
@@ -1735,31 +1749,28 @@ async fn profile_scoped_drafts_finalize_into_an_immutable_global_archive() {
             .unwrap()
             .is_none()
     );
+    let error = server::modules::legal_archive::service::get_entry(&db, &other_profile, archive_id)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::NotFound);
     assert!(
-        get_archived_document(&pool, &other_profile, archive_id)
+        server::modules::legal_archive::service::store_document(&db, archive(&other_profile), None)
             .await
-            .unwrap()
-            .is_none()
+            .is_err()
     );
     use common::proto::komp_ac::tables_data::{GetTableDataCountRequest, GetTableDataRequest};
     let metadata = server::tables_data::get_table_data(
         &pool,
         GetTableDataRequest {
             profile_name: profile_name.clone(),
-            table_name: "document_archive".into(),
+            table_name: "legal_archive".into(),
             id: archive_id,
         },
     )
     .await
     .unwrap();
-    assert_eq!(metadata.data["format"], "plain_text");
-    for hidden in [
-        "data",
-        "source_records",
-        "template_source",
-        "output",
-        "schema_id",
-    ] {
+    assert_eq!(metadata.data["kind"], "document");
+    for hidden in ["content", "metadata", "schema_id"] {
         assert!(!metadata.data.contains_key(hidden));
     }
     assert!(
@@ -1767,7 +1778,7 @@ async fn profile_scoped_drafts_finalize_into_an_immutable_global_archive() {
             &pool,
             GetTableDataRequest {
                 profile_name: other_profile.clone(),
-                table_name: "document_archive".into(),
+                table_name: "legal_archive".into(),
                 id: archive_id,
             }
         )
@@ -1777,8 +1788,8 @@ async fn profile_scoped_drafts_finalize_into_an_immutable_global_archive() {
     for (profile, table, expected) in [
         (&profile_name, "document_runs", 1),
         (&profile_name, "document_snapshots", 2),
-        (&profile_name, "document_archive", 1),
-        (&other_profile, "document_archive", 0),
+        (&profile_name, "legal_archive", 1),
+        (&other_profile, "legal_archive", 0),
     ] {
         assert_eq!(
             server::tables_data::get_table_data_count(
@@ -1794,7 +1805,7 @@ async fn profile_scoped_drafts_finalize_into_an_immutable_global_archive() {
             expected
         );
     }
-    let indexed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM search_index_outbox WHERE profile_name = $1 AND table_name IN ('document_runs', 'document_snapshots', 'document_archive')")
+    let indexed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM search_index_outbox WHERE profile_name = $1 AND table_name IN ('document_runs', 'document_snapshots', 'legal_archive')")
         .bind(&profile_name).fetch_one(&pool).await.unwrap();
     assert_eq!(indexed, 4);
     let typst = register_document_template_version(
@@ -1953,36 +1964,17 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
         )
         .await
         .unwrap();
-        let finalize = FinalizeDocumentInput {
-            profile_name: profile.clone(),
-            document_run_id: generated.snapshot.document_run_id,
-            expected_version_number: 1,
-            rendered_output: if format == DocumentFormat::Typst {
-                b"%PDF-1.7\nfixture".to_vec()
-            } else {
-                vec![]
+        let run_id = generated.snapshot.document_run_id;
+        finalize_document(
+            &pool,
+            FinalizeDocumentInput {
+                profile_name: profile.clone(),
+                document_run_id: run_id,
+                expected_version_number: 1,
             },
-            renderer_version: if format == DocumentFormat::Typst {
-                template.renderer_version.clone()
-            } else {
-                String::new()
-            },
-            finalized_by: None,
-        };
-        if format == DocumentFormat::Typst {
-            assert!(
-                finalize_document(
-                    &pool,
-                    FinalizeDocumentInput {
-                        renderer_version: "wrong compiler".into(),
-                        ..finalize.clone()
-                    }
-                )
-                .await
-                .is_err()
-            );
-        }
-        let (archive_id, _) = finalize_document(&pool, finalize).await.unwrap();
+        )
+        .await
+        .unwrap();
         post_table_definition(
             &pool,
             PostTableDefinitionRequest {
@@ -1990,7 +1982,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
                 table_name: "archive_references".into(),
                 columns: vec![ColumnDefinition {
                     name: "Final document".into(),
-                    field_type: "link(document_archive)".into(),
+                    field_type: "link(document_runs)".into(),
                     ..Default::default()
                 }],
                 row_display_columns: vec!["Final document".into()],
@@ -2003,7 +1995,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
             &pool,
             &profile,
             "archive_references",
-            &[("Final document", &archive_id.to_string())],
+            &[("Final document", &run_id.to_string())],
         )
         .await;
         let reference = server::tables_data::get_table_data(
@@ -2096,7 +2088,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
                     .is_empty()
             );
             assert!(
-                get_archived_document(&pool, &target, archive_id)
+                get_latest_snapshot_for_run(&pool, &target, run_id)
                     .await
                     .unwrap()
                     .is_none()
@@ -2125,7 +2117,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
                             "Final document".into(),
                             prost_types::Value {
                                 kind: Some(prost_types::value::Kind::StringValue(
-                                    archive_id.to_string()
+                                    run_id.to_string()
                                 )),
                             }
                         )]),
@@ -2302,9 +2294,6 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
                     profile_name: profile.clone(),
                     document_run_id: other.document_run_id,
                     expected_version_number: 1,
-                    rendered_output: vec![],
-                    renderer_version: String::new(),
-                    finalized_by: None,
                 }
             )
             .await
@@ -2399,34 +2388,21 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
         error.as_database_error().unwrap().code().as_deref(),
         Some("23503")
     );
-    let (archive, _) = finalize_document(
+    finalize_document(
         &pool,
         FinalizeDocumentInput {
             profile_name: profiles[0].clone(),
             document_run_id: first.document_run_id,
             expected_version_number: 2,
-            rendered_output: vec![],
-            renderer_version: String::new(),
-            finalized_by: None,
         },
     )
     .await
     .unwrap();
     assert!(
-        get_archived_document(&pool, &profiles[1], archive)
+        get_latest_snapshot_for_run(&pool, &profiles[1], first.document_run_id)
             .await
             .unwrap()
             .is_none()
-    );
-    let error = sqlx::query("UPDATE document_runs SET archive_id = $1 WHERE id = $2")
-        .bind(archive)
-        .bind(drafts[1].document_run_id)
-        .execute(&pool)
-        .await
-        .unwrap_err();
-    assert_eq!(
-        error.as_database_error().unwrap().code().as_deref(),
-        Some("23503")
     );
 
     let empty = unique_profile_name();
@@ -2470,7 +2446,7 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
         .is_err()
     );
     assert!(
-        get_archived_document(&pool, &profiles[0], archive)
+        get_latest_snapshot_for_run(&pool, &profiles[0], first.document_run_id)
             .await
             .unwrap()
             .is_some()

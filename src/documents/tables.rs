@@ -11,7 +11,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
                 "root_table_definition_id",
             ])
             .display_by("template_name"),
-        ExposedTable::shared("document_runs").columns(["created_by", "updated_at", "archive_id"]),
+        ExposedTable::shared("document_runs").columns(["created_by", "updated_at", "finalized_at"]),
         ExposedTable::shared("document_snapshots").columns([
             "document_run_id",
             "template_version_id",
@@ -30,23 +30,6 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
             "source_column_definition_id",
             "module_role",
         ]),
-        ExposedTable::shared("document_archive")
-            .columns([
-                "document_run_id",
-                "snapshot_id",
-                "version_number",
-                "template_version_id",
-                "format",
-                "data_sha256",
-                "change_kind",
-                "snapshot_created_at",
-                "template_source_sha256",
-                "renderer_version",
-                "output_sha256",
-                "finalized_by",
-                "finalized_at",
-            ])
-            .created_at("finalized_at"),
     ]
 }
 

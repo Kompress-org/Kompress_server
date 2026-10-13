@@ -13,11 +13,7 @@ pub(crate) const PROFILE_TABLES: &[&str] = &[
 
 pub(crate) fn validate_table_name(name: &str) -> Result<(), Status> {
     if PROFILE_TABLES.contains(&common::alias::canonical_table_name(name).as_str())
-        || [
-            "document_archive",
-            "document_templates",
-            "document_template_versions",
-        ]
+        || ["document_templates", "document_template_versions"]
         .contains(&common::alias::canonical_table_name(name).as_str())
     {
         return Err(crate::i18n::status(
@@ -62,18 +58,6 @@ pub(crate) async fn validate_deactivation(
                 "server-2412ee846c21",
             ));
         }
-    }
-    let archived: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM document_archive WHERE schema_id = $1)")
-            .bind(context.schema_id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(crate::error::internal)?;
-    if archived {
-        return Err(crate::i18n::status(
-            tonic::Code::FailedPrecondition,
-            "server-c0caf808d93b",
-        ));
     }
     Ok(())
 }

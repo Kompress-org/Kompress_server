@@ -2597,3 +2597,7 @@ server-2e7b9c4a1f60 = This format is used by a channel; remove the channel first
 server-7c3e9a1d5b26 = Exchange channels belong to an individual profile
 server-4b9d2f7e1a35 = Delete the profile's exchange channels before turning the module off
 server-0d6a8c3f9e71 = Only a superadmin can change document formats
+server-template-2a9d6f4c8e17 = Invalid archive record: { $v0 }
+server-3e8b1d7f2c64 = The archived record does not exist
+server-1c7e4b9a2f85 = The legal archive belongs to an individual profile
+server-8f2a6c1e9d53 = This profile keeps archived records and cannot be deleted

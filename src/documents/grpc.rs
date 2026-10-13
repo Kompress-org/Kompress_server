@@ -17,7 +17,7 @@ fn actor<T>(request: &Request<T>) -> Option<uuid::Uuid> {
         .map(|claims| claims.sub)
 }
 
-async fn may_read_sources(
+pub(crate) async fn may_read_sources(
     pool: &PgPool,
     role: &str,
     sources: &[SourceRecord],
@@ -264,26 +264,21 @@ impl DocumentDataService for DocumentDataServiceImpl {
         request: Request<FinalizeDocumentRequest>,
     ) -> Result<Response<FinalizeDocumentResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        let finalized_by = actor(&request);
         let request = request.into_inner();
         self.require_document(&role, &request.profile_name, request.document_id)
             .await?;
-        let (archive_id, output_sha256) = repo::finalize_document(
+        let finalized_at = repo::finalize_document(
             &self.db_pool,
             repo::FinalizeDocumentInput {
                 profile_name: request.profile_name,
                 document_run_id: request.document_id,
                 expected_version_number: request.expected_version_number,
-                rendered_output: request.rendered_output,
-                renderer_version: request.renderer_version,
-                finalized_by,
             },
         )
         .await
         .map_err(repo::status)?;
         Ok(Response::new(FinalizeDocumentResponse {
-            archive_id,
-            output_sha256,
+            finalized_at: finalized_at.to_string(),
         }))
     }
 
@@ -389,36 +384,6 @@ impl DocumentDataService for DocumentDataServiceImpl {
             template_version: version,
         }))
     }
-
-    async fn get_archived_document(
-        &self,
-        request: Request<GetArchivedDocumentRequest>,
-    ) -> Result<Response<GetArchivedDocumentResponse>, Status> {
-        let role = rbac::role_of(&self.db_pool, &request).await?;
-        let request = request.into_inner();
-        let archive =
-            repo::get_archived_document(&self.db_pool, &request.profile_name, request.archive_id)
-                .await
-                .map_err(repo::status)?;
-        let document = match archive {
-            Some(archive)
-                if may_read_sources(&self.db_pool, &role, &archive.snapshot.source_records)
-                    .await? =>
-            {
-                Some(ArchivedDocument {
-                    id: archive.id,
-                    document: Some(snapshot_to_document(archive.snapshot)),
-                    template_version: Some(template_version_to_proto(archive.template_version)?),
-                    format: DocumentFormat::from(archive.format).into(),
-                    output: archive.output,
-                    output_sha256: archive.output_sha256,
-                    finalized_at: archive.finalized_at.to_string(),
-                })
-            }
-            _ => None,
-        };
-        Ok(Response::new(GetArchivedDocumentResponse { document }))
-    }
 }
 
 impl DocumentDataServiceImpl {
@@ -466,7 +431,10 @@ fn snapshot_to_document(snapshot: repo::DocumentDataSnapshotRow) -> Document {
         updated_at: snapshot.updated_at.to_string(),
         template_version_id: snapshot.template_version_id,
         data_sha256: snapshot.data_sha256,
-        archive_id: snapshot.archive_id,
+        finalized_at: snapshot
+            .finalized_at
+            .map(|at| at.to_string())
+            .unwrap_or_default(),
         state: match snapshot.state {
             repo::DocumentState::Draft => DocumentState::Draft,
             repo::DocumentState::Finalized => DocumentState::Finalized,

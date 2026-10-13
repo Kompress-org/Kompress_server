@@ -9,12 +9,12 @@ mod templates;
 
 pub use format::DocumentFormat;
 pub const ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME: &str = "enabled_document_templates";
+pub(crate) use repo::{freeze_document, status};
 pub use repo::{
-    ArchivedDocumentRow, DocumentDataChangeKind, DocumentDataSnapshotInput,
-    DocumentDataSnapshotRow, DocumentState, FinalizeDocumentInput, GeneratedDocumentInput,
-    GeneratedDocumentResult, finalize_document, generate_document, get_archived_document,
-    get_latest_snapshot_for_run, get_snapshot_version_for_run, list_documents,
-    render_text_document, save_snapshot_version,
+    DocumentDataChangeKind, DocumentDataSnapshotInput, DocumentDataSnapshotRow, DocumentState,
+    FinalizeDocumentInput, GeneratedDocumentInput, GeneratedDocumentResult, finalize_document,
+    generate_document, get_latest_snapshot_for_run, get_snapshot_version_for_run,
+    list_documents, render_text_document, save_snapshot_version,
 };
 pub use templates::{
     DocumentTemplateFieldBindingRow, DocumentTemplateVersionInput, DocumentTemplateVersionRow,

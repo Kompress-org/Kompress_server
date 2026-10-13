@@ -2597,3 +2597,7 @@ server-2e7b9c4a1f60 = A formátumot egy csatorna használja; előbb törölje a 
 server-7c3e9a1d5b26 = A csatornák egy adott profilhoz tartoznak
 server-4b9d2f7e1a35 = A modul kikapcsolása előtt törölje a profil csatornáit
 server-0d6a8c3f9e71 = Dokumentumformátumot csak superadmin módosíthat
+server-template-2a9d6f4c8e17 = Érvénytelen archív bejegyzés: { $v0 }
+server-3e8b1d7f2c64 = Az archivált bejegyzés nem létezik
+server-1c7e4b9a2f85 = A törvényes archívum egy adott profilhoz tartozik
+server-8f2a6c1e9d53 = A profil archivált bejegyzéseket őriz, ezért nem törölhető
