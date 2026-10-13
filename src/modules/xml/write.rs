@@ -1,0 +1,178 @@
+//! Renders a record tree through a template.
+//!
+//! An element is written when it carries a non-empty value from the data, or
+//! when nothing in it comes from the data and it has a constant to say. An
+//! invoice without a buyer reference therefore loses the whole
+//! `BuyerReference` element, while `CustomizationID` with its fixed value is
+//! always present. A column's default stands in for an empty value: as
+//! element text it counts as data, as an attribute it only completes an
+//! element written for other reasons (`unitCode="C62"` on a quantity).
+
+use std::collections::HashMap;
+use std::io::Cursor;
+
+use quick_xml::Writer;
+use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
+use tonic::Status;
+
+use super::template::{Element, Slot, Template, Value};
+
+/// One row with what export and import need of its surroundings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Record {
+    /// Physical column to canonical text.
+    pub values: HashMap<String, String>,
+    /// Physical link column to the linked row's values.
+    pub linked: HashMap<String, HashMap<String, String>>,
+    /// Child rows by scope, in row order.
+    pub children: HashMap<usize, Vec<Record>>,
+}
+
+struct Rendered {
+    name: String,
+    attributes: Vec<(String, String)>,
+    text: Option<String>,
+    children: Vec<Rendered>,
+}
+
+#[derive(Default)]
+struct Weight {
+    data: bool,
+    data_backed: bool,
+    constant: bool,
+}
+
+impl Weight {
+    fn add(&mut self, other: &Weight) {
+        self.data |= other.data;
+        self.data_backed |= other.data_backed;
+        self.constant |= other.constant;
+    }
+
+    fn emits(&self) -> bool {
+        self.data || (!self.data_backed && self.constant)
+    }
+}
+
+pub(crate) fn render(template: &Template, record: &Record) -> Result<String, Status> {
+    let (mut root, _) = element(&template.root, record);
+    let root = root.get_or_insert_with(|| Rendered {
+        name: template.root.name.to_string(),
+        attributes: Vec::new(),
+        text: None,
+        children: Vec::new(),
+    });
+    let declarations = template.namespaces.iter().map(|(prefix, uri)| {
+        let name = if prefix.is_empty() {
+            "xmlns".to_string()
+        } else {
+            format!("xmlns:{prefix}")
+        };
+        (name, uri.clone())
+    });
+    root.attributes = declarations.chain(root.attributes.drain(..)).collect();
+
+    let mut writer = Writer::new_with_indent(Cursor::new(Vec::new()), b' ', 2);
+    writer
+        .write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), None)))
+        .map_err(crate::error::internal)?;
+    write(&mut writer, root)?;
+    String::from_utf8(writer.into_inner().into_inner()).map_err(crate::error::internal)
+}
+
+fn value(slot: &Slot, record: &Record, weight: &mut Weight, text: bool) -> Option<String> {
+    let non_empty = |value: Option<&String>| value.filter(|value| !value.is_empty()).cloned();
+    let (data, default) = match slot.export.as_ref()? {
+        Value::Constant(value) => {
+            weight.constant |= !value.is_empty();
+            return non_empty(Some(value));
+        }
+        Value::Column { physical, default } => (non_empty(record.values.get(physical)), default),
+        Value::Linked {
+            via,
+            physical,
+            default,
+        } => (
+            non_empty(record.linked.get(via).and_then(|row| row.get(physical))),
+            default,
+        ),
+    };
+    weight.data_backed = true;
+    if data.is_some() {
+        weight.data = true;
+        return data;
+    }
+    let default = non_empty(default.as_ref());
+    if text {
+        weight.data |= default.is_some();
+    } else {
+        weight.constant |= default.is_some();
+    }
+    default
+}
+
+fn element(template: &Element, record: &Record) -> (Option<Rendered>, Weight) {
+    let mut weight = Weight::default();
+    let text = value(&template.text, record, &mut weight, true);
+    let attributes = template
+        .attributes
+        .iter()
+        .filter_map(|attribute| {
+            value(&attribute.slot, record, &mut weight, false)
+                .map(|value| (attribute.name.to_string(), value))
+        })
+        .collect();
+    let mut children = Vec::new();
+    for child in &template.children {
+        match child.repeat {
+            Some(scope) => {
+                weight.data_backed = true;
+                for row in record.children.get(&scope).into_iter().flatten() {
+                    let (rendered, child_weight) = element(child, row);
+                    if let Some(rendered) = rendered {
+                        weight.data |= child_weight.data || child_weight.constant;
+                        children.push(rendered);
+                    }
+                }
+            }
+            None => {
+                let (rendered, child_weight) = element(child, record);
+                weight.add(&child_weight);
+                children.extend(rendered);
+            }
+        }
+    }
+    let rendered = weight.emits().then(|| Rendered {
+        name: template.name.to_string(),
+        attributes,
+        text,
+        children,
+    });
+    (rendered, weight)
+}
+
+fn write(writer: &mut Writer<Cursor<Vec<u8>>>, element: &Rendered) -> Result<(), Status> {
+    let mut start = BytesStart::new(element.name.as_str());
+    for (name, value) in &element.attributes {
+        start.push_attribute((name.as_str(), value.as_str()));
+    }
+    if element.text.is_none() && element.children.is_empty() {
+        return writer
+            .write_event(Event::Empty(start))
+            .map_err(crate::error::internal);
+    }
+    writer
+        .write_event(Event::Start(start))
+        .map_err(crate::error::internal)?;
+    if let Some(text) = &element.text {
+        writer
+            .write_event(Event::Text(BytesText::new(text)))
+            .map_err(crate::error::internal)?;
+    }
+    for child in &element.children {
+        write(writer, child)?;
+    }
+    writer
+        .write_event(Event::End(BytesEnd::new(element.name.as_str())))
+        .map_err(crate::error::internal)
+}

@@ -637,7 +637,7 @@ fn display_values(data: &HashMap<String, String>, columns: &[String]) -> Vec<Str
         .collect()
 }
 
-fn decode_column_value(
+pub(crate) fn decode_column_value(
     row: &sqlx::postgres::PgRow,
     sql_alias: &str,
     public_name: &str,

@@ -1,0 +1,813 @@
+use std::collections::HashMap;
+
+use super::infer::infer;
+use super::mapping::{ColumnRef, Direction, Mapping, Node, Source, TableRef};
+use super::path::{Name, Path};
+use super::read::{extract, parse};
+use super::template::Template;
+use super::write::{Record, render};
+
+fn table(id: i64, name: &str) -> TableRef {
+    TableRef {
+        id,
+        name: name.into(),
+    }
+}
+
+fn column(table_id: i64, physical: &str, name: &str) -> ColumnRef {
+    ColumnRef {
+        id: table_id * 100 + physical.parse::<i64>().unwrap(),
+        table_id,
+        physical: physical.into(),
+        name: name.into(),
+        links_to: None,
+    }
+}
+
+fn link(table_id: i64, physical: &str, name: &str, target: TableRef) -> ColumnRef {
+    ColumnRef {
+        links_to: Some(target),
+        ..column(table_id, physical, name)
+    }
+}
+
+fn node(path: &str, source: Source) -> Node {
+    Node {
+        path: Path::parse(path).unwrap(),
+        source,
+        direction: Direction::Both,
+    }
+}
+
+fn value(table_id: i64, physical: &str) -> Source {
+    Source::Column {
+        column: column(table_id, physical, physical),
+        default: None,
+    }
+}
+
+/// An invoice (table 1) with lines (table 2) and a buyer in companies (3).
+fn invoice_mapping() -> Mapping {
+    let invoices = table(1, "invoices");
+    Mapping {
+        name: "invoice".into(),
+        table: invoices.clone(),
+        root: Name::parse("Invoice").unwrap(),
+        namespaces: vec![
+            ("".into(), "urn:inv".into()),
+            ("cbc".into(), "urn:cbc".into()),
+            ("cac".into(), "urn:cac".into()),
+        ],
+        nodes: vec![
+            node(
+                "cbc:CustomizationID",
+                Source::Constant("urn:spec".into()),
+            ),
+            node("cbc:ID", value(1, "1")),
+            node("cbc:Note", value(1, "2")),
+            node(
+                "cbc:TypeCode",
+                Source::Column {
+                    column: column(1, "6", "Type"),
+                    default: Some("380".into()),
+                },
+            ),
+            node(
+                "cac:Buyer/cbc:Name",
+                Source::Linked {
+                    via: link(1, "3", "Buyer", table(3, "companies")),
+                    column: column(3, "1", "Name"),
+                    default: None,
+                },
+            ),
+            node("cac:TaxTotal/cbc:TaxAmount", value(1, "4")),
+            node(
+                "cac:TaxTotal/cbc:TaxAmount/@currencyID",
+                Source::Constant("EUR".into()),
+            ),
+            node("cac:TaxTotal[2]/cbc:TaxAmount", value(1, "5")),
+            node(
+                "cac:TaxTotal[2]/cbc:TaxAmount/@currencyID",
+                Source::Constant("EUR".into()),
+            ),
+            node(
+                "cac:Line",
+                Source::Repeat {
+                    table: table(2, "invoice_lines"),
+                    link: link(2, "1", "Invoice", invoices),
+                },
+            ),
+            node("cac:Line/cbc:ID", value(2, "2")),
+            node("cac:Line/cbc:Quantity", value(2, "3")),
+            node(
+                "cac:Line/cbc:Quantity/@unitCode",
+                Source::Column {
+                    column: column(2, "4", "Unit"),
+                    default: Some("C62".into()),
+                },
+            ),
+        ],
+    }
+}
+
+fn values(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+    pairs
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
+}
+
+fn invoice_record() -> Record {
+    Record {
+        values: values(&[("1", "FA-1"), ("2", ""), ("3", "7"), ("4", "20.00"), ("5", "")]),
+        linked: HashMap::from([("3".to_string(), values(&[("1", "Buyer s.r.o.")]))]),
+        children: HashMap::from([(
+            1,
+            vec![
+                Record {
+                    values: values(&[("2", "Item A"), ("3", "2"), ("4", "")]),
+                    ..Default::default()
+                },
+                Record {
+                    values: values(&[("2", "Item <B> & co"), ("3", "1.5"), ("4", "KGM")]),
+                    ..Default::default()
+                },
+            ],
+        )]),
+    }
+}
+
+const INVOICE_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Invoice xmlns="urn:inv" xmlns:cbc="urn:cbc" xmlns:cac="urn:cac">
+  <cbc:CustomizationID>urn:spec</cbc:CustomizationID>
+  <cbc:ID>FA-1</cbc:ID>
+  <cbc:TypeCode>380</cbc:TypeCode>
+  <cac:Buyer>
+    <cbc:Name>Buyer s.r.o.</cbc:Name>
+  </cac:Buyer>
+  <cac:TaxTotal>
+    <cbc:TaxAmount currencyID="EUR">20.00</cbc:TaxAmount>
+  </cac:TaxTotal>
+  <cac:Line>
+    <cbc:ID>Item A</cbc:ID>
+    <cbc:Quantity unitCode="C62">2</cbc:Quantity>
+  </cac:Line>
+  <cac:Line>
+    <cbc:ID>Item &lt;B&gt; &amp; co</cbc:ID>
+    <cbc:Quantity unitCode="KGM">1.5</cbc:Quantity>
+  </cac:Line>
+</Invoice>"#;
+
+#[test]
+fn paths_round_trip_and_reject_malformed_steps() {
+    for path in [
+        "cbc:ID",
+        "cac:TaxTotal[2]/cbc:TaxAmount/@currencyID",
+        "@version",
+        "a/b-c/d.e/@xml:lang",
+    ] {
+        assert_eq!(Path::parse(path).unwrap().to_string(), path);
+    }
+    for path in ["", "a//b", "@a/b", "a[0]", "a[x]", "1a", "a:b:c"] {
+        assert!(Path::parse(path).is_err(), "{path}");
+    }
+}
+
+#[test]
+fn export_writes_values_constants_and_repeats_and_omits_empty_data() {
+    let template = Template::compile(&invoice_mapping()).unwrap();
+    let xml = render(&template, &invoice_record()).unwrap();
+    assert_eq!(xml, INVOICE_XML);
+}
+
+#[test]
+fn import_reads_back_what_export_wrote() {
+    let template = Template::compile(&invoice_mapping()).unwrap();
+    let record = extract(&template, &parse(INVOICE_XML).unwrap()).unwrap();
+    // Linked and constant values are export only.
+    assert_eq!(
+        record.values,
+        values(&[("1", "FA-1"), ("4", "20.00"), ("6", "380")])
+    );
+    assert!(record.linked.is_empty());
+    let lines = &record.children[&1];
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].values, values(&[("2", "Item A"), ("3", "2"), ("4", "C62")]));
+    assert_eq!(
+        lines[1].values,
+        values(&[("2", "Item <B> & co"), ("3", "1.5"), ("4", "KGM")])
+    );
+}
+
+#[test]
+fn import_matches_namespaces_not_prefixes() {
+    let template = Template::compile(&invoice_mapping()).unwrap();
+    let renamed = r#"<i:Invoice xmlns:i="urn:inv" xmlns:b="urn:cbc"><b:ID>X</b:ID></i:Invoice>"#;
+    let record = extract(&template, &parse(renamed).unwrap()).unwrap();
+    assert_eq!(record.values, values(&[("1", "X")]));
+    let wrong = r#"<Invoice xmlns="urn:other"><ID>X</ID></Invoice>"#;
+    assert!(extract(&template, &parse(wrong).unwrap()).is_err());
+}
+
+#[test]
+fn documents_with_doctype_or_two_roots_are_rejected() {
+    for xml in [
+        r#"<!DOCTYPE a [<!ENTITY x "y">]><a>&x;</a>"#,
+        "<a/><b/>",
+        "<a>",
+        "",
+        "<a xmlns:p='u'><q:b/></a>",
+    ] {
+        assert!(parse(xml).is_err(), "{xml}");
+    }
+}
+
+#[test]
+fn mappings_that_cannot_work_are_rejected() {
+    let mut wrong_table = invoice_mapping();
+    wrong_table.nodes.push(node("cac:Line/cbc:Note", value(1, "2")));
+    let mut twice = invoice_mapping();
+    twice.nodes.push(node("cbc:ID", value(1, "2")));
+    let mut undeclared = invoice_mapping();
+    undeclared.nodes.push(node("x:Other", value(1, "2")));
+    let mut wrong_link = invoice_mapping();
+    wrong_link.nodes.push(node(
+        "cac:Other",
+        Source::Repeat {
+            table: table(2, "invoice_lines"),
+            link: column(2, "2", "Item"),
+        },
+    ));
+    for mapping in [wrong_table, twice, undeclared, wrong_link] {
+        assert!(Template::compile(&mapping).is_err());
+    }
+    // Import and export may use different columns for one place.
+    let mut split = invoice_mapping();
+    split.nodes.push(Node {
+        direction: Direction::Import,
+        ..node("cac:Buyer/cbc:Name", value(1, "5"))
+    });
+    Template::compile(&split).unwrap();
+}
+
+const SAMPLE: &str = r#"<Invoice xmlns="urn:inv" xmlns:cbc="urn:cbc" xmlns:cac="urn:cac">
+  <cbc:ID>FA-1</cbc:ID>
+  <cac:Seller><cac:Party><cbc:Name>S</cbc:Name></cac:Party></cac:Seller>
+  <cac:Buyer><cac:Party><cbc:Name>B</cbc:Name><cbc:ID schemeID="0245">123</cbc:ID></cac:Party></cac:Buyer>
+  <cac:Line><cbc:ID>1</cbc:ID><cbc:Quantity unitCode="C62">2</cbc:Quantity></cac:Line>
+  <cac:Line><cbc:ID>2</cbc:ID><cbc:Note>x</cbc:Note><cbc:Quantity unitCode="C62">1</cbc:Quantity></cac:Line>
+  <cac:Payment><cbc:Code>30</cbc:Code></cac:Payment>
+</Invoice>"#;
+
+#[test]
+fn inference_names_columns_by_their_shortest_unique_path() {
+    let inferred = infer(&parse(SAMPLE).unwrap(), "invoices", &[]).unwrap();
+    assert_eq!(inferred.root.to_string(), "Invoice");
+    assert_eq!(
+        inferred.namespaces,
+        vec![
+            ("".to_string(), "urn:inv".to_string()),
+            ("cbc".to_string(), "urn:cbc".to_string()),
+            ("cac".to_string(), "urn:cac".to_string()),
+        ]
+    );
+    let tables = inferred
+        .tables
+        .iter()
+        .map(|table| {
+            (
+                table.name.as_str(),
+                table.link_column.as_deref(),
+                table.columns.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        tables,
+        vec![
+            (
+                "invoices",
+                None,
+                vec![
+                    "Invoice_ID",
+                    "Seller_Party_Name",
+                    "Buyer_Party_Name",
+                    "schemeID",
+                    "Party_ID",
+                    "Code"
+                ]
+            ),
+            (
+                "invoices_line",
+                Some("invoices"),
+                vec!["Line_ID", "Note", "unitCode", "Quantity"]
+            ),
+        ]
+    );
+    let paths = inferred
+        .nodes
+        .iter()
+        .map(|node| node.path.to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        paths,
+        [
+            "cbc:ID",
+            "cac:Seller/cac:Party/cbc:Name",
+            "cac:Buyer/cac:Party/cbc:Name",
+            "cac:Buyer/cac:Party/cbc:ID/@schemeID",
+            "cac:Buyer/cac:Party/cbc:ID",
+            "cac:Line",
+            "cac:Line/cbc:ID",
+            "cac:Line/cbc:Note",
+            "cac:Line/cbc:Quantity/@unitCode",
+            "cac:Line/cbc:Quantity",
+            "cac:Payment/cbc:Code",
+        ]
+    );
+}
+
+#[test]
+fn inference_repeats_named_paths_even_with_one_occurrence() {
+    let single = r#"<a><line><x>1</x></line><note>n</note><note>m</note></a>"#;
+    let forced = [Path::parse("line").unwrap()];
+    let inferred = infer(&parse(single).unwrap(), "docs", &forced).unwrap();
+    let names = inferred
+        .tables
+        .iter()
+        .map(|table| (table.name.as_str(), table.columns.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        vec![
+            ("docs", vec![]),
+            ("docs_line", vec!["x".to_string()]),
+            ("docs_note", vec!["note".to_string()]),
+        ]
+    );
+    let missing = [Path::parse("nothing").unwrap()];
+    assert!(infer(&parse(single).unwrap(), "docs", &missing).is_err());
+}
+
+#[test]
+fn queries_match_every_sibling_unless_indexed() {
+    use super::path::Namespaces;
+    use super::query::Query;
+    let namespaces = Namespaces::new(&[
+        ("".to_string(), "urn:inv".to_string()),
+        ("cbc".to_string(), "urn:cbc".to_string()),
+        ("cac".to_string(), "urn:cac".to_string()),
+    ])
+    .unwrap();
+    let document = parse(INVOICE_XML).unwrap();
+    let query = |path: &str| Query::parse(path, &namespaces).unwrap();
+    assert_eq!(query("cac:Line/cbc:ID").values(&document), ["Item A", "Item <B> & co"]);
+    assert_eq!(query("cac:Line[2]/cbc:ID").values(&document), ["Item <B> & co"]);
+    assert_eq!(
+        query("cac:Line/cbc:Quantity/@unitCode").values(&document),
+        ["C62", "KGM"]
+    );
+    // Required checks look at every parent: each line, the root once.
+    let per_line = query("cac:Line/cbc:Note").find(&document);
+    assert_eq!(per_line.len(), 2);
+    assert!(per_line.iter().all(|found| !found.present));
+    assert_eq!(query("cbc:Missing").find(&document).len(), 1);
+    // A container counts as present through its children.
+    assert!(query("cac:Line").find(&document)[0].present);
+    assert!(Query::parse("x:ID", &namespaces).is_err());
+}
+
+pub(crate) mod database {
+    use common::proto::komp_ac::table_definition::{
+        ColumnDefinition, ModuleScope, PostTableDefinitionRequest, SetModuleConfigurationRequest,
+        module_scope,
+    };
+    use common::proto::komp_ac::tables_data::PostTableDataRequest;
+    use common::proto::komp_ac::xml as api;
+    use prost_types::{Value, value::Kind};
+    use std::collections::HashMap;
+    use tokio::sync::mpsc;
+
+    use crate::db::DatabaseContext;
+    use crate::modules::xml::{Writer, service};
+
+    pub(crate) const PROFILE: &str = "xml_profile";
+
+    pub(crate) async fn setup(pool: &sqlx::PgPool, modules: &[&str]) -> (DatabaseContext, Writer) {
+        crate::db::migrate(pool).await.unwrap();
+        let actor = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO users (id, username, phone_country) VALUES ($1, 'xml-test', 'SK')")
+            .bind(actor)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO schemas (name) VALUES ($1)")
+            .bind(PROFILE)
+            .execute(pool)
+            .await
+            .unwrap();
+        let db = DatabaseContext::uncached(pool.clone());
+        crate::capabilities::runtime::configuration::set_configuration(
+            &db,
+            SetModuleConfigurationRequest {
+                scope: Some(ModuleScope {
+                    target: Some(module_scope::Target::ProfileName(PROFILE.into())),
+                }),
+                enabled_modules: modules.iter().map(|module| module.to_string()).collect(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        (
+            db,
+            Writer {
+                actor,
+                timezone: "UTC".into(),
+            },
+        )
+    }
+
+    pub(crate) async fn create_table(db: &DatabaseContext, name: &str, columns: &[(&str, &str)]) {
+        crate::table_definition::post_table_definition(
+            db,
+            PostTableDefinitionRequest {
+                profile_name: PROFILE.into(),
+                table_name: name.into(),
+                columns: columns
+                    .iter()
+                    .map(|(name, field_type)| ColumnDefinition {
+                        name: name.to_string(),
+                        field_type: field_type.to_string(),
+                        currency: if *field_type == "money" {
+                            "EUR".into()
+                        } else {
+                            String::new()
+                        },
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    pub(crate) async fn insert(db: &DatabaseContext, table: &str, values: &[(&str, &str)]) -> i64 {
+        let (indexer, _receiver) = mpsc::channel(64);
+        crate::tables_data::post_table_data(
+            db,
+            PostTableDataRequest {
+                profile_name: PROFILE.into(),
+                table_name: table.into(),
+                data: values
+                    .iter()
+                    .map(|(name, value)| {
+                        (
+                            name.to_string(),
+                            Value {
+                                kind: Some(Kind::StringValue(value.to_string())),
+                            },
+                        )
+                    })
+                    .collect::<HashMap<_, _>>(),
+            },
+            &indexer,
+        )
+        .await
+        .unwrap()
+        .inserted_id
+    }
+
+    fn mapping() -> api::XmlMapping {
+        let field = |path: &str, column: &str| api::XmlMappingNode {
+            path: path.into(),
+            column: column.into(),
+            ..Default::default()
+        };
+        api::XmlMapping {
+            profile_name: PROFILE.into(),
+            name: "Simple invoice".into(),
+            table_name: "invoices".into(),
+            root_element: "Invoice".into(),
+            namespaces: vec![
+                api::XmlNamespace {
+                    prefix: String::new(),
+                    uri: "urn:inv".into(),
+                },
+                api::XmlNamespace {
+                    prefix: "cbc".into(),
+                    uri: "urn:cbc".into(),
+                },
+            ],
+            nodes: vec![
+                field("cbc:ID", "Number"),
+                field("cbc:IssueDate", "Issued"),
+                api::XmlMappingNode {
+                    path: "Buyer".into(),
+                    via_column: "Customer".into(),
+                    column: "Company name".into(),
+                    ..Default::default()
+                },
+                field("cbc:Total", "Total"),
+                api::XmlMappingNode {
+                    path: "cbc:Total/@currencyID".into(),
+                    value: "EUR".into(),
+                    ..Default::default()
+                },
+                api::XmlMappingNode {
+                    path: "Line".into(),
+                    repeat_table: "invoice_lines".into(),
+                    column: "Invoice".into(),
+                    ..Default::default()
+                },
+                field("Line/cbc:Name", "Item"),
+                field("Line/cbc:Quantity", "Qty"),
+            ],
+        }
+    }
+
+    const EXPECTED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Invoice xmlns="urn:inv" xmlns:cbc="urn:cbc">
+  <cbc:ID>FA-2026-1</cbc:ID>
+  <cbc:IssueDate>2026-10-13</cbc:IssueDate>
+  <Buyer>Odberateľ s.r.o.</Buyer>
+  <cbc:Total currencyID="EUR">123.40</cbc:Total>
+  <Line>
+    <cbc:Name>Consulting</cbc:Name>
+    <cbc:Quantity>2.5</cbc:Quantity>
+  </Line>
+  <Line>
+    <cbc:Name>Travel</cbc:Name>
+    <cbc:Quantity>1</cbc:Quantity>
+  </Line>
+</Invoice>"#;
+
+    #[sqlx::test(migrations = false)]
+    async fn mapping_exports_imports_and_survives_renames(pool: sqlx::PgPool) {
+        let (db, writer) = setup(&pool, &["xml"]).await;
+        let (indexer, _receiver) = mpsc::channel(64);
+        create_table(&db, "companies", &[("Company name", "text")]).await;
+        create_table(
+            &db,
+            "invoices",
+            &[
+                ("Number", "text"),
+                ("Issued", "date"),
+                ("Customer", "link(companies)"),
+                ("Total", "money"),
+            ],
+        )
+        .await;
+        create_table(
+            &db,
+            "invoice_lines",
+            &[("Invoice", "link(invoices)"), ("Item", "text"), ("Qty", "numeric")],
+        )
+        .await;
+        let company = insert(&db, "companies", &[("Company name", "Odberateľ s.r.o.")]).await;
+        let invoice = insert(
+            &db,
+            "invoices",
+            &[
+                ("Number", "FA-2026-1"),
+                ("Issued", "2026-10-13"),
+                ("Customer", &company.to_string()),
+                ("Total", "123.40"),
+            ],
+        )
+        .await;
+        for (item, qty) in [("Consulting", "2.5"), ("Travel", "1")] {
+            insert(
+                &db,
+                "invoice_lines",
+                &[("Invoice", &invoice.to_string()), ("Item", item), ("Qty", qty)],
+            )
+            .await;
+        }
+
+        let saved = service::put_mapping(&db, mapping()).await.unwrap();
+        assert_eq!(saved.nodes.len(), mapping().nodes.len());
+        assert_eq!(
+            service::export(&db, PROFILE, "simple invoice", invoice).await.unwrap(),
+            EXPECTED
+        );
+
+        // Mappings follow columns by identity.
+        rename(&db, "invoice_lines", "Item", "Description")
+            .await;
+        assert_eq!(
+            service::export(&db, PROFILE, "Simple invoice", invoice).await.unwrap(),
+            EXPECTED
+        );
+        let described = service::get_mapping(&db, PROFILE, "Simple invoice").await.unwrap();
+        assert!(described.nodes.iter().any(|node| node.column == "Description"));
+
+        let imported = service::import(&db, &indexer, &writer, PROFILE, "Simple invoice", EXPECTED)
+            .await
+            .unwrap();
+        assert_eq!(imported.tables.len(), 2);
+        assert_eq!(imported.tables[1].inserted_ids.len(), 2);
+        // The buyer is a linked value, so the copy has none; everything else
+        // comes back the same.
+        let copy = service::export(&db, PROFILE, "Simple invoice", imported.record_id)
+            .await
+            .unwrap();
+        assert_eq!(copy, EXPECTED.replace("  <Buyer>Odberateľ s.r.o.</Buyer>\n", ""));
+
+        let broken = api::XmlMapping {
+            nodes: vec![api::XmlMappingNode {
+                path: "cbc:ID".into(),
+                column: "Missing".into(),
+                ..Default::default()
+            }],
+            ..mapping()
+        };
+        let error = service::put_mapping(&db, broken).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        assert!(error.message().contains("Missing"), "{}", error.message());
+
+        assert_eq!(service::list_mappings(&db, PROFILE).await.unwrap().len(), 1);
+        service::delete_mapping(&db, PROFILE, "simple INVOICE").await.unwrap();
+        assert!(service::list_mappings(&db, PROFILE).await.unwrap().is_empty());
+    }
+
+    /// Renames a column's public alias the way clients do.
+    pub(crate) async fn rename(db: &DatabaseContext, table: &str, from: &str, to: &str) {
+        let table_id: i64 = sqlx::query_scalar(
+            "SELECT definition.id FROM table_definitions definition
+             JOIN schemas profile ON profile.id = definition.schema_id
+             WHERE profile.name = $1 AND definition.table_name = $2",
+        )
+        .bind(PROFILE)
+        .bind(table)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        let revision: i64 =
+            sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
+                .bind(table_id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        let columns: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, display_name FROM table_definition_columns
+             WHERE table_definition_id = $1 ORDER BY ordinal",
+        )
+        .bind(table_id)
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+        crate::table_definition::set_column_presentation(
+            db,
+            common::proto::komp_ac::table_definition::SetColumnPresentationRequest {
+                profile_name: PROFILE.into(),
+                table_name: table.into(),
+                expected_row_version: revision,
+                columns: columns
+                    .into_iter()
+                    .map(|(column_id, alias)| {
+                        common::proto::komp_ac::table_definition::ColumnPresentation {
+                            column_id,
+                            alias: if alias == from { to.into() } else { alias },
+                        }
+                    })
+                    .collect(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn a_sample_document_creates_tables_mapping_and_first_record(pool: sqlx::PgPool) {
+        let (db, writer) = setup(&pool, &["xml"]).await;
+        let (indexer, _receiver) = mpsc::channel(64);
+        let sample = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Invoice xmlns="urn:inv" xmlns:cbc="urn:cbc" xmlns:cac="urn:cac">
+  <cbc:ID>FA-1</cbc:ID>
+  <cac:Seller>
+    <cbc:Name>Seller</cbc:Name>
+  </cac:Seller>
+  <cac:Line>
+    <cbc:ID>1</cbc:ID>
+    <cbc:Quantity unitCode="C62">2</cbc:Quantity>
+  </cac:Line>
+</Invoice>"#;
+        let created = service::create_tables(
+            &db,
+            &indexer,
+            &writer,
+            api::CreateTablesFromXmlRequest {
+                profile_name: PROFILE.into(),
+                table_name: "received".into(),
+                mapping_name: String::new(),
+                xml: sample.into(),
+                repeat_paths: vec!["cac:Line".into()],
+            },
+        )
+        .await
+        .unwrap();
+        let mapping = created.mapping.unwrap();
+        assert_eq!(mapping.name, "received");
+        let imported = created.imported.unwrap();
+        assert_eq!(
+            imported
+                .tables
+                .iter()
+                .map(|table| (table.table_name.as_str(), table.inserted_ids.len()))
+                .collect::<Vec<_>>(),
+            vec![("received", 1), ("received_line", 1)]
+        );
+        // What came in goes out the same way.
+        assert_eq!(
+            service::export(&db, PROFILE, "received", imported.record_id).await.unwrap(),
+            sample
+        );
+        // A second document of the same shape lands in the same tables.
+        let second = sample.replace("FA-1", "FA-2");
+        let next = service::import(&db, &indexer, &writer, PROFILE, "received", &second)
+            .await
+            .unwrap();
+        assert_eq!(
+            service::export(&db, PROFILE, "received", next.record_id).await.unwrap(),
+            second
+        );
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn blueprints_carry_mappings_by_public_names(pool: sqlx::PgPool) {
+        let (db, writer) = setup(&pool, &["xml"]).await;
+        create_table(&db, "companies", &[("Company name", "text")]).await;
+        create_table(
+            &db,
+            "invoices",
+            &[
+                ("Number", "text"),
+                ("Issued", "date"),
+                ("Customer", "link(companies)"),
+                ("Total", "money"),
+            ],
+        )
+        .await;
+        create_table(
+            &db,
+            "invoice_lines",
+            &[("Invoice", "link(invoices)"), ("Item", "text"), ("Qty", "numeric")],
+        )
+        .await;
+        let saved = service::put_mapping(&db, mapping()).await.unwrap();
+        let exported = crate::table_definition::export_profile_blueprint(
+            &db,
+            common::proto::komp_ac::table_definition::ExportProfileBlueprintRequest {
+                profile_name: PROFILE.into(),
+                table_names: vec![],
+            },
+        )
+        .await
+        .unwrap();
+        let blueprint: serde_json::Value = serde_json::from_str(&exported.blueprint_json).unwrap();
+        let portable = &blueprint["profile"]["xml_mappings"][0];
+        assert_eq!(portable["name"], "Simple invoice");
+        assert_eq!(portable["nodes"][2]["via_column"], "Customer");
+        assert_eq!(portable["nodes"][5]["repeat_table"], "invoice_lines");
+
+        let plan = crate::table_definition::plan_profile_blueprint_import(
+            &db,
+            common::proto::komp_ac::table_definition::PlanProfileBlueprintImportRequest {
+                target_profile_name: "xml_copy".into(),
+                blueprint_json: exported.blueprint_json.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(plan.can_import, "{:?}", plan.actions);
+        crate::table_definition::import_profile_blueprint(
+            &db,
+            common::proto::komp_ac::table_definition::ImportProfileBlueprintRequest {
+                target_profile_name: "xml_copy".into(),
+                blueprint_json: exported.blueprint_json,
+                expected_plan_sha256: plan.plan_sha256,
+            },
+            writer.actor,
+        )
+        .await
+        .unwrap();
+        let copied = service::get_mapping(&db, "xml_copy", "Simple invoice").await.unwrap();
+        assert_eq!(
+            copied,
+            api::XmlMapping {
+                profile_name: "xml_copy".into(),
+                ..saved
+            }
+        );
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn the_module_must_be_enabled(pool: sqlx::PgPool) {
+        let (db, _) = setup(&pool, &[]).await;
+        let error = service::list_mappings(&db, PROFILE).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    }
+}
