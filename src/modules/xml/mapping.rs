@@ -5,8 +5,13 @@ use tonic::Status;
 
 use super::path::{Name, Path};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, sqlx::Type,
+)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
 pub(crate) enum Direction {
+    #[default]
     Both,
     Export,
     Import,
@@ -27,25 +32,6 @@ impl Direction {
             Self::Both => api::XmlDirection::Both,
             Self::Export => api::XmlDirection::Export,
             Self::Import => api::XmlDirection::Import,
-        }
-    }
-
-    pub(crate) fn parse(value: &str) -> Result<Self, Status> {
-        match value {
-            "both" => Ok(Self::Both),
-            "export" => Ok(Self::Export),
-            "import" => Ok(Self::Import),
-            _ => Err(crate::error::internal(format!(
-                "Stored XML direction '{value}' is invalid"
-            ))),
-        }
-    }
-
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Both => "both",
-            Self::Export => "export",
-            Self::Import => "import",
         }
     }
 

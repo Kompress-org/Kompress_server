@@ -177,8 +177,9 @@ impl Inference {
                 elements: child_steps.clone(),
                 attribute: None,
             };
+            let existing = self.scopes.iter().position(|s| s.path == child_steps);
             if occurrences.len() > 1 || self.forced.remove(&path) {
-                let child_scope = match self.scopes.iter().position(|s| s.path == child_steps) {
+                let child_scope = match existing {
                     Some(existing) => existing,
                     None => {
                         self.scopes.push(Scope {
@@ -194,9 +195,8 @@ impl Inference {
                     self.cursor = cursor;
                     self.walk(occurrence, &child_steps, child_scope)?;
                 }
-            } else if self.scopes.iter().any(|s| s.path == child_steps) {
+            } else if let Some(child_scope) = existing {
                 // Repeated in another occurrence of the parent.
-                let child_scope = self.scopes.iter().position(|s| s.path == child_steps).unwrap();
                 self.field(path, child_scope, true);
                 self.walk(occurrences[0], &child_steps, child_scope)?;
             } else {

@@ -2,6 +2,7 @@
 //! rename never breaks a mapping; the API speaks their public names.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use common::proto::komp_ac::xml as api;
 use sqlx::{PgConnection, Row};
@@ -68,11 +69,10 @@ impl Catalog {
         connection: &mut PgConnection,
         id: i64,
     ) -> Result<&TableInfo, Status> {
-        if !self.tables.contains_key(&id) {
-            let info = load_table(connection, id).await?;
-            self.tables.insert(id, info);
-        }
-        Ok(&self.tables[&id])
+        Ok(match self.tables.entry(id) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(load_table(connection, id).await?),
+        })
     }
 
     async fn column_by_id(
@@ -174,12 +174,10 @@ pub(crate) async fn resolve(
         }
     }
     // A node reads from the table of the innermost repeat at or above it.
-    let scope_table = |elements: &[Step], inclusive: bool| {
+    let scope_table = |elements: &[Step]| {
         repeat_tables
             .iter()
-            .filter(|(steps, _)| {
-                elements.starts_with(steps) && (inclusive || steps.len() < elements.len())
-            })
+            .filter(|(steps, _)| elements.starts_with(steps))
             .max_by_key(|(steps, _)| steps.len())
             .map_or(table.id, |(_, id)| *id)
     };
@@ -208,7 +206,7 @@ pub(crate) async fn resolve(
             let column = column.ok_or_else(|| {
                 invalid_mapping(format!("'{path}': a linked value needs its column"))
             })?;
-            let scope = scope_table(&path.elements, true);
+            let scope = scope_table(&path.elements);
             let via = catalog.table(connection, scope).await?.column(&via)?;
             let target = via.links_to.clone().ok_or_else(|| {
                 invalid_mapping(format!("'{path}': column '{}' is not a link", via.name))
@@ -220,7 +218,7 @@ pub(crate) async fn resolve(
                 default: value,
             }
         } else if let Some(column) = column {
-            let scope = scope_table(&path.elements, true);
+            let scope = scope_table(&path.elements);
             Source::Column {
                 column: catalog.table(connection, scope).await?.column(&column)?,
                 default: value,
@@ -321,7 +319,7 @@ pub(crate) async fn save(
         .bind(via)
         .bind(repeat)
         .bind(value)
-        .bind(node.direction.as_str())
+        .bind(node.direction)
         .execute(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
@@ -376,7 +374,7 @@ pub(crate) async fn load(
         let via: Option<i64> = node.try_get("via_column_id").map_err(crate::error::internal)?;
         let repeat: Option<i64> = node.try_get("repeat_table_id").map_err(crate::error::internal)?;
         let value: Option<String> = node.try_get("value").map_err(crate::error::internal)?;
-        let direction: String = node.try_get("direction").map_err(crate::error::internal)?;
+        let direction: Direction = node.try_get("direction").map_err(crate::error::internal)?;
         let source = match (column, via, repeat) {
             (Some(link), None, Some(table)) => Source::Repeat {
                 table: catalog.table(connection, table).await?.table.clone(),
@@ -397,7 +395,7 @@ pub(crate) async fn load(
         mapping.nodes.push(Node {
             path: Path::parse(&path).map_err(crate::error::internal)?,
             source,
-            direction: Direction::parse(&direction)?,
+            direction,
         });
     }
     let template = Template::compile(&mapping)?;

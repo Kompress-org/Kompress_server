@@ -83,6 +83,29 @@ pub(crate) struct Path {
 
 impl Path {
     pub(crate) fn parse(value: &str) -> Result<Self, String> {
+        let written = Written::parse(value)?;
+        Ok(Self {
+            elements: written
+                .elements
+                .into_iter()
+                .map(|(name, index)| Step {
+                    name,
+                    index: index.unwrap_or(1),
+                })
+                .collect(),
+            attribute: written.attribute,
+        })
+    }
+}
+
+/// A path as written: an element step has an index only when it says `[n]`.
+pub(crate) struct Written {
+    pub elements: Vec<(Name, Option<usize>)>,
+    pub attribute: Option<Name>,
+}
+
+impl Written {
+    pub(crate) fn parse(value: &str) -> Result<Self, String> {
         let value = value.trim();
         if value.is_empty() {
             return Err("path is empty".into());
@@ -105,14 +128,14 @@ impl Path {
                         .ok()
                         .filter(|index| *index > 0)
                         .ok_or_else(|| format!("'{value}': index must be a positive number"))?;
-                    (name, index)
+                    (name, Some(index))
                 }
-                None => (*segment, 1),
+                None => (*segment, None),
             };
-            elements.push(Step {
-                name: Name::parse(name).map_err(|error| format!("'{value}': {error}"))?,
+            elements.push((
+                Name::parse(name).map_err(|error| format!("'{value}': {error}"))?,
                 index,
-            });
+            ));
         }
         Ok(Self {
             elements,

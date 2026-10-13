@@ -401,7 +401,7 @@ pub(crate) async fn receive_documents(
         profile,
         schema_id,
         channel: &channel,
-        sapi: &sapi,
+        sapi,
         archive: request.archive,
     };
     let waiting = sapi.waiting(&channel.participant_id).await.map_err(provider_failed)?;
@@ -445,7 +445,7 @@ struct Inbox<'a> {
     profile: &'a str,
     schema_id: i64,
     channel: &'a Channel,
-    sapi: &'a Sapi<'a>,
+    sapi: Sapi<'a>,
     archive: bool,
 }
 

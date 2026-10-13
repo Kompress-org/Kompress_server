@@ -236,6 +236,7 @@ pub(crate) struct Test {
 }
 
 /// One channel's access point.
+#[derive(Clone, Copy)]
 pub(crate) struct Sapi<'a> {
     base: &'a str,
     client_id: &'a str,

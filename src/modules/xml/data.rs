@@ -1,8 +1,7 @@
 //! Moves record trees between tables and templates.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
-use std::future::Future;
-use std::pin::Pin;
 
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use prost_types::{Value, value::Kind};
@@ -132,54 +131,52 @@ impl Loader<'_> {
         connection: &mut PgConnection,
         table_id: i64,
     ) -> Result<&TableReader, Status> {
-        if !self.readers.contains_key(&table_id) {
-            let reader = TableReader::load(connection, table_id).await?;
-            self.readers.insert(table_id, reader);
-        }
-        Ok(&self.readers[&table_id])
+        Ok(match self.readers.entry(table_id) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(TableReader::load(connection, table_id).await?),
+        })
     }
 
-    fn record<'a>(
-        &'a mut self,
-        connection: &'a mut PgConnection,
+    async fn record(
+        &mut self,
+        connection: &mut PgConnection,
         scope: usize,
         id: i64,
         values: Values,
-    ) -> Pin<Box<dyn Future<Output = Result<Record, Status>> + Send + 'a>> {
-        Box::pin(async move {
-            let mut record = Record {
-                values,
-                ..Default::default()
+    ) -> Result<Record, Status> {
+        let mut record = Record {
+            values,
+            ..Default::default()
+        };
+        let template = self.template;
+        for (via, target) in &template.scopes[scope].linked {
+            let Some(linked_id) = record.values.get(via).and_then(|id| id.parse::<i64>().ok())
+            else {
+                continue;
             };
-            let template = self.template;
-            for (via, target) in &template.scopes[scope].linked {
-                let Some(linked_id) = record.values.get(via).and_then(|id| id.parse::<i64>().ok())
-                else {
-                    continue;
-                };
-                let rows = self.reader(connection, *target).await?.rows(connection, "id", linked_id).await?;
-                if let Some((_, row)) = rows.into_iter().next() {
-                    record.linked.insert(via.clone(), row);
-                }
+            let rows = self.reader(connection, *target).await?.rows(connection, "id", linked_id).await?;
+            if let Some((_, row)) = rows.into_iter().next() {
+                record.linked.insert(via.clone(), row);
             }
-            for (child, child_scope) in template.scopes.iter().enumerate() {
-                if child_scope.parent != Some(scope) {
-                    continue;
-                }
-                let link = child_scope.link.as_deref().expect("a child scope has a link");
-                let rows = self
-                    .reader(connection, child_scope.table_id)
-                    .await?
-                    .rows(connection, link, id)
-                    .await?;
-                let mut children = Vec::with_capacity(rows.len());
-                for (row_id, values) in rows {
-                    children.push(self.record(connection, child, row_id, values).await?);
-                }
-                record.children.insert(child, children);
+        }
+        for (child, child_scope) in template.scopes.iter().enumerate() {
+            if child_scope.parent != Some(scope) {
+                continue;
             }
-            Ok(record)
-        })
+            let link = child_scope.link.as_deref().expect("a child scope has a link");
+            let rows = self
+                .reader(connection, child_scope.table_id)
+                .await?
+                .rows(connection, link, id)
+                .await?;
+            let mut children = Vec::with_capacity(rows.len());
+            for (row_id, values) in rows {
+                // Recursion needs the indirection of a box.
+                children.push(Box::pin(self.record(connection, child, row_id, values)).await?);
+            }
+            record.children.insert(child, children);
+        }
+        Ok(record)
     }
 }
 
@@ -228,54 +225,52 @@ struct Inserter<'a> {
 }
 
 impl Inserter<'_> {
-    fn insert<'s>(
-        &'s mut self,
-        tx: &'s mut Transaction<'static, Postgres>,
+    async fn insert(
+        &mut self,
+        tx: &mut Transaction<'static, Postgres>,
         scope: usize,
-        record: &'s Record,
+        record: &Record,
         parent: Option<i64>,
-    ) -> Pin<Box<dyn Future<Output = Result<i64, Status>> + Send + 's>> {
-        Box::pin(async move {
-            let text = |value: String| Value {
-                kind: Some(Kind::StringValue(value)),
-            };
-            let mut data = record
-                .values
-                .iter()
-                .map(|(column, value)| (column.clone(), text(value.clone())))
-                .collect::<HashMap<_, _>>();
-            let scope_def = &self.template.scopes[scope];
-            if let (Some(link), Some(parent)) = (&scope_def.link, parent) {
-                data.insert(link.clone(), text(parent.to_string()));
+    ) -> Result<i64, Status> {
+        let text = |value: String| Value {
+            kind: Some(Kind::StringValue(value)),
+        };
+        let mut data = record
+            .values
+            .iter()
+            .map(|(column, value)| (column.clone(), text(value.clone())))
+            .collect::<HashMap<_, _>>();
+        let scope_def = &self.template.scopes[scope];
+        if let (Some(link), Some(parent)) = (&scope_def.link, parent) {
+            data.insert(link.clone(), text(parent.to_string()));
+        }
+        let response = insert_row_in_transaction(
+            self.db,
+            tx,
+            TransactionalInsert {
+                profile_name: self.profile.to_string(),
+                table_name: scope_def.table_name.clone(),
+                // Keys come from the mapping, which stores physical columns.
+                row: IncomingRow::Physical(PhysicalRow::from_storage(data)),
+                computed: ComputedValues::Server,
+                actor: self.writer.actor,
+                user_timezone: self.writer.timezone.clone(),
+                phone_country: None,
+            },
+            self.indexer,
+            &mut self.cache,
+        )
+        .await?;
+        let id = response.inserted_id;
+        self.ids.entry(scope).or_default().push(id);
+        let mut scopes = record.children.keys().copied().collect::<Vec<_>>();
+        scopes.sort_unstable();
+        for child in scopes {
+            for row in &record.children[&child] {
+                Box::pin(self.insert(tx, child, row, Some(id))).await?;
             }
-            let response = insert_row_in_transaction(
-                self.db,
-                tx,
-                TransactionalInsert {
-                    profile_name: self.profile.to_string(),
-                    table_name: scope_def.table_name.clone(),
-                    // Keys come from the mapping, which stores physical columns.
-                    row: IncomingRow::Physical(PhysicalRow::from_storage(data)),
-                    computed: ComputedValues::Server,
-                    actor: self.writer.actor,
-                    user_timezone: self.writer.timezone.clone(),
-                    phone_country: None,
-                },
-                self.indexer,
-                &mut self.cache,
-            )
-            .await?;
-            let id = response.inserted_id;
-            self.ids.entry(scope).or_default().push(id);
-            let mut scopes = record.children.keys().copied().collect::<Vec<_>>();
-            scopes.sort_unstable();
-            for child in scopes {
-                for row in &record.children[&child] {
-                    self.insert(tx, child, row, Some(id)).await?;
-                }
-            }
-            Ok(id)
-        })
+        }
+        Ok(id)
     }
 }
 

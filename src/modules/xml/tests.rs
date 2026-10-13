@@ -174,6 +174,17 @@ fn paths_round_trip_and_reject_malformed_steps() {
 }
 
 #[test]
+fn blueprint_directions_accept_an_empty_or_missing_value_as_both() {
+    let direction = |json: &str| {
+        serde_json::from_str::<super::blueprint::PortableNode>(json).map(|node| node.direction)
+    };
+    assert_eq!(direction(r#"{"path": "a"}"#).unwrap(), Direction::Both);
+    assert_eq!(direction(r#"{"path": "a", "direction": ""}"#).unwrap(), Direction::Both);
+    assert_eq!(direction(r#"{"path": "a", "direction": "import"}"#).unwrap(), Direction::Import);
+    assert!(direction(r#"{"path": "a", "direction": "sideways"}"#).is_err());
+}
+
+#[test]
 fn export_writes_values_constants_and_repeats_and_omits_empty_data() {
     let template = Template::compile(&invoice_mapping()).unwrap();
     let xml = render(&template, &invoice_record()).unwrap();

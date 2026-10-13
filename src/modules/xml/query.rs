@@ -2,7 +2,7 @@
 //! (required places, allowed values). Unlike a mapping path, a step without
 //! `[n]` here matches every sibling of its name.
 
-use super::path::{Name, Namespaces, Path};
+use super::path::{Namespaces, Written};
 use super::read::XmlElement;
 
 #[derive(Clone, Debug)]
@@ -12,10 +12,20 @@ struct Step {
     index: Option<usize>,
 }
 
+/// What the last step of a query reads.
+#[derive(Clone, Debug)]
+enum Target {
+    Element(Step),
+    Attribute {
+        namespace: Option<String>,
+        local: String,
+    },
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Query {
-    steps: Vec<Step>,
-    attribute: Option<(Option<String>, String)>,
+    parents: Vec<Step>,
+    target: Target,
 }
 
 /// One place the query's parent steps reach, with the values found there.
@@ -27,48 +37,33 @@ pub(crate) struct Found {
 
 impl Query {
     pub(crate) fn parse(value: &str, namespaces: &Namespaces) -> Result<Self, String> {
-        let path = Path::parse(value)?;
-        let explicit = value
-            .trim()
-            .split('/')
-            .filter(|segment| !segment.starts_with('@'))
-            .map(|segment| segment.ends_with(']'))
-            .collect::<Vec<_>>();
-        let steps = path
+        let written = Written::parse(value)?;
+        let mut parents = written
             .elements
             .iter()
-            .zip(explicit)
-            .map(|(step, explicit)| {
+            .map(|(name, index)| {
                 Ok(Step {
-                    namespace: namespaces.element(&step.name)?,
-                    local: step.name.local.clone(),
-                    index: explicit.then_some(step.index),
+                    namespace: namespaces.element(name)?,
+                    local: name.local.clone(),
+                    index: *index,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let attribute = path
-            .attribute
-            .as_ref()
-            .map(|name: &Name| Ok::<_, String>((namespaces.attribute(name)?, name.local.clone())))
-            .transpose()?;
-        Ok(Self { steps, attribute })
+        let target = match &written.attribute {
+            Some(name) => Target::Attribute {
+                namespace: namespaces.attribute(name)?,
+                local: name.local.clone(),
+            },
+            None => Target::Element(parents.pop().ok_or("path is empty")?),
+        };
+        Ok(Self { parents, target })
     }
 
     /// For every element the path's parent reaches, the trimmed values at the
     /// last step. A path of one element step has the root as its only parent.
     pub(crate) fn find(&self, root: &XmlElement) -> Vec<Found> {
-        let (parents, last) = match &self.attribute {
-            Some(_) => (&self.steps[..], None),
-            None => {
-                let (last, parents) = self
-                    .steps
-                    .split_last()
-                    .expect("a parsed path has an element or an attribute");
-                (parents, Some(last))
-            }
-        };
         let mut reached = vec![root];
-        for step in parents {
+        for step in &self.parents {
             reached = reached
                 .into_iter()
                 .flat_map(|element| matching(element, step))
@@ -76,8 +71,8 @@ impl Query {
         }
         reached
             .into_iter()
-            .map(|parent| match (last, &self.attribute) {
-                (Some(step), _) => {
+            .map(|parent| match &self.target {
+                Target::Element(step) => {
                     let elements = matching(parent, step).collect::<Vec<_>>();
                     let values = elements
                         .iter()
@@ -89,7 +84,7 @@ impl Query {
                         values,
                     }
                 }
-                (None, Some((namespace, local))) => {
+                Target::Attribute { namespace, local } => {
                     let values = parent
                         .attributes
                         .iter()
@@ -101,10 +96,6 @@ impl Query {
                         values,
                     }
                 }
-                (None, None) => Found {
-                    values: Vec::new(),
-                    present: false,
-                },
             })
             .collect()
     }
@@ -118,7 +109,7 @@ impl Query {
     }
 }
 
-fn matching<'a>(element: &'a XmlElement, step: &'a Step) -> impl Iterator<Item = &'a XmlElement> {
+fn matching<'a>(element: &'a XmlElement, step: &Step) -> impl Iterator<Item = &'a XmlElement> {
     element
         .children
         .iter()

@@ -35,10 +35,7 @@ impl XmlElement {
         !self.children.is_empty()
     }
 
-    fn children_matching<'a>(
-        &'a self,
-        template: &'a Element,
-    ) -> impl Iterator<Item = &'a XmlElement> + 'a {
+    fn children_matching(&self, template: &Element) -> impl Iterator<Item = &XmlElement> {
         self.children.iter().filter(move |child| {
             template.matches(child.name.namespace.as_deref(), &child.name.local)
         })
@@ -46,7 +43,9 @@ impl XmlElement {
 }
 
 fn utf8(bytes: &[u8]) -> Result<String, Status> {
-    String::from_utf8(bytes.to_vec()).map_err(|_| invalid_document("a name is not UTF-8"))
+    std::str::from_utf8(bytes)
+        .map(str::to_owned)
+        .map_err(|_| invalid_document("a name is not UTF-8"))
 }
 
 fn namespace(resolved: ResolveResult<'_>) -> Result<Option<String>, Status> {

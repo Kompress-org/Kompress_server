@@ -37,12 +37,21 @@ pub(crate) struct PortableNode {
     pub value: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub repeat_table: String,
-    #[serde(default, skip_serializing_if = "is_both")]
-    pub direction: String,
+    #[serde(default, skip_serializing_if = "is_both", deserialize_with = "direction")]
+    pub direction: Direction,
 }
 
-fn is_both(direction: &str) -> bool {
-    direction.is_empty() || direction == Direction::Both.as_str()
+fn is_both(direction: &Direction) -> bool {
+    *direction == Direction::Both
+}
+
+/// Blueprints have always accepted an empty direction as `both`.
+fn direction<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Direction, D::Error> {
+    use serde::de::IntoDeserializer;
+    match String::deserialize(deserializer)?.as_str() {
+        "" => Ok(Direction::Both),
+        written => Direction::deserialize(written.into_deserializer()),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -79,14 +88,14 @@ impl PortableMapping {
                     via_column: node.via_column,
                     value: node.value,
                     repeat_table: node.repeat_table,
-                    direction: Direction::from_proto(node.direction)?.as_str().to_string(),
+                    direction: Direction::from_proto(node.direction)?,
                 }))
                 .collect::<Result<_, Status>>()?,
         })
     }
 
-    pub(crate) fn to_proto(&self, profile: &str) -> Result<api::XmlMapping, Status> {
-        Ok(api::XmlMapping {
+    pub(crate) fn to_proto(&self, profile: &str) -> api::XmlMapping {
+        api::XmlMapping {
             profile_name: profile.to_string(),
             name: self.name.clone(),
             table_name: self.table.clone(),
@@ -102,23 +111,16 @@ impl PortableMapping {
             nodes: self
                 .nodes
                 .iter()
-                .map(|node| {
-                    let direction = if node.direction.is_empty() {
-                        Direction::Both
-                    } else {
-                        Direction::parse(&node.direction)?
-                    };
-                    Ok(api::XmlMappingNode {
-                        path: node.path.clone(),
-                        column: node.column.clone(),
-                        via_column: node.via_column.clone(),
-                        value: node.value.clone(),
-                        repeat_table: node.repeat_table.clone(),
-                        direction: direction.to_proto() as i32,
-                    })
+                .map(|node| api::XmlMappingNode {
+                    path: node.path.clone(),
+                    column: node.column.clone(),
+                    via_column: node.via_column.clone(),
+                    value: node.value.clone(),
+                    repeat_table: node.repeat_table.clone(),
+                    direction: node.direction.to_proto() as i32,
                 })
-                .collect::<Result<_, Status>>()?,
-        })
+                .collect(),
+        }
     }
 }
 
@@ -146,7 +148,7 @@ pub(crate) async fn apply(
     let mut catalog = Catalog::new(schema_id);
     for mapping in mappings {
         let (mapping, _) =
-            storage::resolve(&mut *connection, &mut catalog, &mapping.to_proto(profile)?).await?;
+            storage::resolve(&mut *connection, &mut catalog, &mapping.to_proto(profile)).await?;
         storage::save(&mut *connection, schema_id, &mapping).await?;
     }
     Ok(())
@@ -156,12 +158,8 @@ fn decode(settings: &BlueprintSettings) -> Result<Vec<PortableMapping>, Status> 
     let Some(value) = settings.get(FIELD) else {
         return Ok(Vec::new());
     };
-    let mappings: Vec<PortableMapping> = serde_json::from_value(value.clone())
-        .map_err(|error| super::invalid_mapping(error.to_string()))?;
-    for mapping in &mappings {
-        mapping.to_proto("")?;
-    }
-    Ok(mappings)
+    serde_json::from_value(value.clone())
+        .map_err(|error| super::invalid_mapping(error.to_string()))
 }
 
 fn validate_tables(mappings: &[PortableMapping], tables: &[TableContract]) -> Result<(), Status> {

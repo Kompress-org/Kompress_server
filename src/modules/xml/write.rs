@@ -9,7 +9,6 @@
 //! element written for other reasons (`unitCode="C62"` on a quantity).
 
 use std::collections::HashMap;
-use std::io::Cursor;
 
 use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
@@ -70,14 +69,14 @@ pub(crate) fn render(template: &Template, record: &Record) -> Result<String, Sta
         };
         (name, uri.clone())
     });
-    root.attributes = declarations.chain(root.attributes.drain(..)).collect();
+    root.attributes = declarations.chain(std::mem::take(&mut root.attributes)).collect();
 
-    let mut writer = Writer::new_with_indent(Cursor::new(Vec::new()), b' ', 2);
+    let mut writer = Writer::new_with_indent(Vec::new(), b' ', 2);
     writer
         .write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), None)))
         .map_err(crate::error::internal)?;
     write(&mut writer, root)?;
-    String::from_utf8(writer.into_inner().into_inner()).map_err(crate::error::internal)
+    String::from_utf8(writer.into_inner()).map_err(crate::error::internal)
 }
 
 fn value(slot: &Slot, record: &Record, weight: &mut Weight, text: bool) -> Option<String> {
@@ -151,7 +150,7 @@ fn element(template: &Element, record: &Record) -> (Option<Rendered>, Weight) {
     (rendered, weight)
 }
 
-fn write(writer: &mut Writer<Cursor<Vec<u8>>>, element: &Rendered) -> Result<(), Status> {
+fn write(writer: &mut Writer<Vec<u8>>, element: &Rendered) -> Result<(), Status> {
     let mut start = BytesStart::new(element.name.as_str());
     for (name, value) in &element.attributes {
         start.push_attribute((name.as_str(), value.as_str()));
