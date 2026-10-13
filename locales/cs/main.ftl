@@ -2596,6 +2596,7 @@ server-template-8a3d1f7c6e24 = Hlavička „{ $v0 }“ kanálu nemá hodnotu; na
 server-template-2c7e5a9d1f40 = Přihlašovací údaj „{ $v0 }“ kanálu nemá hodnotu; nastavte ho před použitím kanálu
 server-template-7d4b1e8a3c62 = Přístupový bod odpověděl: { $v0 }
 server-5e2a9c7d1b84 = Přijatý doklad neexistuje
+server-6b3f8e2a9c47 = Importovaný dokument neexistuje
 server-2e7b9c4a1f60 = Formát používá kanál; nejprve odstraňte kanál
 server-7c3e9a1d5b26 = Kanály výměny patří samostatnému profilu
 server-4b9d2f7e1a35 = Před vypnutím modulu odstraňte kanály výměny profilu

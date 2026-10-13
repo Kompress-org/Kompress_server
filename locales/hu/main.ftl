@@ -2596,6 +2596,7 @@ server-template-8a3d1f7c6e24 = A csatorna „{ $v0 }” fejlécének nincs ért�
 server-template-2c7e5a9d1f40 = A csatorna „{ $v0 }” hitelesítő adatának nincs értéke; használat előtt adja meg
 server-template-7d4b1e8a3c62 = A hozzáférési pont válasza: { $v0 }
 server-5e2a9c7d1b84 = A fogadott dokumentum nem létezik
+server-6b3f8e2a9c47 = Az importált dokumentum nem létezik
 server-2e7b9c4a1f60 = A formátumot egy csatorna használja; előbb törölje a csatornát
 server-7c3e9a1d5b26 = A csatornák egy adott profilhoz tartoznak
 server-4b9d2f7e1a35 = A modul kikapcsolása előtt törölje a profil csatornáit

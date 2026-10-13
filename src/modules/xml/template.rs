@@ -104,6 +104,8 @@ impl Element {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Template {
+    /// The mapping's name.
+    pub name: String,
     pub root: Element,
     pub scopes: Vec<Scope>,
     pub namespaces: Vec<(String, String)>,
@@ -337,6 +339,7 @@ impl Template {
         }
         settle(&mut root)?;
         Ok(Self {
+            name: mapping.name.clone(),
             root,
             scopes,
             namespaces: mapping.namespaces.clone(),

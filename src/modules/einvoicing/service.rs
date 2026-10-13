@@ -538,7 +538,7 @@ impl Inbox<'_> {
                 }
             }
         };
-        let record_id = pending.as_ref().map(|pending| pending.response().record_id);
+        let record_id = pending.as_ref().map(|pending| pending.record_id());
         let archive_id = if claimed.archive {
             legal_archive::service::require_enabled(&mut tx, self.profile).await?;
             let document_id = claimed.metadata["documentId"]

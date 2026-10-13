@@ -127,7 +127,7 @@ impl Xml for XmlService {
                 &self.indexer_tx,
                 &writer,
                 &input.profile_name,
-                template,
+                &template,
                 &input.xml,
             )
             .await?,
@@ -159,6 +159,58 @@ impl Xml for XmlService {
         .await?;
         Ok(Response::new(
             service::import_sample(&self.db_pool, &self.indexer_tx, &writer, plan).await?,
+        ))
+    }
+
+    /// Kept documents belong to the table they were imported into.
+    async fn list_xml_imports(
+        &self,
+        request: Request<ListXmlImportsRequest>,
+    ) -> Result<Response<ListXmlImportsResponse>, Status> {
+        let input = request.get_ref();
+        authorize_table_action(
+            &self.db_pool,
+            &request,
+            &input.profile_name,
+            &input.table_name,
+            action::READ,
+        )
+        .await?;
+        Ok(Response::new(service::list_imports(&self.db_pool, input).await?))
+    }
+
+    async fn get_xml_import(
+        &self,
+        request: Request<GetXmlImportRequest>,
+    ) -> Result<Response<GetXmlImportResponse>, Status> {
+        let input = request.get_ref();
+        let table =
+            service::import_table_name(&self.db_pool, &input.profile_name, input.id).await?;
+        authorize_table_action(&self.db_pool, &request, &input.profile_name, &table, action::READ)
+            .await?;
+        Ok(Response::new(
+            service::get_import(&self.db_pool, &input.profile_name, input.id).await?,
+        ))
+    }
+
+    /// Revising is fixing the imported record, so it takes `update` there.
+    async fn revise_xml_import(
+        &self,
+        request: Request<ReviseXmlImportRequest>,
+    ) -> Result<Response<XmlImport>, Status> {
+        let input = request.get_ref();
+        let table =
+            service::import_table_name(&self.db_pool, &input.profile_name, input.id).await?;
+        let actor = authorize_table_action(
+            &self.db_pool,
+            &request,
+            &input.profile_name,
+            &table,
+            action::UPDATE,
+        )
+        .await?;
+        Ok(Response::new(
+            service::revise_import(&self.db_pool, &input.profile_name, input.id, actor).await?,
         ))
     }
 }

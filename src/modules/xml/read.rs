@@ -1,5 +1,7 @@
 //! Parses XML into a small namespace-resolved tree and extracts records from
-//! it through a template.
+//! it through a template, noting every value the template has no place for.
+
+use std::collections::HashMap;
 
 use quick_xml::NsReader;
 use quick_xml::escape::resolve_xml_entity;
@@ -8,12 +10,17 @@ use quick_xml::name::ResolveResult;
 use tonic::Status;
 
 use super::invalid_document;
-use super::template::{Element, Slot, Template};
+use super::template::{Element, Slot, Template, Value};
 use super::write::Record;
 
 pub(crate) const MAX_DOCUMENT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_DEPTH: usize = 128;
 const MAX_ELEMENTS: usize = 500_000;
+/// Misfits listed one by one; the rest are only counted.
+const MAX_LISTED: usize = 200;
+const MAX_VALUE_CHARS: usize = 200;
+/// `xsi:schemaLocation` and the like describe the document, not its data.
+const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct XmlName {
@@ -35,10 +42,46 @@ impl XmlElement {
         !self.children.is_empty()
     }
 
-    fn children_matching(&self, template: &Element) -> impl Iterator<Item = &XmlElement> {
-        self.children.iter().filter(move |child| {
-            template.matches(child.name.namespace.as_deref(), &child.name.local)
+    /// Each child with its path below `path`, indexed when its name occurs
+    /// more than once, and its position among the siblings of that name.
+    fn children_at(&self, path: &str) -> impl Iterator<Item = (&XmlElement, String, usize)> {
+        let mut counts = HashMap::new();
+        for child in &self.children {
+            *counts.entry(child.name.key()).or_insert(0) += 1;
+        }
+        let mut seen = HashMap::new();
+        self.children.iter().map(move |child| {
+            let index = seen.entry(child.name.key()).or_insert(0);
+            *index += 1;
+            let step = match counts[&child.name.key()] {
+                1 => child.name.written(),
+                _ => format!("{}[{index}]", child.name.written()),
+            };
+            (child, join(path, &step), *index)
         })
+    }
+}
+
+impl XmlName {
+    /// What tells siblings apart: the namespace and the local name.
+    fn key(&self) -> (Option<&str>, &str) {
+        (self.namespace.as_deref(), &self.local)
+    }
+
+    fn written(&self) -> String {
+        if self.prefix.is_empty() {
+            self.local.clone()
+        } else {
+            format!("{}:{}", self.prefix, self.local)
+        }
+    }
+}
+
+fn join(path: &str, step: &str) -> String {
+    if path.is_empty() {
+        step.to_string()
+    } else {
+        format!("{path}/{step}")
     }
 }
 
@@ -212,8 +255,66 @@ fn append(
     Ok(())
 }
 
+/// A value of the document that the import does not keep.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Misfit {
+    /// Where it is as the document writes it, relative to the root:
+    /// `cac:PaymentMeans[2]/cbc:PaymentID`.
+    pub path: String,
+    /// The value, shortened when long.
+    pub value: String,
+    #[serde(flatten)]
+    pub kind: MisfitKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum MisfitKind {
+    /// No column takes it.
+    Unmapped,
+    /// The mapping has a fixed value here and the document another one.
+    Differs { expected: String },
+}
+
+/// What a document leaves out of its record: the first misfits, and how
+/// many there are in all.
+#[derive(Debug, Default)]
+pub(crate) struct Misfits {
+    pub listed: Vec<Misfit>,
+    pub total: usize,
+}
+
+impl Misfits {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.total == 0
+    }
+
+    fn push(&mut self, path: &str, value: &str, kind: MisfitKind) {
+        self.total += 1;
+        if self.listed.len() < MAX_LISTED {
+            let mut value = value.chars().take(MAX_VALUE_CHARS + 1).collect::<String>();
+            if value.chars().count() > MAX_VALUE_CHARS {
+                value = value.chars().take(MAX_VALUE_CHARS).collect::<String>() + "…";
+            }
+            self.listed.push(Misfit {
+                path: path.to_string(),
+                value,
+                kind,
+            });
+        }
+    }
+}
+
+/// The record a document holds, and the values it has no place for.
+#[derive(Debug)]
+pub(crate) struct Extracted {
+    pub record: Record,
+    pub misfits: Misfits,
+}
+
 /// The record a document holds, read through the template's import places.
-pub(crate) fn extract(template: &Template, document: &XmlElement) -> Result<Record, Status> {
+/// Fails only when the document is not the template's kind of document.
+pub(crate) fn extract(template: &Template, document: &XmlElement) -> Result<Extracted, Status> {
     if !template
         .root
         .matches(document.name.namespace.as_deref(), &document.name.local)
@@ -226,44 +327,100 @@ pub(crate) fn extract(template: &Template, document: &XmlElement) -> Result<Reco
             document.name.namespace.as_deref().unwrap_or("")
         )));
     }
-    let mut record = Record::default();
-    fill(&template.root, document, &mut record);
-    Ok(record)
+    let mut extracted = Extracted {
+        record: Record::default(),
+        misfits: Misfits::default(),
+    };
+    fill(
+        &template.root,
+        document,
+        "",
+        &mut extracted.record,
+        &mut extracted.misfits,
+    );
+    Ok(extracted)
 }
 
-fn take(slot: &Slot, value: &str, record: &mut Record) {
+/// Keeps a value in its column, or notes that it has none. A fixed value the
+/// document repeats as the mapping expects it needs no column.
+fn take(slot: &Slot, value: &str, path: &str, record: &mut Record, misfits: &mut Misfits) {
     let value = value.trim();
-    if let Some(column) = &slot.import
-        && !value.is_empty()
-    {
+    if value.is_empty() {
+        return;
+    }
+    if let Some(column) = &slot.import {
         record.values.insert(column.clone(), value.to_string());
+        return;
+    }
+    match &slot.export {
+        Some(Value::Constant(expected)) if expected.trim() == value => {}
+        Some(Value::Constant(expected)) => misfits.push(
+            path,
+            value,
+            MisfitKind::Differs {
+                expected: expected.clone(),
+            },
+        ),
+        _ => misfits.push(path, value, MisfitKind::Unmapped),
     }
 }
 
-fn fill(template: &Element, element: &XmlElement, record: &mut Record) {
-    take(&template.text, &element.text, record);
-    for attribute in &template.attributes {
-        if let Some((_, value)) = element.attributes.iter().find(|(name, _)| {
+/// Reads `element` through `template`, element by element of the document,
+/// so whatever the template has no place for is noted.
+fn fill(
+    template: &Element,
+    element: &XmlElement,
+    path: &str,
+    record: &mut Record,
+    misfits: &mut Misfits,
+) {
+    let text_path = if path.is_empty() { "." } else { path };
+    take(&template.text, &element.text, text_path, record, misfits);
+    for (name, value) in &element.attributes {
+        if name.namespace.as_deref() == Some(XSI) {
+            continue;
+        }
+        let at = join(path, &format!("@{}", name.written()));
+        match template.attributes.iter().find(|attribute| {
             name.namespace == attribute.namespace && name.local == attribute.name.local
         }) {
-            take(&attribute.slot, value, record);
+            Some(attribute) => take(&attribute.slot, value, &at, record, misfits),
+            None => take(&Slot::default(), value, &at, record, misfits),
         }
     }
-    for child in &template.children {
-        match child.repeat {
-            Some(repeat) if repeat.imports => {
-                for occurrence in element.children_matching(child) {
+    for (child, child_path, index) in element.children_at(path) {
+        let place = template.children.iter().find(|place| {
+            place.matches(child.name.namespace.as_deref(), &child.name.local)
+                && (place.repeat.is_some() || place.index == index)
+        });
+        match place {
+            Some(place) => match place.repeat {
+                Some(repeat) => {
                     let mut row = Record::default();
-                    fill(child, occurrence, &mut row);
-                    record.children.entry(repeat.scope).or_default().push(row);
+                    fill(place, child, &child_path, &mut row, misfits);
+                    if repeat.imports {
+                        record.children.entry(repeat.scope).or_default().push(row);
+                    }
                 }
-            }
-            Some(_) => {}
-            None => {
-                if let Some(occurrence) = element.children_matching(child).nth(child.index - 1) {
-                    fill(child, occurrence, record);
-                }
-            }
+                None => fill(place, child, &child_path, record, misfits),
+            },
+            None => unmapped(child, &child_path, misfits),
         }
+    }
+}
+
+/// Notes every value of an element the template has no place for.
+fn unmapped(element: &XmlElement, path: &str, misfits: &mut Misfits) {
+    let nowhere = Slot::default();
+    let mut ignored = Record::default();
+    take(&nowhere, &element.text, path, &mut ignored, misfits);
+    for (name, value) in &element.attributes {
+        if name.namespace.as_deref() != Some(XSI) {
+            let at = join(path, &format!("@{}", name.written()));
+            take(&nowhere, value, &at, &mut ignored, misfits);
+        }
+    }
+    for (child, child_path, _) in element.children_at(path) {
+        unmapped(child, &child_path, misfits);
     }
 }

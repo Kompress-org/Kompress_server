@@ -65,24 +65,50 @@ struct Field {
     repeat: bool,
 }
 
+/// What the sample says about one element path, merged over every
+/// occurrence. Deciding tables only after the whole document is read keeps
+/// a path that repeats anywhere in one table everywhere.
+#[derive(Default)]
+struct Shape {
+    attributes: Vec<Name>,
+    /// Some occurrence has no child elements, so its text is a value.
+    leaf: bool,
+    /// Some parent holds it more than once, or the caller named it.
+    repeats: bool,
+    children: Vec<(Name, Shape)>,
+}
+
+/// Where `matches` is in `items`, inserting `new` at `cursor` when it is
+/// absent, so what only later occurrences carry lands after its predecessor.
+fn place<T>(
+    items: &mut Vec<T>,
+    cursor: usize,
+    matches: impl Fn(&T) -> bool,
+    new: impl FnOnce() -> T,
+) -> usize {
+    items.iter().position(matches).unwrap_or_else(|| {
+        items.insert(cursor, new());
+        cursor
+    })
+}
+
 struct Inference {
-    prefixes: HashMap<Option<String>, String>,
+    /// Prefixes declared for each namespace URI, in declaration order.
+    prefixes: HashMap<String, Vec<String>>,
+    /// An element without a namespace was named with the empty prefix.
+    unqualified: bool,
     namespaces: Vec<(String, String)>,
     scopes: Vec<Scope>,
     fields: Vec<Field>,
-    cursor: usize,
     forced: HashSet<Path>,
 }
 
 impl Inference {
     fn name(&mut self, name: &XmlName, attribute: bool) -> Result<Name, Status> {
-        if attribute && name.namespace.is_none() {
-            return Ok(Name::new("", &name.local));
-        }
-        if let Some(prefix) = self.prefixes.get(&name.namespace) {
-            return Ok(Name::new(prefix, &name.local));
-        }
-        let Some(uri) = name.namespace.clone() else {
+        let Some(uri) = &name.namespace else {
+            if attribute {
+                return Ok(Name::new("", &name.local));
+            }
             // An element outside any namespace is written without a prefix,
             // which only means "no namespace" while no default is declared.
             if self.namespaces.iter().any(|(prefix, _)| prefix.is_empty()) {
@@ -91,77 +117,58 @@ impl Inference {
                     name.local
                 )));
             }
-            self.prefixes.insert(None, String::new());
+            self.unqualified = true;
             return Ok(Name::new("", &name.local));
         };
-        let taken = |prefix: &str, namespaces: &[(String, String)]| {
-            namespaces.iter().any(|(taken, _)| taken == prefix)
-                || (prefix.is_empty() && self.prefixes.contains_key(&None))
+        // An unprefixed attribute has no namespace, so an attribute never
+        // takes the empty prefix, even where elements do.
+        if let Some(prefix) = self
+            .prefixes
+            .get(uri)
+            .and_then(|prefixes| {
+                prefixes
+                    .iter()
+                    .find(|prefix| !(attribute && prefix.is_empty()))
+            })
+        {
+            return Ok(Name::new(prefix, &name.local));
+        }
+        let taken = |prefix: &str| {
+            self.namespaces.iter().any(|(taken, _)| taken == prefix)
+                || (prefix.is_empty() && self.unqualified)
         };
         let mut prefix = if attribute && name.prefix.is_empty() {
             "ns".to_string()
         } else {
             name.prefix.clone()
         };
-        if taken(&prefix, &self.namespaces) {
+        if taken(&prefix) {
             let base = if prefix.is_empty() { "ns" } else { prefix.as_str() }.to_string();
             prefix = (1..)
                 .map(|counter| format!("{base}{counter}"))
-                .find(|candidate| !taken(candidate, &self.namespaces))
+                .find(|candidate| !taken(candidate))
                 .expect("an unbounded counter finds a free prefix");
         }
-        self.prefixes.insert(Some(uri.clone()), prefix.clone());
-        self.namespaces.push((prefix.clone(), uri));
+        self.prefixes.entry(uri.clone()).or_default().push(prefix.clone());
+        self.namespaces.push((prefix.clone(), uri.clone()));
         Ok(Name::new(&prefix, &name.local))
     }
 
-    /// Records a field at the cursor, or moves the cursor past the one
-    /// already there, so fields that only later occurrences carry still land
-    /// between their neighbours.
-    fn field(&mut self, path: Path, scope: usize, repeat: bool) {
-        // A repeating leaf has two fields on one path: the repeat and its text.
-        match self
-            .fields
-            .iter()
-            .position(|field| field.path == path && field.repeat == repeat)
-        {
-            Some(position) => self.cursor = position + 1,
-            None => {
-                self.fields.insert(
-                    self.cursor,
-                    Field {
-                        path,
-                        scope,
-                        repeat,
-                    },
-                );
-                self.cursor += 1;
-            }
-        }
-    }
-
-    fn walk(&mut self, element: &XmlElement, steps: &[Step], scope: usize) -> Result<(), Status> {
+    /// First pass: merges one occurrence of an element into its shape.
+    fn learn(
+        &mut self,
+        shape: &mut Shape,
+        element: &XmlElement,
+        steps: &[Step],
+    ) -> Result<(), Status> {
+        let mut cursor = 0;
         for (name, _) in &element.attributes {
-            let attribute = self.name(name, true)?;
-            self.field(
-                Path {
-                    elements: steps.to_vec(),
-                    attribute: Some(attribute),
-                },
-                scope,
-                false,
-            );
+            let name = self.name(name, true)?;
+            cursor = place(&mut shape.attributes, cursor, |known| *known == name, || {
+                name.clone()
+            }) + 1;
         }
-        if !element.has_element_children() && !steps.is_empty() {
-            self.field(
-                Path {
-                    elements: steps.to_vec(),
-                    attribute: None,
-                },
-                scope,
-                false,
-            );
-        }
+        shape.leaf |= !element.has_element_children();
         let mut groups: Vec<(Name, Vec<&XmlElement>)> = Vec::new();
         for child in &element.children {
             let name = self.name(&child.name, false)?;
@@ -170,42 +177,79 @@ impl Inference {
                 None => groups.push((name, vec![child])),
             }
         }
+        let mut cursor = 0;
         for (name, occurrences) in groups {
+            let position = place(
+                &mut shape.children,
+                cursor,
+                |(known, _)| *known == name,
+                || (name.clone(), Shape::default()),
+            );
+            cursor = position + 1;
             let mut child_steps = steps.to_vec();
             child_steps.push(Step { name, index: 1 });
-            let path = Path {
+            let forced = self.forced.remove(&Path {
                 elements: child_steps.clone(),
                 attribute: None,
-            };
-            let existing = self.scopes.iter().position(|s| s.path == child_steps);
-            // Consumed even when the sample repeats anyway.
-            let forced = self.forced.remove(&path);
-            if occurrences.len() > 1 || forced {
-                let child_scope = match existing {
-                    Some(existing) => existing,
-                    None => {
-                        self.scopes.push(Scope {
-                            path: child_steps.clone(),
-                            table: self.scopes.len(),
-                        });
-                        self.scopes.len() - 1
-                    }
-                };
-                self.field(path, child_scope, true);
-                let cursor = self.cursor;
-                for occurrence in occurrences {
-                    self.cursor = cursor;
-                    self.walk(occurrence, &child_steps, child_scope)?;
-                }
-            } else if let Some(child_scope) = existing {
-                // Repeated in another occurrence of the parent.
-                self.field(path, child_scope, true);
-                self.walk(occurrences[0], &child_steps, child_scope)?;
-            } else {
-                self.walk(occurrences[0], &child_steps, scope)?;
+            });
+            let child = &mut shape.children[position].1;
+            child.repeats |= occurrences.len() > 1 || forced;
+            for occurrence in occurrences {
+                self.learn(child, occurrence, &child_steps)?;
             }
         }
         Ok(())
+    }
+
+    /// Second pass: gives every place of the finished shape its table.
+    fn assign(&mut self, shape: &Shape, steps: &[Step], scope: usize) {
+        for attribute in &shape.attributes {
+            self.fields.push(Field {
+                path: Path {
+                    elements: steps.to_vec(),
+                    attribute: Some(attribute.clone()),
+                },
+                scope,
+                repeat: false,
+            });
+        }
+        if shape.leaf && !steps.is_empty() {
+            self.fields.push(Field {
+                path: Path {
+                    elements: steps.to_vec(),
+                    attribute: None,
+                },
+                scope,
+                repeat: false,
+            });
+        }
+        for (name, child) in &shape.children {
+            let mut child_steps = steps.to_vec();
+            child_steps.push(Step {
+                name: name.clone(),
+                index: 1,
+            });
+            let child_scope = if child.repeats {
+                let child_scope = self.scopes.len();
+                self.scopes.push(Scope {
+                    path: child_steps.clone(),
+                    table: child_scope,
+                });
+                // A repeating leaf has two fields on one path: the repeat and its text.
+                self.fields.push(Field {
+                    path: Path {
+                        elements: child_steps.clone(),
+                        attribute: None,
+                    },
+                    scope: child_scope,
+                    repeat: true,
+                });
+                child_scope
+            } else {
+                scope
+            };
+            self.assign(child, &child_steps, child_scope);
+        }
     }
 }
 
@@ -297,22 +341,24 @@ pub(crate) fn infer(
 ) -> Result<Inferred, Status> {
     let mut inference = Inference {
         prefixes: HashMap::new(),
+        unqualified: false,
         namespaces: Vec::new(),
         scopes: vec![Scope {
             path: Vec::new(),
             table: 0,
         }],
         fields: Vec::new(),
-        cursor: 0,
         forced: repeat_paths.iter().cloned().collect(),
     };
     let root = inference.name(&document.name, false)?;
-    inference.walk(document, &[], 0)?;
+    let mut shape = Shape::default();
+    inference.learn(&mut shape, document, &[])?;
     if let Some(path) = inference.forced.iter().next() {
         return Err(invalid_document(format!(
             "repeat path '{path}' is not in the document"
         )));
     }
+    inference.assign(&shape, &[], 0);
 
     let mut tables: Vec<InferredTable> = Vec::with_capacity(inference.scopes.len());
     for scope in &inference.scopes {

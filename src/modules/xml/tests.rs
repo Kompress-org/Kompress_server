@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use super::infer::infer;
 use super::mapping::{ColumnRef, Direction, Mapping, Node, Source, TableRef};
 use super::path::{Name, Path};
-use super::read::{extract, parse};
+use super::read::{MisfitKind, extract, parse};
 use super::template::Template;
 use super::write::{Record, render};
 
@@ -194,8 +194,19 @@ fn export_writes_values_constants_and_repeats_and_omits_empty_data() {
 #[test]
 fn import_reads_back_what_export_wrote() {
     let template = Template::compile(&invoice_mapping()).unwrap();
-    let record = extract(&template, &parse(INVOICE_XML).unwrap()).unwrap();
-    // Linked and constant values are export only.
+    let extracted = extract(&template, &parse(INVOICE_XML).unwrap()).unwrap();
+    // Linked values are export only, so the buyer has no place; constants
+    // the document repeats as expected need none.
+    assert_eq!(
+        extracted
+            .misfits
+            .listed
+            .iter()
+            .map(|misfit| (misfit.path.as_str(), misfit.value.as_str(), &misfit.kind))
+            .collect::<Vec<_>>(),
+        [("cac:Buyer/cbc:Name", "Buyer s.r.o.", &MisfitKind::Unmapped)]
+    );
+    let record = extracted.record;
     assert_eq!(
         record.values,
         values(&[("1", "FA-1"), ("4", "20.00"), ("6", "380")])
@@ -214,10 +225,54 @@ fn import_reads_back_what_export_wrote() {
 fn import_matches_namespaces_not_prefixes() {
     let template = Template::compile(&invoice_mapping()).unwrap();
     let renamed = r#"<i:Invoice xmlns:i="urn:inv" xmlns:b="urn:cbc"><b:ID>X</b:ID></i:Invoice>"#;
-    let record = extract(&template, &parse(renamed).unwrap()).unwrap();
+    let record = extract(&template, &parse(renamed).unwrap()).unwrap().record;
     assert_eq!(record.values, values(&[("1", "X")]));
     let wrong = r#"<Invoice xmlns="urn:other"><ID>X</ID></Invoice>"#;
     assert!(extract(&template, &parse(wrong).unwrap()).is_err());
+}
+
+#[test]
+fn import_notes_every_value_it_has_no_place_for() {
+    let template = Template::compile(&invoice_mapping()).unwrap();
+    let xml = r#"<Invoice xmlns="urn:inv" xmlns:cbc="urn:cbc" xmlns:cac="urn:cac"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="urn:inv inv.xsd" version="2">
+  <cbc:CustomizationID>urn:other</cbc:CustomizationID>
+  <cbc:ID>FA-1</cbc:ID>
+  <cbc:Extra>x</cbc:Extra>
+  <cbc:Note>   </cbc:Note>
+  <cac:TaxTotal><cbc:TaxAmount currencyID="EUR">20.00</cbc:TaxAmount></cac:TaxTotal>
+  <cac:TaxTotal><cbc:TaxAmount currencyID="EUR">3.00</cbc:TaxAmount></cac:TaxTotal>
+  <cac:TaxTotal><cbc:TaxAmount currencyID="USD">4.00</cbc:TaxAmount></cac:TaxTotal>
+  <cac:Line><cbc:ID>A</cbc:ID><cbc:Note lang="sk">n</cbc:Note></cac:Line>
+</Invoice>"#;
+    let extracted = extract(&template, &parse(xml).unwrap()).unwrap();
+    let differs = MisfitKind::Differs {
+        expected: "urn:spec".into(),
+    };
+    assert_eq!(
+        extracted
+            .misfits
+            .listed
+            .iter()
+            .map(|misfit| (misfit.path.as_str(), misfit.value.as_str(), &misfit.kind))
+            .collect::<Vec<_>>(),
+        [
+            ("@version", "2", &MisfitKind::Unmapped),
+            ("cbc:CustomizationID", "urn:other", &differs),
+            ("cbc:Extra", "x", &MisfitKind::Unmapped),
+            ("cac:TaxTotal[3]/cbc:TaxAmount", "4.00", &MisfitKind::Unmapped),
+            ("cac:TaxTotal[3]/cbc:TaxAmount/@currencyID", "USD", &MisfitKind::Unmapped),
+            ("cac:Line/cbc:Note", "n", &MisfitKind::Unmapped),
+            ("cac:Line/cbc:Note/@lang", "sk", &MisfitKind::Unmapped),
+        ]
+    );
+    assert_eq!(extracted.misfits.total, 7);
+    // What fits is still read.
+    assert_eq!(
+        extracted.record.values,
+        values(&[("1", "FA-1"), ("4", "20.00"), ("5", "3.00")])
+    );
+    assert_eq!(extracted.record.children[&1][0].values, values(&[("2", "A")]));
 }
 
 #[test]
@@ -307,7 +362,16 @@ fn repeats_import_rows_only_when_they_import_something() {
     }
     for mapping in [export_only, nothing_inside] {
         let template = Template::compile(&mapping).unwrap();
-        assert!(extract(&template, &document).unwrap().children.is_empty());
+        let extracted = extract(&template, &document).unwrap();
+        assert!(extracted.record.children.is_empty());
+        // What the lines hold is kept nowhere, so the import says so.
+        assert!(
+            extracted
+                .misfits
+                .listed
+                .iter()
+                .any(|misfit| misfit.path == "cac:Line[2]/cbc:Quantity/@unitCode")
+        );
         // Export still writes the lines.
         assert_eq!(render(&template, &invoice_record()).unwrap(), INVOICE_XML);
     }
@@ -410,6 +474,44 @@ fn inference_repeats_named_paths_even_with_one_occurrence() {
     );
     let missing = [Path::parse("nothing").unwrap()];
     assert!(infer(&parse(single).unwrap(), "docs", &missing).is_err());
+}
+
+#[test]
+fn inference_moves_a_field_that_repeats_only_in_a_later_occurrence() {
+    let later = r#"<a><item><tag>t</tag></item><item><tag>u</tag><tag>v</tag></item></a>"#;
+    let inferred = infer(&parse(later).unwrap(), "docs", &[]).unwrap();
+    let names = inferred
+        .tables
+        .iter()
+        .map(|table| (table.name.as_str(), table.columns.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        vec![
+            ("docs", vec![]),
+            ("docs_item", vec![]),
+            ("docs_item_tag", vec!["tag".to_string()]),
+        ]
+    );
+}
+
+#[test]
+fn inference_keeps_the_namespace_of_an_attribute_in_the_default_namespace() {
+    let qualified = r#"<a xmlns="urn:a" xmlns:p="urn:a"><b p:id="1">x</b></a>"#;
+    let inferred = infer(&parse(qualified).unwrap(), "docs", &[]).unwrap();
+    assert_eq!(
+        inferred.namespaces,
+        vec![
+            ("".to_string(), "urn:a".to_string()),
+            ("p".to_string(), "urn:a".to_string()),
+        ]
+    );
+    let paths = inferred
+        .nodes
+        .iter()
+        .map(|node| node.path.to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(paths, ["b/@p:id", "b"]);
 }
 
 #[test]
@@ -556,7 +658,11 @@ pub(crate) mod database {
         xml: &str,
     ) -> api::ImportXmlResponse {
         let template = service::template(db, PROFILE, mapping).await.unwrap();
-        service::import(db, indexer, writer, PROFILE, template, xml).await.unwrap()
+        service::import(db, indexer, writer, PROFILE, &template, xml).await.unwrap()
+    }
+
+    fn outcome(imported: &api::ImportXmlResponse) -> api::XmlImportOutcome {
+        imported.import.as_ref().unwrap().outcome()
     }
 
     fn mapping() -> api::XmlMapping {
@@ -684,12 +790,76 @@ pub(crate) mod database {
         assert!(described.nodes.iter().any(|node| node.column == "Description"));
 
         let imported = import(&db, &indexer, &writer, "Simple invoice", EXPECTED).await;
-        assert_eq!(imported.tables.len(), 2);
-        assert_eq!(imported.tables[1].inserted_ids.len(), 2);
-        // The buyer is a linked value, so the copy has none; everything else
-        // comes back the same.
-        let copy = export(&db, "Simple invoice", imported.record_id).await;
+        // The buyer is a linked value, which import leaves out, so the
+        // import needs revision; everything else comes back the same.
+        assert_eq!(outcome(&imported), api::XmlImportOutcome::Partial);
+        let kept = imported.import.unwrap();
+        assert!(kept.needs_revision);
+        assert_eq!(
+            kept.problems.iter().map(|problem| problem.path.as_str()).collect::<Vec<_>>(),
+            ["Buyer"]
+        );
+        let record = imported.record.unwrap();
+        assert_eq!(record.tables.len(), 2);
+        assert_eq!(record.tables[1].inserted_ids.len(), 2);
+        let copy = export(&db, "Simple invoice", record.record_id).await;
         assert_eq!(copy, EXPECTED.replace("  <Buyer>Odberateľ s.r.o.</Buyer>\n", ""));
+
+        // Documents that cannot be imported are kept all the same.
+        let rows_before: i64 = sqlx::query_scalar("SELECT count(*) FROM xml_imports")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        for unreadable in [
+            "<Invoice xmlns=\"urn:inv\"><cbc:ID>",
+            r#"<Invoice xmlns="urn:other"/>"#,
+            // Fits the mapping but not the numeric column; nothing of it stays.
+            &EXPECTED.replace("2.5", "lots"),
+        ] {
+            let rejected = import(&db, &indexer, &writer, "Simple invoice", unreadable).await;
+            assert_eq!(outcome(&rejected), api::XmlImportOutcome::Rejected, "{unreadable}");
+            assert!(rejected.record.is_none());
+            let kept = rejected.import.unwrap();
+            assert!(!kept.error.is_empty());
+            assert!(kept.needs_revision);
+            let stored = service::get_import(&db, PROFILE, kept.id).await.unwrap();
+            assert_eq!(stored.xml, unreadable);
+        }
+        let rows_after: i64 = sqlx::query_scalar("SELECT count(*) FROM xml_imports")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(rows_after - rows_before, 3);
+        let with_record: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM xml_imports WHERE record_id IS NOT NULL",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(with_record, 1);
+
+        async fn needing_revision(db: &DatabaseContext) -> usize {
+            service::list_imports(
+                db,
+                &api::ListXmlImportsRequest {
+                    profile_name: PROFILE.into(),
+                    table_name: "invoices".into(),
+                    needs_revision: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+            .imports
+            .len()
+        }
+        assert_eq!(needing_revision(&db).await, 4);
+        let revised = service::revise_import(&db, PROFILE, kept.id, writer.actor)
+            .await
+            .unwrap();
+        assert!(!revised.needs_revision);
+        assert!(!revised.revised_at.is_empty());
+        assert_eq!(needing_revision(&db).await, 3);
 
         let broken = api::XmlMapping {
             nodes: vec![api::XmlMappingNode {
@@ -785,6 +955,9 @@ pub(crate) mod database {
         let mapping = created.mapping.unwrap();
         assert_eq!(mapping.name, "received");
         let imported = created.imported.unwrap();
+        // Tables made from the document take all of it.
+        assert_eq!(outcome(&imported), api::XmlImportOutcome::Exact);
+        let imported = imported.record.unwrap();
         assert_eq!(
             imported
                 .tables
@@ -801,8 +974,9 @@ pub(crate) mod database {
         // A second document of the same shape lands in the same tables.
         let second = sample.replace("FA-1", "FA-2");
         let next = import(&db, &indexer, &writer, "received", &second).await;
+        assert_eq!(outcome(&next), api::XmlImportOutcome::Exact);
         assert_eq!(
-            export(&db, "received", next.record_id).await,
+            export(&db, "received", next.record.unwrap().record_id).await,
             second
         );
     }
