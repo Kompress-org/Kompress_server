@@ -347,6 +347,559 @@ mod database {
         }
     }
 
+    const UBL_CREDIT_NOTE: &str = "urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2";
+    const RECEIVED: &str = "received_invoices";
+    const RECEIVED_INVOICE: &str = "Peppol invoice (received)";
+    const RECEIVED_CREDIT_NOTE: &str = "Peppol credit note (received)";
+
+    /// The two documents Peppol BIS Billing 3.0 carries. They differ only in
+    /// a few element names and in where the due date is.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Received {
+        Invoice,
+        CreditNote,
+    }
+
+    fn address_columns(who: &str) -> Vec<String> {
+        ["street", "additional street", "city", "postal code", "country subdivision", "address line 3", "country"]
+            .into_iter()
+            .map(|part| format!("{who} {part}"))
+            .collect()
+    }
+
+    fn address(path: &str, who: &str) -> Vec<xml_api::XmlMappingNode> {
+        let places = [
+            "cbc:StreetName",
+            "cbc:AdditionalStreetName",
+            "cbc:CityName",
+            "cbc:PostalZone",
+            "cbc:CountrySubentity",
+            "cac:AddressLine/cbc:Line",
+            "cac:Country/cbc:IdentificationCode",
+        ];
+        places
+            .into_iter()
+            .zip(address_columns(who))
+            .map(|(place, column)| node(&format!("{path}/{place}"), &column))
+            .collect()
+    }
+
+    /// Creates a table from (column, field type) pairs.
+    async fn create_received_table(db: &DatabaseContext, name: &str, columns: Vec<(String, &str)>) {
+        let columns = columns
+            .iter()
+            .map(|(column, field_type)| (column.as_str(), *field_type))
+            .collect::<Vec<_>>();
+        create_table(db, name, &columns).await;
+    }
+
+    /// Tables for received Peppol invoices and credit notes: every value
+    /// Peppol BIS Billing 3.0 defines has a column, and every part that can
+    /// repeat has its own table.
+    async fn create_received_tables(db: &DatabaseContext) {
+        let text = |names: &[&str]| names.iter().map(|name| (name.to_string(), "text")).collect::<Vec<_>>();
+        let typed = |pairs: &[(&str, &'static str)]| {
+            pairs
+                .iter()
+                .map(|(name, field_type)| (name.to_string(), *field_type))
+                .collect::<Vec<_>>()
+        };
+        let addressed = |who: &str| address_columns(who).into_iter().map(|column| (column, "text")).collect::<Vec<_>>();
+        let invoice = "link(received_invoices)";
+
+        let mut columns = typed(&[
+            ("Specification ID", "text"),
+            ("Business process", "text"),
+            ("Number", "text"),
+            ("Issue date", "date"),
+            ("Due date", "date"),
+            ("Type code", "text"),
+            ("Note", "text"),
+            ("VAT point date", "date"),
+            ("Currency code", "text"),
+            ("VAT currency code", "text"),
+            ("Buyer accounting reference", "text"),
+            ("Buyer reference", "text"),
+            ("Period start", "date"),
+            ("Period end", "date"),
+            ("VAT point date code", "text"),
+            ("Order reference", "text"),
+            ("Sales order reference", "text"),
+            ("Despatch advice reference", "text"),
+            ("Receiving advice reference", "text"),
+            ("Tender or lot reference", "text"),
+            ("Contract reference", "text"),
+            ("Project reference", "text"),
+        ]);
+        columns.extend(text(&["Seller electronic address", "Seller electronic address scheme", "Seller trading name"]));
+        columns.extend(addressed("Seller"));
+        columns.extend(text(&[
+            "Seller name",
+            "Seller registration ID",
+            "Seller registration ID scheme",
+            "Seller legal information",
+            "Seller contact",
+            "Seller phone",
+            "Seller email",
+            "Buyer electronic address",
+            "Buyer electronic address scheme",
+            "Buyer identifier",
+            "Buyer identifier scheme",
+            "Buyer trading name",
+        ]));
+        columns.extend(addressed("Buyer"));
+        columns.extend(text(&[
+            "Buyer VAT ID",
+            "Buyer name",
+            "Buyer registration ID",
+            "Buyer registration ID scheme",
+            "Buyer contact",
+            "Buyer phone",
+            "Buyer email",
+            "Payee identifier",
+            "Payee identifier scheme",
+            "Payee name",
+            "Payee registration ID",
+            "Payee registration ID scheme",
+            "Tax representative name",
+        ]));
+        columns.extend(addressed("Tax representative"));
+        columns.extend(typed(&[
+            ("Tax representative VAT ID", "text"),
+            ("Delivery date", "date"),
+            ("Delivery location ID", "text"),
+            ("Delivery location ID scheme", "text"),
+        ]));
+        columns.extend(addressed("Delivery"));
+        columns.extend(typed(&[
+            ("Delivery party name", "text"),
+            ("Payment terms", "text"),
+            ("Line total", "numeric"),
+            ("Tax exclusive total", "numeric"),
+            ("Tax inclusive total", "numeric"),
+            ("Allowance total", "numeric"),
+            ("Charge total", "numeric"),
+            ("Prepaid amount", "numeric"),
+            ("Rounding amount", "numeric"),
+            ("Payable amount", "numeric"),
+        ]));
+        create_received_table(db, RECEIVED, columns).await;
+
+        create_received_table(
+            db,
+            "received_invoice_seller_ids",
+            typed(&[("Invoice", invoice), ("Identifier", "text"), ("Scheme", "text")]),
+        )
+        .await;
+        create_received_table(
+            db,
+            "received_invoice_seller_tax_ids",
+            typed(&[("Invoice", invoice), ("Tax ID", "text"), ("Tax scheme", "text")]),
+        )
+        .await;
+        create_received_table(
+            db,
+            "received_invoice_references",
+            typed(&[("Invoice", invoice), ("Invoice number", "text"), ("Issue date", "date")]),
+        )
+        .await;
+        create_received_table(
+            db,
+            "received_invoice_documents",
+            typed(&[
+                ("Invoice", invoice),
+                ("Document ID", "text"),
+                ("Document ID scheme", "text"),
+                ("Type code", "text"),
+                ("Description", "text"),
+                ("Content", "text"),
+                ("MIME type", "text"),
+                ("File name", "text"),
+                ("URI", "text"),
+            ]),
+        )
+        .await;
+        create_received_table(
+            db,
+            "received_invoice_payments",
+            typed(&[
+                ("Invoice", invoice),
+                ("Means code", "text"),
+                ("Means name", "text"),
+                ("Due date", "date"),
+                ("Payment ID", "text"),
+                ("Card number", "text"),
+                ("Card network", "text"),
+                ("Card holder", "text"),
+                ("Account", "text"),
+                ("Account name", "text"),
+                ("Bank", "text"),
+                ("Mandate reference", "text"),
+                ("Debited account", "text"),
+            ]),
+        )
+        .await;
+        let charge_columns = |link: (&str, &'static str), vat: bool| {
+            let mut columns = typed(&[
+                link,
+                ("Charge", "text"),
+                ("Reason code", "text"),
+                ("Reason", "text"),
+                ("Percentage", "numeric"),
+                ("Amount", "numeric"),
+                ("Base amount", "numeric"),
+                ("Currency", "text"),
+            ]);
+            if vat {
+                columns.extend(typed(&[("VAT category", "text"), ("VAT rate", "numeric")]));
+            }
+            columns
+        };
+        create_received_table(db, "received_invoice_charges", charge_columns(("Invoice", invoice), true)).await;
+        create_received_table(
+            db,
+            "received_invoice_tax_totals",
+            typed(&[("Invoice", invoice), ("Tax amount", "numeric"), ("Currency", "text")]),
+        )
+        .await;
+        create_received_table(
+            db,
+            "received_invoice_vat",
+            typed(&[
+                ("Tax total", "link(received_invoice_tax_totals)"),
+                ("Taxable amount", "numeric"),
+                ("Tax amount", "numeric"),
+                ("Currency", "text"),
+                ("VAT category", "text"),
+                ("VAT rate", "numeric"),
+                ("Exemption reason code", "text"),
+                ("Exemption reason", "text"),
+            ]),
+        )
+        .await;
+        create_received_table(
+            db,
+            "received_invoice_lines",
+            typed(&[
+                ("Invoice", invoice),
+                ("Line ID", "text"),
+                ("Note", "text"),
+                ("Quantity", "numeric"),
+                ("Unit", "text"),
+                ("Line amount", "numeric"),
+                ("Currency", "text"),
+                ("Buyer accounting reference", "text"),
+                ("Period start", "date"),
+                ("Period end", "date"),
+                ("Order line reference", "text"),
+                ("Object ID", "text"),
+                ("Object ID scheme", "text"),
+                ("Object type code", "text"),
+                ("Description", "text"),
+                ("Item", "text"),
+                ("Buyer item ID", "text"),
+                ("Seller item ID", "text"),
+                ("Standard item ID", "text"),
+                ("Standard item ID scheme", "text"),
+                ("Origin country", "text"),
+                ("VAT category", "text"),
+                ("VAT rate", "numeric"),
+                ("Price", "numeric"),
+                ("Base quantity", "numeric"),
+                ("Base quantity unit", "text"),
+                ("Price discount", "numeric"),
+                ("Gross price", "numeric"),
+            ]),
+        )
+        .await;
+        let line = "link(received_invoice_lines)";
+        create_received_table(db, "received_invoice_line_charges", charge_columns(("Line", line), false)).await;
+        create_received_table(
+            db,
+            "received_invoice_line_classes",
+            typed(&[("Line", line), ("Code", "text"), ("Scheme", "text"), ("Scheme version", "text")]),
+        )
+        .await;
+        create_received_table(
+            db,
+            "received_invoice_line_properties",
+            typed(&[("Line", line), ("Name", "text"), ("Value", "text")]),
+        )
+        .await;
+    }
+
+    /// An allowance or charge below `path`, with its VAT category on the
+    /// document level.
+    fn charge(path: &str, vat: bool) -> Vec<xml_api::XmlMappingNode> {
+        let at = |rest: &str| format!("{path}/{rest}");
+        let mut nodes = vec![
+            node(&at("cbc:ChargeIndicator"), "Charge"),
+            node(&at("cbc:AllowanceChargeReasonCode"), "Reason code"),
+            node(&at("cbc:AllowanceChargeReason"), "Reason"),
+            node(&at("cbc:MultiplierFactorNumeric"), "Percentage"),
+            node(&at("cbc:Amount"), "Amount"),
+            node(&at("cbc:Amount/@currencyID"), "Currency"),
+            node(&at("cbc:BaseAmount"), "Base amount"),
+            node(&at("cbc:BaseAmount/@currencyID"), "Currency"),
+        ];
+        if vat {
+            nodes.extend([
+                node(&at("cac:TaxCategory/cbc:ID"), "VAT category"),
+                node(&at("cac:TaxCategory/cbc:Percent"), "VAT rate"),
+                constant(&at("cac:TaxCategory/cac:TaxScheme/cbc:ID"), "VAT"),
+            ]);
+        }
+        nodes
+    }
+
+    /// Reads a received document into the received tables, every element in
+    /// the order Peppol BIS Billing 3.0 gives. A currency the document
+    /// repeats on each amount fills one column, so a disagreeing one is noted.
+    fn received_mapping(profile: &str, document: Received) -> xml_api::XmlMapping {
+        let credit = document == Received::CreditNote;
+        let mut nodes = vec![
+            node("cbc:CustomizationID", "Specification ID"),
+            node("cbc:ProfileID", "Business process"),
+            node("cbc:ID", "Number"),
+            node("cbc:IssueDate", "Issue date"),
+        ];
+        if credit {
+            nodes.extend([
+                node("cbc:TaxPointDate", "VAT point date"),
+                node("cbc:CreditNoteTypeCode", "Type code"),
+                node("cbc:Note", "Note"),
+            ]);
+        } else {
+            nodes.extend([
+                node("cbc:DueDate", "Due date"),
+                node("cbc:InvoiceTypeCode", "Type code"),
+                node("cbc:Note", "Note"),
+                node("cbc:TaxPointDate", "VAT point date"),
+            ]);
+        }
+        nodes.extend([
+            node("cbc:DocumentCurrencyCode", "Currency code"),
+            node("cbc:TaxCurrencyCode", "VAT currency code"),
+            node("cbc:AccountingCost", "Buyer accounting reference"),
+            node("cbc:BuyerReference", "Buyer reference"),
+            node("cac:InvoicePeriod/cbc:StartDate", "Period start"),
+            node("cac:InvoicePeriod/cbc:EndDate", "Period end"),
+            node("cac:InvoicePeriod/cbc:DescriptionCode", "VAT point date code"),
+            node("cac:OrderReference/cbc:ID", "Order reference"),
+            node("cac:OrderReference/cbc:SalesOrderID", "Sales order reference"),
+            repeat("cac:BillingReference", "received_invoice_references", "Invoice"),
+            node("cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID", "Invoice number"),
+            node("cac:BillingReference/cac:InvoiceDocumentReference/cbc:IssueDate", "Issue date"),
+            node("cac:DespatchDocumentReference/cbc:ID", "Despatch advice reference"),
+            node("cac:ReceiptDocumentReference/cbc:ID", "Receiving advice reference"),
+            node("cac:OriginatorDocumentReference/cbc:ID", "Tender or lot reference"),
+            node("cac:ContractDocumentReference/cbc:ID", "Contract reference"),
+            repeat("cac:AdditionalDocumentReference", "received_invoice_documents", "Invoice"),
+            node("cac:AdditionalDocumentReference/cbc:ID", "Document ID"),
+            node("cac:AdditionalDocumentReference/cbc:ID/@schemeID", "Document ID scheme"),
+            node("cac:AdditionalDocumentReference/cbc:DocumentTypeCode", "Type code"),
+            node("cac:AdditionalDocumentReference/cbc:DocumentDescription", "Description"),
+            node("cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject", "Content"),
+            node(
+                "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@mimeCode",
+                "MIME type",
+            ),
+            node(
+                "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@filename",
+                "File name",
+            ),
+            node("cac:AdditionalDocumentReference/cac:Attachment/cac:ExternalReference/cbc:URI", "URI"),
+            node("cac:ProjectReference/cbc:ID", "Project reference"),
+        ]);
+
+        let seller = |rest: &str| format!("cac:AccountingSupplierParty/cac:Party/{rest}");
+        nodes.extend([
+            node(&seller("cbc:EndpointID"), "Seller electronic address"),
+            node(&seller("cbc:EndpointID/@schemeID"), "Seller electronic address scheme"),
+            repeat(&seller("cac:PartyIdentification"), "received_invoice_seller_ids", "Invoice"),
+            node(&seller("cac:PartyIdentification/cbc:ID"), "Identifier"),
+            node(&seller("cac:PartyIdentification/cbc:ID/@schemeID"), "Scheme"),
+            node(&seller("cac:PartyName/cbc:Name"), "Seller trading name"),
+        ]);
+        nodes.extend(address(&seller("cac:PostalAddress"), "Seller"));
+        nodes.extend([
+            repeat(&seller("cac:PartyTaxScheme"), "received_invoice_seller_tax_ids", "Invoice"),
+            node(&seller("cac:PartyTaxScheme/cbc:CompanyID"), "Tax ID"),
+            node(&seller("cac:PartyTaxScheme/cac:TaxScheme/cbc:ID"), "Tax scheme"),
+            node(&seller("cac:PartyLegalEntity/cbc:RegistrationName"), "Seller name"),
+            node(&seller("cac:PartyLegalEntity/cbc:CompanyID"), "Seller registration ID"),
+            node(&seller("cac:PartyLegalEntity/cbc:CompanyID/@schemeID"), "Seller registration ID scheme"),
+            node(&seller("cac:PartyLegalEntity/cbc:CompanyLegalForm"), "Seller legal information"),
+            node(&seller("cac:Contact/cbc:Name"), "Seller contact"),
+            node(&seller("cac:Contact/cbc:Telephone"), "Seller phone"),
+            node(&seller("cac:Contact/cbc:ElectronicMail"), "Seller email"),
+        ]);
+
+        let buyer = |rest: &str| format!("cac:AccountingCustomerParty/cac:Party/{rest}");
+        nodes.extend([
+            node(&buyer("cbc:EndpointID"), "Buyer electronic address"),
+            node(&buyer("cbc:EndpointID/@schemeID"), "Buyer electronic address scheme"),
+            node(&buyer("cac:PartyIdentification/cbc:ID"), "Buyer identifier"),
+            node(&buyer("cac:PartyIdentification/cbc:ID/@schemeID"), "Buyer identifier scheme"),
+            node(&buyer("cac:PartyName/cbc:Name"), "Buyer trading name"),
+        ]);
+        nodes.extend(address(&buyer("cac:PostalAddress"), "Buyer"));
+        nodes.extend([
+            node(&buyer("cac:PartyTaxScheme/cbc:CompanyID"), "Buyer VAT ID"),
+            constant(&buyer("cac:PartyTaxScheme/cac:TaxScheme/cbc:ID"), "VAT"),
+            node(&buyer("cac:PartyLegalEntity/cbc:RegistrationName"), "Buyer name"),
+            node(&buyer("cac:PartyLegalEntity/cbc:CompanyID"), "Buyer registration ID"),
+            node(&buyer("cac:PartyLegalEntity/cbc:CompanyID/@schemeID"), "Buyer registration ID scheme"),
+            node(&buyer("cac:Contact/cbc:Name"), "Buyer contact"),
+            node(&buyer("cac:Contact/cbc:Telephone"), "Buyer phone"),
+            node(&buyer("cac:Contact/cbc:ElectronicMail"), "Buyer email"),
+            node("cac:PayeeParty/cac:PartyIdentification/cbc:ID", "Payee identifier"),
+            node("cac:PayeeParty/cac:PartyIdentification/cbc:ID/@schemeID", "Payee identifier scheme"),
+            node("cac:PayeeParty/cac:PartyName/cbc:Name", "Payee name"),
+            node("cac:PayeeParty/cac:PartyLegalEntity/cbc:CompanyID", "Payee registration ID"),
+            node("cac:PayeeParty/cac:PartyLegalEntity/cbc:CompanyID/@schemeID", "Payee registration ID scheme"),
+            node("cac:TaxRepresentativeParty/cac:PartyName/cbc:Name", "Tax representative name"),
+        ]);
+        nodes.extend(address("cac:TaxRepresentativeParty/cac:PostalAddress", "Tax representative"));
+        nodes.extend([
+            node("cac:TaxRepresentativeParty/cac:PartyTaxScheme/cbc:CompanyID", "Tax representative VAT ID"),
+            constant("cac:TaxRepresentativeParty/cac:PartyTaxScheme/cac:TaxScheme/cbc:ID", "VAT"),
+            node("cac:Delivery/cbc:ActualDeliveryDate", "Delivery date"),
+            node("cac:Delivery/cac:DeliveryLocation/cbc:ID", "Delivery location ID"),
+            node("cac:Delivery/cac:DeliveryLocation/cbc:ID/@schemeID", "Delivery location ID scheme"),
+        ]);
+        nodes.extend(address("cac:Delivery/cac:DeliveryLocation/cac:Address", "Delivery"));
+        nodes.extend([
+            node("cac:Delivery/cac:DeliveryParty/cac:PartyName/cbc:Name", "Delivery party name"),
+            repeat("cac:PaymentMeans", "received_invoice_payments", "Invoice"),
+            node("cac:PaymentMeans/cbc:PaymentMeansCode", "Means code"),
+            node("cac:PaymentMeans/cbc:PaymentMeansCode/@name", "Means name"),
+        ]);
+        if credit {
+            nodes.push(node("cac:PaymentMeans/cbc:PaymentDueDate", "Due date"));
+        }
+        nodes.extend([
+            node("cac:PaymentMeans/cbc:PaymentID", "Payment ID"),
+            node("cac:PaymentMeans/cac:CardAccount/cbc:PrimaryAccountNumberID", "Card number"),
+            node("cac:PaymentMeans/cac:CardAccount/cbc:NetworkID", "Card network"),
+            node("cac:PaymentMeans/cac:CardAccount/cbc:HolderName", "Card holder"),
+            node("cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:ID", "Account"),
+            node("cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:Name", "Account name"),
+            node("cac:PaymentMeans/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID", "Bank"),
+            node("cac:PaymentMeans/cac:PaymentMandate/cbc:ID", "Mandate reference"),
+            node("cac:PaymentMeans/cac:PaymentMandate/cac:PayerFinancialAccount/cbc:ID", "Debited account"),
+            node("cac:PaymentTerms/cbc:Note", "Payment terms"),
+            repeat("cac:AllowanceCharge", "received_invoice_charges", "Invoice"),
+        ]);
+        nodes.extend(charge("cac:AllowanceCharge", true));
+
+        let subtotal = |rest: &str| format!("cac:TaxTotal/cac:TaxSubtotal/{rest}");
+        nodes.extend([
+            repeat("cac:TaxTotal", "received_invoice_tax_totals", "Invoice"),
+            node("cac:TaxTotal/cbc:TaxAmount", "Tax amount"),
+            node("cac:TaxTotal/cbc:TaxAmount/@currencyID", "Currency"),
+            repeat("cac:TaxTotal/cac:TaxSubtotal", "received_invoice_vat", "Tax total"),
+            node(&subtotal("cbc:TaxableAmount"), "Taxable amount"),
+            node(&subtotal("cbc:TaxableAmount/@currencyID"), "Currency"),
+            node(&subtotal("cbc:TaxAmount"), "Tax amount"),
+            node(&subtotal("cbc:TaxAmount/@currencyID"), "Currency"),
+            node(&subtotal("cac:TaxCategory/cbc:ID"), "VAT category"),
+            node(&subtotal("cac:TaxCategory/cbc:Percent"), "VAT rate"),
+            node(&subtotal("cac:TaxCategory/cbc:TaxExemptionReasonCode"), "Exemption reason code"),
+            node(&subtotal("cac:TaxCategory/cbc:TaxExemptionReason"), "Exemption reason"),
+            constant(&subtotal("cac:TaxCategory/cac:TaxScheme/cbc:ID"), "VAT"),
+        ]);
+        for (place, column) in [
+            ("LineExtensionAmount", "Line total"),
+            ("TaxExclusiveAmount", "Tax exclusive total"),
+            ("TaxInclusiveAmount", "Tax inclusive total"),
+            ("AllowanceTotalAmount", "Allowance total"),
+            ("ChargeTotalAmount", "Charge total"),
+            ("PrepaidAmount", "Prepaid amount"),
+            ("PayableRoundingAmount", "Rounding amount"),
+            ("PayableAmount", "Payable amount"),
+        ] {
+            nodes.push(node(&format!("cac:LegalMonetaryTotal/cbc:{place}"), column));
+            nodes.push(node(&format!("cac:LegalMonetaryTotal/cbc:{place}/@currencyID"), "Currency code"));
+        }
+
+        let (line_element, quantity) = if credit {
+            ("cac:CreditNoteLine", "cbc:CreditedQuantity")
+        } else {
+            ("cac:InvoiceLine", "cbc:InvoicedQuantity")
+        };
+        let line = |rest: &str| format!("{line_element}/{rest}");
+        nodes.extend([
+            repeat(line_element, "received_invoice_lines", "Invoice"),
+            node(&line("cbc:ID"), "Line ID"),
+            node(&line("cbc:Note"), "Note"),
+            node(&line(quantity), "Quantity"),
+            node(&line(&format!("{quantity}/@unitCode")), "Unit"),
+            node(&line("cbc:LineExtensionAmount"), "Line amount"),
+            node(&line("cbc:LineExtensionAmount/@currencyID"), "Currency"),
+            node(&line("cbc:AccountingCost"), "Buyer accounting reference"),
+            node(&line("cac:InvoicePeriod/cbc:StartDate"), "Period start"),
+            node(&line("cac:InvoicePeriod/cbc:EndDate"), "Period end"),
+            node(&line("cac:OrderLineReference/cbc:LineID"), "Order line reference"),
+            node(&line("cac:DocumentReference/cbc:ID"), "Object ID"),
+            node(&line("cac:DocumentReference/cbc:ID/@schemeID"), "Object ID scheme"),
+            node(&line("cac:DocumentReference/cbc:DocumentTypeCode"), "Object type code"),
+            repeat(&line("cac:AllowanceCharge"), "received_invoice_line_charges", "Line"),
+        ]);
+        nodes.extend(charge(&line("cac:AllowanceCharge"), false));
+        nodes.extend([
+            node(&line("cac:Item/cbc:Description"), "Description"),
+            node(&line("cac:Item/cbc:Name"), "Item"),
+            node(&line("cac:Item/cac:BuyersItemIdentification/cbc:ID"), "Buyer item ID"),
+            node(&line("cac:Item/cac:SellersItemIdentification/cbc:ID"), "Seller item ID"),
+            node(&line("cac:Item/cac:StandardItemIdentification/cbc:ID"), "Standard item ID"),
+            node(&line("cac:Item/cac:StandardItemIdentification/cbc:ID/@schemeID"), "Standard item ID scheme"),
+            node(&line("cac:Item/cac:OriginCountry/cbc:IdentificationCode"), "Origin country"),
+            repeat(&line("cac:Item/cac:CommodityClassification"), "received_invoice_line_classes", "Line"),
+            node(&line("cac:Item/cac:CommodityClassification/cbc:ItemClassificationCode"), "Code"),
+            node(&line("cac:Item/cac:CommodityClassification/cbc:ItemClassificationCode/@listID"), "Scheme"),
+            node(
+                &line("cac:Item/cac:CommodityClassification/cbc:ItemClassificationCode/@listVersionID"),
+                "Scheme version",
+            ),
+            node(&line("cac:Item/cac:ClassifiedTaxCategory/cbc:ID"), "VAT category"),
+            node(&line("cac:Item/cac:ClassifiedTaxCategory/cbc:Percent"), "VAT rate"),
+            constant(&line("cac:Item/cac:ClassifiedTaxCategory/cac:TaxScheme/cbc:ID"), "VAT"),
+            repeat(&line("cac:Item/cac:AdditionalItemProperty"), "received_invoice_line_properties", "Line"),
+            node(&line("cac:Item/cac:AdditionalItemProperty/cbc:Name"), "Name"),
+            node(&line("cac:Item/cac:AdditionalItemProperty/cbc:Value"), "Value"),
+            node(&line("cac:Price/cbc:PriceAmount"), "Price"),
+            node(&line("cac:Price/cbc:PriceAmount/@currencyID"), "Currency"),
+            node(&line("cac:Price/cbc:BaseQuantity"), "Base quantity"),
+            node(&line("cac:Price/cbc:BaseQuantity/@unitCode"), "Base quantity unit"),
+            constant(&line("cac:Price/cac:AllowanceCharge/cbc:ChargeIndicator"), "false"),
+            node(&line("cac:Price/cac:AllowanceCharge/cbc:Amount"), "Price discount"),
+            node(&line("cac:Price/cac:AllowanceCharge/cbc:Amount/@currencyID"), "Currency"),
+            node(&line("cac:Price/cac:AllowanceCharge/cbc:BaseAmount"), "Gross price"),
+            node(&line("cac:Price/cac:AllowanceCharge/cbc:BaseAmount/@currencyID"), "Currency"),
+        ]);
+
+        let (name, root, namespace) = if credit {
+            (RECEIVED_CREDIT_NOTE, "CreditNote", UBL_CREDIT_NOTE)
+        } else {
+            (RECEIVED_INVOICE, "Invoice", UBL)
+        };
+        xml_api::XmlMapping {
+            profile_name: profile.into(),
+            name: name.into(),
+            table_name: RECEIVED.into(),
+            root_element: root.into(),
+            namespaces: [("", namespace), ("cac", CAC), ("cbc", CBC)]
+                .into_iter()
+                .map(|(prefix, uri)| xml_api::XmlNamespace {
+                    prefix: prefix.into(),
+                    uri: uri.into(),
+                })
+                .collect(),
+            nodes,
+        }
+    }
+
     /// Builds the SK eFaktúra setup through the generic APIs only. The bundled
     /// preset is this profile's blueprint.
     async fn build_preset(db: &DatabaseContext) {
@@ -423,6 +976,12 @@ mod database {
         crate::modules::xml::service::put_mapping(db, peppol_mapping(PROFILE))
             .await
             .unwrap();
+        create_received_tables(db).await;
+        for document in [Received::Invoice, Received::CreditNote] {
+            crate::modules::xml::service::put_mapping(db, received_mapping(PROFILE, document))
+                .await
+                .unwrap();
+        }
         service::put_format(db, peppol_format()).await.unwrap();
         service::put_channel(
             db,
@@ -1144,29 +1703,6 @@ mod database {
         let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let invoice = fill_invoice(&db, PROFILE, "2020123456").await;
-        create_table(&db, "received_invoices", &[("Number", "text"), ("Supplier", "text")]).await;
-        crate::modules::xml::service::put_mapping(
-            &db,
-            xml_api::XmlMapping {
-                profile_name: PROFILE.into(),
-                name: "Received invoice".into(),
-                table_name: "received_invoices".into(),
-                root_element: "Invoice".into(),
-                namespaces: [("", UBL), ("cac", CAC), ("cbc", CBC)]
-                    .into_iter()
-                    .map(|(prefix, uri)| xml_api::XmlNamespace {
-                        prefix: prefix.into(),
-                        uri: uri.into(),
-                    })
-                    .collect(),
-                nodes: vec![
-                    node("cbc:ID", "Number"),
-                    node("cac:AccountingSupplierParty/cac:Party/cbc:EndpointID", "Supplier"),
-                ],
-            },
-        )
-        .await
-        .unwrap();
         let (base, seen) = sapi_stub(Box::new(access_point)).await;
         let configure = |secret: &str, participant: &str| api::Channel {
             profile_name: PROFILE.into(),
@@ -1180,7 +1716,7 @@ mod database {
                 ("client_secret".to_string(), secret.to_string()),
             ]),
             participant_id: participant.into(),
-            inbound_mapping: "Received invoice".into(),
+            inbound_mapping: RECEIVED_INVOICE.into(),
             ..Default::default()
         };
 
@@ -1422,7 +1958,7 @@ mod database {
         .await
         .unwrap();
         assert_eq!(record.data["Number"], "FA-2027-0001");
-        assert_eq!(record.data["Supplier"], "2020123456");
+        assert_eq!(record.data["Seller electronic address"], "2020123456");
         let archived = crate::modules::legal_archive::service::get_entry(
             &db,
             PROFILE,
@@ -1514,6 +2050,399 @@ mod database {
         assert_eq!(channel.protocol, crate::modules::einvoicing::protocol::Protocol::HttpPost);
         assert!(channel.participant_id.is_empty());
         assert!(channel.inbound_mapping.is_empty());
+    }
+
+    /// An invoice with every element Peppol BIS Billing 3.0 allows, each
+    /// repeating part twice.
+    const FULL_INVOICE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2" xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+  <cbc:CustomizationID>urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0</cbc:CustomizationID>
+  <cbc:ProfileID>urn:fdc:peppol.eu:2017:poacc:billing:01:1.0</cbc:ProfileID>
+  <cbc:ID>INV-7</cbc:ID>
+  <cbc:IssueDate>2027-01-10</cbc:IssueDate>
+  <cbc:DueDate>2027-02-10</cbc:DueDate>
+  <cbc:InvoiceTypeCode>380</cbc:InvoiceTypeCode>
+  <cbc:Note>Thank you</cbc:Note>
+  <cbc:TaxPointDate>2027-01-09</cbc:TaxPointDate>
+  <cbc:DocumentCurrencyCode>EUR</cbc:DocumentCurrencyCode>
+  <cbc:TaxCurrencyCode>CZK</cbc:TaxCurrencyCode>
+  <cbc:AccountingCost>4020</cbc:AccountingCost>
+  <cbc:BuyerReference>REF-1</cbc:BuyerReference>
+  <cac:InvoicePeriod><cbc:StartDate>2026-12-01</cbc:StartDate><cbc:EndDate>2026-12-31</cbc:EndDate><cbc:DescriptionCode>35</cbc:DescriptionCode></cac:InvoicePeriod>
+  <cac:OrderReference><cbc:ID>PO-1</cbc:ID><cbc:SalesOrderID>SO-1</cbc:SalesOrderID></cac:OrderReference>
+  <cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>INV-5</cbc:ID><cbc:IssueDate>2026-11-10</cbc:IssueDate></cac:InvoiceDocumentReference></cac:BillingReference>
+  <cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>INV-6</cbc:ID></cac:InvoiceDocumentReference></cac:BillingReference>
+  <cac:DespatchDocumentReference><cbc:ID>DA-1</cbc:ID></cac:DespatchDocumentReference>
+  <cac:ReceiptDocumentReference><cbc:ID>RA-1</cbc:ID></cac:ReceiptDocumentReference>
+  <cac:OriginatorDocumentReference><cbc:ID>LOT-1</cbc:ID></cac:OriginatorDocumentReference>
+  <cac:ContractDocumentReference><cbc:ID>C-1</cbc:ID></cac:ContractDocumentReference>
+  <cac:AdditionalDocumentReference>
+    <cbc:ID schemeID="ABZ">OBJ-1</cbc:ID>
+    <cbc:DocumentTypeCode>130</cbc:DocumentTypeCode>
+  </cac:AdditionalDocumentReference>
+  <cac:AdditionalDocumentReference>
+    <cbc:ID>TS-1</cbc:ID>
+    <cbc:DocumentDescription>Timesheet</cbc:DocumentDescription>
+    <cac:Attachment>
+      <cbc:EmbeddedDocumentBinaryObject mimeCode="text/csv" filename="hours.csv">aG91cnMsOAo=</cbc:EmbeddedDocumentBinaryObject>
+      <cac:ExternalReference><cbc:URI>https://example.com/hours.csv</cbc:URI></cac:ExternalReference>
+    </cac:Attachment>
+  </cac:AdditionalDocumentReference>
+  <cac:ProjectReference><cbc:ID>PR-1</cbc:ID></cac:ProjectReference>
+  <cac:AccountingSupplierParty>
+    <cac:Party>
+      <cbc:EndpointID schemeID="0245">2020123456</cbc:EndpointID>
+      <cac:PartyIdentification><cbc:ID schemeID="0158">12345678</cbc:ID></cac:PartyIdentification>
+      <cac:PartyIdentification><cbc:ID schemeID="SEPA">SK00ZZZ1</cbc:ID></cac:PartyIdentification>
+      <cac:PartyName><cbc:Name>Seller Shop</cbc:Name></cac:PartyName>
+      <cac:PostalAddress>
+        <cbc:StreetName>Main 1</cbc:StreetName>
+        <cbc:AdditionalStreetName>Floor 2</cbc:AdditionalStreetName>
+        <cbc:CityName>Bratislava</cbc:CityName>
+        <cbc:PostalZone>81101</cbc:PostalZone>
+        <cbc:CountrySubentity>BA</cbc:CountrySubentity>
+        <cac:AddressLine><cbc:Line>Gate B</cbc:Line></cac:AddressLine>
+        <cac:Country><cbc:IdentificationCode>SK</cbc:IdentificationCode></cac:Country>
+      </cac:PostalAddress>
+      <cac:PartyTaxScheme><cbc:CompanyID>SK2020123456</cbc:CompanyID><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme>
+      <cac:PartyTaxScheme><cbc:CompanyID>2020123456</cbc:CompanyID><cac:TaxScheme><cbc:ID>TAX</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme>
+      <cac:PartyLegalEntity>
+        <cbc:RegistrationName>Seller s.r.o.</cbc:RegistrationName>
+        <cbc:CompanyID schemeID="0158">12345678</cbc:CompanyID>
+        <cbc:CompanyLegalForm>Registered in Bratislava</cbc:CompanyLegalForm>
+      </cac:PartyLegalEntity>
+      <cac:Contact><cbc:Name>Eva</cbc:Name><cbc:Telephone>+421900000000</cbc:Telephone><cbc:ElectronicMail>eva@seller.sk</cbc:ElectronicMail></cac:Contact>
+    </cac:Party>
+  </cac:AccountingSupplierParty>
+  <cac:AccountingCustomerParty>
+    <cac:Party>
+      <cbc:EndpointID schemeID="0245">2020654321</cbc:EndpointID>
+      <cac:PartyIdentification><cbc:ID schemeID="0158">87654321</cbc:ID></cac:PartyIdentification>
+      <cac:PartyName><cbc:Name>Buyer Shop</cbc:Name></cac:PartyName>
+      <cac:PostalAddress>
+        <cbc:StreetName>Side 2</cbc:StreetName>
+        <cbc:AdditionalStreetName>Hall</cbc:AdditionalStreetName>
+        <cbc:CityName>Košice</cbc:CityName>
+        <cbc:PostalZone>04001</cbc:PostalZone>
+        <cbc:CountrySubentity>KE</cbc:CountrySubentity>
+        <cac:AddressLine><cbc:Line>Dock 3</cbc:Line></cac:AddressLine>
+        <cac:Country><cbc:IdentificationCode>SK</cbc:IdentificationCode></cac:Country>
+      </cac:PostalAddress>
+      <cac:PartyTaxScheme><cbc:CompanyID>SK2020654321</cbc:CompanyID><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme>
+      <cac:PartyLegalEntity><cbc:RegistrationName>Buyer a.s.</cbc:RegistrationName><cbc:CompanyID schemeID="0158">87654321</cbc:CompanyID></cac:PartyLegalEntity>
+      <cac:Contact><cbc:Name>Jan</cbc:Name><cbc:Telephone>+421911111111</cbc:Telephone><cbc:ElectronicMail>jan@buyer.sk</cbc:ElectronicMail></cac:Contact>
+    </cac:Party>
+  </cac:AccountingCustomerParty>
+  <cac:PayeeParty>
+    <cac:PartyIdentification><cbc:ID schemeID="SEPA">SK00ZZZ2</cbc:ID></cac:PartyIdentification>
+    <cac:PartyName><cbc:Name>Factor</cbc:Name></cac:PartyName>
+    <cac:PartyLegalEntity><cbc:CompanyID schemeID="0158">11111111</cbc:CompanyID></cac:PartyLegalEntity>
+  </cac:PayeeParty>
+  <cac:TaxRepresentativeParty>
+    <cac:PartyName><cbc:Name>Representative</cbc:Name></cac:PartyName>
+    <cac:PostalAddress>
+      <cbc:StreetName>Rep 3</cbc:StreetName>
+      <cbc:AdditionalStreetName>Rear</cbc:AdditionalStreetName>
+      <cbc:CityName>Žilina</cbc:CityName>
+      <cbc:PostalZone>01001</cbc:PostalZone>
+      <cbc:CountrySubentity>ZA</cbc:CountrySubentity>
+      <cac:AddressLine><cbc:Line>Box 4</cbc:Line></cac:AddressLine>
+      <cac:Country><cbc:IdentificationCode>SK</cbc:IdentificationCode></cac:Country>
+    </cac:PostalAddress>
+    <cac:PartyTaxScheme><cbc:CompanyID>SK2022222222</cbc:CompanyID><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme>
+  </cac:TaxRepresentativeParty>
+  <cac:Delivery>
+    <cbc:ActualDeliveryDate>2027-01-05</cbc:ActualDeliveryDate>
+    <cac:DeliveryLocation>
+      <cbc:ID schemeID="0088">5790000435975</cbc:ID>
+      <cac:Address>
+        <cbc:StreetName>Store 5</cbc:StreetName>
+        <cbc:AdditionalStreetName>Ramp</cbc:AdditionalStreetName>
+        <cbc:CityName>Nitra</cbc:CityName>
+        <cbc:PostalZone>94901</cbc:PostalZone>
+        <cbc:CountrySubentity>NR</cbc:CountrySubentity>
+        <cac:AddressLine><cbc:Line>Door 6</cbc:Line></cac:AddressLine>
+        <cac:Country><cbc:IdentificationCode>SK</cbc:IdentificationCode></cac:Country>
+      </cac:Address>
+    </cac:DeliveryLocation>
+    <cac:DeliveryParty><cac:PartyName><cbc:Name>Warehouse</cbc:Name></cac:PartyName></cac:DeliveryParty>
+  </cac:Delivery>
+  <cac:PaymentMeans>
+    <cbc:PaymentMeansCode name="Credit transfer">30</cbc:PaymentMeansCode>
+    <cbc:PaymentID>VS7</cbc:PaymentID>
+    <cac:PayeeFinancialAccount>
+      <cbc:ID>SK3112000000198742637541</cbc:ID>
+      <cbc:Name>Seller account</cbc:Name>
+      <cac:FinancialInstitutionBranch><cbc:ID>SUBASKBX</cbc:ID></cac:FinancialInstitutionBranch>
+    </cac:PayeeFinancialAccount>
+  </cac:PaymentMeans>
+  <cac:PaymentMeans>
+    <cbc:PaymentMeansCode>48</cbc:PaymentMeansCode>
+    <cac:CardAccount><cbc:PrimaryAccountNumberID>1234</cbc:PrimaryAccountNumberID><cbc:NetworkID>VISA</cbc:NetworkID><cbc:HolderName>Jan</cbc:HolderName></cac:CardAccount>
+    <cac:PaymentMandate><cbc:ID>M-1</cbc:ID><cac:PayerFinancialAccount><cbc:ID>SK0000000000000000000001</cbc:ID></cac:PayerFinancialAccount></cac:PaymentMandate>
+  </cac:PaymentMeans>
+  <cac:PaymentTerms><cbc:Note>30 days</cbc:Note></cac:PaymentTerms>
+  <cac:AllowanceCharge>
+    <cbc:ChargeIndicator>false</cbc:ChargeIndicator>
+    <cbc:AllowanceChargeReasonCode>95</cbc:AllowanceChargeReasonCode>
+    <cbc:AllowanceChargeReason>Discount</cbc:AllowanceChargeReason>
+    <cbc:MultiplierFactorNumeric>10</cbc:MultiplierFactorNumeric>
+    <cbc:Amount currencyID="EUR">10.00</cbc:Amount>
+    <cbc:BaseAmount currencyID="EUR">100.00</cbc:BaseAmount>
+    <cac:TaxCategory><cbc:ID>S</cbc:ID><cbc:Percent>23</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:TaxCategory>
+  </cac:AllowanceCharge>
+  <cac:AllowanceCharge>
+    <cbc:ChargeIndicator>true</cbc:ChargeIndicator>
+    <cbc:AllowanceChargeReason>Freight</cbc:AllowanceChargeReason>
+    <cbc:Amount currencyID="EUR">10.00</cbc:Amount>
+    <cac:TaxCategory><cbc:ID>S</cbc:ID><cbc:Percent>23</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:TaxCategory>
+  </cac:AllowanceCharge>
+  <cac:TaxTotal>
+    <cbc:TaxAmount currencyID="EUR">25.30</cbc:TaxAmount>
+    <cac:TaxSubtotal>
+      <cbc:TaxableAmount currencyID="EUR">110.00</cbc:TaxableAmount>
+      <cbc:TaxAmount currencyID="EUR">25.30</cbc:TaxAmount>
+      <cac:TaxCategory><cbc:ID>S</cbc:ID><cbc:Percent>23</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:TaxCategory>
+    </cac:TaxSubtotal>
+    <cac:TaxSubtotal>
+      <cbc:TaxableAmount currencyID="EUR">0.00</cbc:TaxableAmount>
+      <cbc:TaxAmount currencyID="EUR">0.00</cbc:TaxAmount>
+      <cac:TaxCategory><cbc:ID>E</cbc:ID><cbc:Percent>0</cbc:Percent><cbc:TaxExemptionReasonCode>VATEX-EU-132</cbc:TaxExemptionReasonCode><cbc:TaxExemptionReason>Exempt</cbc:TaxExemptionReason><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:TaxCategory>
+    </cac:TaxSubtotal>
+  </cac:TaxTotal>
+  <cac:TaxTotal><cbc:TaxAmount currencyID="CZK">632.50</cbc:TaxAmount></cac:TaxTotal>
+  <cac:LegalMonetaryTotal>
+    <cbc:LineExtensionAmount currencyID="EUR">110.00</cbc:LineExtensionAmount>
+    <cbc:TaxExclusiveAmount currencyID="EUR">110.00</cbc:TaxExclusiveAmount>
+    <cbc:TaxInclusiveAmount currencyID="EUR">135.30</cbc:TaxInclusiveAmount>
+    <cbc:AllowanceTotalAmount currencyID="EUR">10.00</cbc:AllowanceTotalAmount>
+    <cbc:ChargeTotalAmount currencyID="EUR">10.00</cbc:ChargeTotalAmount>
+    <cbc:PrepaidAmount currencyID="EUR">5.00</cbc:PrepaidAmount>
+    <cbc:PayableRoundingAmount currencyID="EUR">0.70</cbc:PayableRoundingAmount>
+    <cbc:PayableAmount currencyID="EUR">131.00</cbc:PayableAmount>
+  </cac:LegalMonetaryTotal>
+  <cac:InvoiceLine>
+    <cbc:ID>1</cbc:ID>
+    <cbc:Note>First</cbc:Note>
+    <cbc:InvoicedQuantity unitCode="H87">2</cbc:InvoicedQuantity>
+    <cbc:LineExtensionAmount currencyID="EUR">100.00</cbc:LineExtensionAmount>
+    <cbc:AccountingCost>4021</cbc:AccountingCost>
+    <cac:InvoicePeriod><cbc:StartDate>2026-12-01</cbc:StartDate><cbc:EndDate>2026-12-15</cbc:EndDate></cac:InvoicePeriod>
+    <cac:OrderLineReference><cbc:LineID>10</cbc:LineID></cac:OrderLineReference>
+    <cac:DocumentReference><cbc:ID schemeID="ABZ">OBJ-2</cbc:ID><cbc:DocumentTypeCode>130</cbc:DocumentTypeCode></cac:DocumentReference>
+    <cac:AllowanceCharge>
+      <cbc:ChargeIndicator>false</cbc:ChargeIndicator>
+      <cbc:AllowanceChargeReasonCode>95</cbc:AllowanceChargeReasonCode>
+      <cbc:AllowanceChargeReason>Discount</cbc:AllowanceChargeReason>
+      <cbc:MultiplierFactorNumeric>5</cbc:MultiplierFactorNumeric>
+      <cbc:Amount currencyID="EUR">5.00</cbc:Amount>
+      <cbc:BaseAmount currencyID="EUR">100.00</cbc:BaseAmount>
+    </cac:AllowanceCharge>
+    <cac:AllowanceCharge>
+      <cbc:ChargeIndicator>true</cbc:ChargeIndicator>
+      <cbc:AllowanceChargeReason>Packing</cbc:AllowanceChargeReason>
+      <cbc:Amount currencyID="EUR">5.00</cbc:Amount>
+    </cac:AllowanceCharge>
+    <cac:Item>
+      <cbc:Description>Blue chairs</cbc:Description>
+      <cbc:Name>Chair</cbc:Name>
+      <cac:BuyersItemIdentification><cbc:ID>B-1</cbc:ID></cac:BuyersItemIdentification>
+      <cac:SellersItemIdentification><cbc:ID>S-1</cbc:ID></cac:SellersItemIdentification>
+      <cac:StandardItemIdentification><cbc:ID schemeID="0160">05012345678900</cbc:ID></cac:StandardItemIdentification>
+      <cac:OriginCountry><cbc:IdentificationCode>CZ</cbc:IdentificationCode></cac:OriginCountry>
+      <cac:CommodityClassification><cbc:ItemClassificationCode listID="STI" listVersionID="2">9873242</cbc:ItemClassificationCode></cac:CommodityClassification>
+      <cac:CommodityClassification><cbc:ItemClassificationCode listID="CV">44000000</cbc:ItemClassificationCode></cac:CommodityClassification>
+      <cac:ClassifiedTaxCategory><cbc:ID>S</cbc:ID><cbc:Percent>23</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:ClassifiedTaxCategory>
+      <cac:AdditionalItemProperty><cbc:Name>Colour</cbc:Name><cbc:Value>Blue</cbc:Value></cac:AdditionalItemProperty>
+      <cac:AdditionalItemProperty><cbc:Name>Size</cbc:Name><cbc:Value>L</cbc:Value></cac:AdditionalItemProperty>
+    </cac:Item>
+    <cac:Price>
+      <cbc:PriceAmount currencyID="EUR">50.00</cbc:PriceAmount>
+      <cbc:BaseQuantity unitCode="H87">1</cbc:BaseQuantity>
+      <cac:AllowanceCharge>
+        <cbc:ChargeIndicator>false</cbc:ChargeIndicator>
+        <cbc:Amount currencyID="EUR">10.00</cbc:Amount>
+        <cbc:BaseAmount currencyID="EUR">60.00</cbc:BaseAmount>
+      </cac:AllowanceCharge>
+    </cac:Price>
+  </cac:InvoiceLine>
+  <cac:InvoiceLine>
+    <cbc:ID>2</cbc:ID>
+    <cbc:InvoicedQuantity unitCode="C62">1</cbc:InvoicedQuantity>
+    <cbc:LineExtensionAmount currencyID="EUR">10.00</cbc:LineExtensionAmount>
+    <cac:Item>
+      <cbc:Name>Delivery note</cbc:Name>
+      <cac:ClassifiedTaxCategory><cbc:ID>S</cbc:ID><cbc:Percent>23</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:ClassifiedTaxCategory>
+    </cac:Item>
+    <cac:Price><cbc:PriceAmount currencyID="EUR">10.00</cbc:PriceAmount></cac:Price>
+  </cac:InvoiceLine>
+</Invoice>"#;
+
+    /// A credit note: its own element names, and the due date inside the
+    /// payment instructions.
+    const FULL_CREDIT_NOTE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<CreditNote xmlns="urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2" xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+  <cbc:CustomizationID>urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0</cbc:CustomizationID>
+  <cbc:ProfileID>urn:fdc:peppol.eu:2017:poacc:billing:01:1.0</cbc:ProfileID>
+  <cbc:ID>CN-7</cbc:ID>
+  <cbc:IssueDate>2027-01-20</cbc:IssueDate>
+  <cbc:CreditNoteTypeCode>381</cbc:CreditNoteTypeCode>
+  <cbc:DocumentCurrencyCode>EUR</cbc:DocumentCurrencyCode>
+  <cbc:BuyerReference>REF-1</cbc:BuyerReference>
+  <cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>INV-7</cbc:ID><cbc:IssueDate>2027-01-10</cbc:IssueDate></cac:InvoiceDocumentReference></cac:BillingReference>
+  <cac:AccountingSupplierParty><cac:Party>
+    <cbc:EndpointID schemeID="0245">2020123456</cbc:EndpointID>
+    <cac:PostalAddress><cac:Country><cbc:IdentificationCode>SK</cbc:IdentificationCode></cac:Country></cac:PostalAddress>
+    <cac:PartyLegalEntity><cbc:RegistrationName>Seller s.r.o.</cbc:RegistrationName></cac:PartyLegalEntity>
+  </cac:Party></cac:AccountingSupplierParty>
+  <cac:AccountingCustomerParty><cac:Party>
+    <cbc:EndpointID schemeID="0245">2020654321</cbc:EndpointID>
+    <cac:PostalAddress><cac:Country><cbc:IdentificationCode>SK</cbc:IdentificationCode></cac:Country></cac:PostalAddress>
+    <cac:PartyLegalEntity><cbc:RegistrationName>Buyer a.s.</cbc:RegistrationName></cac:PartyLegalEntity>
+  </cac:Party></cac:AccountingCustomerParty>
+  <cac:PaymentMeans>
+    <cbc:PaymentMeansCode>30</cbc:PaymentMeansCode>
+    <cbc:PaymentDueDate>2027-02-20</cbc:PaymentDueDate>
+    <cac:PayeeFinancialAccount><cbc:ID>SK3112000000198742637541</cbc:ID></cac:PayeeFinancialAccount>
+  </cac:PaymentMeans>
+  <cac:TaxTotal>
+    <cbc:TaxAmount currencyID="EUR">2.30</cbc:TaxAmount>
+    <cac:TaxSubtotal>
+      <cbc:TaxableAmount currencyID="EUR">10.00</cbc:TaxableAmount>
+      <cbc:TaxAmount currencyID="EUR">2.30</cbc:TaxAmount>
+      <cac:TaxCategory><cbc:ID>S</cbc:ID><cbc:Percent>23</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:TaxCategory>
+    </cac:TaxSubtotal>
+  </cac:TaxTotal>
+  <cac:LegalMonetaryTotal>
+    <cbc:LineExtensionAmount currencyID="EUR">10.00</cbc:LineExtensionAmount>
+    <cbc:TaxExclusiveAmount currencyID="EUR">10.00</cbc:TaxExclusiveAmount>
+    <cbc:TaxInclusiveAmount currencyID="EUR">12.30</cbc:TaxInclusiveAmount>
+    <cbc:PayableAmount currencyID="EUR">12.30</cbc:PayableAmount>
+  </cac:LegalMonetaryTotal>
+  <cac:CreditNoteLine>
+    <cbc:ID>1</cbc:ID>
+    <cbc:CreditedQuantity unitCode="H87">1</cbc:CreditedQuantity>
+    <cbc:LineExtensionAmount currencyID="EUR">10.00</cbc:LineExtensionAmount>
+    <cac:Item>
+      <cbc:Name>Returned chair</cbc:Name>
+      <cac:ClassifiedTaxCategory><cbc:ID>S</cbc:ID><cbc:Percent>23</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:ClassifiedTaxCategory>
+    </cac:Item>
+    <cac:Price><cbc:PriceAmount currencyID="EUR">10.00</cbc:PriceAmount></cac:Price>
+  </cac:CreditNoteLine>
+</CreditNote>"#;
+
+    /// Every value of a full invoice and of a credit note lands in the
+    /// received tables, and a currency that disagrees is noted.
+    #[sqlx::test(migrations = false)]
+    async fn received_tables_take_every_peppol_value(pool: sqlx::PgPool) {
+        use crate::modules::xml::service as xml_service;
+
+        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        build_preset(&db).await;
+        let (indexer, _receiver) = mpsc::channel(64);
+        let import = |mapping: &'static str, xml: String| {
+            let (db, indexer, writer) = (&db, &indexer, &writer);
+            async move {
+                let template = xml_service::template(db, PROFILE, mapping).await.unwrap();
+                xml_service::import(db, indexer, writer, PROFILE, &template, &xml).await.unwrap()
+            }
+        };
+        let row = |table: &'static str, id: i64| {
+            let db = &db;
+            async move {
+                crate::tables_data::get_table_data(
+                    db,
+                    common::proto::komp_ac::tables_data::GetTableDataRequest {
+                        profile_name: PROFILE.into(),
+                        table_name: table.into(),
+                        id,
+                    },
+                )
+                .await
+                .unwrap()
+                .data
+            }
+        };
+        let inserted = |imported: &xml_api::ImportXmlResponse| {
+            imported
+                .record
+                .as_ref()
+                .unwrap()
+                .tables
+                .iter()
+                .map(|table| (table.table_name.clone(), table.inserted_ids.clone()))
+                .collect::<HashMap<_, _>>()
+        };
+
+        let invoice = import(RECEIVED_INVOICE, FULL_INVOICE.into()).await;
+        let kept = invoice.import.as_ref().unwrap();
+        assert_eq!(kept.outcome(), xml_api::XmlImportOutcome::Exact, "{:?}", kept.problems);
+        let ids = inserted(&invoice);
+        for (table, rows) in [
+            ("received_invoices", 1),
+            ("received_invoice_references", 2),
+            ("received_invoice_documents", 2),
+            ("received_invoice_seller_ids", 2),
+            ("received_invoice_seller_tax_ids", 2),
+            ("received_invoice_payments", 2),
+            ("received_invoice_charges", 2),
+            ("received_invoice_tax_totals", 2),
+            ("received_invoice_vat", 2),
+            ("received_invoice_lines", 2),
+            ("received_invoice_line_charges", 2),
+            ("received_invoice_line_classes", 2),
+            ("received_invoice_line_properties", 2),
+        ] {
+            assert_eq!(ids[table].len(), rows, "{table}");
+        }
+        let header = row(RECEIVED, ids[RECEIVED][0]).await;
+        for (column, value) in [
+            ("Number", "INV-7"),
+            ("Currency code", "EUR"),
+            ("Seller name", "Seller s.r.o."),
+            ("Seller address line 3", "Gate B"),
+            ("Buyer VAT ID", "SK2020654321"),
+            ("Payee name", "Factor"),
+            ("Tax representative city", "Žilina"),
+            ("Delivery country subdivision", "NR"),
+            ("Payment terms", "30 days"),
+        ] {
+            assert_eq!(header[column], value, "{column}");
+        }
+        let documents = &ids["received_invoice_documents"];
+        let attachment = row("received_invoice_documents", documents[1]).await;
+        assert_eq!(attachment["MIME type"], "text/csv");
+        assert_eq!(attachment["Content"], "aG91cnMsOAo=");
+        let tax_totals = &ids["received_invoice_tax_totals"];
+        assert_eq!(row("received_invoice_tax_totals", tax_totals[1]).await["Currency"], "CZK");
+        let exempt = row("received_invoice_vat", ids["received_invoice_vat"][1]).await;
+        assert_eq!(exempt["Exemption reason code"], "VATEX-EU-132");
+        assert_eq!(exempt["Tax total"], tax_totals[0].to_string());
+        let property = row("received_invoice_line_properties", ids["received_invoice_line_properties"][0]).await;
+        assert_eq!(property["Value"], "Blue");
+        assert_eq!(property["Line"], ids["received_invoice_lines"][0].to_string());
+
+        let credit_note = import(RECEIVED_CREDIT_NOTE, FULL_CREDIT_NOTE.into()).await;
+        let kept = credit_note.import.as_ref().unwrap();
+        assert_eq!(kept.outcome(), xml_api::XmlImportOutcome::Exact, "{:?}", kept.problems);
+        let ids = inserted(&credit_note);
+        assert_eq!(row(RECEIVED, ids[RECEIVED][0]).await["Type code"], "381");
+        let line = row("received_invoice_lines", ids["received_invoice_lines"][0]).await;
+        assert_eq!(line["Item"], "Returned chair");
+        let payment = row("received_invoice_payments", ids["received_invoice_payments"][0]).await;
+        assert!(!payment["Due date"].is_empty());
+
+        // Peppol wants every amount in the document currency.
+        let mixed = FULL_INVOICE.replace(
+            r#"<cbc:PrepaidAmount currencyID="EUR">"#,
+            r#"<cbc:PrepaidAmount currencyID="USD">"#,
+        );
+        let mixed = import(RECEIVED_INVOICE, mixed).await;
+        let kept = mixed.import.as_ref().unwrap();
+        assert_eq!(kept.outcome(), xml_api::XmlImportOutcome::Partial);
+        assert_eq!(kept.problems.len(), 1);
+        assert_eq!(kept.problems[0].path, "cac:LegalMonetaryTotal/cbc:PrepaidAmount/@currencyID");
+        assert_eq!(kept.problems[0].expected, "EUR");
     }
 
     /// Talks to the public SAPI-SK test service the way a customer would: the

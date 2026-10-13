@@ -276,6 +276,33 @@ fn import_notes_every_value_it_has_no_place_for() {
 }
 
 #[test]
+fn a_column_read_from_several_places_needs_them_to_agree() {
+    let mut mapping = invoice_mapping();
+    mapping.nodes.push(node("cbc:Currency", value(1, "7")));
+    mapping.nodes.push(node("cbc:Total/@currencyID", value(1, "7")));
+    mapping.nodes.push(node("cbc:Paid/@currencyID", value(1, "7")));
+    let template = Template::compile(&mapping).unwrap();
+    let xml = r#"<Invoice xmlns="urn:inv" xmlns:cbc="urn:cbc">
+  <cbc:ID>FA-1</cbc:ID>
+  <cbc:Currency>EUR</cbc:Currency>
+  <cbc:Total currencyID="EUR"/>
+  <cbc:Paid currencyID="USD"/>
+</Invoice>"#;
+    let extracted = extract(&template, &parse(xml).unwrap()).unwrap();
+    assert_eq!(extracted.record.values, values(&[("1", "FA-1"), ("7", "EUR")]));
+    let misfits = &extracted.misfits.listed;
+    assert_eq!(misfits.len(), 1);
+    assert_eq!(misfits[0].path, "cbc:Paid/@currencyID");
+    assert_eq!(misfits[0].value, "USD");
+    assert_eq!(
+        misfits[0].kind,
+        MisfitKind::Differs {
+            expected: "EUR".into()
+        }
+    );
+}
+
+#[test]
 fn documents_with_doctype_or_two_roots_are_rejected() {
     for xml in [
         r#"<!DOCTYPE a [<!ENTITY x "y">]><a>&x;</a>"#,
@@ -314,8 +341,6 @@ fn mappings_that_cannot_work_are_rejected() {
     ));
     let mut repeat_by_position = invoice_mapping();
     repeat_by_position.nodes.push(node("cac:Line[2]/cbc:Note", value(1, "7")));
-    let mut column_twice = invoice_mapping();
-    column_twice.nodes.push(node("cbc:Other", value(1, "1")));
     let mut against_repeat = invoice_mapping();
     set_direction(&mut against_repeat, "cac:Line", Direction::Export);
     against_repeat.nodes.push(Node {
@@ -329,7 +354,6 @@ fn mappings_that_cannot_work_are_rejected() {
         wrong_link,
         indexed_repeat,
         repeat_by_position,
-        column_twice,
         against_repeat,
     ] {
         assert!(Template::compile(&mapping).is_err());

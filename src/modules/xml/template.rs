@@ -5,7 +5,7 @@
 //! are read from: the mapping's table at the root, and a child table below
 //! each repeating element.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 use tonic::Status;
 
@@ -186,7 +186,6 @@ impl Template {
         }
 
         let mut root = Element::new(mapping.root.clone(), root_namespace, 1);
-        let mut imported = HashSet::new();
         for node in &mapping.nodes {
             let mut element = &mut root;
             for (depth, step) in node.path.elements.iter().enumerate() {
@@ -319,12 +318,6 @@ impl Template {
                 if slot.import.is_some() {
                     return Err(invalid_mapping(format!(
                         "'{}' is imported twice",
-                        node.path
-                    )));
-                }
-                if !imported.insert((scope, import.clone())) {
-                    return Err(invalid_mapping(format!(
-                        "'{}': its column is already imported from another place",
                         node.path
                     )));
                 }

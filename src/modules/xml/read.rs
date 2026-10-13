@@ -272,7 +272,8 @@ pub(crate) struct Misfit {
 pub(crate) enum MisfitKind {
     /// No column takes it.
     Unmapped,
-    /// The mapping has a fixed value here and the document another one.
+    /// The mapping has a fixed value here, or another place already filled
+    /// the same column, and the document has another value.
     Differs { expected: String },
 }
 
@@ -342,14 +343,27 @@ pub(crate) fn extract(template: &Template, document: &XmlElement) -> Result<Extr
 }
 
 /// Keeps a value in its column, or notes that it has none. A fixed value the
-/// document repeats as the mapping expects it needs no column.
+/// document repeats as the mapping expects it needs no column, and a column
+/// filled from several places keeps the first value when the others agree.
 fn take(slot: &Slot, value: &str, path: &str, record: &mut Record, misfits: &mut Misfits) {
     let value = value.trim();
     if value.is_empty() {
         return;
     }
     if let Some(column) = &slot.import {
-        record.values.insert(column.clone(), value.to_string());
+        match record.values.get(column) {
+            Some(kept) if kept != value => misfits.push(
+                path,
+                value,
+                MisfitKind::Differs {
+                    expected: kept.clone(),
+                },
+            ),
+            Some(_) => {}
+            None => {
+                record.values.insert(column.clone(), value.to_string());
+            }
+        }
         return;
     }
     match &slot.export {
