@@ -106,6 +106,7 @@ fn formats_that_cannot_check_anything_are_rejected() {
 
 mod database {
     use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
 
     use common::proto::komp_ac::einvoicing as api;
     use common::proto::komp_ac::table_definition as td;
@@ -430,8 +431,8 @@ mod database {
                 name: CHANNEL.into(),
                 format: FORMAT.into(),
                 mapping: MAPPING.into(),
-                endpoint: String::new(),
-                headers: HashMap::from([("authorization".to_string(), String::new())]),
+                protocol: api::Protocol::SapiSk as i32,
+                ..Default::default()
             },
         )
         .await
@@ -698,29 +699,24 @@ mod database {
         (format!("http://{address}/documents"), receiver)
     }
 
-    /// A customer imports the bundled preset into an empty profile, fills in
-    /// an invoice, checks it and sends it. Nothing in the module knows UBL.
-    #[sqlx::test(migrations = false)]
-    async fn the_preset_sends_an_efaktura(pool: sqlx::PgPool) {
-        let (db, writer) = setup(&pool, &[]).await;
-        let customer = "customer";
-        import_blueprint(&db, customer, presets::SK_EFAKTURA, writer.actor).await;
-
+    /// The invoice `EXPECTED` renders, in `profile`'s preset tables, sent by
+    /// `seller` (its electronic address).
+    async fn fill_invoice(db: &DatabaseContext, profile: &str, seller: &str) -> i64 {
         let seller = insert_party(
-            &db,
-            customer,
-            ["Dodávateľ s.r.o.", "12345678", "2020123456", "SK2020123456", "Hlavná 1", "Bratislava", "81101", "SK", "2020123456"],
+            db,
+            profile,
+            ["Dodávateľ s.r.o.", "12345678", "2020123456", "SK2020123456", "Hlavná 1", "Bratislava", "81101", "SK", seller],
         )
         .await;
         let buyer = insert_party(
-            &db,
-            customer,
+            db,
+            profile,
             ["Odberateľ a.s.", "87654321", "2020654321", "", "Dlhá 2", "Košice", "04001", "SK", "2020654321"],
         )
         .await;
         let invoice = insert(
-            &db,
-            customer,
+            db,
+            profile,
             "einvoices",
             &[
                 ("Number", "FA-2027-0001"),
@@ -746,8 +742,8 @@ mod database {
             ["2", "Travel", "1", "", "30.00", "30.00"],
         ] {
             insert(
-                &db,
-                customer,
+                db,
+                profile,
                 "einvoice_lines",
                 &[
                     ("Invoice", &invoice_id),
@@ -764,8 +760,8 @@ mod database {
             .await;
         }
         insert(
-            &db,
-            customer,
+            db,
+            profile,
             "einvoice_vat",
             &[
                 ("Invoice", &invoice_id),
@@ -776,6 +772,18 @@ mod database {
             ],
         )
         .await;
+        invoice
+    }
+
+    /// A customer imports the bundled preset into an empty profile, fills in
+    /// an invoice, checks it and sends it. Nothing in the module knows UBL.
+    #[sqlx::test(migrations = false)]
+    async fn the_preset_sends_an_efaktura(pool: sqlx::PgPool) {
+        let (db, writer) = setup(&pool, &[]).await;
+        let customer = "customer";
+        import_blueprint(&db, customer, presets::SK_EFAKTURA, writer.actor).await;
+
+        let invoice = fill_invoice(&db, customer, "2020123456").await;
 
         let checked = service::check_document(&db, customer, CHANNEL, invoice, date(2027, 1, 10))
             .await
@@ -810,6 +818,8 @@ mod database {
             mapping: MAPPING.into(),
             endpoint: endpoint.into(),
             headers,
+            protocol: api::Protocol::HttpPost as i32,
+            ..Default::default()
         };
         service::put_channel(
             &db,
@@ -946,5 +956,541 @@ mod database {
             .await
             .unwrap_err();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    }
+
+    /// A request the SAPI-SK stub got.
+    #[derive(Clone, Debug)]
+    struct Seen {
+        method: String,
+        path: String,
+        query: String,
+        headers: HashMap<String, String>,
+        body: String,
+    }
+
+    async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<Seen> {
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 8192];
+        let (head, body_start, length) = loop {
+            let read = socket.read(&mut buffer).await.ok()?;
+            if read == 0 {
+                return None;
+            }
+            request.extend_from_slice(&buffer[..read]);
+            let text = String::from_utf8_lossy(&request).to_string();
+            if let Some(end) = text.find("\r\n\r\n") {
+                let length = text[..end]
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|value| value.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap_or(0);
+                break (text[..end].to_string(), end + 4, length);
+            }
+        };
+        while request.len() < body_start + length {
+            let read = socket.read(&mut buffer).await.ok()?;
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..read]);
+        }
+        let mut lines = head.lines();
+        let mut first = lines.next()?.split(' ');
+        let method = first.next()?.to_string();
+        let target = first.next()?;
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        Some(Seen {
+            method,
+            path: path.to_string(),
+            query: query.to_string(),
+            headers: lines
+                .filter_map(|line| line.split_once(':'))
+                .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_string()))
+                .collect(),
+            body: String::from_utf8_lossy(&request[body_start..]).to_string(),
+        })
+    }
+
+    type Answer = dyn Fn(&Seen, &[Seen]) -> (u16, String) + Send + Sync;
+
+    /// An access point that answers every request with `answer`, given the
+    /// request and those before it. Returns its base URL and what it got.
+    async fn sapi_stub(answer: Box<Answer>) -> (String, Arc<Mutex<Vec<Seen>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let answer: Arc<Answer> = Arc::from(answer);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let log = log.clone();
+                let answer = answer.clone();
+                tokio::spawn(async move {
+                    let Some(request) = read_request(&mut socket).await else {
+                        return;
+                    };
+                    let (status, body) = {
+                        let mut log = log.lock().unwrap();
+                        let reply = answer(&request, &log);
+                        log.push(request);
+                        reply
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status} Stub\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        (format!("http://{address}/sapi/"), seen)
+    }
+
+    fn sapi_error(status: u16, category: &str, code: &str, retryable: bool) -> (u16, String) {
+        let body = serde_json::json!({"error": {
+            "category": category,
+            "code": code,
+            "message": format!("{code} from the stub"),
+            "retryable": retryable,
+            "correlation_id": "stub",
+        }});
+        (status, body.to_string())
+    }
+
+    fn listed(id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "documentId": id,
+            "documentTypeId": "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2::Invoice##urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0::2.1",
+            "processId": "urn:fdc:peppol.eu:2017:poacc:billing:01:1.0",
+            "senderParticipantId": "0245:2020123456",
+            "receiverParticipantId": "0245:2020654321",
+            "creationDateTime": "2027-01-10T10:00:00Z",
+        })
+    }
+
+    const CREDIT_NOTE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<CreditNote xmlns="urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"><cbc:ID>CN-9</cbc:ID></CreditNote>"#;
+
+    /// Plays a SAPI-SK access point: the sign-in checks the secret, the first
+    /// inbox read refuses the token, sends answer accepted, invalid, then
+    /// busy; the inbox lists three documents over two pages, one of which
+    /// cannot be fetched.
+    fn access_point(request: &Seen, before: &[Seen]) -> (u16, String) {
+        let earlier = before
+            .iter()
+            .filter(|seen| seen.method == request.method && seen.path == request.path)
+            .count();
+        match (request.method.as_str(), request.path.as_str()) {
+            ("POST", "/sapi/auth/token") => {
+                let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+                assert_eq!(body["grant_type"], "client_credentials");
+                if body["client_id"] != "erp" || body["client_secret"] != "secret" {
+                    return sapi_error(401, "AUTH", "SAPI-AUTH-001", false);
+                }
+                let token = format!("token-{}", earlier + 1);
+                let body = serde_json::json!({"access_token": token, "token_type": "Bearer", "expires_in": 900});
+                (200, body.to_string())
+            }
+            ("POST", "/sapi/document/send") => match earlier {
+                0 => (
+                    202,
+                    r#"{"providerDocumentId":"doc_1","status":"ACCEPTED","receivedAt":"2027-01-10T10:00:00Z","timestamp":"2027-01-10T10:00:00Z"}"#.into(),
+                ),
+                1 => sapi_error(400, "VALIDATION", "SAPI-VAL-001", false),
+                _ => sapi_error(429, "TEMPORARY", "SAPI-TMP-001", true),
+            },
+            ("GET", "/sapi/document/receive") if earlier == 0 => {
+                sapi_error(401, "AUTH", "SAPI-AUTH-001", false)
+            }
+            ("GET", "/sapi/document/receive") => {
+                let page = if request.query.contains("pageToken=next") {
+                    serde_json::json!({"documents": [listed("in-2"), listed("gone")]})
+                } else {
+                    serde_json::json!({"documents": [listed("in-1")], "nextPageToken": "next"})
+                };
+                (200, page.to_string())
+            }
+            ("GET", "/sapi/document/receive/in-1") => {
+                let body = serde_json::json!({"metadata": listed("in-1"), "payload": EXPECTED, "payloadFormat": "XML"});
+                (200, body.to_string())
+            }
+            ("GET", "/sapi/document/receive/in-2") => {
+                let body = serde_json::json!({"metadata": listed("in-2"), "payload": CREDIT_NOTE, "payloadFormat": "XML"});
+                (200, body.to_string())
+            }
+            ("POST", path) if path.ends_with("/acknowledge") => {
+                let id = path.split('/').rev().nth(1).unwrap();
+                let body = serde_json::json!({"documentId": id, "status": "ACKNOWLEDGED", "acknowledgedDateTime": "2027-01-10T10:00:00Z"});
+                (200, body.to_string())
+            }
+            _ => sapi_error(404, "VALIDATION", "SAPI-PROC-002", false),
+        }
+    }
+
+    /// The bundled preset speaks SAPI-SK: pick an access point, fill in its
+    /// credentials and the profile's participant id, and the channel sends
+    /// and receives.
+    #[sqlx::test(migrations = false)]
+    async fn a_sapi_sk_channel_sends_and_receives(pool: sqlx::PgPool) {
+        let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+        build_preset(&db).await;
+        let invoice = fill_invoice(&db, PROFILE, "2020123456").await;
+        create_table(&db, "received_invoices", &[("Number", "text"), ("Supplier", "text")]).await;
+        crate::modules::xml::service::put_mapping(
+            &db,
+            xml_api::XmlMapping {
+                profile_name: PROFILE.into(),
+                name: "Received invoice".into(),
+                table_name: "received_invoices".into(),
+                root_element: "Invoice".into(),
+                namespaces: [("", UBL), ("cac", CAC), ("cbc", CBC)]
+                    .into_iter()
+                    .map(|(prefix, uri)| xml_api::XmlNamespace {
+                        prefix: prefix.into(),
+                        uri: uri.into(),
+                    })
+                    .collect(),
+                nodes: vec![
+                    node("cbc:ID", "Number"),
+                    node("cac:AccountingSupplierParty/cac:Party/cbc:EndpointID", "Supplier"),
+                ],
+            },
+        )
+        .await
+        .unwrap();
+        let (base, seen) = sapi_stub(Box::new(access_point)).await;
+        let configure = |secret: &str, participant: &str| api::Channel {
+            profile_name: PROFILE.into(),
+            name: CHANNEL.into(),
+            format: FORMAT.into(),
+            mapping: MAPPING.into(),
+            endpoint: base.clone(),
+            protocol: api::Protocol::SapiSk as i32,
+            credentials: HashMap::from([
+                ("client_id".to_string(), "erp".to_string()),
+                ("client_secret".to_string(), secret.to_string()),
+            ]),
+            participant_id: participant.into(),
+            inbound_mapping: "Received invoice".into(),
+            ..Default::default()
+        };
+
+        // The preset lists the credentials, empty; nothing can be used yet.
+        let listed = service::list_channels(&db, PROFILE).await.unwrap();
+        assert_eq!(listed[0].protocol, api::Protocol::SapiSk as i32);
+        assert_eq!(
+            listed[0].credentials,
+            HashMap::from([
+                ("client_id".to_string(), String::new()),
+                ("client_secret".to_string(), String::new()),
+            ])
+        );
+        let error = service::test_channel(&db, PROFILE, CHANNEL).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+
+        // A wrong secret is what the access point says it is.
+        service::put_channel(&db, configure("wrong", "0245:2020123456")).await.unwrap();
+        let error = service::test_channel(&db, PROFILE, CHANNEL).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert!(error.message().contains("SAPI-AUTH-001"), "{}", error.message());
+        for bad in [
+            api::Channel {
+                participant_id: "SK2020123456".into(),
+                ..configure("secret", "")
+            },
+            api::Channel {
+                credentials: HashMap::from([("api_key".to_string(), "x".to_string())]),
+                ..configure("secret", "")
+            },
+            api::Channel {
+                protocol: api::Protocol::Unspecified as i32,
+                ..configure("secret", "")
+            },
+            api::Channel {
+                protocol: api::Protocol::HttpPost as i32,
+                credentials: HashMap::new(),
+                ..configure("secret", "")
+            },
+        ] {
+            let error = service::put_channel(&db, bad).await.unwrap_err();
+            assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        }
+
+        // The right one signs in; the refused token is renewed once.
+        let saved = service::put_channel(&db, configure("secret", "0245:2020123456")).await.unwrap();
+        assert_eq!(saved.credentials["client_secret"], "");
+        let tested = service::test_channel(&db, PROFILE, CHANNEL).await.unwrap();
+        assert_eq!(tested.token_seconds, 900);
+        assert!(tested.inbox_readable);
+
+        // Sending wraps the UBL with the routing read out of it.
+        let send = api::SendDocumentRequest {
+            profile_name: PROFILE.into(),
+            channel: CHANNEL.into(),
+            record_id: invoice,
+            resend: false,
+            archive: false,
+        };
+        let delivery = service::send_document(&db, &send, None, date(2027, 1, 10))
+            .await
+            .unwrap()
+            .delivery
+            .unwrap();
+        assert_eq!(delivery.status, api::DeliveryStatus::Accepted as i32);
+        assert_eq!(delivery.http_status, 202);
+        assert_eq!(delivery.provider_document_id, "doc_1");
+        let sent = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|seen| seen.path == "/sapi/document/send")
+            .cloned()
+            .unwrap();
+        assert_eq!(sent.headers["authorization"], "Bearer token-3");
+        assert_eq!(sent.headers["x-peppol-participant-id"], "0245:2020123456");
+        assert!(uuid::Uuid::parse_str(&sent.headers["idempotency-key"]).is_ok());
+        let body: serde_json::Value = serde_json::from_str(&sent.body).unwrap();
+        assert_eq!(body["payload"], EXPECTED);
+        assert_eq!(body["payloadFormat"], "XML");
+        assert_eq!(body["checksum"], crate::digest::sha256_hex(EXPECTED.as_bytes()));
+        let metadata = &body["metadata"];
+        assert_eq!(metadata["documentId"], "FA-2027-0001");
+        assert_eq!(
+            metadata["documentTypeId"],
+            "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2::Invoice##urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0::2.1"
+        );
+        assert_eq!(metadata["processId"], "urn:fdc:peppol.eu:2017:poacc:billing:01:1.0");
+        assert_eq!(metadata["senderParticipantId"], "0245:2020123456");
+        assert_eq!(metadata["receiverParticipantId"], "0245:2020654321");
+        assert!(metadata["creationDateTime"].as_str().unwrap().parse::<jiff::Timestamp>().is_ok());
+
+        // Refusals: invalid is rejected, busy is worth another try.
+        let resend = api::SendDocumentRequest {
+            resend: true,
+            ..send.clone()
+        };
+        for (status, code) in [
+            (api::DeliveryStatus::Rejected, "SAPI-VAL-001"),
+            (api::DeliveryStatus::Failed, "SAPI-TMP-001"),
+        ] {
+            let delivery = service::send_document(&db, &resend, None, date(2027, 1, 10))
+                .await
+                .unwrap()
+                .delivery
+                .unwrap();
+            assert_eq!(delivery.status, status as i32, "{code}");
+            assert!(delivery.response.contains(code), "{}", delivery.response);
+            assert!(delivery.provider_document_id.is_empty());
+        }
+
+        // A document of another company is not sent for this one.
+        service::put_channel(&db, configure("", "0245:1111111111")).await.unwrap();
+        let error = service::send_document(&db, &resend, None, date(2027, 1, 10))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        service::put_channel(&db, configure("", "0245:2020123456")).await.unwrap();
+
+        // Receiving keeps, imports, archives and acknowledges each document;
+        // one the mapping cannot read is kept all the same, and one the
+        // access point cannot hand over stays waiting there.
+        let receive = api::ReceiveDocumentsRequest {
+            profile_name: PROFILE.into(),
+            channel: CHANNEL.into(),
+            archive: true,
+        };
+        let received = service::receive_documents(&db, &mpsc::channel(64).0, &writer, &receive)
+            .await
+            .unwrap();
+        let ids = |documents: &[api::ReceivedDocument]| {
+            documents
+                .iter()
+                .map(|document| document.provider_document_id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&received.documents), ["in-1", "in-2"]);
+        assert_eq!(received.failures.len(), 1);
+        assert_eq!(received.failures[0].provider_document_id, "gone");
+        assert!(received.failures[0].error.contains("SAPI-PROC-002"));
+        let invoice_in = &received.documents[0];
+        assert_eq!(invoice_in.document_id, "in-1");
+        assert_eq!(invoice_in.sender_participant_id, "0245:2020123456");
+        assert_eq!(invoice_in.xml, EXPECTED);
+        assert_eq!(invoice_in.xml_sha256, crate::digest::sha256_hex(EXPECTED.as_bytes()));
+        assert!(invoice_in.import_error.is_empty(), "{}", invoice_in.import_error);
+        let record = crate::tables_data::get_table_data(
+            &db,
+            common::proto::komp_ac::tables_data::GetTableDataRequest {
+                profile_name: PROFILE.into(),
+                table_name: "received_invoices".into(),
+                id: invoice_in.record_id.unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(record.data["Number"], "FA-2027-0001");
+        assert_eq!(record.data["Supplier"], "2020123456");
+        let archived = crate::modules::legal_archive::service::get_entry(
+            &db,
+            PROFILE,
+            invoice_in.archive_id.unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(archived.content, EXPECTED.as_bytes());
+        assert_eq!(archived.source.unwrap().table_name, "received_invoices");
+        let credit_note = &received.documents[1];
+        assert!(credit_note.record_id.is_none());
+        assert!(credit_note.import_error.contains("CreditNote"), "{}", credit_note.import_error);
+        assert!(credit_note.archive_id.is_some());
+        let acknowledged = |seen: &[Seen]| {
+            seen.iter()
+                .filter(|seen| seen.path.ends_with("/acknowledge"))
+                .map(|seen| seen.path.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            acknowledged(&seen.lock().unwrap()),
+            ["/sapi/document/receive/in-1/acknowledge", "/sapi/document/receive/in-2/acknowledge"]
+        );
+
+        // Listed again (an acknowledgement lost on the way), nothing is kept
+        // twice; it is only acknowledged again.
+        let again = service::receive_documents(&db, &mpsc::channel(64).0, &writer, &receive)
+            .await
+            .unwrap();
+        assert!(again.documents.is_empty());
+        assert_eq!(again.failures.len(), 1);
+        assert_eq!(acknowledged(&seen.lock().unwrap()).len(), 4);
+        let kept = service::list_received(&db, PROFILE, CHANNEL).await.unwrap();
+        assert_eq!(ids(&kept), ["in-2", "in-1"]);
+
+        // One token served everything after the renewal.
+        let seen = seen.lock().unwrap();
+        let tokens = seen.iter().filter(|seen| seen.path == "/sapi/auth/token").count();
+        assert_eq!(tokens, 3);
+        assert!(
+            seen.iter()
+                .filter(|seen| seen.path != "/sapi/auth/token")
+                .skip(2)
+                .all(|seen| seen.headers["authorization"] == "Bearer token-3")
+        );
+    }
+
+    /// Blueprints from before protocols keep posting the XML as is.
+    #[test]
+    fn older_blueprint_channels_post_as_is() {
+        let channel: crate::modules::einvoicing::blueprint::PortableChannel =
+            serde_json::from_str(
+                r#"{"name": "eFaktúra", "format": "F", "mapping": "M", "endpoint": "", "headers": ["authorization"]}"#,
+            )
+            .unwrap();
+        assert_eq!(channel.protocol, crate::modules::einvoicing::protocol::Protocol::HttpPost);
+        assert!(channel.participant_id.is_empty());
+        assert!(channel.inbound_mapping.is_empty());
+    }
+
+    /// Talks to the public SAPI-SK test service the way a customer would: the
+    /// listed provider, nothing else configured. Run with `--ignored`.
+    #[sqlx::test(migrations = false)]
+    #[ignore = "reaches https://www.sapi-sk.sk"]
+    async fn the_sapi_sk_test_service_answers(pool: sqlx::PgPool) {
+        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        build_preset(&db).await;
+        let provider = crate::modules::einvoicing::providers::all()
+            .into_iter()
+            .find(|provider| !provider.test_credentials.is_empty())
+            .unwrap();
+        let seller = provider.test_participant_id.split_once(':').unwrap().1;
+        let invoice = fill_invoice(&db, PROFILE, seller).await;
+        service::put_channel(
+            &db,
+            api::Channel {
+                profile_name: PROFILE.into(),
+                name: CHANNEL.into(),
+                format: FORMAT.into(),
+                mapping: MAPPING.into(),
+                endpoint: provider.endpoint.clone(),
+                protocol: provider.protocol,
+                credentials: provider.test_credentials.clone(),
+                participant_id: provider.test_participant_id.clone(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let tested = service::test_channel(&db, PROFILE, CHANNEL).await.unwrap();
+        println!("test: token {} s, inbox readable {}", tested.token_seconds, tested.inbox_readable);
+        assert!(tested.inbox_readable);
+
+        let sent = service::send_document(
+            &db,
+            &api::SendDocumentRequest {
+                profile_name: PROFILE.into(),
+                channel: CHANNEL.into(),
+                record_id: invoice,
+                resend: false,
+                archive: false,
+            },
+            None,
+            date(2027, 1, 10),
+        )
+        .await
+        .unwrap();
+        let delivery = sent.delivery.unwrap();
+        println!("send: {} {} {}", delivery.http_status, delivery.provider_document_id, delivery.response);
+        assert_eq!(delivery.status, api::DeliveryStatus::Accepted as i32);
+        assert!(!delivery.provider_document_id.is_empty());
+
+        let received = service::receive_documents(
+            &db,
+            &mpsc::channel(64).0,
+            &writer,
+            &api::ReceiveDocumentsRequest {
+                profile_name: PROFILE.into(),
+                channel: CHANNEL.into(),
+                archive: false,
+            },
+        )
+        .await
+        .unwrap();
+        println!(
+            "receive: {} kept, failures {:?}",
+            received.documents.len(),
+            received
+                .failures
+                .iter()
+                .map(|failure| (&failure.provider_document_id, &failure.error))
+                .collect::<Vec<_>>()
+        );
+
+        // The test service lists sample documents by their invoice numbers
+        // but hands them over by ids its seeding helper gives out.
+        let seeded = reqwest::Client::new()
+            .post("https://www.sapi-sk.sk/api/seed-demo")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let seeded: serde_json::Value = serde_json::from_str(&seeded).unwrap();
+        let id = seeded["documents"]["ids"][0].as_str().unwrap().to_string();
+        let credentials = provider.test_credentials.clone().into_iter().collect();
+        let headers = std::collections::BTreeMap::new();
+        let sapi =
+            crate::modules::einvoicing::sapi::Sapi::new(&provider.endpoint, &credentials, &headers);
+        let (metadata, xml) = sapi.fetch(&provider.test_participant_id, &id).await.unwrap();
+        println!("fetch {id}: {} from {}", metadata["documentId"], metadata["senderParticipantId"]);
+        assert!(crate::modules::xml::parse(&xml).is_ok());
+        sapi.acknowledge(&provider.test_participant_id, &id).await.unwrap();
+        println!("acknowledged {id}");
     }
 }

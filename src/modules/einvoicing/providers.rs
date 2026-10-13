@@ -1,0 +1,77 @@
+//! Access points known to speak a protocol. Each answered a sign-in with its
+//! protocol's error on 2026-10-13; only the public test service was used
+//! further.
+
+use common::proto::komp_ac::einvoicing as api;
+
+use super::protocol::Protocol;
+
+struct Known {
+    name: &'static str,
+    protocol: Protocol,
+    endpoint: &'static str,
+    documentation_url: &'static str,
+    description: &'static str,
+    test: Option<(&'static str, &'static str, &'static str)>,
+}
+
+const KNOWN: &[Known] = &[
+    Known {
+        name: "SAPI-SK test service",
+        protocol: Protocol::SapiSk,
+        endpoint: "https://www.sapi-sk.sk/sapi",
+        documentation_url: "https://www.sapi-sk.sk",
+        description: "The public test service of the standard. Accepts any document and lists sample received ones; nothing reaches the Peppol network.",
+        test: Some(("demo_swagger_client", "demo_secret_swagger_12345", "0245:1234567890")),
+    },
+    Known {
+        name: "eFaktura.sk",
+        protocol: Protocol::SapiSk,
+        endpoint: "https://api.efaktura.sk/sapi",
+        documentation_url: "https://developers.efaktura.sk/docs/sapi-overview",
+        description: "Credentials come from the provider's application.",
+        test: None,
+    },
+    Known {
+        name: "ePošťák",
+        protocol: Protocol::SapiSk,
+        endpoint: "https://epostak.sk/sapi/v1",
+        documentation_url: "https://epostak.sk/api/docs",
+        description: "Credentials come from the provider; it also issues sandbox ones.",
+        test: None,
+    },
+    Known {
+        name: "Fakturix",
+        protocol: Protocol::SapiSk,
+        endpoint: "https://api.fakturix.sk/api/v1/sapi",
+        documentation_url: "https://app.fakturix.sk/api-docs.html",
+        description: "Credentials come from the provider.",
+        test: None,
+    },
+];
+
+pub(crate) fn all() -> Vec<api::Provider> {
+    KNOWN
+        .iter()
+        .map(|known| {
+            let (client_id, client_secret, participant) = known.test.unwrap_or_default();
+            api::Provider {
+                name: known.name.into(),
+                protocol: known.protocol.to_proto() as i32,
+                endpoint: known.endpoint.into(),
+                documentation_url: known.documentation_url.into(),
+                description: known.description.into(),
+                test_credentials: known
+                    .test
+                    .map(|_| {
+                        [("client_id", client_id), ("client_secret", client_secret)]
+                            .into_iter()
+                            .map(|(name, value)| (name.to_string(), value.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                test_participant_id: participant.into(),
+            }
+        })
+        .collect()
+}

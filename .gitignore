@@ -15,3 +15,4 @@ dumps/
 docs/reviews/
 **/*.md
 !/reuse_review.md
+!/docs/einvoicing_providers.md

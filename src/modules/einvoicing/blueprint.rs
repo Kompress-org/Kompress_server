@@ -1,7 +1,7 @@
 //! Formats and channels in profile blueprints and profile copies. A blueprint
 //! carries the formats its channels use, so a preset is one import. Header
-//! values are secrets and never leave the server; an imported channel lists
-//! its headers empty until someone fills them.
+//! and credential values are secrets and never leave the server; an imported
+//! channel lists them empty until someone fills them.
 
 use std::collections::BTreeMap;
 
@@ -11,6 +11,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 
 use super::format::{Format, Severity};
+use super::protocol::Protocol;
 use super::storage;
 use crate::capabilities::contracts::{
     BlueprintAction, BlueprintActionKind, BlueprintApplyResult, BlueprintImportContext,
@@ -132,6 +133,17 @@ pub(crate) struct PortableChannel {
     /// Header names; their values are set on the server.
     #[serde(default)]
     pub headers: Vec<String>,
+    /// Blueprints from before protocols posted the XML as is.
+    #[serde(default = "posted_as_is")]
+    pub protocol: Protocol,
+    #[serde(default)]
+    pub participant_id: String,
+    #[serde(default)]
+    pub inbound_mapping: String,
+}
+
+fn posted_as_is() -> Protocol {
+    Protocol::HttpPost
 }
 
 impl PortableChannel {
@@ -142,6 +154,13 @@ impl PortableChannel {
             mapping: channel.mapping.clone(),
             endpoint: channel.endpoint.clone(),
             headers: channel.headers.keys().cloned().collect(),
+            protocol: channel.protocol,
+            participant_id: channel.participant_id.clone(),
+            inbound_mapping: channel
+                .inbound
+                .as_ref()
+                .map(|(mapping, _)| mapping.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -151,6 +170,9 @@ impl PortableChannel {
             && self.mapping.eq_ignore_ascii_case(&other.mapping)
             && self.endpoint == other.endpoint
             && self.headers == other.headers
+            && self.protocol == other.protocol
+            && self.participant_id == other.participant_id
+            && self.inbound_mapping.eq_ignore_ascii_case(&other.inbound_mapping)
     }
 }
 
@@ -204,11 +226,13 @@ async fn capture(
     })
 }
 
+/// Saves a channel with these header and credential values.
 async fn save_channel(
     connection: &mut PgConnection,
     schema_id: i64,
     channel: &PortableChannel,
     headers: BTreeMap<String, String>,
+    credentials: BTreeMap<String, String>,
 ) -> Result<(), Status> {
     storage::save_channel(
         connection,
@@ -220,6 +244,10 @@ async fn save_channel(
             mapping: channel.mapping.clone(),
             endpoint: channel.endpoint.clone(),
             headers: headers.into_iter().collect(),
+            protocol: channel.protocol.to_proto() as i32,
+            credentials: credentials.into_iter().collect(),
+            participant_id: channel.participant_id.clone(),
+            inbound_mapping: channel.inbound_mapping.clone(),
         },
     )
     .await
@@ -334,15 +362,23 @@ impl BlueprintOperation for EinvoicingOperation {
             Self::Channel(channel) => BlueprintAction {
                 action: BlueprintActionKind::Create,
                 resource: format!("einvoicing/channel/{}", channel.name),
-                detail: if channel.headers.is_empty() {
-                    format!("Send mapping '{}' as '{}'", channel.mapping, channel.format)
-                } else {
-                    format!(
-                        "Send mapping '{}' as '{}'; set headers {} before sending",
-                        channel.mapping,
-                        channel.format,
-                        channel.headers.join(", ")
-                    )
+                detail: {
+                    let secrets = channel
+                        .headers
+                        .iter()
+                        .map(String::as_str)
+                        .chain(channel.protocol.credentials().iter().copied())
+                        .collect::<Vec<_>>();
+                    if secrets.is_empty() {
+                        format!("Send mapping '{}' as '{}'", channel.mapping, channel.format)
+                    } else {
+                        format!(
+                            "Send mapping '{}' as '{}'; set {} before sending",
+                            channel.mapping,
+                            channel.format,
+                            secrets.join(", ")
+                        )
+                    }
                 },
             },
         }
@@ -361,7 +397,7 @@ impl BlueprintOperation for EinvoicingOperation {
                     .iter()
                     .map(|name| (name.clone(), String::new()))
                     .collect();
-                save_channel(tx, context.target_schema_id, channel, headers).await?
+                save_channel(tx, context.target_schema_id, channel, headers, BTreeMap::new()).await?
             }
         }
         Ok(BlueprintApplyResult::default())
@@ -383,6 +419,7 @@ pub(super) async fn copy(
             context.target_schema_id,
             &PortableChannel::from_channel(&channel),
             channel.headers.clone(),
+            channel.credentials.clone(),
         )
         .await?;
     }

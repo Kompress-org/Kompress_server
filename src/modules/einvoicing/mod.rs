@@ -3,9 +3,9 @@
 //! Three generic pieces, none of which knows a particular format:
 //! - a format: the root element a document must have and rules on places in
 //!   it (required, allowed values), plus an optional sending deadline;
-//! - a channel: one profile's XML mapping, sent in a format to an HTTP
-//!   endpoint;
-//! - deliveries: what each send returned.
+//! - a channel: one profile's XML mapping, sent in a format to an endpoint
+//!   in a protocol (plain HTTP POST, or SAPI-SK, which also receives);
+//! - deliveries: what each send returned; received documents: what came in.
 //!
 //! The document itself comes from the XML module. Ready setups ship as
 //! profile blueprints in `presets/`.
@@ -15,6 +15,9 @@ mod capability;
 mod format;
 pub mod grpc;
 mod presets;
+mod protocol;
+mod providers;
+mod sapi;
 mod service;
 mod storage;
 mod transport;
@@ -52,6 +55,27 @@ fn channel_not_found(name: &str) -> tonic::Status {
         tonic::Code::NotFound,
         "server-template-1f8e4a6c3b92",
         &[("v0", name.to_string())],
+    )
+}
+
+fn credential_missing(name: &str) -> tonic::Status {
+    crate::i18n::status_args(
+        tonic::Code::FailedPrecondition,
+        "server-template-2c7e5a9d1f40",
+        &[("v0", name.to_string())],
+    )
+}
+
+/// The access point did not do what was asked.
+fn provider_failed(failure: sapi::Failure) -> tonic::Status {
+    crate::i18n::status_args(
+        if failure.retryable {
+            tonic::Code::Unavailable
+        } else {
+            tonic::Code::FailedPrecondition
+        },
+        "server-template-7d4b1e8a3c62",
+        &[("v0", failure.message)],
     )
 }
 

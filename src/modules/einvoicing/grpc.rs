@@ -1,16 +1,19 @@
 use common::proto::komp_ac::einvoicing::{einvoicing_server::Einvoicing, *};
 use jiff::civil::Date;
+use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::{presets, service};
+use super::{presets, providers, service};
 use crate::auth::rbac::{self, action};
 use crate::db::DatabaseContext;
+use crate::search::IndexCommand;
 use crate::tables_data::grpc::{authorize_table_action, load_user_table_preferences};
 
 #[derive(Debug)]
 pub struct EinvoicingService {
     pub db_pool: DatabaseContext,
+    pub indexer_tx: mpsc::Sender<IndexCommand>,
 }
 
 impl EinvoicingService {
@@ -182,6 +185,90 @@ impl Einvoicing for EinvoicingService {
                 input.record_id,
             )
             .await?,
+        }))
+    }
+
+    async fn test_channel(
+        &self,
+        request: Request<TestChannelRequest>,
+    ) -> Result<Response<TestChannelResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let input = request.get_ref();
+        Ok(Response::new(
+            service::test_channel(&self.db_pool, &input.profile_name, &input.channel).await?,
+        ))
+    }
+
+    /// Receiving writes through the inbound mapping, so it needs inserting
+    /// into its tables.
+    async fn receive_documents(
+        &self,
+        request: Request<ReceiveDocumentsRequest>,
+    ) -> Result<Response<ReceiveDocumentsResponse>, Status> {
+        let input = request.get_ref();
+        let (actor, _) = self
+            .authorize_document(&request, &input.profile_name, &input.channel)
+            .await?;
+        if let Some(mapping) =
+            service::inbound_mapping(&self.db_pool, &input.profile_name, &input.channel).await?
+        {
+            for table in crate::modules::xml::service::mapping_tables(
+                &self.db_pool,
+                &input.profile_name,
+                &mapping,
+            )
+            .await?
+            {
+                authorize_table_action(
+                    &self.db_pool,
+                    &request,
+                    &input.profile_name,
+                    &table,
+                    action::INSERT,
+                )
+                .await?;
+            }
+        }
+        if input.archive {
+            authorize_table_action(
+                &self.db_pool,
+                &request,
+                &input.profile_name,
+                crate::modules::legal_archive::TABLE,
+                action::INSERT,
+            )
+            .await?;
+        }
+        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
+        let writer = crate::modules::xml::Writer {
+            actor,
+            timezone: preferences.timezone,
+        };
+        Ok(Response::new(
+            service::receive_documents(&self.db_pool, &self.indexer_tx, &writer, input).await?,
+        ))
+    }
+
+    async fn list_received_documents(
+        &self,
+        request: Request<ListReceivedDocumentsRequest>,
+    ) -> Result<Response<ListReceivedDocumentsResponse>, Status> {
+        let input = request.get_ref();
+        self.authorize_document(&request, &input.profile_name, &input.channel)
+            .await?;
+        Ok(Response::new(ListReceivedDocumentsResponse {
+            documents: service::list_received(&self.db_pool, &input.profile_name, &input.channel)
+                .await?,
+        }))
+    }
+
+    async fn list_providers(
+        &self,
+        request: Request<ListProvidersRequest>,
+    ) -> Result<Response<ListProvidersResponse>, Status> {
+        rbac::role_of(&self.db_pool, &request).await?;
+        Ok(Response::new(ListProvidersResponse {
+            providers: providers::all(),
         }))
     }
 

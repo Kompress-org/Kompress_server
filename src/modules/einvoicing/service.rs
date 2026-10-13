@@ -3,14 +3,18 @@
 use common::proto::komp_ac::einvoicing as api;
 use jiff::civil::Date;
 use sqlx::PgConnection;
+use tokio::sync::mpsc;
 use tonic::Status;
 use uuid::Uuid;
 
 use super::format::{Checked, Format};
-use super::storage::{self, Channel, DeliveryStatus, NewDelivery};
-use super::transport;
+use super::protocol::Protocol;
+use super::sapi::{self, Sapi};
+use super::storage::{self, Channel, DeliveryStatus, NewDelivery, NewReceived};
+use super::{credential_missing, invalid_channel, provider_failed, transport};
 use crate::db::DatabaseContext;
 use crate::modules::{legal_archive, xml};
+use crate::search::IndexCommand;
 
 /// The profile's schema id, if both this module and XML are enabled for it.
 pub(crate) async fn require_enabled(
@@ -204,23 +208,32 @@ pub(crate) async fn send_document(
         });
     }
     let channel = &prepared.channel;
-    if channel.endpoint.is_empty() {
-        return Err(crate::i18n::status_args(
-            tonic::Code::FailedPrecondition,
-            "server-template-5b8f2e6d0c39",
-            &[("v0", channel.name.clone())],
-        ));
-    }
-    if let Some((header, _)) = channel.headers.iter().find(|(_, value)| value.is_empty()) {
-        return Err(crate::i18n::status_args(
-            tonic::Code::FailedPrecondition,
-            "server-template-8a3d1f7c6e24",
-            &[("v0", header.clone())],
-        ));
-    }
     let document_sha256 = crate::digest::sha256_hex(prepared.xml.as_bytes());
-    let outcome =
-        transport::post(&channel.endpoint, &channel.headers, prepared.xml.clone()).await;
+    let outcome = match channel.protocol {
+        Protocol::HttpPost => {
+            ready(channel)?;
+            transport::post(&channel.endpoint, &channel.headers, prepared.xml.clone()).await
+        }
+        Protocol::SapiSk => {
+            let sapi = sapi_of(channel)?;
+            let created = jiff::Timestamp::now()
+                .round(jiff::Unit::Millisecond)
+                .map_err(crate::error::internal)?;
+            let metadata = sapi::Metadata::of(&xml::parse(&prepared.xml)?, created)
+                .map_err(xml::invalid_document)?;
+            if !channel.participant_id.is_empty()
+                && !metadata
+                    .sender_participant_id
+                    .eq_ignore_ascii_case(&channel.participant_id)
+            {
+                return Err(xml::invalid_document(format!(
+                    "the document is sent by {}, but the channel sends for {}",
+                    metadata.sender_participant_id, channel.participant_id
+                )));
+            }
+            sapi.send(&metadata, &prepared.xml, Uuid::new_v4()).await
+        }
+    };
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let id = storage::record_delivery(
         &mut tx,
@@ -231,6 +244,7 @@ pub(crate) async fn send_document(
             http_status: outcome.http_status,
             response: &outcome.response,
             document_sha256: &document_sha256,
+            provider_document_id: &outcome.provider_document_id,
         },
     )
     .await?;
@@ -256,6 +270,8 @@ pub(crate) async fn send_document(
                         "format": channel.format,
                         "mapping": channel.mapping,
                         "endpoint": channel.endpoint,
+                        "protocol": channel.protocol.as_str(),
+                        "provider_document_id": delivery.provider_document_id,
                         "delivery_id": delivery.id,
                         "http_status": delivery.http_status,
                         "response": delivery.response,
@@ -274,6 +290,249 @@ pub(crate) async fn send_document(
         delivery: Some(delivery),
         archive_id,
     })
+}
+
+/// The channel has an endpoint and every header set.
+fn ready(channel: &Channel) -> Result<(), Status> {
+    if channel.endpoint.is_empty() {
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-5b8f2e6d0c39",
+            &[("v0", channel.name.clone())],
+        ));
+    }
+    if let Some((header, _)) = channel.headers.iter().find(|(_, value)| value.is_empty()) {
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-8a3d1f7c6e24",
+            &[("v0", header.clone())],
+        ));
+    }
+    Ok(())
+}
+
+/// The channel's SAPI-SK access point, once everything it needs is set.
+fn sapi_of(channel: &Channel) -> Result<Sapi<'_>, Status> {
+    ready(channel)?;
+    if let Some((name, _)) = channel.credentials.iter().find(|(_, value)| value.is_empty()) {
+        return Err(credential_missing(name));
+    }
+    Ok(Sapi::new(&channel.endpoint, &channel.credentials, &channel.headers))
+}
+
+async fn load_channel(
+    db: &DatabaseContext,
+    profile: &str,
+    channel: &str,
+) -> Result<(i64, Channel), Status> {
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    let schema_id = require_enabled(&mut tx, profile).await?;
+    let channel = storage::load_channel(&mut tx, schema_id, channel).await?;
+    tx.rollback().await.map_err(crate::error::internal)?;
+    Ok((schema_id, channel))
+}
+
+/// Signs in to the channel's endpoint; nothing is sent.
+pub(crate) async fn test_channel(
+    db: &DatabaseContext,
+    profile: &str,
+    channel: &str,
+) -> Result<api::TestChannelResponse, Status> {
+    let (_, channel) = load_channel(db, profile, channel).await?;
+    match channel.protocol {
+        Protocol::HttpPost => Err(invalid_channel(
+            "an HTTP POST endpoint is tried only by sending a document",
+        )),
+        Protocol::SapiSk => {
+            let test = sapi_of(&channel)?
+                .test(&channel.participant_id)
+                .await
+                .map_err(provider_failed)?;
+            Ok(api::TestChannelResponse {
+                token_seconds: i64::try_from(test.token_seconds).unwrap_or(i64::MAX),
+                inbox_readable: test.inbox_readable,
+            })
+        }
+    }
+}
+
+/// The channel's inbound mapping, for authorization.
+pub(crate) async fn inbound_mapping(
+    db: &DatabaseContext,
+    profile: &str,
+    channel: &str,
+) -> Result<Option<String>, Status> {
+    let (_, channel) = load_channel(db, profile, channel).await?;
+    Ok(channel.inbound.map(|(mapping, _)| mapping))
+}
+
+/// Fetches the documents waiting at the channel's endpoint. Each is kept
+/// before it is acknowledged, so a failure in between only fetches it again;
+/// one that cannot be fetched stays waiting there.
+pub(crate) async fn receive_documents(
+    db: &DatabaseContext,
+    indexer: &mpsc::Sender<IndexCommand>,
+    writer: &xml::Writer,
+    request: &api::ReceiveDocumentsRequest,
+) -> Result<api::ReceiveDocumentsResponse, Status> {
+    let profile = request.profile_name.as_str();
+    if request.archive {
+        let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+        legal_archive::service::require_enabled(&mut connection, profile).await?;
+    }
+    let (schema_id, channel) = load_channel(db, profile, &request.channel).await?;
+    if !channel.protocol.receives() {
+        return Err(invalid_channel(format!(
+            "the {} protocol cannot receive documents",
+            channel.protocol.as_str()
+        )));
+    }
+    if channel.participant_id.is_empty() {
+        return Err(invalid_channel("receiving needs the channel's participant id"));
+    }
+    let sapi = sapi_of(&channel)?;
+    let participant = channel.participant_id.as_str();
+    let waiting = sapi.waiting(participant).await.map_err(provider_failed)?;
+    let mut response = api::ReceiveDocumentsResponse::default();
+    for id in waiting {
+        let kept = {
+            let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+            storage::is_received(&mut connection, channel.id, &id).await?
+        };
+        if !kept {
+            let (metadata, xml) = match sapi.fetch(participant, &id).await {
+                Ok(fetched) => fetched,
+                Err(failure) => {
+                    response.failures.push(api::ReceiveFailure {
+                        provider_document_id: id,
+                        error: failure.message,
+                    });
+                    continue;
+                }
+            };
+            let received = Received {
+                schema_id,
+                channel: &channel,
+                provider_document_id: &id,
+                metadata,
+                xml,
+            };
+            if let Some(document) =
+                keep(db, indexer, writer, profile, received, request.archive).await?
+            {
+                response.documents.push(document);
+            }
+        }
+        if let Err(failure) = sapi.acknowledge(participant, &id).await {
+            response.failures.push(api::ReceiveFailure {
+                provider_document_id: id,
+                error: failure.message,
+            });
+        }
+    }
+    Ok(response)
+}
+
+struct Received<'a> {
+    schema_id: i64,
+    channel: &'a Channel,
+    provider_document_id: &'a str,
+    metadata: serde_json::Value,
+    xml: String,
+}
+
+/// Keeps a received document, imports it through the inbound mapping and
+/// archives it. None: a receive running at the same time kept it.
+async fn keep(
+    db: &DatabaseContext,
+    indexer: &mpsc::Sender<IndexCommand>,
+    writer: &xml::Writer,
+    profile: &str,
+    received: Received<'_>,
+    archive: bool,
+) -> Result<Option<api::ReceivedDocument>, Status> {
+    let channel = received.channel;
+    let id = {
+        let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+        let kept = NewReceived {
+            channel_id: channel.id,
+            provider_document_id: received.provider_document_id,
+            metadata: &received.metadata,
+            xml: &received.xml,
+        };
+        match storage::keep_received(&mut connection, kept).await? {
+            Some(id) => id,
+            None => return Ok(None),
+        }
+    };
+    // A document the mapping cannot read is kept all the same.
+    let (record_id, import_error) = match &channel.inbound {
+        None => (None, String::new()),
+        Some((mapping, _)) => {
+            match xml::service::import(db, indexer, writer, profile, mapping, &received.xml).await
+            {
+                Ok(imported) => (Some(imported.record_id), String::new()),
+                Err(status) => (None, status.message().to_string()),
+            }
+        }
+    };
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    let archive_id = if archive {
+        let document_id = received.metadata["documentId"]
+            .as_str()
+            .unwrap_or(received.provider_document_id);
+        Some(
+            legal_archive::service::store_on(
+                &mut tx,
+                received.schema_id,
+                legal_archive::service::Store {
+                    kind: legal_archive::EntryKind::Xml,
+                    title: format!("{} {document_id}", channel.name),
+                    media_type: "application/xml".into(),
+                    content: received.xml.clone().into_bytes(),
+                    search_text: String::new(),
+                    source: channel
+                        .inbound
+                        .as_ref()
+                        .map(|(_, table_id)| *table_id)
+                        .zip(record_id),
+                    metadata: serde_json::json!({
+                        "channel": channel.name,
+                        "direction": "received",
+                        "endpoint": channel.endpoint,
+                        "protocol": channel.protocol.as_str(),
+                        "provider_document_id": received.provider_document_id,
+                        "routing": received.metadata,
+                        "import_error": import_error,
+                    }),
+                    archived_by: Some(writer.actor),
+                },
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    storage::settle_received(&mut tx, id, record_id, &import_error, archive_id).await?;
+    let document = storage::received(&mut tx, channel, Some(id))
+        .await?
+        .pop()
+        .ok_or_else(|| crate::error::internal("the received document is missing"))?;
+    tx.commit().await.map_err(crate::error::internal)?;
+    Ok(Some(document))
+}
+
+pub(crate) async fn list_received(
+    db: &DatabaseContext,
+    profile: &str,
+    channel: &str,
+) -> Result<Vec<api::ReceivedDocument>, Status> {
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    let schema_id = require_enabled(&mut tx, profile).await?;
+    let channel = storage::load_channel(&mut tx, schema_id, channel).await?;
+    let documents = storage::received(&mut tx, &channel, None).await?;
+    tx.rollback().await.map_err(crate::error::internal)?;
+    Ok(documents)
 }
 
 pub(crate) async fn list_deliveries(

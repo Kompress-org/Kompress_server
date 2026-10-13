@@ -12,11 +12,12 @@
         {
           "endpoint": "",
           "format": "Peppol BIS Billing 3.0 (SK eFaktúra)",
-          "headers": [
-            "authorization"
-          ],
+          "headers": [],
+          "inbound_mapping": "",
           "mapping": "Peppol invoice",
-          "name": "eFaktúra"
+          "name": "eFaktúra",
+          "participant_id": "",
+          "protocol": "sapi_sk"
         }
       ],
       "formats": [

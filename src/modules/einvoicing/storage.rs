@@ -1,4 +1,4 @@
-//! Formats, channels and deliveries in the database.
+//! Formats, channels, deliveries and received documents in the database.
 
 use std::collections::BTreeMap;
 
@@ -7,6 +7,7 @@ use sqlx::{PgConnection, Row};
 use tonic::Status;
 
 use super::format::{Format, Severity};
+use super::protocol::Protocol;
 use super::{channel_not_found, format_not_found, invalid_channel};
 
 pub(crate) async fn save_format(
@@ -132,7 +133,7 @@ pub(crate) async fn delete_format(connection: &mut PgConnection, name: &str) -> 
     Ok(())
 }
 
-/// A channel as stored. Header values are secrets.
+/// A channel as stored. Header and credential values are secrets.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Channel {
     pub id: i64,
@@ -141,10 +142,19 @@ pub(crate) struct Channel {
     pub mapping: String,
     pub endpoint: String,
     pub headers: BTreeMap<String, String>,
+    pub protocol: Protocol,
+    pub credentials: BTreeMap<String, String>,
+    pub participant_id: String,
+    /// The mapping received documents are imported through, and its table.
+    pub inbound: Option<(String, i64)>,
+}
+
+fn names(secrets: &BTreeMap<String, String>) -> std::collections::HashMap<String, String> {
+    secrets.keys().map(|name| (name.clone(), String::new())).collect()
 }
 
 impl Channel {
-    /// Header values are left out; clients only see which headers are set.
+    /// Secret values are left out; clients only see which ones are set.
     pub(crate) fn to_proto(&self, profile: &str) -> api::Channel {
         api::Channel {
             profile_name: profile.to_string(),
@@ -152,11 +162,15 @@ impl Channel {
             format: self.format.clone(),
             mapping: self.mapping.clone(),
             endpoint: self.endpoint.clone(),
-            headers: self
-                .headers
-                .keys()
-                .map(|name| (name.clone(), String::new()))
-                .collect(),
+            headers: names(&self.headers),
+            protocol: self.protocol.to_proto() as i32,
+            credentials: names(&self.credentials),
+            participant_id: self.participant_id.clone(),
+            inbound_mapping: self
+                .inbound
+                .as_ref()
+                .map(|(mapping, _)| mapping.clone())
+                .unwrap_or_default(),
         }
     }
 }
@@ -173,8 +187,49 @@ fn validate_endpoint(endpoint: &str) -> Result<(), Status> {
     Ok(())
 }
 
-/// Creates or replaces a channel. A header sent with an empty value keeps
-/// its stored value, so clients never need to read secrets back.
+async fn find_mapping_id(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    mapping: &str,
+) -> Result<i64, Status> {
+    sqlx::query_scalar("SELECT id FROM xml_mappings WHERE schema_id = $1 AND lower(name) = lower($2)")
+        .bind(schema_id)
+        .bind(mapping.trim())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(crate::error::internal)?
+        .ok_or_else(|| {
+            crate::i18n::status_args(
+                tonic::Code::NotFound,
+                "server-template-c84d1f7a2b63",
+                &[("v0", mapping.to_string())],
+            )
+        })
+}
+
+/// `scheme:value`, as Peppol names a participant (`0245:2020123456`).
+fn validate_participant(participant: &str) -> Result<(), Status> {
+    if participant.is_empty() {
+        return Ok(());
+    }
+    match participant.split_once(':') {
+        Some((scheme, value))
+            if scheme.len() == 4
+                && scheme.bytes().all(|byte| byte.is_ascii_digit())
+                && !value.is_empty()
+                && !value.contains(char::is_whitespace) =>
+        {
+            Ok(())
+        }
+        _ => Err(invalid_channel(format!(
+            "participant id '{participant}' is not scheme:value, e.g. 0245:2020123456"
+        ))),
+    }
+}
+
+/// Creates or replaces a channel. A header or credential sent with an empty
+/// value keeps its stored value, so clients never need to read secrets back.
+/// A channel always has every credential its protocol needs, set or not.
 pub(crate) async fn save_channel(
     connection: &mut PgConnection,
     schema_id: i64,
@@ -184,27 +239,26 @@ pub(crate) async fn save_channel(
     if name.is_empty() {
         return Err(invalid_channel("the channel has no name"));
     }
+    let protocol = Protocol::from_proto(channel.protocol)?;
     let endpoint = channel.endpoint.trim();
     validate_endpoint(endpoint)?;
+    let participant_id = channel.participant_id.trim();
+    validate_participant(participant_id)?;
     let (format_id, _) = load_format(&mut *connection, &channel.format).await?;
-    let mapping_id: i64 = sqlx::query_scalar(
-        "SELECT id FROM xml_mappings WHERE schema_id = $1 AND lower(name) = lower($2)",
-    )
-    .bind(schema_id)
-    .bind(channel.mapping.trim())
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(crate::error::internal)?
-    .ok_or_else(|| {
-        crate::i18n::status_args(
-            tonic::Code::NotFound,
-            "server-template-c84d1f7a2b63",
-            &[("v0", channel.mapping.clone())],
-        )
-    })?;
-    let stored = find_channel(&mut *connection, schema_id, name)
-        .await?
-        .map(|channel| channel.headers)
+    let mapping_id = find_mapping_id(&mut *connection, schema_id, &channel.mapping).await?;
+    let inbound_mapping_id = match channel.inbound_mapping.trim() {
+        "" => None,
+        _ if !protocol.receives() => {
+            return Err(invalid_channel(format!(
+                "the {} protocol cannot receive documents",
+                protocol.as_str()
+            )));
+        }
+        inbound => Some(find_mapping_id(&mut *connection, schema_id, inbound).await?),
+    };
+    let stored = find_channel(&mut *connection, schema_id, name).await?;
+    let (stored_headers, stored_credentials) = stored
+        .map(|channel| (channel.headers, channel.credentials))
         .unwrap_or_default();
     let mut headers = BTreeMap::new();
     for (header, value) in &channel.headers {
@@ -212,7 +266,7 @@ pub(crate) async fn save_channel(
         reqwest::header::HeaderName::from_bytes(header.as_bytes())
             .map_err(|_| invalid_channel(format!("'{header}' is not a valid header name")))?;
         let value = if value.is_empty() {
-            stored.get(&header).cloned().unwrap_or_default()
+            stored_headers.get(&header).cloned().unwrap_or_default()
         } else {
             reqwest::header::HeaderValue::from_str(value).map_err(|_| {
                 invalid_channel(format!("the value of header '{header}' is not valid"))
@@ -221,12 +275,43 @@ pub(crate) async fn save_channel(
         };
         headers.insert(header, value);
     }
+    if let Some(unknown) = channel
+        .credentials
+        .keys()
+        .find(|name| !protocol.credentials().contains(&name.trim()))
+    {
+        return Err(invalid_channel(format!(
+            "the {} protocol has no credential '{unknown}'",
+            protocol.as_str()
+        )));
+    }
+    let credentials = protocol
+        .credentials()
+        .iter()
+        .map(|name| {
+            let given = channel
+                .credentials
+                .iter()
+                .find(|(given, _)| given.trim() == *name)
+                .map(|(_, value)| value.trim())
+                .unwrap_or_default();
+            let value = if given.is_empty() {
+                stored_credentials.get(*name).cloned().unwrap_or_default()
+            } else {
+                given.to_string()
+            };
+            (name.to_string(), value)
+        })
+        .collect::<BTreeMap<_, _>>();
     sqlx::query(
-        "INSERT INTO einvoicing_channels (schema_id, name, format_id, mapping_id, endpoint, headers)
-         VALUES ($1, $2, $3, $4, $5, $6)
+        "INSERT INTO einvoicing_channels
+             (schema_id, name, format_id, mapping_id, endpoint, headers, protocol, credentials, participant_id, inbound_mapping_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          ON CONFLICT (schema_id, (lower(name))) DO UPDATE SET
              name = EXCLUDED.name, format_id = EXCLUDED.format_id, mapping_id = EXCLUDED.mapping_id,
-             endpoint = EXCLUDED.endpoint, headers = EXCLUDED.headers, updated_at = CURRENT_TIMESTAMP",
+             endpoint = EXCLUDED.endpoint, headers = EXCLUDED.headers, protocol = EXCLUDED.protocol,
+             credentials = EXCLUDED.credentials, participant_id = EXCLUDED.participant_id,
+             inbound_mapping_id = EXCLUDED.inbound_mapping_id, updated_at = CURRENT_TIMESTAMP",
     )
     .bind(schema_id)
     .bind(name)
@@ -234,6 +319,10 @@ pub(crate) async fn save_channel(
     .bind(mapping_id)
     .bind(endpoint)
     .bind(serde_json::to_value(&headers).map_err(crate::error::internal)?)
+    .bind(protocol.as_str())
+    .bind(serde_json::to_value(&credentials).map_err(crate::error::internal)?)
+    .bind(participant_id)
+    .bind(inbound_mapping_id)
     .execute(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -241,12 +330,16 @@ pub(crate) async fn save_channel(
 }
 
 const CHANNEL_SELECT: &str = "SELECT channel.id, channel.name, format.name AS format, mapping.name AS mapping,
-            channel.endpoint, channel.headers
+            channel.endpoint, channel.headers, channel.protocol, channel.credentials, channel.participant_id,
+            inbound.name AS inbound_mapping, inbound.table_id AS inbound_table_id
      FROM einvoicing_channels channel
      JOIN einvoicing_formats format ON format.id = channel.format_id
-     JOIN xml_mappings mapping ON mapping.id = channel.mapping_id";
+     JOIN xml_mappings mapping ON mapping.id = channel.mapping_id
+     LEFT JOIN xml_mappings inbound ON inbound.id = channel.inbound_mapping_id";
 
 fn channel(row: sqlx::postgres::PgRow) -> Result<Channel, Status> {
+    let inbound: Option<String> = row.get("inbound_mapping");
+    let inbound_table: Option<i64> = row.get("inbound_table_id");
     Ok(Channel {
         id: row.get("id"),
         name: row.get("name"),
@@ -254,6 +347,11 @@ fn channel(row: sqlx::postgres::PgRow) -> Result<Channel, Status> {
         mapping: row.get("mapping"),
         endpoint: row.get("endpoint"),
         headers: serde_json::from_value(row.get("headers")).map_err(crate::error::internal)?,
+        protocol: Protocol::parse(row.get("protocol"))?,
+        credentials: serde_json::from_value(row.get("credentials"))
+            .map_err(crate::error::internal)?,
+        participant_id: row.get("participant_id"),
+        inbound: inbound.zip(inbound_table),
     })
 }
 
@@ -360,6 +458,7 @@ pub(crate) struct NewDelivery<'a> {
     pub http_status: i32,
     pub response: &'a str,
     pub document_sha256: &'a str,
+    pub provider_document_id: &'a str,
 }
 
 pub(crate) async fn record_delivery(
@@ -367,8 +466,9 @@ pub(crate) async fn record_delivery(
     delivery: NewDelivery<'_>,
 ) -> Result<i64, Status> {
     sqlx::query_scalar(
-        "INSERT INTO einvoicing_deliveries (channel_id, record_id, status, http_status, response, document_sha256)
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+        "INSERT INTO einvoicing_deliveries
+             (channel_id, record_id, status, http_status, response, document_sha256, provider_document_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
     )
     .bind(delivery.channel_id)
     .bind(delivery.record_id)
@@ -376,6 +476,7 @@ pub(crate) async fn record_delivery(
     .bind(delivery.http_status)
     .bind(delivery.response)
     .bind(delivery.document_sha256)
+    .bind(delivery.provider_document_id)
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)
@@ -402,7 +503,7 @@ pub(crate) async fn deliveries(
     record_id: Option<i64>,
 ) -> Result<Vec<api::Delivery>, Status> {
     let rows = sqlx::query(
-        "SELECT id, record_id, status, http_status, response, document_sha256, created_at
+        "SELECT id, record_id, status, http_status, response, document_sha256, provider_document_id, created_at
          FROM einvoicing_deliveries
          WHERE channel_id = $1 AND ($2::BIGINT IS NULL OR record_id = $2)
          ORDER BY id DESC",
@@ -424,7 +525,114 @@ pub(crate) async fn deliveries(
                 response: row.get("response"),
                 document_sha256: row.get("document_sha256"),
                 created_at: created_at.to_jiff().to_string(),
+                provider_document_id: row.get("provider_document_id"),
             })
         })
         .collect()
+}
+
+pub(crate) struct NewReceived<'a> {
+    pub channel_id: i64,
+    pub provider_document_id: &'a str,
+    pub metadata: &'a serde_json::Value,
+    pub xml: &'a str,
+}
+
+/// Keeps a received document. None: it was kept already.
+pub(crate) async fn keep_received(
+    connection: &mut PgConnection,
+    received: NewReceived<'_>,
+) -> Result<Option<i64>, Status> {
+    sqlx::query_scalar(
+        "INSERT INTO einvoicing_received (channel_id, provider_document_id, metadata, xml, xml_sha256)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (channel_id, provider_document_id) DO NOTHING RETURNING id",
+    )
+    .bind(received.channel_id)
+    .bind(received.provider_document_id)
+    .bind(received.metadata)
+    .bind(received.xml)
+    .bind(crate::digest::sha256_hex(received.xml.as_bytes()))
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(crate::error::internal)
+}
+
+pub(crate) async fn is_received(
+    connection: &mut PgConnection,
+    channel_id: i64,
+    provider_document_id: &str,
+) -> Result<bool, Status> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM einvoicing_received WHERE channel_id = $1 AND provider_document_id = $2)",
+    )
+    .bind(channel_id)
+    .bind(provider_document_id)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::error::internal)
+}
+
+/// What happened to a kept document after it was kept.
+pub(crate) async fn settle_received(
+    connection: &mut PgConnection,
+    id: i64,
+    record_id: Option<i64>,
+    import_error: &str,
+    archive_id: Option<i64>,
+) -> Result<(), Status> {
+    sqlx::query(
+        "UPDATE einvoicing_received SET record_id = $2, import_error = $3, archive_id = $4 WHERE id = $1",
+    )
+    .bind(id)
+    .bind(record_id)
+    .bind(import_error)
+    .bind(archive_id)
+    .execute(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
+    Ok(())
+}
+
+/// Received documents, newest first; `id` picks one.
+pub(crate) async fn received(
+    connection: &mut PgConnection,
+    channel: &Channel,
+    id: Option<i64>,
+) -> Result<Vec<api::ReceivedDocument>, Status> {
+    let rows = sqlx::query(
+        "SELECT id, provider_document_id, metadata, xml, xml_sha256, record_id, import_error, archive_id, received_at
+         FROM einvoicing_received
+         WHERE channel_id = $1 AND ($2::BIGINT IS NULL OR id = $2)
+         ORDER BY id DESC LIMIT 500",
+    )
+    .bind(channel.id)
+    .bind(id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let metadata: serde_json::Value = row.get("metadata");
+            let field = |name: &str| metadata[name].as_str().unwrap_or_default().to_string();
+            let received_at: jiff_sqlx::Timestamp = row.get("received_at");
+            api::ReceivedDocument {
+                id: row.get("id"),
+                channel: channel.name.clone(),
+                provider_document_id: row.get("provider_document_id"),
+                document_id: field("documentId"),
+                document_type_id: field("documentTypeId"),
+                process_id: field("processId"),
+                sender_participant_id: field("senderParticipantId"),
+                receiver_participant_id: field("receiverParticipantId"),
+                xml: row.get("xml"),
+                xml_sha256: row.get("xml_sha256"),
+                record_id: row.get("record_id"),
+                import_error: row.get("import_error"),
+                archive_id: row.get("archive_id"),
+                received_at: received_at.to_jiff().to_string(),
+            }
+        })
+        .collect())
 }

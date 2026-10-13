@@ -1,4 +1,4 @@
-//! Posts a document to a channel's endpoint.
+//! Posts a document to a channel's endpoint as is.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -12,9 +12,11 @@ pub(crate) struct Outcome {
     pub status: DeliveryStatus,
     pub http_status: i32,
     pub response: String,
+    /// The endpoint's id of the document, when it gives one.
+    pub provider_document_id: String,
 }
 
-fn client() -> &'static reqwest::Client {
+pub(crate) fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
@@ -24,7 +26,7 @@ fn client() -> &'static reqwest::Client {
     })
 }
 
-fn truncate(mut text: String) -> String {
+pub(crate) fn truncate(mut text: String) -> String {
     if text.len() > RESPONSE_LIMIT {
         let mut end = RESPONSE_LIMIT;
         while !text.is_char_boundary(end) {
@@ -59,12 +61,14 @@ pub(crate) async fn post(endpoint: &str, headers: &BTreeMap<String, String>, xml
                 },
                 http_status: i32::from(http_status.as_u16()),
                 response: truncate(body),
+                provider_document_id: String::new(),
             }
         }
         Err(error) => Outcome {
             status: DeliveryStatus::Failed,
             http_status: 0,
             response: truncate(error.to_string()),
+            provider_document_id: String::new(),
         },
     }
 }
