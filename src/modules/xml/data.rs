@@ -154,13 +154,13 @@ impl Loader<'_> {
             else {
                 continue;
             };
-            let rows = self.reader(connection, *target).await?.rows(connection, "id", linked_id).await?;
+            let rows = self.reader(connection, target.id).await?.rows(connection, "id", linked_id).await?;
             if let Some((_, row)) = rows.into_iter().next() {
                 record.linked.insert(via.clone(), row);
             }
         }
         for (child, child_scope) in template.scopes.iter().enumerate() {
-            if child_scope.parent != Some(scope) {
+            if child_scope.parent != Some(scope) || !child_scope.direction.exports() {
                 continue;
             }
             let link = child_scope.link.as_deref().expect("a child scope has a link");

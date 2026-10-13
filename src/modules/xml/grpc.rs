@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use common::proto::komp_ac::xml::{xml_server::Xml, *};
 use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
@@ -17,20 +19,20 @@ pub struct XmlService {
 }
 
 impl XmlService {
-    /// Authorizes `action` on every table the mapping touches and returns the
-    /// acting user.
-    async fn authorize_mapping<T>(
+    /// Authorizes `action` on every table of a mapping and returns the acting
+    /// user.
+    async fn authorize_tables<T>(
         &self,
         request: &Request<T>,
         profile: &str,
-        mapping: &str,
+        tables: BTreeSet<&str>,
         action: &str,
     ) -> Result<Uuid, Status> {
         rbac::role_of(&self.db_pool, request).await?;
         let mut actor = None;
-        for table in service::mapping_tables(&self.db_pool, profile, mapping).await? {
+        for table in tables {
             actor = Some(
-                authorize_table_action(&self.db_pool, request, profile, &table, action).await?,
+                authorize_table_action(&self.db_pool, request, profile, table, action).await?,
             );
         }
         actor.ok_or_else(|| crate::error::internal("XML mapping has no tables"))
@@ -93,15 +95,12 @@ impl Xml for XmlService {
         request: Request<ExportXmlRequest>,
     ) -> Result<Response<ExportXmlResponse>, Status> {
         let input = request.get_ref();
-        self.authorize_mapping(&request, &input.profile_name, &input.mapping_name, action::READ)
+        let template =
+            service::template(&self.db_pool, &input.profile_name, &input.mapping_name).await?;
+        self.authorize_tables(&request, &input.profile_name, template.read_tables(), action::READ)
             .await?;
-        let xml = service::export(
-            &self.db_pool,
-            &input.profile_name,
-            &input.mapping_name,
-            input.record_id,
-        )
-        .await?;
+        let xml =
+            service::export(&self.db_pool, &input.profile_name, &template, input.record_id).await?;
         Ok(Response::new(ExportXmlResponse { xml }))
     }
 
@@ -110,8 +109,16 @@ impl Xml for XmlService {
         request: Request<ImportXmlRequest>,
     ) -> Result<Response<ImportXmlResponse>, Status> {
         let input = request.get_ref();
+        let template =
+            service::template(&self.db_pool, &input.profile_name, &input.mapping_name).await?;
+        // A document is loaded in as a whole, which is what `import` grants.
         let actor = self
-            .authorize_mapping(&request, &input.profile_name, &input.mapping_name, action::INSERT)
+            .authorize_tables(
+                &request,
+                &input.profile_name,
+                template.write_tables(),
+                action::IMPORT,
+            )
             .await?;
         let writer = self.writer(actor).await?;
         Ok(Response::new(
@@ -120,7 +127,7 @@ impl Xml for XmlService {
                 &self.indexer_tx,
                 &writer,
                 &input.profile_name,
-                &input.mapping_name,
+                template,
                 &input.xml,
             )
             .await?,
@@ -138,9 +145,20 @@ impl Xml for XmlService {
             .map(|claims| claims.sub)
             .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?;
         let writer = self.writer(actor).await?;
+        let input = request.get_ref();
+        let plan = service::plan_tables(input)?;
+        service::create_planned_tables(&self.db_pool, &plan).await?;
+        // Creating tables is structural; filling them is a data import that
+        // needs its own grant.
+        self.authorize_tables(
+            &request,
+            &input.profile_name,
+            plan.table_names().collect(),
+            action::IMPORT,
+        )
+        .await?;
         Ok(Response::new(
-            service::create_tables(&self.db_pool, &self.indexer_tx, &writer, request.into_inner())
-                .await?,
+            service::import_sample(&self.db_pool, &self.indexer_tx, &writer, plan).await?,
         ))
     }
 }

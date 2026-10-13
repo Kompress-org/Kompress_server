@@ -8,10 +8,11 @@ use tokio::sync::mpsc;
 use tonic::Status;
 
 use super::data::{self, Writer};
-use super::infer::infer;
+use super::infer::{Inferred, infer};
 use super::path::Path;
-use super::read::{extract, parse};
+use super::read::{XmlElement, extract, parse};
 use super::storage::{self, Catalog};
+use super::template::Template;
 use super::write::render;
 use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
@@ -85,23 +86,19 @@ pub(crate) async fn delete_mapping(
     tx.commit().await.map_err(crate::error::internal)
 }
 
-/// The tables a mapping reads or writes, for authorization.
-pub(crate) async fn mapping_tables(
+/// A mapping compiled for use. Authorize against its
+/// [`read_tables`](Template::read_tables) or
+/// [`write_tables`](Template::write_tables), then run that same template.
+pub(crate) async fn template(
     db: &DatabaseContext,
     profile: &str,
     name: &str,
-) -> Result<Vec<String>, Status> {
+) -> Result<Template, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, profile).await?;
     let (_, template) = storage::load(&mut tx, &mut Catalog::new(schema_id), name).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
-    let mut tables = template
-        .scopes
-        .iter()
-        .map(|scope| scope.table_name.clone())
-        .collect::<Vec<_>>();
-    tables.dedup();
-    Ok(tables)
+    Ok(template)
 }
 
 /// Renders one record through a mapping, on the caller's connection.
@@ -131,18 +128,18 @@ pub(crate) async fn export_record_on(
 pub(crate) async fn export(
     db: &DatabaseContext,
     profile: &str,
-    mapping: &str,
+    template: &Template,
     record_id: i64,
 ) -> Result<String, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let schema_id = require_enabled(&mut tx, profile).await?;
-    let xml = export_on(&mut tx, schema_id, mapping, record_id).await?;
+    require_enabled(&mut tx, profile).await?;
+    let record = data::load_record(&mut tx, template, record_id).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
-    Ok(xml)
+    render(template, &record)
 }
 
 fn imported(
-    template: &super::template::Template,
+    template: &Template,
     inserted: &data::Inserted,
 ) -> api::ImportXmlResponse {
     api::ImportXmlResponse {
@@ -163,11 +160,13 @@ pub(crate) async fn import(
     indexer: &mpsc::Sender<IndexCommand>,
     writer: &Writer,
     profile: &str,
-    mapping: &str,
+    template: Template,
     xml: &str,
 ) -> Result<api::ImportXmlResponse, Status> {
+    let document = parse(xml)?;
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let pending = import_on(db, &mut tx, indexer, writer, profile, mapping, xml).await?;
+    require_enabled(&mut tx, profile).await?;
+    let pending = insert(db, &mut tx, indexer, writer, profile, template, &document).await?;
     tx.commit().await.map_err(crate::error::internal)?;
     pending.notify(indexer, profile);
     Ok(pending.response())
@@ -175,7 +174,7 @@ pub(crate) async fn import(
 
 /// An import on the caller's transaction, waiting for its commit.
 pub(crate) struct PendingImport {
-    template: super::template::Template,
+    template: Template,
     inserted: data::Inserted,
 }
 
@@ -204,28 +203,67 @@ pub(crate) async fn import_on(
     let document = parse(xml)?;
     let schema_id = require_enabled(&mut *tx, profile).await?;
     let (_, template) = storage::load(&mut *tx, &mut Catalog::new(schema_id), mapping).await?;
-    let record = extract(&template, &document)?;
+    insert(db, tx, indexer, writer, profile, template, &document).await
+}
+
+async fn insert(
+    db: &DatabaseContext,
+    tx: &mut Transaction<'static, Postgres>,
+    indexer: &mpsc::Sender<IndexCommand>,
+    writer: &Writer,
+    profile: &str,
+    template: Template,
+    document: &XmlElement,
+) -> Result<PendingImport, Status> {
+    let record = extract(&template, document)?;
     let inserted = data::insert_record(db, tx, indexer, writer, profile, &template, &record).await?;
     Ok(PendingImport { template, inserted })
 }
 
-pub(crate) async fn create_tables(
-    db: &DatabaseContext,
-    indexer: &mpsc::Sender<IndexCommand>,
-    writer: &Writer,
-    request: api::CreateTablesFromXmlRequest,
-) -> Result<api::CreateTablesFromXmlResponse, Status> {
+/// Tables, and a mapping onto them, shaped like a sample document. Nothing
+/// exists until [`create_planned_tables`].
+pub(crate) struct TablePlan {
+    profile: String,
+    mapping_name: String,
+    document: XmlElement,
+    inferred: Inferred,
+}
+
+impl TablePlan {
+    pub(crate) fn table_names(&self) -> impl Iterator<Item = &str> {
+        self.inferred.tables.iter().map(|table| table.name.as_str())
+    }
+}
+
+pub(crate) fn plan_tables(request: &api::CreateTablesFromXmlRequest) -> Result<TablePlan, Status> {
     let document = parse(&request.xml)?;
     let repeat_paths = request
         .repeat_paths
         .iter()
         .map(|path| Path::parse(path).map_err(super::invalid_mapping))
         .collect::<Result<Vec<_>, _>>()?;
-    let inferred = infer(&document, request.table_name.trim(), &repeat_paths)?;
-    let profile = request.profile_name.as_str();
+    let table_name = request.table_name.trim();
+    let inferred = infer(&document, table_name, &repeat_paths)?;
+    let mapping_name = match request.mapping_name.trim() {
+        "" => table_name,
+        name => name,
+    };
+    Ok(TablePlan {
+        profile: request.profile_name.clone(),
+        mapping_name: mapping_name.to_string(),
+        document,
+        inferred,
+    })
+}
 
-    // Tables are a schema change of their own: the row path below reads the
-    // plans this commit publishes.
+/// Creates the planned tables. They are a schema change of their own:
+/// [`import_sample`] reads the plans this commit publishes.
+pub(crate) async fn create_planned_tables(
+    db: &DatabaseContext,
+    plan: &TablePlan,
+) -> Result<(), Status> {
+    let profile = plan.profile.as_str();
+    let inferred = &plan.inferred;
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db).await;
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     require_enabled(&mut tx, profile).await?;
@@ -263,15 +301,21 @@ pub(crate) async fn create_tables(
     schema_change
         .commit(tx)
         .await
-        .map_err(crate::error::internal)?;
+        .map_err(crate::error::internal)
+}
 
+/// Saves the planned mapping and imports the sample document through it.
+pub(crate) async fn import_sample(
+    db: &DatabaseContext,
+    indexer: &mpsc::Sender<IndexCommand>,
+    writer: &Writer,
+    plan: TablePlan,
+) -> Result<api::CreateTablesFromXmlResponse, Status> {
+    let profile = plan.profile.as_str();
+    let inferred = &plan.inferred;
     let mapping = api::XmlMapping {
         profile_name: profile.to_string(),
-        name: if request.mapping_name.trim().is_empty() {
-            request.table_name.trim().to_string()
-        } else {
-            request.mapping_name.trim().to_string()
-        },
+        name: plan.mapping_name.clone(),
         table_name: inferred.tables[0].name.clone(),
         root_element: inferred.root.to_string(),
         namespaces: inferred
@@ -303,7 +347,7 @@ pub(crate) async fn create_tables(
     let mut catalog = Catalog::new(schema_id);
     let (mapping, template) = storage::resolve(&mut tx, &mut catalog, &mapping).await?;
     storage::save(&mut tx, schema_id, &mapping).await?;
-    let record = extract(&template, &document)?;
+    let record = extract(&template, &plan.document)?;
     let inserted =
         data::insert_record(db, &mut tx, indexer, writer, profile, &template, &record).await?;
     tx.commit().await.map_err(crate::error::internal)?;

@@ -124,9 +124,9 @@ fn element(template: &Element, record: &Record) -> (Option<Rendered>, Weight) {
     let mut children = Vec::new();
     for child in &template.children {
         match child.repeat {
-            Some(scope) => {
+            Some(repeat) if repeat.exports => {
                 weight.data_backed = true;
-                for row in record.children.get(&scope).into_iter().flatten() {
+                for row in record.children.get(&repeat.scope).into_iter().flatten() {
                     let (rendered, child_weight) = element(child, row);
                     if let Some(rendered) = rendered {
                         weight.data |= child_weight.data || child_weight.constant;
@@ -134,6 +134,7 @@ fn element(template: &Element, record: &Record) -> (Option<Rendered>, Weight) {
                     }
                 }
             }
+            Some(_) => {}
             None => {
                 let (rendered, child_weight) = element(child, record);
                 weight.add(&child_weight);

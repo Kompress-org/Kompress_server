@@ -85,18 +85,18 @@ impl LegalArchive for LegalArchiveService {
         let actor = self
             .authorize(&request, &input.profile_name, action::INSERT)
             .await?;
-        for table in crate::modules::xml::service::mapping_tables(
+        let template = crate::modules::xml::service::template(
             &self.db_pool,
             &input.profile_name,
             &input.mapping,
         )
-        .await?
-        {
+        .await?;
+        for table in template.read_tables() {
             authorize_table_action(
                 &self.db_pool,
                 &request,
                 &input.profile_name,
-                &table,
+                table,
                 action::READ,
             )
             .await?;

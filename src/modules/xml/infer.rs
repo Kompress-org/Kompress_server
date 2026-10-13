@@ -178,7 +178,9 @@ impl Inference {
                 attribute: None,
             };
             let existing = self.scopes.iter().position(|s| s.path == child_steps);
-            if occurrences.len() > 1 || self.forced.remove(&path) {
+            // Consumed even when the sample repeats anyway.
+            let forced = self.forced.remove(&path);
+            if occurrences.len() > 1 || forced {
                 let child_scope = match existing {
                     Some(existing) => existing,
                     None => {

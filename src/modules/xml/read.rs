@@ -251,13 +251,14 @@ fn fill(template: &Element, element: &XmlElement, record: &mut Record) {
     }
     for child in &template.children {
         match child.repeat {
-            Some(scope) => {
+            Some(repeat) if repeat.imports => {
                 for occurrence in element.children_matching(child) {
                     let mut row = Record::default();
                     fill(child, occurrence, &mut row);
-                    record.children.entry(scope).or_default().push(row);
+                    record.children.entry(repeat.scope).or_default().push(row);
                 }
             }
+            Some(_) => {}
             None => {
                 if let Some(occurrence) = element.children_matching(child).nth(child.index - 1) {
                     fill(child, occurrence, record);

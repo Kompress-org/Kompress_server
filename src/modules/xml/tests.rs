@@ -249,16 +249,68 @@ fn mappings_that_cannot_work_are_rejected() {
             link: column(2, "2", "Item"),
         },
     ));
-    for mapping in [wrong_table, twice, undeclared, wrong_link] {
+    let mut indexed_repeat = invoice_mapping();
+    indexed_repeat.nodes.push(node(
+        "cac:Other[2]",
+        Source::Repeat {
+            table: table(2, "invoice_lines"),
+            link: link(2, "1", "Invoice", table(1, "invoices")),
+        },
+    ));
+    let mut repeat_by_position = invoice_mapping();
+    repeat_by_position.nodes.push(node("cac:Line[2]/cbc:Note", value(1, "7")));
+    let mut column_twice = invoice_mapping();
+    column_twice.nodes.push(node("cbc:Other", value(1, "1")));
+    let mut against_repeat = invoice_mapping();
+    set_direction(&mut against_repeat, "cac:Line", Direction::Export);
+    against_repeat.nodes.push(Node {
+        direction: Direction::Import,
+        ..node("cac:Line/cbc:Note", value(2, "5"))
+    });
+    for mapping in [
+        wrong_table,
+        twice,
+        undeclared,
+        wrong_link,
+        indexed_repeat,
+        repeat_by_position,
+        column_twice,
+        against_repeat,
+    ] {
         assert!(Template::compile(&mapping).is_err());
     }
     // Import and export may use different columns for one place.
     let mut split = invoice_mapping();
     split.nodes.push(Node {
         direction: Direction::Import,
-        ..node("cac:Buyer/cbc:Name", value(1, "5"))
+        ..node("cac:Buyer/cbc:Name", value(1, "7"))
     });
     Template::compile(&split).unwrap();
+}
+
+fn set_direction(mapping: &mut Mapping, path: &str, direction: Direction) {
+    for node in &mut mapping.nodes {
+        if node.path.to_string() == path {
+            node.direction = direction;
+        }
+    }
+}
+
+#[test]
+fn repeats_import_rows_only_when_they_import_something() {
+    let document = parse(INVOICE_XML).unwrap();
+    let mut export_only = invoice_mapping();
+    set_direction(&mut export_only, "cac:Line", Direction::Export);
+    let mut nothing_inside = invoice_mapping();
+    for path in ["cac:Line/cbc:ID", "cac:Line/cbc:Quantity", "cac:Line/cbc:Quantity/@unitCode"] {
+        set_direction(&mut nothing_inside, path, Direction::Export);
+    }
+    for mapping in [export_only, nothing_inside] {
+        let template = Template::compile(&mapping).unwrap();
+        assert!(extract(&template, &document).unwrap().children.is_empty());
+        // Export still writes the lines.
+        assert_eq!(render(&template, &invoice_record()).unwrap(), INVOICE_XML);
+    }
 }
 
 const SAMPLE: &str = r#"<Invoice xmlns="urn:inv" xmlns:cbc="urn:cbc" xmlns:cac="urn:cac">
@@ -491,6 +543,22 @@ pub(crate) mod database {
         .inserted_id
     }
 
+    async fn export(db: &DatabaseContext, mapping: &str, record: i64) -> String {
+        let template = service::template(db, PROFILE, mapping).await.unwrap();
+        service::export(db, PROFILE, &template, record).await.unwrap()
+    }
+
+    async fn import(
+        db: &DatabaseContext,
+        indexer: &mpsc::Sender<crate::search::IndexCommand>,
+        writer: &Writer,
+        mapping: &str,
+        xml: &str,
+    ) -> api::ImportXmlResponse {
+        let template = service::template(db, PROFILE, mapping).await.unwrap();
+        service::import(db, indexer, writer, PROFILE, template, xml).await.unwrap()
+    }
+
     fn mapping() -> api::XmlMapping {
         let field = |path: &str, column: &str| api::XmlMappingNode {
             path: path.into(),
@@ -601,7 +669,7 @@ pub(crate) mod database {
         let saved = service::put_mapping(&db, mapping()).await.unwrap();
         assert_eq!(saved.nodes.len(), mapping().nodes.len());
         assert_eq!(
-            service::export(&db, PROFILE, "simple invoice", invoice).await.unwrap(),
+            export(&db, "simple invoice", invoice).await,
             EXPECTED
         );
 
@@ -609,22 +677,18 @@ pub(crate) mod database {
         rename(&db, "invoice_lines", "Item", "Description")
             .await;
         assert_eq!(
-            service::export(&db, PROFILE, "Simple invoice", invoice).await.unwrap(),
+            export(&db, "Simple invoice", invoice).await,
             EXPECTED
         );
         let described = service::get_mapping(&db, PROFILE, "Simple invoice").await.unwrap();
         assert!(described.nodes.iter().any(|node| node.column == "Description"));
 
-        let imported = service::import(&db, &indexer, &writer, PROFILE, "Simple invoice", EXPECTED)
-            .await
-            .unwrap();
+        let imported = import(&db, &indexer, &writer, "Simple invoice", EXPECTED).await;
         assert_eq!(imported.tables.len(), 2);
         assert_eq!(imported.tables[1].inserted_ids.len(), 2);
         // The buyer is a linked value, so the copy has none; everything else
         // comes back the same.
-        let copy = service::export(&db, PROFILE, "Simple invoice", imported.record_id)
-            .await
-            .unwrap();
+        let copy = export(&db, "Simple invoice", imported.record_id).await;
         assert_eq!(copy, EXPECTED.replace("  <Buyer>Odberateľ s.r.o.</Buyer>\n", ""));
 
         let broken = api::XmlMapping {
@@ -706,20 +770,18 @@ pub(crate) mod database {
     <cbc:Quantity unitCode="C62">2</cbc:Quantity>
   </cac:Line>
 </Invoice>"#;
-        let created = service::create_tables(
-            &db,
-            &indexer,
-            &writer,
-            api::CreateTablesFromXmlRequest {
-                profile_name: PROFILE.into(),
-                table_name: "received".into(),
-                mapping_name: String::new(),
-                xml: sample.into(),
-                repeat_paths: vec!["cac:Line".into()],
-            },
-        )
-        .await
+        let plan = service::plan_tables(&api::CreateTablesFromXmlRequest {
+            profile_name: PROFILE.into(),
+            table_name: "received".into(),
+            mapping_name: String::new(),
+            xml: sample.into(),
+            repeat_paths: vec!["cac:Line".into()],
+        })
         .unwrap();
+        service::create_planned_tables(&db, &plan).await.unwrap();
+        let created = service::import_sample(&db, &indexer, &writer, plan)
+            .await
+            .unwrap();
         let mapping = created.mapping.unwrap();
         assert_eq!(mapping.name, "received");
         let imported = created.imported.unwrap();
@@ -733,16 +795,14 @@ pub(crate) mod database {
         );
         // What came in goes out the same way.
         assert_eq!(
-            service::export(&db, PROFILE, "received", imported.record_id).await.unwrap(),
+            export(&db, "received", imported.record_id).await,
             sample
         );
         // A second document of the same shape lands in the same tables.
         let second = sample.replace("FA-1", "FA-2");
-        let next = service::import(&db, &indexer, &writer, PROFILE, "received", &second)
-            .await
-            .unwrap();
+        let next = import(&db, &indexer, &writer, "received", &second).await;
         assert_eq!(
-            service::export(&db, PROFILE, "received", next.record_id).await.unwrap(),
+            export(&db, "received", next.record_id).await,
             second
         );
     }

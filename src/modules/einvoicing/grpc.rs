@@ -39,11 +39,11 @@ impl EinvoicingService {
         rbac::role_of(&self.db_pool, request).await?;
         let mapping = service::channel_mapping(&self.db_pool, profile, channel).await?;
         let mut actor = None;
-        for table in
-            crate::modules::xml::service::mapping_tables(&self.db_pool, profile, &mapping).await?
-        {
+        let template =
+            crate::modules::xml::service::template(&self.db_pool, profile, &mapping).await?;
+        for table in template.read_tables() {
             actor = Some(
-                authorize_table_action(&self.db_pool, request, profile, &table, action::READ)
+                authorize_table_action(&self.db_pool, request, profile, table, action::READ)
                     .await?,
             );
         }
@@ -223,18 +223,18 @@ impl Einvoicing for EinvoicingService {
         if let Some(mapping) =
             service::inbound_mapping(&self.db_pool, &input.profile_name, &input.channel).await?
         {
-            for table in crate::modules::xml::service::mapping_tables(
+            let template = crate::modules::xml::service::template(
                 &self.db_pool,
                 &input.profile_name,
                 &mapping,
             )
-            .await?
-            {
+            .await?;
+            for table in template.write_tables() {
                 authorize_table_action(
                     &self.db_pool,
                     &request,
                     &input.profile_name,
-                    &table,
+                    table,
                     action::IMPORT,
                 )
                 .await?;

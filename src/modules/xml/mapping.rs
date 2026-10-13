@@ -1,5 +1,7 @@
 //! A mapping with its columns and tables resolved to catalog identities.
 
+use std::collections::BTreeSet;
+
 use common::proto::komp_ac::xml as api;
 use tonic::Status;
 
@@ -11,7 +13,9 @@ use super::path::{Name, Path};
 #[serde(rename_all = "snake_case")]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 pub(crate) enum Direction {
+    /// Blueprints have always accepted an empty direction as `both`.
     #[default]
+    #[serde(alias = "")]
     Both,
     Export,
     Import,
@@ -32,6 +36,19 @@ impl Direction {
             Self::Both => api::XmlDirection::Both,
             Self::Export => api::XmlDirection::Export,
             Self::Import => api::XmlDirection::Import,
+        }
+    }
+
+    /// What is left of this direction inside an element limited to `outer`.
+    pub(crate) fn within(self, outer: Self) -> Option<Self> {
+        match (
+            self.exports() && outer.exports(),
+            self.imports() && outer.imports(),
+        ) {
+            (true, true) => Some(Self::Both),
+            (true, false) => Some(Self::Export),
+            (false, true) => Some(Self::Import),
+            (false, false) => None,
         }
     }
 
@@ -97,6 +114,17 @@ pub(crate) struct Mapping {
 }
 
 impl Mapping {
+    /// Every table the mapping reads or writes.
+    pub(crate) fn table_ids(&self) -> BTreeSet<i64> {
+        std::iter::once(self.table.id)
+            .chain(self.nodes.iter().filter_map(|node| match &node.source {
+                Source::Repeat { table, .. } => Some(table.id),
+                Source::Linked { column, .. } => Some(column.table_id),
+                Source::Column { .. } | Source::Constant(_) => None,
+            }))
+            .collect()
+    }
+
     pub(crate) fn to_proto(&self, profile_name: &str) -> api::XmlMapping {
         api::XmlMapping {
             profile_name: profile_name.into(),

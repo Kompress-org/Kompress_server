@@ -2,12 +2,14 @@
 //! tables and columns by their public names, so a blueprint is readable and
 //! can be edited by hand.
 
+use std::collections::BTreeSet;
+
 use common::proto::komp_ac::xml as api;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 
-use super::mapping::Direction;
+use super::mapping::{Direction, Mapping};
 use super::storage::{self, Catalog};
 use crate::capabilities::contracts::{
     BlueprintAction, BlueprintActionKind, BlueprintApplyResult, BlueprintImportContext,
@@ -37,7 +39,7 @@ pub(crate) struct PortableNode {
     pub value: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub repeat_table: String,
-    #[serde(default, skip_serializing_if = "is_both", deserialize_with = "direction")]
+    #[serde(default, skip_serializing_if = "is_both")]
     pub direction: Direction,
 }
 
@@ -45,14 +47,6 @@ fn is_both(direction: &Direction) -> bool {
     *direction == Direction::Both
 }
 
-/// Blueprints have always accepted an empty direction as `both`.
-fn direction<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Direction, D::Error> {
-    use serde::de::IntoDeserializer;
-    match String::deserialize(deserializer)?.as_str() {
-        "" => Ok(Direction::Both),
-        written => Direction::deserialize(written.into_deserializer()),
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -125,17 +119,26 @@ impl PortableMapping {
 }
 
 /// Every mapping of a profile, in name order.
-pub(crate) async fn capture(
-    connection: &mut PgConnection,
-    schema_id: i64,
-) -> Result<Vec<PortableMapping>, Status> {
+async fn load_all(connection: &mut PgConnection, schema_id: i64) -> Result<Vec<Mapping>, Status> {
     let mut catalog = Catalog::new(schema_id);
     let mut mappings = Vec::new();
     for summary in storage::list(&mut *connection, schema_id).await? {
         let (mapping, _) = storage::load(&mut *connection, &mut catalog, &summary.name).await?;
-        mappings.push(PortableMapping::from_proto(mapping.to_proto(""))?);
+        mappings.push(mapping);
     }
     Ok(mappings)
+}
+
+/// Every mapping of a profile, in name order.
+pub(crate) async fn capture(
+    connection: &mut PgConnection,
+    schema_id: i64,
+) -> Result<Vec<PortableMapping>, Status> {
+    load_all(connection, schema_id)
+        .await?
+        .into_iter()
+        .map(|mapping| PortableMapping::from_proto(mapping.to_proto("")))
+        .collect()
 }
 
 /// Resolves and stores mappings in a profile whose tables exist.
@@ -202,6 +205,29 @@ impl ProfileBlueprint for XmlBlueprint {
         decode(settings).map(|_| ())
     }
 
+    async fn table_dependencies(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        schema_id: i64,
+        table: &TableContract,
+    ) -> Result<Vec<(i64, String)>, Status> {
+        if table.global {
+            return Ok(Vec::new());
+        }
+        let name = common::alias::canonical_table_name(&table.name);
+        let mut ids = BTreeSet::new();
+        for mapping in load_all(tx, schema_id).await? {
+            if common::alias::canonical_table_name(&mapping.table.name) == name {
+                ids.extend(mapping.table_ids());
+                ids.remove(&mapping.table.id);
+            }
+        }
+        Ok(ids
+            .into_iter()
+            .map(|id| (id, "XML mapping".to_owned()))
+            .collect())
+    }
+
     fn validate_tables(
         &self,
         settings: &BlueprintSettings,
@@ -214,9 +240,16 @@ impl ProfileBlueprint for XmlBlueprint {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
-        _table_ids: &[i64],
+        table_ids: &[i64],
     ) -> Result<BlueprintSettings, Status> {
-        let mappings = capture(tx, schema_id).await?;
+        // A mapping travels with its table; the other tables it needs are
+        // that table's dependencies.
+        let mappings = load_all(tx, schema_id)
+            .await?
+            .into_iter()
+            .filter(|mapping| table_ids.contains(&mapping.table.id))
+            .map(|mapping| PortableMapping::from_proto(mapping.to_proto("")))
+            .collect::<Result<Vec<_>, _>>()?;
         if mappings.is_empty() {
             return Ok(BlueprintSettings::new());
         }
