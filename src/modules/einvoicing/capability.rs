@@ -25,7 +25,7 @@ impl Capability for EinvoicingCapability {
         Some(sqlx::migrate!("./migrations/modules/einvoicing"))
     }
 
-    /// The inbox; the XML stays in the API.
+    /// The inbox, where the XML stays in the API, and the received tables.
     fn tables(&self) -> Vec<ExposedTable> {
         vec![
             ExposedTable::shared(super::RECEIVED_TABLE)
@@ -42,10 +42,19 @@ impl Capability for EinvoicingCapability {
                 .display_by("provider_document_id")
                 .created_at("received_at"),
         ]
+        .into_iter()
+        .chain(super::received::declarations())
+        .collect()
     }
 
     fn reserved_tables(&self) -> &'static [&'static str] {
-        &[super::RECEIVED_TABLE]
+        super::received::RESERVED
+    }
+
+    /// The received tables take rows through the catalog only while the
+    /// module is on.
+    fn row_write_tables(&self) -> &'static [&'static str] {
+        &super::received::RESERVED[1..]
     }
 
     fn profile_blueprint(&self) -> Option<Self::ProfileBlueprint> {

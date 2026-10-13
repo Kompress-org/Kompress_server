@@ -1,20 +1,17 @@
-//! Tables for received Peppol BIS Billing 3.0 invoices and credit notes,
-//! created when the module is switched on, with the mappings that read
-//! documents into them.
+//! Tables for received Peppol BIS Billing 3.0 invoices and credit notes, and
+//! the mappings that read documents into them.
 //!
 //! Every value the standard defines has a column, and every part that can
-//! repeat has its own table, so any Peppol document fits. The tables are
-//! ordinary profile tables: once created they belong to the user.
+//! repeat has its own table, so any Peppol document fits. The module's
+//! migration owns the tables; the catalog shows them like any other table,
+//! and users read, write, link to and search them.
 
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::xml as xml_api;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use crate::capabilities::contracts::ModuleContext;
-use crate::table_definition::operations::post_table_definition::{
-    execute_table_definition, prepare_table_definition,
-};
+use crate::catalog::module_tables::exposure::ExposedTable;
 
 const INVOICES: &str = "received_invoices";
 const INVOICE_MAPPING: &str = "Peppol invoice (received)";
@@ -25,6 +22,389 @@ const CREDIT_NOTE: &str = "urn:oasis:names:specification:ubl:schema:xsd:CreditNo
 const CAC: &str = "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2";
 const CBC: &str = "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2";
 
+/// The inbox, then the received tables: names only the module creates.
+pub(super) const RESERVED: &[&str] = &[
+    super::RECEIVED_TABLE,
+    "received_invoices",
+    "received_invoice_seller_ids",
+    "received_invoice_seller_tax_ids",
+    "received_invoice_references",
+    "received_invoice_documents",
+    "received_invoice_payments",
+    "received_invoice_charges",
+    "received_invoice_tax_totals",
+    "received_invoice_vat",
+    "received_invoice_lines",
+    "received_invoice_line_charges",
+    "received_invoice_line_classes",
+    "received_invoice_line_properties",
+];
+
+/// A table of the migration, with the names its columns are shown by.
+struct Table {
+    name: &'static str,
+    /// The stored column rows are labelled by.
+    display: &'static str,
+    /// The column linking a repeated part to the part it repeats in.
+    link: Option<Link>,
+    /// (stored, shown) in storage order.
+    columns: &'static [(&'static str, &'static str)],
+}
+
+struct Link {
+    column: &'static str,
+    version: &'static str,
+    shown: &'static str,
+    target: &'static str,
+}
+
+const TABLES: &[Table] = &[
+    Table {
+        name: "received_invoices",
+        display: "number",
+        link: None,
+        columns: &[
+            ("specification_id", "Specification ID"),
+            ("business_process", "Business process"),
+            ("number", "Number"),
+            ("issue_date", "Issue date"),
+            ("due_date", "Due date"),
+            ("type_code", "Type code"),
+            ("note", "Note"),
+            ("vat_point_date", "VAT point date"),
+            ("currency_code", "Currency code"),
+            ("vat_currency_code", "VAT currency code"),
+            ("buyer_accounting_reference", "Buyer accounting reference"),
+            ("buyer_reference", "Buyer reference"),
+            ("period_start", "Period start"),
+            ("period_end", "Period end"),
+            ("vat_point_date_code", "VAT point date code"),
+            ("order_reference", "Order reference"),
+            ("sales_order_reference", "Sales order reference"),
+            ("despatch_advice_reference", "Despatch advice reference"),
+            ("receiving_advice_reference", "Receiving advice reference"),
+            ("tender_or_lot_reference", "Tender or lot reference"),
+            ("contract_reference", "Contract reference"),
+            ("project_reference", "Project reference"),
+            ("seller_electronic_address", "Seller electronic address"),
+            ("seller_electronic_address_scheme", "Seller electronic address scheme"),
+            ("seller_trading_name", "Seller trading name"),
+            ("seller_street", "Seller street"),
+            ("seller_additional_street", "Seller additional street"),
+            ("seller_city", "Seller city"),
+            ("seller_postal_code", "Seller postal code"),
+            ("seller_country_subdivision", "Seller country subdivision"),
+            ("seller_address_line_3", "Seller address line 3"),
+            ("seller_country", "Seller country"),
+            ("seller_name", "Seller name"),
+            ("seller_registration_id", "Seller registration ID"),
+            ("seller_registration_id_scheme", "Seller registration ID scheme"),
+            ("seller_legal_information", "Seller legal information"),
+            ("seller_contact", "Seller contact"),
+            ("seller_phone", "Seller phone"),
+            ("seller_email", "Seller email"),
+            ("buyer_electronic_address", "Buyer electronic address"),
+            ("buyer_electronic_address_scheme", "Buyer electronic address scheme"),
+            ("buyer_identifier", "Buyer identifier"),
+            ("buyer_identifier_scheme", "Buyer identifier scheme"),
+            ("buyer_trading_name", "Buyer trading name"),
+            ("buyer_street", "Buyer street"),
+            ("buyer_additional_street", "Buyer additional street"),
+            ("buyer_city", "Buyer city"),
+            ("buyer_postal_code", "Buyer postal code"),
+            ("buyer_country_subdivision", "Buyer country subdivision"),
+            ("buyer_address_line_3", "Buyer address line 3"),
+            ("buyer_country", "Buyer country"),
+            ("buyer_vat_id", "Buyer VAT ID"),
+            ("buyer_name", "Buyer name"),
+            ("buyer_registration_id", "Buyer registration ID"),
+            ("buyer_registration_id_scheme", "Buyer registration ID scheme"),
+            ("buyer_contact", "Buyer contact"),
+            ("buyer_phone", "Buyer phone"),
+            ("buyer_email", "Buyer email"),
+            ("payee_identifier", "Payee identifier"),
+            ("payee_identifier_scheme", "Payee identifier scheme"),
+            ("payee_name", "Payee name"),
+            ("payee_registration_id", "Payee registration ID"),
+            ("payee_registration_id_scheme", "Payee registration ID scheme"),
+            ("tax_representative_name", "Tax representative name"),
+            ("tax_representative_street", "Tax representative street"),
+            ("tax_representative_additional_street", "Tax representative additional street"),
+            ("tax_representative_city", "Tax representative city"),
+            ("tax_representative_postal_code", "Tax representative postal code"),
+            ("tax_representative_country_subdivision", "Tax representative country subdivision"),
+            ("tax_representative_address_line_3", "Tax representative address line 3"),
+            ("tax_representative_country", "Tax representative country"),
+            ("tax_representative_vat_id", "Tax representative VAT ID"),
+            ("delivery_date", "Delivery date"),
+            ("delivery_location_id", "Delivery location ID"),
+            ("delivery_location_id_scheme", "Delivery location ID scheme"),
+            ("delivery_street", "Delivery street"),
+            ("delivery_additional_street", "Delivery additional street"),
+            ("delivery_city", "Delivery city"),
+            ("delivery_postal_code", "Delivery postal code"),
+            ("delivery_country_subdivision", "Delivery country subdivision"),
+            ("delivery_address_line_3", "Delivery address line 3"),
+            ("delivery_country", "Delivery country"),
+            ("delivery_party_name", "Delivery party name"),
+            ("payment_terms", "Payment terms"),
+            ("line_total", "Line total"),
+            ("tax_exclusive_total", "Tax exclusive total"),
+            ("tax_inclusive_total", "Tax inclusive total"),
+            ("allowance_total", "Allowance total"),
+            ("charge_total", "Charge total"),
+            ("prepaid_amount", "Prepaid amount"),
+            ("rounding_amount", "Rounding amount"),
+            ("payable_amount", "Payable amount"),
+        ],
+    },
+    Table {
+        name: "received_invoice_seller_ids",
+        display: "identifier",
+        link: Some(Link {
+            column: "invoice_id",
+            version: "invoice_version",
+            shown: "Invoice",
+            target: "received_invoices",
+        }),
+        columns: &[
+            ("identifier", "Identifier"),
+            ("scheme", "Scheme"),
+        ],
+    },
+    Table {
+        name: "received_invoice_seller_tax_ids",
+        display: "tax_id",
+        link: Some(Link {
+            column: "invoice_id",
+            version: "invoice_version",
+            shown: "Invoice",
+            target: "received_invoices",
+        }),
+        columns: &[
+            ("tax_id", "Tax ID"),
+            ("tax_scheme", "Tax scheme"),
+        ],
+    },
+    Table {
+        name: "received_invoice_references",
+        display: "invoice_number",
+        link: Some(Link {
+            column: "invoice_id",
+            version: "invoice_version",
+            shown: "Invoice",
+            target: "received_invoices",
+        }),
+        columns: &[
+            ("invoice_number", "Invoice number"),
+            ("issue_date", "Issue date"),
+        ],
+    },
+    Table {
+        name: "received_invoice_documents",
+        display: "document_id",
+        link: Some(Link {
+            column: "invoice_id",
+            version: "invoice_version",
+            shown: "Invoice",
+            target: "received_invoices",
+        }),
+        columns: &[
+            ("document_id", "Document ID"),
+            ("document_id_scheme", "Document ID scheme"),
+            ("type_code", "Type code"),
+            ("description", "Description"),
+            ("content", "Content"),
+            ("mime_type", "MIME type"),
+            ("file_name", "File name"),
+            ("uri", "URI"),
+        ],
+    },
+    Table {
+        name: "received_invoice_payments",
+        display: "means_code",
+        link: Some(Link {
+            column: "invoice_id",
+            version: "invoice_version",
+            shown: "Invoice",
+            target: "received_invoices",
+        }),
+        columns: &[
+            ("means_code", "Means code"),
+            ("means_name", "Means name"),
+            ("due_date", "Due date"),
+            ("payment_id", "Payment ID"),
+            ("card_number", "Card number"),
+            ("card_network", "Card network"),
+            ("card_holder", "Card holder"),
+            ("account_number", "Account number"),
+            ("account_name", "Account name"),
+            ("bank", "Bank"),
+            ("mandate_reference", "Mandate reference"),
+            ("debited_account", "Debited account"),
+        ],
+    },
+    Table {
+        name: "received_invoice_charges",
+        display: "reason",
+        link: Some(Link {
+            column: "invoice_id",
+            version: "invoice_version",
+            shown: "Invoice",
+            target: "received_invoices",
+        }),
+        columns: &[
+            ("charge", "Charge"),
+            ("reason_code", "Reason code"),
+            ("reason", "Reason"),
+            ("percentage", "Percentage"),
+            ("amount", "Amount"),
+            ("base_amount", "Base amount"),
+            ("currency", "Currency"),
+            ("vat_category", "VAT category"),
+            ("vat_rate", "VAT rate"),
+        ],
+    },
+    Table {
+        name: "received_invoice_tax_totals",
+        display: "tax_amount",
+        link: Some(Link {
+            column: "invoice_id",
+            version: "invoice_version",
+            shown: "Invoice",
+            target: "received_invoices",
+        }),
+        columns: &[
+            ("tax_amount", "Tax amount"),
+            ("currency", "Currency"),
+        ],
+    },
+    Table {
+        name: "received_invoice_vat",
+        display: "taxable_amount",
+        link: Some(Link {
+            column: "tax_total_id",
+            version: "tax_total_version",
+            shown: "Tax total",
+            target: "received_invoice_tax_totals",
+        }),
+        columns: &[
+            ("taxable_amount", "Taxable amount"),
+            ("tax_amount", "Tax amount"),
+            ("currency", "Currency"),
+            ("vat_category", "VAT category"),
+            ("vat_rate", "VAT rate"),
+            ("exemption_reason_code", "Exemption reason code"),
+            ("exemption_reason", "Exemption reason"),
+        ],
+    },
+    Table {
+        name: "received_invoice_lines",
+        display: "line_id",
+        link: Some(Link {
+            column: "invoice_id",
+            version: "invoice_version",
+            shown: "Invoice",
+            target: "received_invoices",
+        }),
+        columns: &[
+            ("line_id", "Line ID"),
+            ("note", "Note"),
+            ("quantity", "Quantity"),
+            ("unit", "Unit"),
+            ("line_amount", "Line amount"),
+            ("currency", "Currency"),
+            ("buyer_accounting_reference", "Buyer accounting reference"),
+            ("period_start", "Period start"),
+            ("period_end", "Period end"),
+            ("order_line_reference", "Order line reference"),
+            ("object_id", "Object ID"),
+            ("object_id_scheme", "Object ID scheme"),
+            ("object_type_code", "Object type code"),
+            ("description", "Description"),
+            ("item", "Item"),
+            ("buyer_item_id", "Buyer item ID"),
+            ("seller_item_id", "Seller item ID"),
+            ("standard_item_id", "Standard item ID"),
+            ("standard_item_id_scheme", "Standard item ID scheme"),
+            ("origin_country", "Origin country"),
+            ("vat_category", "VAT category"),
+            ("vat_rate", "VAT rate"),
+            ("price", "Price"),
+            ("base_quantity", "Base quantity"),
+            ("base_quantity_unit", "Base quantity unit"),
+            ("price_discount", "Price discount"),
+            ("gross_price", "Gross price"),
+        ],
+    },
+    Table {
+        name: "received_invoice_line_charges",
+        display: "reason",
+        link: Some(Link {
+            column: "line_id",
+            version: "line_version",
+            shown: "Line",
+            target: "received_invoice_lines",
+        }),
+        columns: &[
+            ("charge", "Charge"),
+            ("reason_code", "Reason code"),
+            ("reason", "Reason"),
+            ("percentage", "Percentage"),
+            ("amount", "Amount"),
+            ("base_amount", "Base amount"),
+            ("currency", "Currency"),
+        ],
+    },
+    Table {
+        name: "received_invoice_line_classes",
+        display: "code",
+        link: Some(Link {
+            column: "line_id",
+            version: "line_version",
+            shown: "Line",
+            target: "received_invoice_lines",
+        }),
+        columns: &[
+            ("code", "Code"),
+            ("scheme", "Scheme"),
+            ("scheme_version", "Scheme version"),
+        ],
+    },
+    Table {
+        name: "received_invoice_line_properties",
+        display: "name",
+        link: Some(Link {
+            column: "line_id",
+            version: "line_version",
+            shown: "Line",
+            target: "received_invoice_lines",
+        }),
+        columns: &[
+            ("name", "Name"),
+            ("value", "Value"),
+        ],
+    },
+];
+
+pub(super) fn declarations() -> Vec<ExposedTable> {
+    TABLES
+        .iter()
+        .map(|table| {
+            let mut exposed = ExposedTable::shared(table.name).catalog_managed();
+            if let Some(link) = &table.link {
+                exposed = exposed
+                    .link(link.column, link.target, link.version)
+                    .alias(link.column, link.shown);
+            }
+            for (stored, shown) in table.columns {
+                exposed = exposed.alias(*stored, *shown);
+            }
+            exposed.display_by(table.display)
+        })
+        .collect()
+}
+
 /// The two documents Peppol BIS Billing 3.0 carries. They differ only in a
 /// few element names and in where the due date is.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,72 +413,17 @@ enum Document {
     CreditNote,
 }
 
-/// Creates the tables and mappings the profile does not have yet, so
-/// switching the module off and on again keeps what the user changed.
+/// Adds the mappings the profile does not have yet, so switching the module
+/// off and on again keeps what the user changed.
 pub(super) async fn install(
     tx: &mut Transaction<'_, Postgres>,
     context: ModuleContext<'_>,
 ) -> Result<(), Status> {
-    let profile = context.profile_name;
-    let modules =
-        crate::capabilities::runtime::configuration::selection_for_creation_on(&mut **tx, profile)
-            .await?;
-    for (table, columns) in tables() {
-        if table_exists(tx, context.schema_id, table).await? {
-            continue;
-        }
-        let prepared = prepare_table_definition(
-            PostTableDefinitionRequest {
-                profile_name: profile.to_string(),
-                table_name: table.to_string(),
-                columns: columns
-                    .into_iter()
-                    .map(|(name, field_type)| ColumnDefinition {
-                        name,
-                        field_type: field_type.to_string(),
-                        ..Default::default()
-                    })
-                    .collect(),
-                ..Default::default()
-            },
-            &modules,
-        )?;
-        execute_table_definition(tx, prepared).await?;
-    }
     for document in [Document::Invoice, Document::CreditNote] {
-        crate::modules::xml::service::add_mapping_on(&mut **tx, &mapping(profile, document))
-            .await?;
+        let mapping = mapping(context.profile_name, document);
+        crate::modules::xml::service::add_mapping_on(&mut **tx, &mapping).await?;
     }
     Ok(())
-}
-
-async fn table_exists(
-    tx: &mut Transaction<'_, Postgres>,
-    schema_id: i64,
-    table: &str,
-) -> Result<bool, Status> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM table_definitions
-                        WHERE schema_id = $1 AND canonical_table_name = $2 AND deleted = FALSE)",
-    )
-    .bind(schema_id)
-    .bind(common::alias::canonical_table_name(table))
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(crate::error::internal)
-}
-
-type Columns = Vec<(String, &'static str)>;
-
-fn typed(pairs: &[(&str, &'static str)]) -> Columns {
-    pairs
-        .iter()
-        .map(|(name, field_type)| (name.to_string(), *field_type))
-        .collect()
-}
-
-fn text(names: &[&str]) -> Columns {
-    names.iter().map(|name| (name.to_string(), "text")).collect()
 }
 
 const ADDRESS_PARTS: [(&str, &str); 7] = [
@@ -110,229 +435,6 @@ const ADDRESS_PARTS: [(&str, &str); 7] = [
     ("cac:AddressLine/cbc:Line", "address line 3"),
     ("cac:Country/cbc:IdentificationCode", "country"),
 ];
-
-fn address_columns(who: &str) -> Columns {
-    ADDRESS_PARTS
-        .iter()
-        .map(|(_, part)| (format!("{who} {part}"), "text"))
-        .collect()
-}
-
-/// An allowance or charge; on the document level it has a VAT category.
-fn charge_columns(link: (&str, &'static str), vat: bool) -> Columns {
-    let mut columns = typed(&[
-        link,
-        ("Charge", "text"),
-        ("Reason code", "text"),
-        ("Reason", "text"),
-        ("Percentage", "numeric"),
-        ("Amount", "numeric"),
-        ("Base amount", "numeric"),
-        ("Currency", "text"),
-    ]);
-    if vat {
-        columns.extend(typed(&[("VAT category", "text"), ("VAT rate", "numeric")]));
-    }
-    columns
-}
-
-/// The tables in creation order, so each link finds its target.
-fn tables() -> Vec<(&'static str, Columns)> {
-    let invoice = "link(received_invoices)";
-    let line = "link(received_invoice_lines)";
-
-    let mut header = typed(&[
-        ("Specification ID", "text"),
-        ("Business process", "text"),
-        ("Number", "text"),
-        ("Issue date", "date"),
-        ("Due date", "date"),
-        ("Type code", "text"),
-        ("Note", "text"),
-        ("VAT point date", "date"),
-        ("Currency code", "text"),
-        ("VAT currency code", "text"),
-        ("Buyer accounting reference", "text"),
-        ("Buyer reference", "text"),
-        ("Period start", "date"),
-        ("Period end", "date"),
-        ("VAT point date code", "text"),
-        ("Order reference", "text"),
-        ("Sales order reference", "text"),
-        ("Despatch advice reference", "text"),
-        ("Receiving advice reference", "text"),
-        ("Tender or lot reference", "text"),
-        ("Contract reference", "text"),
-        ("Project reference", "text"),
-        ("Seller electronic address", "text"),
-        ("Seller electronic address scheme", "text"),
-        ("Seller trading name", "text"),
-    ]);
-    header.extend(address_columns("Seller"));
-    header.extend(text(&[
-        "Seller name",
-        "Seller registration ID",
-        "Seller registration ID scheme",
-        "Seller legal information",
-        "Seller contact",
-        "Seller phone",
-        "Seller email",
-        "Buyer electronic address",
-        "Buyer electronic address scheme",
-        "Buyer identifier",
-        "Buyer identifier scheme",
-        "Buyer trading name",
-    ]));
-    header.extend(address_columns("Buyer"));
-    header.extend(text(&[
-        "Buyer VAT ID",
-        "Buyer name",
-        "Buyer registration ID",
-        "Buyer registration ID scheme",
-        "Buyer contact",
-        "Buyer phone",
-        "Buyer email",
-        "Payee identifier",
-        "Payee identifier scheme",
-        "Payee name",
-        "Payee registration ID",
-        "Payee registration ID scheme",
-        "Tax representative name",
-    ]));
-    header.extend(address_columns("Tax representative"));
-    header.extend(typed(&[
-        ("Tax representative VAT ID", "text"),
-        ("Delivery date", "date"),
-        ("Delivery location ID", "text"),
-        ("Delivery location ID scheme", "text"),
-    ]));
-    header.extend(address_columns("Delivery"));
-    header.extend(typed(&[
-        ("Delivery party name", "text"),
-        ("Payment terms", "text"),
-        ("Line total", "numeric"),
-        ("Tax exclusive total", "numeric"),
-        ("Tax inclusive total", "numeric"),
-        ("Allowance total", "numeric"),
-        ("Charge total", "numeric"),
-        ("Prepaid amount", "numeric"),
-        ("Rounding amount", "numeric"),
-        ("Payable amount", "numeric"),
-    ]));
-
-    vec![
-        (INVOICES, header),
-        (
-            "received_invoice_seller_ids",
-            typed(&[("Invoice", invoice), ("Identifier", "text"), ("Scheme", "text")]),
-        ),
-        (
-            "received_invoice_seller_tax_ids",
-            typed(&[("Invoice", invoice), ("Tax ID", "text"), ("Tax scheme", "text")]),
-        ),
-        (
-            "received_invoice_references",
-            typed(&[("Invoice", invoice), ("Invoice number", "text"), ("Issue date", "date")]),
-        ),
-        (
-            "received_invoice_documents",
-            typed(&[
-                ("Invoice", invoice),
-                ("Document ID", "text"),
-                ("Document ID scheme", "text"),
-                ("Type code", "text"),
-                ("Description", "text"),
-                ("Content", "text"),
-                ("MIME type", "text"),
-                ("File name", "text"),
-                ("URI", "text"),
-            ]),
-        ),
-        (
-            "received_invoice_payments",
-            typed(&[
-                ("Invoice", invoice),
-                ("Means code", "text"),
-                ("Means name", "text"),
-                ("Due date", "date"),
-                ("Payment ID", "text"),
-                ("Card number", "text"),
-                ("Card network", "text"),
-                ("Card holder", "text"),
-                ("Account", "text"),
-                ("Account name", "text"),
-                ("Bank", "text"),
-                ("Mandate reference", "text"),
-                ("Debited account", "text"),
-            ]),
-        ),
-        ("received_invoice_charges", charge_columns(("Invoice", invoice), true)),
-        (
-            "received_invoice_tax_totals",
-            typed(&[("Invoice", invoice), ("Tax amount", "numeric"), ("Currency", "text")]),
-        ),
-        (
-            "received_invoice_vat",
-            typed(&[
-                ("Tax total", "link(received_invoice_tax_totals)"),
-                ("Taxable amount", "numeric"),
-                ("Tax amount", "numeric"),
-                ("Currency", "text"),
-                ("VAT category", "text"),
-                ("VAT rate", "numeric"),
-                ("Exemption reason code", "text"),
-                ("Exemption reason", "text"),
-            ]),
-        ),
-        (
-            "received_invoice_lines",
-            typed(&[
-                ("Invoice", invoice),
-                ("Line ID", "text"),
-                ("Note", "text"),
-                ("Quantity", "numeric"),
-                ("Unit", "text"),
-                ("Line amount", "numeric"),
-                ("Currency", "text"),
-                ("Buyer accounting reference", "text"),
-                ("Period start", "date"),
-                ("Period end", "date"),
-                ("Order line reference", "text"),
-                ("Object ID", "text"),
-                ("Object ID scheme", "text"),
-                ("Object type code", "text"),
-                ("Description", "text"),
-                ("Item", "text"),
-                ("Buyer item ID", "text"),
-                ("Seller item ID", "text"),
-                ("Standard item ID", "text"),
-                ("Standard item ID scheme", "text"),
-                ("Origin country", "text"),
-                ("VAT category", "text"),
-                ("VAT rate", "numeric"),
-                ("Price", "numeric"),
-                ("Base quantity", "numeric"),
-                ("Base quantity unit", "text"),
-                ("Price discount", "numeric"),
-                ("Gross price", "numeric"),
-            ]),
-        ),
-        ("received_invoice_line_charges", charge_columns(("Line", line), false)),
-        (
-            "received_invoice_line_classes",
-            typed(&[
-                ("Line", line),
-                ("Code", "text"),
-                ("Scheme", "text"),
-                ("Scheme version", "text"),
-            ]),
-        ),
-        (
-            "received_invoice_line_properties",
-            typed(&[("Line", line), ("Name", "text"), ("Value", "text")]),
-        ),
-    ]
-}
 
 fn node(path: &str, column: &str) -> xml_api::XmlMappingNode {
     xml_api::XmlMappingNode {
@@ -415,7 +517,8 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
         ]);
     }
     let attachment = |rest: &str| format!("cac:AdditionalDocumentReference/cac:Attachment/{rest}");
-    let preceding = |rest: &str| format!("cac:BillingReference/cac:InvoiceDocumentReference/{rest}");
+    let preceding =
+        |rest: &str| format!("cac:BillingReference/cac:InvoiceDocumentReference/{rest}");
     nodes.extend([
         node("cbc:DocumentCurrencyCode", "Currency code"),
         node("cbc:TaxCurrencyCode", "VAT currency code"),
@@ -531,7 +634,7 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
         node(&payment("cac:CardAccount/cbc:PrimaryAccountNumberID"), "Card number"),
         node(&payment("cac:CardAccount/cbc:NetworkID"), "Card network"),
         node(&payment("cac:CardAccount/cbc:HolderName"), "Card holder"),
-        node(&payment("cac:PayeeFinancialAccount/cbc:ID"), "Account"),
+        node(&payment("cac:PayeeFinancialAccount/cbc:ID"), "Account number"),
         node(&payment("cac:PayeeFinancialAccount/cbc:Name"), "Account name"),
         node(
             &payment("cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID"),

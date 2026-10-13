@@ -1776,13 +1776,23 @@ mod database {
   </cac:CreditNoteLine>
 </CreditNote>"#;
 
-    /// Switching the module on creates the received tables and mappings;
-    /// switching it off and on again keeps what the user changed.
+    /// Switching the module on shows its received tables and adds their
+    /// mappings; switching it off and on again keeps what the user changed.
     #[sqlx::test(migrations = false)]
     async fn switching_the_module_on_creates_the_received_tables(pool: sqlx::PgPool) {
         use crate::modules::xml::service as xml_service;
 
         let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        let owners: Vec<String> = sqlx::query_scalar(
+            "SELECT binding.owner_module FROM table_definitions definition
+             JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+             WHERE definition.table_name LIKE 'received\\_%' AND definition.deleted = FALSE",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(owners.len(), 13);
+        assert!(owners.iter().all(|owner| owner == "einvoicing"), "{owners:?}");
         let mut names = xml_service::list_mappings(&db, PROFILE)
             .await
             .unwrap()

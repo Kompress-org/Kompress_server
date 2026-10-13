@@ -2078,6 +2078,18 @@ async fn apply_blueprint(
     let mut ids = initial.table_ids;
     crate::capabilities::runtime::configuration::activate_profile(tx, target_schema_id, target)
         .await?;
+    let enabled = plan
+        .enable_modules
+        .iter()
+        .map(|operation| operation.module.as_str())
+        .collect::<Vec<_>>();
+    crate::capabilities::runtime::configuration::enable_modules(
+        tx,
+        target_schema_id,
+        target,
+        &enabled,
+    )
+    .await?;
 
     let module_tables = sqlx::query_as::<_, (String, i64)>(
         "SELECT definition.table_name, definition.id FROM table_definitions definition

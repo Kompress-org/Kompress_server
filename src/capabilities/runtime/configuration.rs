@@ -475,6 +475,28 @@ pub(crate) async fn activate_profile(
     Ok(())
 }
 
+/// Runs the switch-on step of the given modules, which are selected and
+/// activated already. For a blueprint import that turns modules on.
+pub(crate) async fn enable_modules(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    profile_name: &str,
+    module_ids: &[&str],
+) -> Result<(), Status> {
+    let selected = for_profile_on(&mut **tx, profile_name).await?;
+    let context = ModuleContext {
+        schema_id,
+        profile_name,
+        global: profile_name == GLOBAL_SCHEMA_NAME,
+    };
+    for module in &selected.entries {
+        if module_ids.contains(&module.id()) {
+            module.enabled(tx, context).await?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn lock_configuration(tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(SELECTION_LOCK)
