@@ -796,8 +796,9 @@ mod database {
             channel: CHANNEL.into(),
             record_id: invoice,
             resend: false,
+            archive: false,
         };
-        let error = service::send_document(&db, &send, date(2027, 1, 10))
+        let error = service::send_document(&db, &send, None, date(2027, 1, 10))
             .await
             .unwrap_err();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
@@ -825,7 +826,7 @@ mod database {
         .unwrap();
         assert_eq!(listed.headers["authorization"], "");
 
-        let sent = service::send_document(&db, &send, date(2027, 1, 10))
+        let sent = service::send_document(&db, &send, None, date(2027, 1, 10))
             .await
             .unwrap();
         let delivery = sent.delivery.unwrap();
@@ -839,7 +840,7 @@ mod database {
         assert!(request.ends_with(EXPECTED), "{request}");
 
         // A second send needs an explicit resend.
-        let again = service::send_document(&db, &send, date(2027, 1, 10))
+        let again = service::send_document(&db, &send, None, date(2027, 1, 10))
             .await
             .unwrap();
         assert!(again.delivery.is_none());
@@ -861,7 +862,7 @@ mod database {
         ] {
             let (url, _request) = endpoint(answer).await;
             service::put_channel(&db, configure(&url, keep())).await.unwrap();
-            let delivery = service::send_document(&db, &resend, date(2027, 1, 10))
+            let delivery = service::send_document(&db, &resend, None, date(2027, 1, 10))
                 .await
                 .unwrap()
                 .delivery
@@ -873,7 +874,7 @@ mod database {
         let unreachable = format!("http://{}/", closed.local_addr().unwrap());
         drop(closed);
         service::put_channel(&db, configure(&unreachable, keep())).await.unwrap();
-        let delivery = service::send_document(&db, &resend, date(2027, 1, 10))
+        let delivery = service::send_document(&db, &resend, None, date(2027, 1, 10))
             .await
             .unwrap()
             .delivery
@@ -883,6 +884,45 @@ mod database {
         let deliveries = service::list_deliveries(&db, customer, CHANNEL, 0).await.unwrap();
         assert_eq!(deliveries.len(), 4);
 
+        // Keeping a sent document is asked for per send, and needs the archive.
+        let archived = api::SendDocumentRequest {
+            archive: true,
+            ..resend.clone()
+        };
+        let error = service::send_document(&db, &archived, None, date(2027, 1, 10))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        crate::capabilities::runtime::configuration::set_configuration(
+            &db,
+            td::SetModuleConfigurationRequest {
+                scope: Some(td::ModuleScope {
+                    target: Some(td::module_scope::Target::ProfileName(customer.into())),
+                }),
+                enabled_modules: vec!["xml".into(), "einvoicing".into(), "legal_archive".into()],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let (url, _request) = endpoint("202 Accepted").await;
+        service::put_channel(&db, configure(&url, keep())).await.unwrap();
+        let sent = service::send_document(&db, &archived, Some(writer.actor), date(2027, 1, 10))
+            .await
+            .unwrap();
+        let entry = crate::modules::legal_archive::service::get_entry(
+            &db,
+            customer,
+            sent.archive_id.unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(entry.content, EXPECTED.as_bytes());
+        assert_eq!(entry.media_type, "application/xml");
+        assert_eq!(entry.source.unwrap().table_name, "einvoices");
+        assert!(entry.search_text.contains("FA-2027-0001"), "{}", entry.search_text);
+        assert_eq!(entry.archived_by, writer.actor.to_string());
+
         // An error blocks sending; nothing reaches the endpoint.
         let incomplete = insert(&db, customer, "einvoices", &[("Number", "FA-2027-0002")]).await;
         let blocked = service::send_document(
@@ -891,6 +931,7 @@ mod database {
                 record_id: incomplete,
                 ..send.clone()
             },
+            None,
             date(2027, 1, 10),
         )
         .await

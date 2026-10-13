@@ -4,12 +4,13 @@ use common::proto::komp_ac::einvoicing as api;
 use jiff::civil::Date;
 use sqlx::PgConnection;
 use tonic::Status;
+use uuid::Uuid;
 
 use super::format::{Checked, Format};
-use super::storage::{self, Channel, NewDelivery};
+use super::storage::{self, Channel, DeliveryStatus, NewDelivery};
 use super::transport;
 use crate::db::DatabaseContext;
-use crate::modules::xml;
+use crate::modules::{legal_archive, xml};
 
 /// The profile's schema id, if both this module and XML are enabled for it.
 pub(crate) async fn require_enabled(
@@ -110,7 +111,10 @@ pub(crate) async fn channel_mapping(
 }
 
 struct Prepared {
+    schema_id: i64,
     channel: Channel,
+    /// The table of the sent record.
+    table_id: i64,
     xml: String,
     checked: Checked,
     already_sent: bool,
@@ -143,12 +147,15 @@ async fn prepare(
     let schema_id = require_enabled(&mut tx, profile).await?;
     let channel = storage::load_channel(&mut tx, schema_id, channel).await?;
     let (_, format) = storage::load_format(&mut tx, &channel.format).await?;
-    let xml = xml::service::export_on(&mut tx, schema_id, &channel.mapping, record_id).await?;
+    let (xml, table_id) =
+        xml::service::export_record_on(&mut tx, schema_id, &channel.mapping, record_id).await?;
     let already_sent = storage::already_sent(&mut tx, channel.id, record_id).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
     let checked = format.check(&xml::parse(&xml)?, today);
     Ok(Prepared {
+        schema_id,
         channel,
+        table_id,
         xml,
         checked,
         already_sent,
@@ -169,11 +176,17 @@ pub(crate) async fn check_document(
 
 /// Sends a record unless its check found errors or it was already sent.
 /// Without a delivery in the answer nothing was sent; the check says why.
+/// With `archive`, an accepted document is kept in the legal archive.
 pub(crate) async fn send_document(
     db: &DatabaseContext,
     request: &api::SendDocumentRequest,
+    actor: Option<Uuid>,
     today: Date,
 ) -> Result<api::SendDocumentResponse, Status> {
+    if request.archive {
+        let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+        legal_archive::service::require_enabled(&mut connection, &request.profile_name).await?;
+    }
     let prepared = prepare(
         db,
         &request.profile_name,
@@ -187,6 +200,7 @@ pub(crate) async fn send_document(
         return Ok(api::SendDocumentResponse {
             check: Some(check),
             delivery: None,
+            archive_id: None,
         });
     }
     let channel = &prepared.channel;
@@ -207,9 +221,9 @@ pub(crate) async fn send_document(
     let document_sha256 = crate::digest::sha256_hex(prepared.xml.as_bytes());
     let outcome =
         transport::post(&channel.endpoint, &channel.headers, prepared.xml.clone()).await;
-    let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let id = storage::record_delivery(
-        &mut connection,
+        &mut tx,
         NewDelivery {
             channel_id: channel.id,
             record_id: request.record_id,
@@ -220,14 +234,45 @@ pub(crate) async fn send_document(
         },
     )
     .await?;
-    let delivery = storage::deliveries(&mut connection, channel, Some(request.record_id))
+    let delivery = storage::deliveries(&mut tx, channel, Some(request.record_id))
         .await?
         .into_iter()
         .find(|delivery| delivery.id == id)
         .ok_or_else(|| crate::error::internal("the recorded delivery is missing"))?;
+    let archive_id = if request.archive && outcome.status == DeliveryStatus::Accepted {
+        Some(
+            legal_archive::service::store_on(
+                &mut tx,
+                prepared.schema_id,
+                legal_archive::service::Store {
+                    kind: legal_archive::EntryKind::Xml,
+                    title: format!("{} {}", channel.name, request.record_id),
+                    media_type: "application/xml".into(),
+                    content: prepared.xml.into_bytes(),
+                    search_text: String::new(),
+                    source: Some((prepared.table_id, request.record_id)),
+                    metadata: serde_json::json!({
+                        "channel": channel.name,
+                        "format": channel.format,
+                        "mapping": channel.mapping,
+                        "endpoint": channel.endpoint,
+                        "delivery_id": delivery.id,
+                        "http_status": delivery.http_status,
+                        "response": delivery.response,
+                    }),
+                    archived_by: actor,
+                },
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    tx.commit().await.map_err(crate::error::internal)?;
     Ok(api::SendDocumentResponse {
         check: Some(check),
         delivery: Some(delivery),
+        archive_id,
     })
 }
 

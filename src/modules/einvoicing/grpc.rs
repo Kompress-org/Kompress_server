@@ -149,11 +149,21 @@ impl Einvoicing for EinvoicingService {
         request: Request<SendDocumentRequest>,
     ) -> Result<Response<SendDocumentResponse>, Status> {
         let input = request.get_ref();
-        let (_, today) = self
+        let (actor, today) = self
             .authorize_document(&request, &input.profile_name, &input.channel)
             .await?;
+        if input.archive {
+            authorize_table_action(
+                &self.db_pool,
+                &request,
+                &input.profile_name,
+                crate::modules::legal_archive::TABLE,
+                action::INSERT,
+            )
+            .await?;
+        }
         Ok(Response::new(
-            service::send_document(&self.db_pool, input, today).await?,
+            service::send_document(&self.db_pool, input, Some(actor), today).await?,
         ))
     }
 
