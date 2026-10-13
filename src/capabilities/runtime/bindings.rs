@@ -17,6 +17,7 @@ use crate::modules::financial_reports_basic::ReportsCapability;
 use crate::modules::inventory_valuation::InventoryValuationCapability;
 use crate::modules::posting_templates::PostingTemplatesCapability;
 use crate::modules::xml::XmlCapability;
+use crate::modules::einvoicing::EinvoicingCapability;
 use crate::modules::pricing::PricingCapability;
 use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
 
@@ -117,6 +118,7 @@ pub(crate) enum ModuleValueBinding {
     FinancialReports(<ReportsCapability as Capability>::ValueBinding),
     PostingTemplates(<PostingTemplatesCapability as Capability>::ValueBinding),
     Xml(<XmlCapability as Capability>::ValueBinding),
+    Einvoicing(<EinvoicingCapability as Capability>::ValueBinding),
     BankReconciliation(<BankReconciliationCapability as Capability>::ValueBinding),
     SingleEntryAccounting(<SingleEntryAccountingCapability as Capability>::ValueBinding),
     Companies(<CompaniesCapability as Capability>::ValueBinding),
@@ -134,6 +136,7 @@ impl ModuleValueBinding {
             Self::FinancialReports(module) => ValueBinding::add_input_names(module, names),
             Self::PostingTemplates(module) => ValueBinding::add_input_names(module, names),
             Self::Xml(module) => ValueBinding::add_input_names(module, names),
+            Self::Einvoicing(module) => ValueBinding::add_input_names(module, names),
             Self::BankReconciliation(module) => ValueBinding::add_input_names(module, names),
             Self::SingleEntryAccounting(module) => ValueBinding::add_input_names(module, names),
             Self::Companies(module) => ValueBinding::add_input_names(module, names),
@@ -151,6 +154,7 @@ impl ModuleValueBinding {
             Self::FinancialReports(module) => ValueBinding::import_binding(module),
             Self::PostingTemplates(module) => ValueBinding::import_binding(module),
             Self::Xml(module) => ValueBinding::import_binding(module),
+            Self::Einvoicing(module) => ValueBinding::import_binding(module),
             Self::BankReconciliation(module) => ValueBinding::import_binding(module),
             Self::SingleEntryAccounting(module) => ValueBinding::import_binding(module),
             Self::Companies(module) => ValueBinding::import_binding(module),
@@ -168,6 +172,7 @@ impl ModuleValueBinding {
             Self::FinancialReports(module) => ValueBinding::expose_name(module, name),
             Self::PostingTemplates(module) => ValueBinding::expose_name(module, name),
             Self::Xml(module) => ValueBinding::expose_name(module, name),
+            Self::Einvoicing(module) => ValueBinding::expose_name(module, name),
             Self::BankReconciliation(module) => ValueBinding::expose_name(module, name),
             Self::SingleEntryAccounting(module) => ValueBinding::expose_name(module, name),
             Self::Companies(module) => ValueBinding::expose_name(module, name),
@@ -203,6 +208,9 @@ impl ModuleValueBinding {
                 ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
             }
             Self::Xml(module) => {
+                ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
+            }
+            Self::Einvoicing(module) => {
                 ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
             }
             Self::BankReconciliation(module) => {
@@ -249,6 +257,9 @@ impl ModuleValueBinding {
                 ValueBinding::expose_search_output(module, pool, profile_name, data).await
             }
             Self::Xml(module) => {
+                ValueBinding::expose_search_output(module, pool, profile_name, data).await
+            }
+            Self::Einvoicing(module) => {
                 ValueBinding::expose_search_output(module, pool, profile_name, data).await
             }
             Self::BankReconciliation(module) => {
@@ -345,6 +356,17 @@ impl ModuleValueBinding {
                 .await
             }
             Self::Xml(module) => {
+                ValueBinding::decorate_read_response(
+                    module,
+                    pool,
+                    profile_name,
+                    table_definition_id,
+                    record_id,
+                    response,
+                )
+                .await
+            }
+            Self::Einvoicing(module) => {
                 ValueBinding::decorate_read_response(
                     module,
                     pool,

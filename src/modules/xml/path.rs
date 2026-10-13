@@ -119,13 +119,6 @@ impl Path {
             attribute,
         })
     }
-
-    pub(crate) fn names(&self) -> impl Iterator<Item = &Name> {
-        self.elements
-            .iter()
-            .map(|step| &step.name)
-            .chain(self.attribute.iter())
-    }
 }
 
 impl fmt::Display for Path {

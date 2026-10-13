@@ -18,6 +18,7 @@ use crate::modules::financial_reports_basic::ReportsCapability;
 use crate::modules::inventory_valuation::InventoryValuationCapability;
 use crate::modules::posting_templates::PostingTemplatesCapability;
 use crate::modules::xml::XmlCapability;
+use crate::modules::einvoicing::EinvoicingCapability;
 use crate::modules::pricing::PricingCapability;
 use crate::modules::sales::SalesCapability;
 use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
@@ -78,6 +79,10 @@ pub(crate) enum ModuleDefinition {
         XmlCapability,
         Option<<XmlCapability as Capability>::DefinitionState>,
     ),
+    Einvoicing(
+        EinvoicingCapability,
+        Option<<EinvoicingCapability as Capability>::DefinitionState>,
+    ),
     Eshop(
         EshopCapability,
         Option<<EshopCapability as Capability>::DefinitionState>,
@@ -118,6 +123,7 @@ impl std::fmt::Debug for ModuleDefinition {
             Self::FinancialReports(_, _) => formatter.write_str("FinancialReports"),
             Self::PostingTemplates(_, _) => formatter.write_str("PostingTemplates"),
             Self::Xml(_, _) => formatter.write_str("Xml"),
+            Self::Einvoicing(_, _) => formatter.write_str("Einvoicing"),
             Self::Eshop(_, _) => formatter.write_str("Eshop"),
             Self::BankReconciliation(_, _) => formatter.write_str("BankReconciliation"),
             Self::SingleEntryAccounting(_, _) => formatter.write_str("SingleEntryAccounting"),
@@ -157,6 +163,10 @@ pub(crate) enum ModuleWriteState {
     Xml(
         XmlCapability,
         Option<<XmlCapability as Capability>::WriteState>,
+    ),
+    Einvoicing(
+        EinvoicingCapability,
+        Option<<EinvoicingCapability as Capability>::WriteState>,
     ),
     Eshop(
         EshopCapability,
@@ -198,6 +208,7 @@ impl std::fmt::Debug for ModuleWriteState {
             Self::FinancialReports(_, _) => formatter.write_str("FinancialReports"),
             Self::PostingTemplates(_, _) => formatter.write_str("PostingTemplates"),
             Self::Xml(_, _) => formatter.write_str("Xml"),
+            Self::Einvoicing(_, _) => formatter.write_str("Einvoicing"),
             Self::Eshop(_, _) => formatter.write_str("Eshop"),
             Self::BankReconciliation(_, _) => formatter.write_str("BankReconciliation"),
             Self::SingleEntryAccounting(_, _) => formatter.write_str("SingleEntryAccounting"),
@@ -234,6 +245,10 @@ pub(crate) enum ModuleWriteOutput {
     Xml(
         XmlCapability,
         <XmlCapability as Capability>::WriteOutput,
+    ),
+    Einvoicing(
+        EinvoicingCapability,
+        <EinvoicingCapability as Capability>::WriteOutput,
     ),
     Eshop(
         EshopCapability,
@@ -275,6 +290,7 @@ impl std::fmt::Debug for ModuleWriteOutput {
             Self::FinancialReports(_, _) => formatter.write_str("FinancialReports"),
             Self::PostingTemplates(_, _) => formatter.write_str("PostingTemplates"),
             Self::Xml(_, _) => formatter.write_str("Xml"),
+            Self::Einvoicing(_, _) => formatter.write_str("Einvoicing"),
             Self::Eshop(_, _) => formatter.write_str("Eshop"),
             Self::BankReconciliation(_, _) => formatter.write_str("BankReconciliation"),
             Self::SingleEntryAccounting(_, _) => formatter.write_str("SingleEntryAccounting"),
@@ -296,6 +312,7 @@ impl ModuleDefinition {
             Self::FinancialReports(module, _) => module.id(),
             Self::PostingTemplates(module, _) => module.id(),
             Self::Xml(module, _) => module.id(),
+            Self::Einvoicing(module, _) => module.id(),
             Self::Eshop(module, _) => module.id(),
             Self::BankReconciliation(module, _) => module.id(),
             Self::SingleEntryAccounting(module, _) => module.id(),
@@ -327,6 +344,9 @@ impl ModuleDefinition {
                 Capability::definition_column_names(module, state.as_ref(), names)
             }
             Self::Xml(module, state) => {
+                Capability::definition_column_names(module, state.as_ref(), names)
+            }
+            Self::Einvoicing(module, state) => {
                 Capability::definition_column_names(module, state.as_ref(), names)
             }
             Self::Eshop(module, state) => {
@@ -374,6 +394,9 @@ impl ModuleDefinition {
                 Capability::column_policy(module, column, state.as_ref())
             }
             Self::Xml(module, state) => {
+                Capability::column_policy(module, column, state.as_ref())
+            }
+            Self::Einvoicing(module, state) => {
                 Capability::column_policy(module, column, state.as_ref())
             }
             Self::Eshop(module, state) => Capability::column_policy(module, column, state.as_ref()),
@@ -425,6 +448,9 @@ impl ModuleDefinition {
             Self::Xml(module, state) => {
                 Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
             }
+            Self::Einvoicing(module, state) => {
+                Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
+            }
             Self::Eshop(module, state) => {
                 Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
             }
@@ -474,6 +500,9 @@ impl ModuleWriteState {
             Self::Xml(module, state) => {
                 Capability::storage_error(module, error, state.as_ref())
             }
+            Self::Einvoicing(module, state) => {
+                Capability::storage_error(module, error, state.as_ref())
+            }
             Self::Eshop(module, state) => Capability::storage_error(module, error, state.as_ref()),
             Self::BankReconciliation(module, state) => {
                 Capability::storage_error(module, error, state.as_ref())
@@ -517,6 +546,9 @@ impl ModuleWriteOutput {
                 Capability::decorate_response(module, state, response)
             }
             Self::Xml(module, state) => {
+                Capability::decorate_response(module, state, response)
+            }
+            Self::Einvoicing(module, state) => {
                 Capability::decorate_response(module, state, response)
             }
             Self::Eshop(module, state) => Capability::decorate_response(module, state, response),

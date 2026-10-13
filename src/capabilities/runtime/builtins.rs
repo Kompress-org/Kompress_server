@@ -23,6 +23,8 @@ static MODULES: &[Module] = &[
     Module::FinancialReports(crate::modules::financial_reports_basic::ReportsCapability),
     Module::PostingTemplates(crate::modules::posting_templates::PostingTemplatesCapability),
     Module::Xml(crate::modules::xml::XmlCapability),
+    // After xml: its channels reference XML mappings.
+    Module::Einvoicing(crate::modules::einvoicing::EinvoicingCapability),
 ];
 
 pub(crate) fn registry() -> CapabilityRegistry {

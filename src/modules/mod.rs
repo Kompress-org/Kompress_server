@@ -11,6 +11,7 @@ pub mod posting_templates;
 pub mod pricing;
 pub mod single_entry_accounting;
 pub mod xml;
+pub mod einvoicing;
 
 pub mod sales;
 

@@ -1,0 +1,187 @@
+use common::proto::komp_ac::einvoicing::{einvoicing_server::Einvoicing, *};
+use jiff::civil::Date;
+use tonic::{Request, Response, Status};
+use uuid::Uuid;
+
+use super::{presets, service};
+use crate::auth::rbac::{self, action};
+use crate::db::DatabaseContext;
+use crate::tables_data::grpc::{authorize_table_action, load_user_table_preferences};
+
+#[derive(Debug)]
+pub struct EinvoicingService {
+    pub db_pool: DatabaseContext,
+}
+
+impl EinvoicingService {
+    /// Formats are law shared by every profile, so only superadmins change them.
+    async fn require_superadmin<T>(&self, request: &Request<T>) -> Result<(), Status> {
+        if rbac::role_of(&self.db_pool, request).await? != rbac::SUPERADMIN {
+            return Err(crate::i18n::status(
+                tonic::Code::PermissionDenied,
+                "server-0d6a8c3f9e71",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Reading the channel's mapping tables is what rendering a document
+    /// needs. Returns the user and their date today.
+    async fn authorize_document<T>(
+        &self,
+        request: &Request<T>,
+        profile: &str,
+        channel: &str,
+    ) -> Result<(Uuid, Date), Status> {
+        rbac::role_of(&self.db_pool, request).await?;
+        let mapping = service::channel_mapping(&self.db_pool, profile, channel).await?;
+        let mut actor = None;
+        for table in
+            crate::modules::xml::service::mapping_tables(&self.db_pool, profile, &mapping).await?
+        {
+            actor = Some(
+                authorize_table_action(&self.db_pool, request, profile, &table, action::READ)
+                    .await?,
+            );
+        }
+        let actor = actor.ok_or_else(|| crate::error::internal("XML mapping has no tables"))?;
+        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
+        let today = jiff::Timestamp::now()
+            .in_tz(&preferences.timezone)
+            .map_err(crate::error::internal)?
+            .date();
+        Ok((actor, today))
+    }
+}
+
+#[tonic::async_trait]
+impl Einvoicing for EinvoicingService {
+    async fn put_format(
+        &self,
+        request: Request<PutFormatRequest>,
+    ) -> Result<Response<Format>, Status> {
+        self.require_superadmin(&request).await?;
+        let format = request.into_inner().format.unwrap_or_default();
+        Ok(Response::new(service::put_format(&self.db_pool, format).await?))
+    }
+
+    async fn get_format(
+        &self,
+        request: Request<GetFormatRequest>,
+    ) -> Result<Response<Format>, Status> {
+        rbac::role_of(&self.db_pool, &request).await?;
+        Ok(Response::new(
+            service::get_format(&self.db_pool, &request.get_ref().name).await?,
+        ))
+    }
+
+    async fn list_formats(
+        &self,
+        request: Request<ListFormatsRequest>,
+    ) -> Result<Response<ListFormatsResponse>, Status> {
+        rbac::role_of(&self.db_pool, &request).await?;
+        Ok(Response::new(ListFormatsResponse {
+            formats: service::list_formats(&self.db_pool).await?,
+        }))
+    }
+
+    async fn delete_format(
+        &self,
+        request: Request<DeleteFormatRequest>,
+    ) -> Result<Response<DeleteFormatResponse>, Status> {
+        self.require_superadmin(&request).await?;
+        service::delete_format(&self.db_pool, &request.get_ref().name).await?;
+        Ok(Response::new(DeleteFormatResponse {}))
+    }
+
+    async fn put_channel(
+        &self,
+        request: Request<PutChannelRequest>,
+    ) -> Result<Response<Channel>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let channel = request.into_inner().channel.unwrap_or_default();
+        Ok(Response::new(service::put_channel(&self.db_pool, channel).await?))
+    }
+
+    async fn list_channels(
+        &self,
+        request: Request<ListChannelsRequest>,
+    ) -> Result<Response<ListChannelsResponse>, Status> {
+        rbac::role_of(&self.db_pool, &request).await?;
+        Ok(Response::new(ListChannelsResponse {
+            channels: service::list_channels(&self.db_pool, &request.get_ref().profile_name)
+                .await?,
+        }))
+    }
+
+    async fn delete_channel(
+        &self,
+        request: Request<DeleteChannelRequest>,
+    ) -> Result<Response<DeleteChannelResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let input = request.get_ref();
+        service::delete_channel(&self.db_pool, &input.profile_name, &input.name).await?;
+        Ok(Response::new(DeleteChannelResponse {}))
+    }
+
+    async fn check_document(
+        &self,
+        request: Request<CheckDocumentRequest>,
+    ) -> Result<Response<CheckDocumentResponse>, Status> {
+        let input = request.get_ref();
+        let (_, today) = self
+            .authorize_document(&request, &input.profile_name, &input.channel)
+            .await?;
+        Ok(Response::new(
+            service::check_document(
+                &self.db_pool,
+                &input.profile_name,
+                &input.channel,
+                input.record_id,
+                today,
+            )
+            .await?,
+        ))
+    }
+
+    async fn send_document(
+        &self,
+        request: Request<SendDocumentRequest>,
+    ) -> Result<Response<SendDocumentResponse>, Status> {
+        let input = request.get_ref();
+        let (_, today) = self
+            .authorize_document(&request, &input.profile_name, &input.channel)
+            .await?;
+        Ok(Response::new(
+            service::send_document(&self.db_pool, input, today).await?,
+        ))
+    }
+
+    async fn list_deliveries(
+        &self,
+        request: Request<ListDeliveriesRequest>,
+    ) -> Result<Response<ListDeliveriesResponse>, Status> {
+        let input = request.get_ref();
+        self.authorize_document(&request, &input.profile_name, &input.channel)
+            .await?;
+        Ok(Response::new(ListDeliveriesResponse {
+            deliveries: service::list_deliveries(
+                &self.db_pool,
+                &input.profile_name,
+                &input.channel,
+                input.record_id,
+            )
+            .await?,
+        }))
+    }
+
+    async fn list_presets(
+        &self,
+        request: Request<ListPresetsRequest>,
+    ) -> Result<Response<ListPresetsResponse>, Status> {
+        rbac::role_of(&self.db_pool, &request).await?;
+        Ok(Response::new(ListPresetsResponse {
+            presets: presets::all(),
+        }))
+    }
+}

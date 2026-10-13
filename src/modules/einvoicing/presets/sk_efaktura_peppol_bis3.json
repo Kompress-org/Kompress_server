@@ -1,0 +1,2338 @@
+{
+  "format": "komp-ac-profile-blueprint",
+  "module_tables": [],
+  "modules": [
+    "xml",
+    "einvoicing"
+  ],
+  "profile": {
+    "description": null,
+    "einvoicing": {
+      "channels": [
+        {
+          "endpoint": "",
+          "format": "Peppol BIS Billing 3.0 (SK eFaktúra)",
+          "headers": [
+            "authorization"
+          ],
+          "mapping": "Peppol invoice",
+          "name": "eFaktúra"
+        }
+      ],
+      "formats": [
+        {
+          "deadline_days": 15,
+          "deadline_path": "cac:Delivery/cbc:ActualDeliveryDate",
+          "description": "Peppol BIS Billing 3.0 invoice as the Slovak eFaktúra requires it. Checks the places the ERP fills; the access point runs the full schematron validation.",
+          "name": "Peppol BIS Billing 3.0 (SK eFaktúra)",
+          "namespaces": [
+            {
+              "prefix": "",
+              "uri": "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
+            },
+            {
+              "prefix": "cac",
+              "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+            },
+            {
+              "prefix": "cbc",
+              "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
+            }
+          ],
+          "root_element": "Invoice",
+          "rules": [
+            {
+              "allowed_values": [
+                "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0"
+              ],
+              "path": "cbc:CustomizationID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cbc:ProfileID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cbc:ID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cbc:IssueDate",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cbc:InvoiceTypeCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "380",
+                "383",
+                "384",
+                "386",
+                "389"
+              ],
+              "path": "cbc:InvoiceTypeCode",
+              "required": false,
+              "severity": "warning"
+            },
+            {
+              "path": "cbc:DocumentCurrencyCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "message": "Peppol needs a buyer reference or an order reference",
+              "path": "cbc:BuyerReference",
+              "required": true,
+              "severity": "warning"
+            },
+            {
+              "path": "cac:AccountingSupplierParty",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "0245"
+              ],
+              "message": "Slovak participants are addressed by DIČ under scheme 0245",
+              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+              "required": false,
+              "severity": "warning"
+            },
+            {
+              "path": "cac:AccountingCustomerParty",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "0245"
+              ],
+              "message": "Slovak participants are addressed by DIČ under scheme 0245",
+              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+              "required": false,
+              "severity": "warning"
+            },
+            {
+              "path": "cac:TaxTotal/cbc:TaxAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:TaxTotal/cac:TaxSubtotal",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:LegalMonetaryTotal/cbc:PayableAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine/cbc:ID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine/cbc:InvoicedQuantity",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine/cbc:InvoicedQuantity/@unitCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine/cbc:LineExtensionAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine/cac:Item/cbc:Name",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine/cac:Price/cbc:PriceAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "S",
+                "Z",
+                "E",
+                "AE",
+                "K",
+                "G",
+                "O",
+                "L",
+                "M"
+              ],
+              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
+              "required": false,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "S",
+                "Z",
+                "E",
+                "AE",
+                "K",
+                "G",
+                "O",
+                "L",
+                "M"
+              ],
+              "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
+              "required": false,
+              "severity": "error"
+            }
+          ]
+        }
+      ]
+    },
+    "is_active": true,
+    "xml_mappings": [
+      {
+        "name": "Peppol invoice",
+        "namespaces": [
+          {
+            "prefix": "",
+            "uri": "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
+          },
+          {
+            "prefix": "cac",
+            "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+          },
+          {
+            "prefix": "cbc",
+            "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
+          }
+        ],
+        "nodes": [
+          {
+            "path": "cbc:CustomizationID",
+            "value": "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0"
+          },
+          {
+            "path": "cbc:ProfileID",
+            "value": "urn:fdc:peppol.eu:2017:poacc:billing:01:1.0"
+          },
+          {
+            "column": "Number",
+            "path": "cbc:ID"
+          },
+          {
+            "column": "Issue date",
+            "path": "cbc:IssueDate"
+          },
+          {
+            "column": "Due date",
+            "path": "cbc:DueDate"
+          },
+          {
+            "column": "Type code",
+            "path": "cbc:InvoiceTypeCode",
+            "value": "380"
+          },
+          {
+            "column": "Note",
+            "path": "cbc:Note"
+          },
+          {
+            "column": "Currency code",
+            "path": "cbc:DocumentCurrencyCode",
+            "value": "EUR"
+          },
+          {
+            "column": "Buyer reference",
+            "path": "cbc:BuyerReference"
+          },
+          {
+            "column": "Electronic address",
+            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID",
+            "via_column": "Seller"
+          },
+          {
+            "column": "Electronic address scheme",
+            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+            "value": "0245",
+            "via_column": "Seller"
+          },
+          {
+            "column": "Street",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:StreetName",
+            "via_column": "Seller"
+          },
+          {
+            "column": "City",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:CityName",
+            "via_column": "Seller"
+          },
+          {
+            "column": "Postal code",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:PostalZone",
+            "via_column": "Seller"
+          },
+          {
+            "column": "Country",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
+            "via_column": "Seller"
+          },
+          {
+            "column": "VAT ID",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID",
+            "via_column": "Seller"
+          },
+          {
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
+            "column": "Name",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
+            "via_column": "Seller"
+          },
+          {
+            "column": "Registration ID",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID",
+            "via_column": "Seller"
+          },
+          {
+            "column": "Electronic address",
+            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID",
+            "via_column": "Buyer"
+          },
+          {
+            "column": "Electronic address scheme",
+            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+            "value": "0245",
+            "via_column": "Buyer"
+          },
+          {
+            "column": "Street",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:StreetName",
+            "via_column": "Buyer"
+          },
+          {
+            "column": "City",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:CityName",
+            "via_column": "Buyer"
+          },
+          {
+            "column": "Postal code",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:PostalZone",
+            "via_column": "Buyer"
+          },
+          {
+            "column": "Country",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
+            "via_column": "Buyer"
+          },
+          {
+            "column": "VAT ID",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID",
+            "via_column": "Buyer"
+          },
+          {
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
+            "column": "Name",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
+            "via_column": "Buyer"
+          },
+          {
+            "column": "Registration ID",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID",
+            "via_column": "Buyer"
+          },
+          {
+            "column": "Delivery date",
+            "path": "cac:Delivery/cbc:ActualDeliveryDate"
+          },
+          {
+            "column": "Payment means",
+            "path": "cac:PaymentMeans/cbc:PaymentMeansCode",
+            "value": "30"
+          },
+          {
+            "column": "Payment ID",
+            "path": "cac:PaymentMeans/cbc:PaymentID"
+          },
+          {
+            "column": "IBAN",
+            "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:ID"
+          },
+          {
+            "column": "Tax total",
+            "path": "cac:TaxTotal/cbc:TaxAmount"
+          },
+          {
+            "column": "Currency code",
+            "path": "cac:TaxTotal/cbc:TaxAmount/@currencyID",
+            "value": "EUR"
+          },
+          {
+            "column": "Invoice",
+            "path": "cac:TaxTotal/cac:TaxSubtotal",
+            "repeat_table": "einvoice_vat"
+          },
+          {
+            "column": "Taxable amount",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount"
+          },
+          {
+            "column": "Currency code",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount/@currencyID",
+            "value": "EUR",
+            "via_column": "Invoice"
+          },
+          {
+            "column": "Tax amount",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount"
+          },
+          {
+            "column": "Currency code",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount/@currencyID",
+            "value": "EUR",
+            "via_column": "Invoice"
+          },
+          {
+            "column": "VAT category",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID"
+          },
+          {
+            "column": "VAT rate",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:Percent"
+          },
+          {
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
+            "column": "Line total",
+            "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount"
+          },
+          {
+            "column": "Currency code",
+            "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount/@currencyID",
+            "value": "EUR"
+          },
+          {
+            "column": "Tax exclusive total",
+            "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount"
+          },
+          {
+            "column": "Currency code",
+            "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount/@currencyID",
+            "value": "EUR"
+          },
+          {
+            "column": "Tax inclusive total",
+            "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount"
+          },
+          {
+            "column": "Currency code",
+            "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount/@currencyID",
+            "value": "EUR"
+          },
+          {
+            "column": "Payable amount",
+            "path": "cac:LegalMonetaryTotal/cbc:PayableAmount"
+          },
+          {
+            "column": "Currency code",
+            "path": "cac:LegalMonetaryTotal/cbc:PayableAmount/@currencyID",
+            "value": "EUR"
+          },
+          {
+            "column": "Invoice",
+            "path": "cac:InvoiceLine",
+            "repeat_table": "einvoice_lines"
+          },
+          {
+            "column": "Line ID",
+            "path": "cac:InvoiceLine/cbc:ID"
+          },
+          {
+            "column": "Quantity",
+            "path": "cac:InvoiceLine/cbc:InvoicedQuantity"
+          },
+          {
+            "column": "Unit",
+            "path": "cac:InvoiceLine/cbc:InvoicedQuantity/@unitCode",
+            "value": "C62"
+          },
+          {
+            "column": "Line amount",
+            "path": "cac:InvoiceLine/cbc:LineExtensionAmount"
+          },
+          {
+            "column": "Currency code",
+            "path": "cac:InvoiceLine/cbc:LineExtensionAmount/@currencyID",
+            "value": "EUR",
+            "via_column": "Invoice"
+          },
+          {
+            "column": "Item",
+            "path": "cac:InvoiceLine/cac:Item/cbc:Name"
+          },
+          {
+            "column": "VAT category",
+            "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID"
+          },
+          {
+            "column": "VAT rate",
+            "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:Percent"
+          },
+          {
+            "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
+            "column": "Unit price",
+            "path": "cac:InvoiceLine/cac:Price/cbc:PriceAmount"
+          },
+          {
+            "column": "Currency code",
+            "path": "cac:InvoiceLine/cac:Price/cbc:PriceAmount/@currencyID",
+            "value": "EUR",
+            "via_column": "Invoice"
+          }
+        ],
+        "root": "Invoice",
+        "table": "einvoices"
+      }
+    ]
+  },
+  "reports": [],
+  "source_profile": "sk_efaktura",
+  "tables": [
+    {
+      "columns": [
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Invoice",
+          "field_type": "link(einvoices)",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 1,
+          "physical_name": "1",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Line ID",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 2,
+          "physical_name": "2",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Item",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 3,
+          "physical_name": "3",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Quantity",
+          "field_type": "numeric",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 4,
+          "physical_name": "4",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Unit",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 5,
+          "physical_name": "5",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Unit price",
+          "field_type": "numeric",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 6,
+          "physical_name": "6",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Line amount",
+          "field_type": "numeric",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 7,
+          "physical_name": "7",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "VAT category",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 8,
+          "physical_name": "8",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "VAT rate",
+          "field_type": "numeric",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 9,
+          "physical_name": "9",
+          "quantity_ledger": false,
+          "rounding": "none"
+        }
+      ],
+      "columns_json": [
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "link(einvoices)",
+          "linked_value": null,
+          "name": "Invoice",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "Line ID",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "Item",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "numeric",
+          "linked_value": null,
+          "name": "Quantity",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "Unit",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "numeric",
+          "linked_value": null,
+          "name": "Unit price",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "numeric",
+          "linked_value": null,
+          "name": "Line amount",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "VAT category",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "numeric",
+          "linked_value": null,
+          "name": "VAT rate",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        }
+      ],
+      "create": true,
+      "default_currency": null,
+      "global": false,
+      "indexes_json": [],
+      "links": [
+        {
+          "physical_column": "1",
+          "target_global": false,
+          "target_table": "einvoices"
+        }
+      ],
+      "name": "einvoice_lines",
+      "projections": [],
+      "root_table": null,
+      "row_display_columns": [],
+      "scripts": [],
+      "validations": [
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "1",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "1",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "2",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "2",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "3",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "3",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "4",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "4",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "5",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "5",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "6",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "6",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "7",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "7",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "8",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "8",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "9",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "9",
+          "locked": false
+        }
+      ]
+    },
+    {
+      "columns": [
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Name",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 1,
+          "physical_name": "1",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Registration ID",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 2,
+          "physical_name": "2",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Tax ID",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 3,
+          "physical_name": "3",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "VAT ID",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 4,
+          "physical_name": "4",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Street",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 5,
+          "physical_name": "5",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "City",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 6,
+          "physical_name": "6",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Postal code",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 7,
+          "physical_name": "7",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Country",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 8,
+          "physical_name": "8",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Electronic address",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 9,
+          "physical_name": "9",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Electronic address scheme",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 10,
+          "physical_name": "10",
+          "quantity_ledger": false,
+          "rounding": "none"
+        }
+      ],
+      "columns_json": [
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "Name",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "Registration ID",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "Tax ID",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "VAT ID",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "Street",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "City",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "Postal code",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "Country",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "Electronic address",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "Electronic address scheme",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        }
+      ],
+      "create": true,
+      "default_currency": null,
+      "global": false,
+      "indexes_json": [],
+      "links": [],
+      "name": "einvoice_parties",
+      "projections": [],
+      "root_table": null,
+      "row_display_columns": [],
+      "scripts": [],
+      "validations": [
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "1",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "1",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "10",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "10",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "2",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "2",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "3",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "3",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "4",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "4",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "5",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "5",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "6",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "6",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "7",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "7",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "8",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "8",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "9",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "9",
+          "locked": false
+        }
+      ]
+    },
+    {
+      "columns": [
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Invoice",
+          "field_type": "link(einvoices)",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 1,
+          "physical_name": "1",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Taxable amount",
+          "field_type": "numeric",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 2,
+          "physical_name": "2",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Tax amount",
+          "field_type": "numeric",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 3,
+          "physical_name": "3",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "VAT category",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 4,
+          "physical_name": "4",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "VAT rate",
+          "field_type": "numeric",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 5,
+          "physical_name": "5",
+          "quantity_ledger": false,
+          "rounding": "none"
+        }
+      ],
+      "columns_json": [
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "link(einvoices)",
+          "linked_value": null,
+          "name": "Invoice",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "numeric",
+          "linked_value": null,
+          "name": "Taxable amount",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "numeric",
+          "linked_value": null,
+          "name": "Tax amount",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "VAT category",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "numeric",
+          "linked_value": null,
+          "name": "VAT rate",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        }
+      ],
+      "create": true,
+      "default_currency": null,
+      "global": false,
+      "indexes_json": [],
+      "links": [
+        {
+          "physical_column": "1",
+          "target_global": false,
+          "target_table": "einvoices"
+        }
+      ],
+      "name": "einvoice_vat",
+      "projections": [],
+      "root_table": null,
+      "row_display_columns": [],
+      "scripts": [],
+      "validations": [
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "1",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "1",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "2",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "2",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "3",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "3",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "4",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "4",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "5",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "5",
+          "locked": false
+        }
+      ]
+    },
+    {
+      "columns": [
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Number",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 1,
+          "physical_name": "1",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Issue date",
+          "field_type": "date",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 2,
+          "physical_name": "2",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Due date",
+          "field_type": "date",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 3,
+          "physical_name": "3",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Delivery date",
+          "field_type": "date",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 4,
+          "physical_name": "4",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Type code",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 5,
+          "physical_name": "5",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Currency code",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 6,
+          "physical_name": "6",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Buyer reference",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 7,
+          "physical_name": "7",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Note",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 8,
+          "physical_name": "8",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Seller",
+          "field_type": "link(einvoice_parties)",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 9,
+          "physical_name": "9",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Buyer",
+          "field_type": "link(einvoice_parties)",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 10,
+          "physical_name": "10",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Payment means",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 11,
+          "physical_name": "11",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "IBAN",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 12,
+          "physical_name": "12",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Payment ID",
+          "field_type": "text",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 13,
+          "physical_name": "13",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Line total",
+          "field_type": "numeric",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 14,
+          "physical_name": "14",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Tax exclusive total",
+          "field_type": "numeric",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 15,
+          "physical_name": "15",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Tax total",
+          "field_type": "numeric",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 16,
+          "physical_name": "16",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Tax inclusive total",
+          "field_type": "numeric",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 17,
+          "physical_name": "17",
+          "quantity_ledger": false,
+          "rounding": "none"
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": null,
+          "display_name": "Payable amount",
+          "field_type": "numeric",
+          "generated_from_physical_column": null,
+          "generated_role": null,
+          "hidden_from_forms": false,
+          "invoice_template_managed": false,
+          "option_aliases": [],
+          "ordinal": 18,
+          "physical_name": "18",
+          "quantity_ledger": false,
+          "rounding": "none"
+        }
+      ],
+      "columns_json": [
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "Number",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "date",
+          "linked_value": null,
+          "name": "Issue date",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "date",
+          "linked_value": null,
+          "name": "Due date",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "date",
+          "linked_value": null,
+          "name": "Delivery date",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "Type code",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "Currency code",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "Buyer reference",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "Note",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "link(einvoice_parties)",
+          "linked_value": null,
+          "name": "Seller",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "link(einvoice_parties)",
+          "linked_value": null,
+          "name": "Buyer",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "Payment means",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "IBAN",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "text",
+          "linked_value": null,
+          "name": "Payment ID",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "numeric",
+          "linked_value": null,
+          "name": "Line total",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "numeric",
+          "linked_value": null,
+          "name": "Tax exclusive total",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "numeric",
+          "linked_value": null,
+          "name": "Tax total",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "numeric",
+          "linked_value": null,
+          "name": "Tax inclusive total",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        },
+        {
+          "boolean_ledger": 0,
+          "currency": "",
+          "field_type": "numeric",
+          "linked_value": null,
+          "name": "Payable amount",
+          "quantity_ledger": false,
+          "required": false,
+          "rounding": 0
+        }
+      ],
+      "create": true,
+      "default_currency": null,
+      "global": false,
+      "indexes_json": [],
+      "links": [
+        {
+          "physical_column": "10",
+          "target_global": false,
+          "target_table": "einvoice_parties"
+        },
+        {
+          "physical_column": "9",
+          "target_global": false,
+          "target_table": "einvoice_parties"
+        }
+      ],
+      "name": "einvoices",
+      "projections": [],
+      "root_table": null,
+      "row_display_columns": [],
+      "scripts": [],
+      "validations": [
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "1",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "1",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "10",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "10",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "11",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "11",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "12",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "12",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "13",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "13",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "14",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "14",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "15",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "15",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "16",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "16",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "17",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "17",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "18",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "18",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "2",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "2",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "3",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "3",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "4",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "4",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "5",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "5",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "6",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "6",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "7",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "7",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "8",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "8",
+          "locked": false
+        },
+        {
+          "config": {
+            "allowed_values": null,
+            "data_key": "9",
+            "external_validation_enabled": false,
+            "limits": null,
+            "locked": false,
+            "mask": null,
+            "pattern": null,
+            "required": false
+          },
+          "data_key": "9",
+          "locked": false
+        }
+      ]
+    }
+  ],
+  "version": 4
+}

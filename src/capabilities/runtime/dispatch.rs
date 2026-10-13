@@ -19,6 +19,7 @@ use crate::modules::financial_reports_basic::ReportsCapability;
 use crate::modules::inventory_valuation::InventoryValuationCapability;
 use crate::modules::posting_templates::PostingTemplatesCapability;
 use crate::modules::xml::XmlCapability;
+use crate::modules::einvoicing::EinvoicingCapability;
 use crate::modules::pricing::PricingCapability;
 use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
 
@@ -31,6 +32,7 @@ pub(crate) enum Module {
     FinancialReports(ReportsCapability),
     PostingTemplates(PostingTemplatesCapability),
     Xml(XmlCapability),
+    Einvoicing(EinvoicingCapability),
     Eshop(EshopCapability),
     BankReconciliation(BankReconciliationCapability),
     SingleEntryAccounting(SingleEntryAccountingCapability),
@@ -69,6 +71,9 @@ impl Module {
             Self::Xml(module) => {
                 Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
             }
+            Self::Einvoicing(module) => {
+                Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
+            }
             Self::Eshop(module) => {
                 Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
             }
@@ -102,6 +107,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::supports_inventory_accounting(module),
             Self::PostingTemplates(module) => Capability::supports_inventory_accounting(module),
             Self::Xml(module) => Capability::supports_inventory_accounting(module),
+            Self::Einvoicing(module) => Capability::supports_inventory_accounting(module),
             Self::Eshop(module) => Capability::supports_inventory_accounting(module),
             Self::BankReconciliation(module) => Capability::supports_inventory_accounting(module),
             Self::SingleEntryAccounting(module) => {
@@ -139,6 +145,9 @@ impl Module {
                 Capability::authorize_inventory_accounting_read(module, role, profile)
             }
             Self::Xml(module) => {
+                Capability::authorize_inventory_accounting_read(module, role, profile)
+            }
+            Self::Einvoicing(module) => {
                 Capability::authorize_inventory_accounting_read(module, role, profile)
             }
             Self::Eshop(module) => {
@@ -192,6 +201,9 @@ impl Module {
             Self::Xml(module) => {
                 Capability::inventory_accounting_currency(module, tx, schema_id).await
             }
+            Self::Einvoicing(module) => {
+                Capability::inventory_accounting_currency(module, tx, schema_id).await
+            }
             Self::Eshop(module) => {
                 Capability::inventory_accounting_currency(module, tx, schema_id).await
             }
@@ -243,6 +255,9 @@ impl Module {
             Self::Xml(module) => {
                 Capability::inventory_accounting_revisions(module, tx, schema_id).await
             }
+            Self::Einvoicing(module) => {
+                Capability::inventory_accounting_revisions(module, tx, schema_id).await
+            }
             Self::Eshop(module) => {
                 Capability::inventory_accounting_revisions(module, tx, schema_id).await
             }
@@ -278,6 +293,7 @@ impl Module {
             Self::FinancialReports(module) => module.exclusive_roles(),
             Self::PostingTemplates(module) => module.exclusive_roles(),
             Self::Xml(module) => module.exclusive_roles(),
+            Self::Einvoicing(module) => module.exclusive_roles(),
             Self::Eshop(module) => module.exclusive_roles(),
             Self::BankReconciliation(module) => module.exclusive_roles(),
             Self::SingleEntryAccounting(module) => module.exclusive_roles(),
@@ -297,6 +313,7 @@ impl Module {
             Self::FinancialReports(module) => module.exposed_data(),
             Self::PostingTemplates(module) => module.exposed_data(),
             Self::Xml(module) => module.exposed_data(),
+            Self::Einvoicing(module) => module.exposed_data(),
             Self::Eshop(module) => module.exposed_data(),
             Self::BankReconciliation(module) => module.exposed_data(),
             Self::SingleEntryAccounting(module) => module.exposed_data(),
@@ -316,6 +333,7 @@ impl Module {
             Self::FinancialReports(module) => module.requested_data(),
             Self::PostingTemplates(module) => module.requested_data(),
             Self::Xml(module) => module.requested_data(),
+            Self::Einvoicing(module) => module.requested_data(),
             Self::Eshop(module) => module.requested_data(),
             Self::BankReconciliation(module) => module.requested_data(),
             Self::SingleEntryAccounting(module) => module.requested_data(),
@@ -335,6 +353,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::tables(module),
             Self::PostingTemplates(module) => Capability::tables(module),
             Self::Xml(module) => Capability::tables(module),
+            Self::Einvoicing(module) => Capability::tables(module),
             Self::Eshop(module) => Capability::tables(module),
             Self::BankReconciliation(module) => Capability::tables(module),
             Self::SingleEntryAccounting(module) => Capability::tables(module),
@@ -356,6 +375,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::global_tables(module),
             Self::PostingTemplates(module) => Capability::global_tables(module),
             Self::Xml(module) => Capability::global_tables(module),
+            Self::Einvoicing(module) => Capability::global_tables(module),
             Self::Eshop(module) => Capability::global_tables(module),
             Self::BankReconciliation(module) => Capability::global_tables(module),
             Self::SingleEntryAccounting(module) => Capability::global_tables(module),
@@ -417,6 +437,7 @@ impl Module {
             Self::FinancialReports(_) => None,
             Self::PostingTemplates(_) => None,
             Self::Xml(_) => None,
+            Self::Einvoicing(_) => None,
             Self::Eshop(_) => None,
             Self::BankReconciliation(_) => None,
             Self::SingleEntryAccounting(_) => None,
@@ -441,6 +462,7 @@ impl Module {
             | Self::Companies(_)
             | Self::InventoryValuation(_)
             | Self::Pricing(_)
+            | Self::Einvoicing(_)
             | Self::Xml(_)
             | Self::PostingTemplates(_) => self.id(),
         }
@@ -455,6 +477,7 @@ impl Module {
             Self::FinancialReports(_) => None,
             Self::PostingTemplates(_) => None,
             Self::Xml(_) => None,
+            Self::Einvoicing(_) => None,
             Self::Eshop(_) => None,
             Self::BankReconciliation(_) => None,
             Self::SingleEntryAccounting(_) => None,
@@ -474,6 +497,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::id(module),
             Self::PostingTemplates(module) => Capability::id(module),
             Self::Xml(module) => Capability::id(module),
+            Self::Einvoicing(module) => Capability::id(module),
             Self::Eshop(module) => Capability::id(module),
             Self::BankReconciliation(module) => Capability::id(module),
             Self::SingleEntryAccounting(module) => Capability::id(module),
@@ -493,6 +517,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::migrations(module),
             Self::PostingTemplates(module) => Capability::migrations(module),
             Self::Xml(module) => Capability::migrations(module),
+            Self::Einvoicing(module) => Capability::migrations(module),
             Self::Eshop(module) => Capability::migrations(module),
             Self::BankReconciliation(module) => Capability::migrations(module),
             Self::SingleEntryAccounting(module) => Capability::migrations(module),
@@ -512,6 +537,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::profile_migrations(module),
             Self::PostingTemplates(module) => Capability::profile_migrations(module),
             Self::Xml(module) => Capability::profile_migrations(module),
+            Self::Einvoicing(module) => Capability::profile_migrations(module),
             Self::Eshop(module) => Capability::profile_migrations(module),
             Self::BankReconciliation(module) => Capability::profile_migrations(module),
             Self::SingleEntryAccounting(module) => Capability::profile_migrations(module),
@@ -549,6 +575,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::activate(module, tx, context).await,
             Self::PostingTemplates(module) => Capability::activate(module, tx, context).await,
             Self::Xml(module) => Capability::activate(module, tx, context).await,
+            Self::Einvoicing(module) => Capability::activate(module, tx, context).await,
             Self::Eshop(module) => Capability::activate(module, tx, context).await,
             Self::BankReconciliation(module) => Capability::activate(module, tx, context).await,
             Self::SingleEntryAccounting(module) => Capability::activate(module, tx, context).await,
@@ -587,6 +614,9 @@ impl Module {
             Self::Xml(module) => {
                 Capability::validate_deactivation(module, tx, context).await
             }
+            Self::Einvoicing(module) => {
+                Capability::validate_deactivation(module, tx, context).await
+            }
             Self::Eshop(module) => Capability::validate_deactivation(module, tx, context).await,
             Self::BankReconciliation(module) => {
                 Capability::validate_deactivation(module, tx, context).await
@@ -620,6 +650,7 @@ impl Module {
             Self::FinancialReports(_) => None,
             Self::PostingTemplates(_) => None,
             Self::Xml(module) => Capability::profile_blueprint(module).map(ModuleBlueprint::Xml),
+            Self::Einvoicing(module) => Capability::profile_blueprint(module).map(ModuleBlueprint::Einvoicing),
             Self::Eshop(_) => None,
             Self::BankReconciliation(_) => None,
             Self::SingleEntryAccounting(module) => {
@@ -645,6 +676,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::column_roles(module),
             Self::PostingTemplates(module) => Capability::column_roles(module),
             Self::Xml(module) => Capability::column_roles(module),
+            Self::Einvoicing(module) => Capability::column_roles(module),
             Self::Eshop(module) => Capability::column_roles(module),
             Self::BankReconciliation(module) => Capability::column_roles(module),
             Self::SingleEntryAccounting(module) => Capability::column_roles(module),
@@ -676,6 +708,9 @@ impl Module {
                 Capability::allows_system_column_alias(module, canonical_alias)
             }
             Self::Xml(module) => {
+                Capability::allows_system_column_alias(module, canonical_alias)
+            }
+            Self::Einvoicing(module) => {
                 Capability::allows_system_column_alias(module, canonical_alias)
             }
             Self::Eshop(module) => Capability::allows_system_column_alias(module, canonical_alias),
@@ -726,6 +761,9 @@ impl Module {
             Self::Xml(module) => {
                 Capability::resolve_column_role(module, tx, table_definition_id, role).await
             }
+            Self::Einvoicing(module) => {
+                Capability::resolve_column_role(module, tx, table_definition_id, role).await
+            }
             Self::Eshop(module) => {
                 Capability::resolve_column_role(module, tx, table_definition_id, role).await
             }
@@ -759,6 +797,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::operations(module),
             Self::PostingTemplates(module) => Capability::operations(module),
             Self::Xml(module) => Capability::operations(module),
+            Self::Einvoicing(module) => Capability::operations(module),
             Self::Eshop(module) => Capability::operations(module),
             Self::BankReconciliation(module) => Capability::operations(module),
             Self::SingleEntryAccounting(module) => Capability::operations(module),
@@ -778,6 +817,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::column_types(module),
             Self::PostingTemplates(module) => Capability::column_types(module),
             Self::Xml(module) => Capability::column_types(module),
+            Self::Einvoicing(module) => Capability::column_types(module),
             Self::Eshop(module) => Capability::column_types(module),
             Self::BankReconciliation(module) => Capability::column_types(module),
             Self::SingleEntryAccounting(module) => Capability::column_types(module),
@@ -797,6 +837,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::storage_type(module, field_type),
             Self::PostingTemplates(module) => Capability::storage_type(module, field_type),
             Self::Xml(module) => Capability::storage_type(module, field_type),
+            Self::Einvoicing(module) => Capability::storage_type(module, field_type),
             Self::Eshop(module) => Capability::storage_type(module, field_type),
             Self::BankReconciliation(module) => Capability::storage_type(module, field_type),
             Self::SingleEntryAccounting(module) => Capability::storage_type(module, field_type),
@@ -816,6 +857,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::validation_type(module, field_type),
             Self::PostingTemplates(module) => Capability::validation_type(module, field_type),
             Self::Xml(module) => Capability::validation_type(module, field_type),
+            Self::Einvoicing(module) => Capability::validation_type(module, field_type),
             Self::Eshop(module) => Capability::validation_type(module, field_type),
             Self::BankReconciliation(module) => Capability::validation_type(module, field_type),
             Self::SingleEntryAccounting(module) => Capability::validation_type(module, field_type),
@@ -835,6 +877,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::intrinsic_options(module, field_type),
             Self::PostingTemplates(module) => Capability::intrinsic_options(module, field_type),
             Self::Xml(module) => Capability::intrinsic_options(module, field_type),
+            Self::Einvoicing(module) => Capability::intrinsic_options(module, field_type),
             Self::Eshop(module) => Capability::intrinsic_options(module, field_type),
             Self::BankReconciliation(module) => Capability::intrinsic_options(module, field_type),
             Self::SingleEntryAccounting(module) => {
@@ -856,6 +899,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::decimal_type(module, field_type),
             Self::PostingTemplates(module) => Capability::decimal_type(module, field_type),
             Self::Xml(module) => Capability::decimal_type(module, field_type),
+            Self::Einvoicing(module) => Capability::decimal_type(module, field_type),
             Self::Eshop(module) => Capability::decimal_type(module, field_type),
             Self::BankReconciliation(module) => Capability::decimal_type(module, field_type),
             Self::SingleEntryAccounting(module) => Capability::decimal_type(module, field_type),
@@ -875,6 +919,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::column_semantics(module, field_type),
             Self::PostingTemplates(module) => Capability::column_semantics(module, field_type),
             Self::Xml(module) => Capability::column_semantics(module, field_type),
+            Self::Einvoicing(module) => Capability::column_semantics(module, field_type),
             Self::Eshop(module) => Capability::column_semantics(module, field_type),
             Self::BankReconciliation(module) => Capability::column_semantics(module, field_type),
             Self::SingleEntryAccounting(module) => Capability::column_semantics(module, field_type),
@@ -894,6 +939,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::validate_declarations(module, columns),
             Self::PostingTemplates(module) => Capability::validate_declarations(module, columns),
             Self::Xml(module) => Capability::validate_declarations(module, columns),
+            Self::Einvoicing(module) => Capability::validate_declarations(module, columns),
             Self::Eshop(module) => Capability::validate_declarations(module, columns),
             Self::BankReconciliation(module) => Capability::validate_declarations(module, columns),
             Self::SingleEntryAccounting(module) => {
@@ -919,6 +965,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::expand_column(module, column, context),
             Self::PostingTemplates(module) => Capability::expand_column(module, column, context),
             Self::Xml(module) => Capability::expand_column(module, column, context),
+            Self::Einvoicing(module) => Capability::expand_column(module, column, context),
             Self::Eshop(module) => Capability::expand_column(module, column, context),
             Self::BankReconciliation(module) => Capability::expand_column(module, column, context),
             Self::SingleEntryAccounting(module) => {
@@ -940,6 +987,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::indexes(module, context),
             Self::PostingTemplates(module) => Capability::indexes(module, context),
             Self::Xml(module) => Capability::indexes(module, context),
+            Self::Einvoicing(module) => Capability::indexes(module, context),
             Self::Eshop(module) => Capability::indexes(module, context),
             Self::BankReconciliation(module) => Capability::indexes(module, context),
             Self::SingleEntryAccounting(module) => Capability::indexes(module, context),
@@ -959,6 +1007,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::reserved_tables(module),
             Self::PostingTemplates(module) => Capability::reserved_tables(module),
             Self::Xml(module) => Capability::reserved_tables(module),
+            Self::Einvoicing(module) => Capability::reserved_tables(module),
             Self::Eshop(module) => Capability::reserved_tables(module),
             Self::BankReconciliation(module) => Capability::reserved_tables(module),
             Self::SingleEntryAccounting(module) => Capability::reserved_tables(module),
@@ -978,6 +1027,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::row_write_tables(module),
             Self::PostingTemplates(module) => Capability::row_write_tables(module),
             Self::Xml(module) => Capability::row_write_tables(module),
+            Self::Einvoicing(module) => Capability::row_write_tables(module),
             Self::Eshop(module) => Capability::row_write_tables(module),
             Self::BankReconciliation(module) => Capability::row_write_tables(module),
             Self::SingleEntryAccounting(module) => Capability::row_write_tables(module),
@@ -997,6 +1047,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::system_tables(module),
             Self::PostingTemplates(module) => Capability::system_tables(module),
             Self::Xml(module) => Capability::system_tables(module),
+            Self::Einvoicing(module) => Capability::system_tables(module),
             Self::Eshop(module) => Capability::system_tables(module),
             Self::BankReconciliation(module) => Capability::system_tables(module),
             Self::SingleEntryAccounting(module) => Capability::system_tables(module),
@@ -1019,6 +1070,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::column_presentation(module, context),
             Self::PostingTemplates(module) => Capability::column_presentation(module, context),
             Self::Xml(module) => Capability::column_presentation(module, context),
+            Self::Einvoicing(module) => Capability::column_presentation(module, context),
             Self::Eshop(module) => Capability::column_presentation(module, context),
             Self::BankReconciliation(module) => Capability::column_presentation(module, context),
             Self::SingleEntryAccounting(module) => Capability::column_presentation(module, context),
@@ -1054,6 +1106,9 @@ impl Module {
                 Capability::column_metadata(module, pool, table_definition_ids).await
             }
             Self::Xml(module) => {
+                Capability::column_metadata(module, pool, table_definition_ids).await
+            }
+            Self::Einvoicing(module) => {
                 Capability::column_metadata(module, pool, table_definition_ids).await
             }
             Self::Eshop(module) => {
@@ -1105,6 +1160,9 @@ impl Module {
                 Capability::column_restrictions(module, connection, table_definition_id).await
             }
             Self::Xml(module) => {
+                Capability::column_restrictions(module, connection, table_definition_id).await
+            }
+            Self::Einvoicing(module) => {
                 Capability::column_restrictions(module, connection, table_definition_id).await
             }
             Self::Eshop(module) => {
@@ -1159,6 +1217,9 @@ impl Module {
             Self::Xml(module) => {
                 Capability::remove_columns(module, tx, table_definition_id, physicals).await
             }
+            Self::Einvoicing(module) => {
+                Capability::remove_columns(module, tx, table_definition_id, physicals).await
+            }
             Self::Eshop(module) => {
                 Capability::remove_columns(module, tx, table_definition_id, physicals).await
             }
@@ -1192,6 +1253,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::validate_table_rename(module, new_name),
             Self::PostingTemplates(module) => Capability::validate_table_rename(module, new_name),
             Self::Xml(module) => Capability::validate_table_rename(module, new_name),
+            Self::Einvoicing(module) => Capability::validate_table_rename(module, new_name),
             Self::Eshop(module) => Capability::validate_table_rename(module, new_name),
             Self::BankReconciliation(module) => Capability::validate_table_rename(module, new_name),
             Self::SingleEntryAccounting(module) => {
@@ -1213,6 +1275,7 @@ impl Module {
             Self::FinancialReports(module) => module.uses_definition(request),
             Self::PostingTemplates(module) => module.uses_definition(request),
             Self::Xml(module) => module.uses_definition(request),
+            Self::Einvoicing(module) => module.uses_definition(request),
             Self::Eshop(module) => module.uses_definition(request),
             Self::BankReconciliation(module) => module.uses_definition(request),
             Self::SingleEntryAccounting(module) => module.uses_definition(request),
@@ -1248,6 +1311,10 @@ impl Module {
             Self::Xml(module) => {
                 Capability::prepare_definition(module, request, global)
                     .map(|state| ModuleDefinition::Xml(*module, state))
+            }
+            Self::Einvoicing(module) => {
+                Capability::prepare_definition(module, request, global)
+                    .map(|state| ModuleDefinition::Einvoicing(*module, state))
             }
             Self::Eshop(module) => Capability::prepare_definition(module, request, global)
                 .map(|state| ModuleDefinition::Eshop(*module, state)),
@@ -1290,6 +1357,9 @@ impl Module {
             Self::Xml(module) => {
                 Capability::validate_public_definition(module, request)
             }
+            Self::Einvoicing(module) => {
+                Capability::validate_public_definition(module, request)
+            }
             Self::Eshop(module) => Capability::validate_public_definition(module, request),
             Self::BankReconciliation(module) => {
                 Capability::validate_public_definition(module, request)
@@ -1315,6 +1385,7 @@ impl Module {
             Self::FinancialReports(module) => ModuleDefinition::FinancialReports(*module, None),
             Self::PostingTemplates(module) => ModuleDefinition::PostingTemplates(*module, None),
             Self::Xml(module) => ModuleDefinition::Xml(*module, None),
+            Self::Einvoicing(module) => ModuleDefinition::Einvoicing(*module, None),
             Self::Eshop(module) => ModuleDefinition::Eshop(*module, None),
             Self::BankReconciliation(module) => ModuleDefinition::BankReconciliation(*module, None),
             Self::SingleEntryAccounting(module) => {
@@ -1396,6 +1467,16 @@ impl Module {
                 .await
             }
             Self::Xml(module) => {
+                Capability::authorize_structured_search(
+                    module,
+                    pool,
+                    role,
+                    profile_name,
+                    canonical_table_name,
+                )
+                .await
+            }
+            Self::Einvoicing(module) => {
                 Capability::authorize_structured_search(
                     module,
                     pool,
@@ -1501,6 +1582,9 @@ impl Module {
             Self::Xml(module) => {
                 Capability::search_text_column(module, canonical_table_name)
             }
+            Self::Einvoicing(module) => {
+                Capability::search_text_column(module, canonical_table_name)
+            }
             Self::Eshop(module) => Capability::search_text_column(module, canonical_table_name),
             Self::BankReconciliation(module) => {
                 Capability::search_text_column(module, canonical_table_name)
@@ -1568,6 +1652,13 @@ impl Module {
                     .await?
                     .into_iter()
                     .map(ModulePublicProjection::Xml)
+                    .collect())
+            }
+            Self::Einvoicing(module) => {
+                Ok(Capability::public_projections(module, pool, context)
+                    .await?
+                    .into_iter()
+                    .map(ModulePublicProjection::Einvoicing)
                     .collect())
             }
             Self::Eshop(_) => Ok(Vec::new()),
@@ -1682,6 +1773,16 @@ impl Module {
             .await?
             .into_iter()
             .map(ModuleIndexProjection::Xml)
+            .collect()),
+            Self::Einvoicing(module) => Ok(Capability::index_projections(
+                module,
+                connection,
+                profile_name,
+                table_definition_id,
+            )
+            .await?
+            .into_iter()
+            .map(ModuleIndexProjection::Einvoicing)
             .collect()),
             Self::Eshop(_) => Ok(Vec::new()),
             Self::BankReconciliation(module) => Ok(Capability::index_projections(
@@ -1807,6 +1908,15 @@ impl Module {
                         .collect(),
                 )
             }
+            Self::Einvoicing(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::Einvoicing)
+                        .collect(),
+                )
+            }
             Self::Eshop(_) => Ok(Vec::new()),
             Self::BankReconciliation(module) => {
                 Ok(
@@ -1897,6 +2007,9 @@ impl Module {
             Self::Xml(module) => {
                 Capability::profile_copy(module, tx, phase, context).await
             }
+            Self::Einvoicing(module) => {
+                Capability::profile_copy(module, tx, phase, context).await
+            }
             Self::Eshop(module) => Capability::profile_copy(module, tx, phase, context).await,
             Self::BankReconciliation(module) => {
                 Capability::profile_copy(module, tx, phase, context).await
@@ -1942,6 +2055,7 @@ impl Module {
             Self::FinancialReports(module) => Capability::bootstrap(module, tx, context).await,
             Self::PostingTemplates(module) => Capability::bootstrap(module, tx, context).await,
             Self::Xml(module) => Capability::bootstrap(module, tx, context).await,
+            Self::Einvoicing(module) => Capability::bootstrap(module, tx, context).await,
             Self::Eshop(module) => Capability::bootstrap(module, tx, context).await,
             Self::BankReconciliation(module) => Capability::bootstrap(module, tx, context).await,
             Self::SingleEntryAccounting(module) => Capability::bootstrap(module, tx, context).await,
@@ -1970,6 +2084,9 @@ impl Module {
                 Capability::delete_profile(module, tx, schema_id).await
             }
             Self::Xml(module) => {
+                Capability::delete_profile(module, tx, schema_id).await
+            }
+            Self::Einvoicing(module) => {
                 Capability::delete_profile(module, tx, schema_id).await
             }
             Self::Eshop(module) => Capability::delete_profile(module, tx, schema_id).await,
@@ -2027,6 +2144,11 @@ impl Module {
                 Capability::row_input(module, pool, &mut input).await
             }
             Self::Xml(module) => {
+                let options = None;
+                let mut input = input.with_options(options);
+                Capability::row_input(module, pool, &mut input).await
+            }
+            Self::Einvoicing(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
                 Capability::row_input(module, pool, &mut input).await
@@ -2139,6 +2261,15 @@ impl Module {
                     .await
                     .map(|output| {
                         output.map(|output| ModuleWriteOutput::Xml(*module, output))
+                    })
+            }
+            Self::Einvoicing(module) => {
+                let options = None;
+                let context = context.with_options(options);
+                Capability::row(module, tx, phase, &context)
+                    .await
+                    .map(|output| {
+                        output.map(|output| ModuleWriteOutput::Einvoicing(*module, output))
                     })
             }
             Self::Eshop(module) => {
@@ -2261,6 +2392,13 @@ impl Module {
                     .await
                     .map(|state| ModuleWriteState::Xml(*module, state))
             }
+            Self::Einvoicing(module) => {
+                let options = None;
+                let mut input = input.with_options(options);
+                Capability::prepare_write(module, tx, &mut input)
+                    .await
+                    .map(|state| ModuleWriteState::Einvoicing(*module, state))
+            }
             Self::Eshop(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
@@ -2340,6 +2478,9 @@ impl Module {
                 Capability::execute(module, tx, context, operation, input).await
             }
             Self::Xml(module) => {
+                Capability::execute(module, tx, context, operation, input).await
+            }
+            Self::Einvoicing(module) => {
                 Capability::execute(module, tx, context, operation, input).await
             }
             Self::Eshop(module) => Capability::execute(module, tx, context, operation, input).await,
