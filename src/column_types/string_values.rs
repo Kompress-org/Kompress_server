@@ -11,7 +11,7 @@ pub(crate) fn validate_string_values<T: Copy>(
     logical_types: &HashMap<String, String>,
     recognize: impl Fn(&str) -> Option<T>,
     check: impl Fn(T, &str, &str) -> Result<(), Status>,
-    not_string_key: &str,
+    not_string_key: &'static str,
 ) -> Result<(), Status> {
     for (column_name, field_type) in logical_types {
         let Some(variant) = recognize(field_type) else {
@@ -40,7 +40,7 @@ pub(crate) fn validate_string_values<T: Copy>(
 }
 
 /// An invalid-argument status whose message names the column.
-pub(crate) fn column_status(key: &str, column_name: &str) -> Status {
+pub(crate) fn column_status(key: &'static str, column_name: &str) -> Status {
     crate::i18n::status_args(
         tonic::Code::InvalidArgument,
         key,
