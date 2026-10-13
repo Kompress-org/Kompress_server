@@ -2,6 +2,7 @@ use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use crate::capabilities::contracts::{Capability, ModuleContext};
+use crate::catalog::module_tables::exposure::ExposedTable;
 
 #[derive(Clone, Copy)]
 pub(crate) struct EinvoicingCapability;
@@ -22,6 +23,29 @@ impl Capability for EinvoicingCapability {
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         Some(sqlx::migrate!("./migrations/modules/einvoicing"))
+    }
+
+    /// The inbox; the XML stays in the API.
+    fn tables(&self) -> Vec<ExposedTable> {
+        vec![
+            ExposedTable::shared(super::RECEIVED_TABLE)
+                .columns([
+                    "channel_id",
+                    "provider_document_id",
+                    "xml_sha256",
+                    "record_id",
+                    "import_error",
+                    "archive_id",
+                    "received_at",
+                    "settled_at",
+                ])
+                .display_by("provider_document_id")
+                .created_at("received_at"),
+        ]
+    }
+
+    fn reserved_tables(&self) -> &'static [&'static str] {
+        &[super::RECEIVED_TABLE]
     }
 
     fn profile_blueprint(&self) -> Option<Self::ProfileBlueprint> {

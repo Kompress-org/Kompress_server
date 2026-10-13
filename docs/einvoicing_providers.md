@@ -31,21 +31,25 @@ Server (`server/src/modules/einvoicing/`):
 | `protocol.rs` (new) | `Protocol` enum: `http_post` (old behaviour) and `sapi_sk`. Each protocol declares its credentials and whether it receives. |
 | `sapi.rs` (new) | SAPI-SK client: OAuth2 client-credentials sign-in, token cache shared across requests (renewed 60 s before expiry and once on 401), `POST /document/send` with `Idempotency-Key`, `X-Peppol-Participant-Id`, SHA-256 `checksum`; routing metadata read from the UBL itself (`cbc:ID`, `cbc:CustomizationID`, `cbc:ProfileID`, `cbc:UBLVersionID`, supplier/customer `cbc:EndpointID@schemeID`); paged inbox listing, fetch, acknowledge; SAPI error model (`category`, `code`, `retryable`) and OAuth errors parsed. |
 | `providers.rs` (new) | Known SAPI-SK access points with base URLs (list below). |
-| `storage.rs`, `service.rs`, `grpc.rs` | Channel has `protocol`, secret `credentials` (never returned, empty keeps stored), `participant_id`, optional `inbound_mapping`. New RPCs `TestChannel`, `ReceiveDocuments`, `ListReceivedDocuments`, `ListProviders`. Deliveries keep the provider's document id. |
+| `storage.rs`, `service.rs`, `grpc.rs` | Channel has `protocol`, secret `credentials` (never returned, empty keeps stored), `participant_id`, optional `inbound_mapping`. New RPCs `TestChannel`, `ReceiveDocuments`, `ListReceivedDocuments` (paged summaries without XML), `GetReceivedDocument` (one document with its XML), `ListProviders`. Deliveries keep the provider's document id; a success answer that does not confirm the document was taken is recorded as `unconfirmed` and blocks a resend like `accepted`. The inbox is exposed as the `einvoicing_received` table: `read` there lists and opens received documents, `import` there (plus `import` on the inbound mapping's tables) receives. |
 | `blueprint.rs` | Channels carry protocol, participant and inbound mapping. Older blueprints without `protocol` import as `http_post` (unchanged behaviour). |
 | `presets/sk_efaktura_peppol_bis3.json` | The SK eFaktúra preset channel now uses SAPI-SK. |
-| `migrations/modules/einvoicing/20261013170000_channel_protocols.sql` (new) | Columns above; `einvoicing_received` table, unique per (channel, provider document id) so two concurrent receives cannot keep a document twice. |
+| `migrations/modules/einvoicing/20261013170000_channel_protocols.sql` (new) | Columns above; `einvoicing_received` table, unique per (channel, provider document id) so two concurrent receives cannot keep a document twice; `settled_at` and `archive_requested` record how far a received document got. |
 
-Receiving: each waiting document is fetched, **stored first** (raw XML, SHA-256,
-provider metadata), then imported through the inbound XML mapping (a failed
-import is recorded, the document is still kept), optionally put in the legal
-archive, and only then acknowledged. A crash in between only means it is fetched
-again; the stored copy is not duplicated.
+Receiving: each waiting document is fetched and **stored first** (raw XML,
+SHA-256, provider metadata, whether the archive was asked). Then, in one
+transaction holding the stored row, it is imported through the inbound XML
+mapping (a failed import is recorded, the document is still kept), optionally
+put in the legal archive, and marked settled. Only a settled document is
+acknowledged. A receive that stops halfway leaves the document unsettled and
+unacknowledged; the next receive finishes it from the stored copy without
+fetching it again. A document another receive is finishing right now is
+skipped, neither finished twice nor acknowledged early.
 
 Also: `common/proto/einvoicing.proto`; i18n keys in `server/locales/*`; the
 desktop client (`client-gui2`) gets the protocol/provider picker, credential
 fields, participant ID, inbound mapping, "Test connection", "Receive now" and a
-received-documents list, plus the four Tauri commands.
+paged received-documents list, plus the five Tauri commands.
 
 ## How to connect (user steps)
 

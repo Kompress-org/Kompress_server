@@ -199,6 +199,36 @@ fn tokens() -> MutexGuard<'static, HashMap<TokenKey, Token>> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The access point's answer to a send.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SendAnswer {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    provider_document_id: String,
+}
+
+/// One page of the receive listing.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Page {
+    documents: Vec<Listed>,
+    #[serde(default)]
+    next_page_token: Option<String>,
+}
+
+/// The listing names a document by documentId; a provider may name its own
+/// id apart.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Listed {
+    #[serde(default)]
+    provider_document_id: Option<String>,
+    #[serde(default)]
+    document_id: Option<String>,
+}
+
 /// What a sign-in checked.
 pub(crate) struct Test {
     pub token_seconds: u64,
@@ -374,18 +404,23 @@ impl<'a> Sapi<'a> {
         if !status.is_success() {
             return Failure::answered(status, &body).outcome(truncate(body));
         }
-        let answer = serde_json::from_str::<Value>(&body).unwrap_or_default();
+        // Success without an answer that says the document was taken: it may
+        // have been, so it is neither accepted nor safe to resend.
+        let (status_of, provider_document_id) = match serde_json::from_str::<SendAnswer>(&body) {
+            Ok(answer) => (
+                match answer.status.as_str() {
+                    "ACCEPTED" if !answer.provider_document_id.is_empty() => DeliveryStatus::Accepted,
+                    "REJECTED" => DeliveryStatus::Rejected,
+                    _ => DeliveryStatus::Unconfirmed,
+                },
+                answer.provider_document_id,
+            ),
+            Err(_) => (DeliveryStatus::Unconfirmed, String::new()),
+        };
         Outcome {
-            status: if answer["status"] == "REJECTED" {
-                DeliveryStatus::Rejected
-            } else {
-                DeliveryStatus::Accepted
-            },
+            status: status_of,
             http_status: i32::from(status.as_u16()),
-            provider_document_id: answer["providerDocumentId"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string(),
+            provider_document_id,
             response: truncate(body),
         }
     }
@@ -402,23 +437,17 @@ impl<'a> Sapi<'a> {
             if let Some(token) = &page_token {
                 url.query_pairs_mut().append_pair("pageToken", token);
             }
-            let page = self.json_as(Method::GET, url, participant).await?;
-            for document in page["documents"].as_array().into_iter().flatten() {
-                // The listing names a document by documentId; a provider may
-                // name its own id apart.
-                let id = document
-                    .get("providerDocumentId")
-                    .or_else(|| document.get("documentId"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if !id.is_empty() {
-                    ids.push(id.to_string());
-                }
-            }
-            page_token = page["nextPageToken"]
-                .as_str()
-                .filter(|token| !token.is_empty())
-                .map(str::to_string);
+            let body = self.call_as(Method::GET, url, participant).await?;
+            let page: Page = serde_json::from_str(&body).map_err(|error| {
+                Failure::local(format!("the inbox answer is not SAPI-SK: {error}"))
+            })?;
+            ids.extend(
+                page.documents
+                    .into_iter()
+                    .filter_map(|document| document.provider_document_id.or(document.document_id))
+                    .filter(|id| !id.is_empty()),
+            );
+            page_token = page.next_page_token.filter(|token| !token.is_empty());
             if page_token.is_none() {
                 break;
             }

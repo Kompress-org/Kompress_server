@@ -118,7 +118,7 @@ mod database {
     use tokio::sync::{mpsc, oneshot};
 
     use crate::db::DatabaseContext;
-    use crate::modules::einvoicing::{presets, service};
+    use crate::modules::einvoicing::{presets, service, storage};
     use crate::modules::xml::tests::database::{PROFILE, create_table, setup};
 
     const UBL: &str = "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2";
@@ -1078,9 +1078,9 @@ mod database {
 <CreditNote xmlns="urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"><cbc:ID>CN-9</cbc:ID></CreditNote>"#;
 
     /// Plays a SAPI-SK access point: the sign-in checks the secret, the first
-    /// inbox read refuses the token, sends answer accepted, invalid, then
-    /// busy; the inbox lists three documents over two pages, one of which
-    /// cannot be fetched.
+    /// inbox read refuses the token, sends answer accepted, invalid, busy,
+    /// then three successes that confirm nothing; the inbox lists three
+    /// documents over two pages, one of which cannot be fetched.
     fn access_point(request: &Seen, before: &[Seen]) -> (u16, String) {
         let earlier = before
             .iter()
@@ -1103,7 +1103,10 @@ mod database {
                     r#"{"providerDocumentId":"doc_1","status":"ACCEPTED","receivedAt":"2027-01-10T10:00:00Z","timestamp":"2027-01-10T10:00:00Z"}"#.into(),
                 ),
                 1 => sapi_error(400, "VALIDATION", "SAPI-VAL-001", false),
-                _ => sapi_error(429, "TEMPORARY", "SAPI-TMP-001", true),
+                2 => sapi_error(429, "TEMPORARY", "SAPI-TMP-001", true),
+                3 => (202, "taken".into()),
+                4 => (202, r#"{"providerDocumentId":"doc_q","status":"QUEUED"}"#.into()),
+                _ => (202, r#"{"status":"ACCEPTED"}"#.into()),
             },
             ("GET", "/sapi/document/receive") if earlier == 0 => {
                 sapi_error(401, "AUTH", "SAPI-AUTH-001", false)
@@ -1182,10 +1185,10 @@ mod database {
         };
 
         // The preset lists the credentials, empty; nothing can be used yet.
-        let listed = service::list_channels(&db, PROFILE).await.unwrap();
-        assert_eq!(listed[0].protocol, api::Protocol::SapiSk as i32);
+        let channels = service::list_channels(&db, PROFILE).await.unwrap();
+        assert_eq!(channels[0].protocol, api::Protocol::SapiSk as i32);
         assert_eq!(
-            listed[0].credentials,
+            channels[0].credentials,
             HashMap::from([
                 ("client_id".to_string(), String::new()),
                 ("client_secret".to_string(), String::new()),
@@ -1289,6 +1292,19 @@ mod database {
             assert!(delivery.provider_document_id.is_empty());
         }
 
+        // A success that does not say the document was taken may still have
+        // taken it: unconfirmed, keeping whatever id came with it.
+        for provider_document_id in ["", "doc_q", ""] {
+            let delivery = service::send_document(&db, &resend, None, date(2027, 1, 10))
+                .await
+                .unwrap()
+                .delivery
+                .unwrap();
+            assert_eq!(delivery.status, api::DeliveryStatus::Unconfirmed as i32);
+            assert_eq!(delivery.http_status, 202);
+            assert_eq!(delivery.provider_document_id, provider_document_id);
+        }
+
         // A document of another company is not sent for this one.
         service::put_channel(&db, configure("", "0245:1111111111")).await.unwrap();
         let error = service::send_document(&db, &resend, None, date(2027, 1, 10))
@@ -1297,13 +1313,52 @@ mod database {
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
         service::put_channel(&db, configure("", "0245:2020123456")).await.unwrap();
 
-        // Receiving keeps, imports, archives and acknowledges each document;
-        // one the mapping cannot read is kept all the same, and one the
-        // access point cannot hand over stays waiting there.
+        // An earlier receive kept in-1, asking for the archive, and stopped
+        // before importing it. Another receive is finishing it right now.
+        let schema_id = {
+            let mut connection = db.acquire().await.unwrap();
+            service::require_enabled(&mut connection, PROFILE).await.unwrap()
+        };
+        let channel = {
+            let mut connection = db.acquire().await.unwrap();
+            storage::load_channel(&mut connection, schema_id, CHANNEL).await.unwrap()
+        };
+        let kept_in_1 = {
+            let mut connection = db.acquire().await.unwrap();
+            storage::keep_received(
+                &mut connection,
+                storage::NewReceived {
+                    schema_id,
+                    channel_id: channel.id,
+                    provider_document_id: "in-1",
+                    metadata: &listed("in-1"),
+                    xml: EXPECTED,
+                    archive: true,
+                },
+            )
+            .await
+            .unwrap();
+            match storage::received_progress(&mut connection, channel.id, "in-1").await.unwrap() {
+                storage::Progress::Kept(id) => id,
+                other => panic!("{other:?}"),
+            }
+        };
+        let mut other_receive = db.begin().await.unwrap();
+        assert!(
+            storage::claim_received(&mut other_receive, kept_in_1, false)
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        // Receiving keeps, imports and acknowledges each document; one the
+        // mapping cannot read is kept all the same, one the access point
+        // cannot hand over stays waiting there, and the one the other
+        // receive holds is left to it, unacknowledged.
         let receive = api::ReceiveDocumentsRequest {
             profile_name: PROFILE.into(),
             channel: CHANNEL.into(),
-            archive: true,
+            archive: false,
         };
         let received = service::receive_documents(&db, &mpsc::channel(64).0, &writer, &receive)
             .await
@@ -1314,16 +1369,48 @@ mod database {
                 .map(|document| document.provider_document_id.clone())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(ids(&received.documents), ["in-1", "in-2"]);
+        assert_eq!(ids(&received.documents), ["in-2"]);
         assert_eq!(received.failures.len(), 1);
         assert_eq!(received.failures[0].provider_document_id, "gone");
         assert!(received.failures[0].error.contains("SAPI-PROC-002"));
-        let invoice_in = &received.documents[0];
+        let credit_note = &received.documents[0];
+        assert!(credit_note.settled);
+        assert!(credit_note.record_id.is_none());
+        assert!(credit_note.import_error.contains("CreditNote"), "{}", credit_note.import_error);
+        assert!(credit_note.archive_id.is_none());
+        let acknowledged = |seen: &[Seen]| {
+            seen.iter()
+                .filter(|seen| seen.path.ends_with("/acknowledge"))
+                .map(|seen| seen.path.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            acknowledged(&seen.lock().unwrap()),
+            ["/sapi/document/receive/in-2/acknowledge"]
+        );
+
+        // Once the other receive gives up, the next one finishes in-1 from
+        // what was kept, archive included, without fetching it again.
+        other_receive.rollback().await.unwrap();
+        let resumed = service::receive_documents(&db, &mpsc::channel(64).0, &writer, &receive)
+            .await
+            .unwrap();
+        assert_eq!(ids(&resumed.documents), ["in-1"]);
+        assert_eq!(resumed.failures.len(), 1);
+        let invoice_in = &resumed.documents[0];
+        assert!(invoice_in.settled);
         assert_eq!(invoice_in.document_id, "in-1");
         assert_eq!(invoice_in.sender_participant_id, "0245:2020123456");
-        assert_eq!(invoice_in.xml, EXPECTED);
         assert_eq!(invoice_in.xml_sha256, crate::digest::sha256_hex(EXPECTED.as_bytes()));
+        assert_eq!(invoice_in.xml_bytes, EXPECTED.len() as i64);
         assert!(invoice_in.import_error.is_empty(), "{}", invoice_in.import_error);
+        assert!(
+            !seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|seen| seen.path == "/sapi/document/receive/in-1")
+        );
         let record = crate::tables_data::get_table_data(
             &db,
             common::proto::komp_ac::tables_data::GetTableDataRequest {
@@ -1345,31 +1432,64 @@ mod database {
         .unwrap();
         assert_eq!(archived.content, EXPECTED.as_bytes());
         assert_eq!(archived.source.unwrap().table_name, "received_invoices");
-        let credit_note = &received.documents[1];
-        assert!(credit_note.record_id.is_none());
-        assert!(credit_note.import_error.contains("CreditNote"), "{}", credit_note.import_error);
-        assert!(credit_note.archive_id.is_some());
-        let acknowledged = |seen: &[Seen]| {
-            seen.iter()
-                .filter(|seen| seen.path.ends_with("/acknowledge"))
-                .map(|seen| seen.path.clone())
-                .collect::<Vec<_>>()
-        };
         assert_eq!(
             acknowledged(&seen.lock().unwrap()),
-            ["/sapi/document/receive/in-1/acknowledge", "/sapi/document/receive/in-2/acknowledge"]
+            [
+                "/sapi/document/receive/in-2/acknowledge",
+                "/sapi/document/receive/in-1/acknowledge",
+                "/sapi/document/receive/in-2/acknowledge",
+            ]
         );
 
         // Listed again (an acknowledgement lost on the way), nothing is kept
-        // twice; it is only acknowledged again.
+        // or imported twice; it is only acknowledged again.
         let again = service::receive_documents(&db, &mpsc::channel(64).0, &writer, &receive)
             .await
             .unwrap();
         assert!(again.documents.is_empty());
         assert_eq!(again.failures.len(), 1);
-        assert_eq!(acknowledged(&seen.lock().unwrap()).len(), 4);
-        let kept = service::list_received(&db, PROFILE, CHANNEL).await.unwrap();
-        assert_eq!(ids(&kept), ["in-2", "in-1"]);
+        assert_eq!(acknowledged(&seen.lock().unwrap()).len(), 5);
+
+        // The inbox comes a page at a time without the XML; one document
+        // comes with it.
+        let page = |page_size: i32, before_id: i64| api::ListReceivedDocumentsRequest {
+            profile_name: PROFILE.into(),
+            channel: CHANNEL.into(),
+            page_size,
+            before_id,
+        };
+        let first = service::list_received(&db, &page(1, 0)).await.unwrap();
+        assert_eq!(ids(&first.documents), ["in-2"]);
+        assert_ne!(first.next_before_id, 0);
+        let second = service::list_received(&db, &page(1, first.next_before_id)).await.unwrap();
+        assert_eq!(ids(&second.documents), ["in-1"]);
+        assert_eq!(second.next_before_id, 0);
+        let all = service::list_received(&db, &page(0, 0)).await.unwrap();
+        assert_eq!(ids(&all.documents), ["in-2", "in-1"]);
+        assert_eq!(all.next_before_id, 0);
+        let opened = service::get_received(
+            &db,
+            &api::GetReceivedDocumentRequest {
+                profile_name: PROFILE.into(),
+                channel: CHANNEL.into(),
+                id: kept_in_1,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(opened.xml, EXPECTED);
+        assert_eq!(opened.document.unwrap().provider_document_id, "in-1");
+        let missing = service::get_received(
+            &db,
+            &api::GetReceivedDocumentRequest {
+                profile_name: PROFILE.into(),
+                channel: CHANNEL.into(),
+                id: kept_in_1 + 100,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(missing.code(), tonic::Code::NotFound);
 
         // One token served everything after the renewal.
         let seen = seen.lock().unwrap();

@@ -2595,6 +2595,7 @@ server-template-5b8f2e6d0c39 = Channel '{ $v0 }' has no endpoint to send to
 server-template-8a3d1f7c6e24 = Header '{ $v0 }' of the channel has no value; set it before sending
 server-template-2c7e5a9d1f40 = Credential '{ $v0 }' of the channel has no value; set it before using the channel
 server-template-7d4b1e8a3c62 = The access point answered: { $v0 }
+server-5e2a9c7d1b84 = The received document does not exist
 server-2e7b9c4a1f60 = This format is used by a channel; remove the channel first
 server-7c3e9a1d5b26 = Exchange channels belong to an individual profile
 server-4b9d2f7e1a35 = Delete the profile's exchange channels before turning the module off

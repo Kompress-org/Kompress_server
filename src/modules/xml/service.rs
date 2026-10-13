@@ -3,7 +3,7 @@
 
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::xml as api;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 use tokio::sync::mpsc;
 use tonic::Status;
 
@@ -166,16 +166,47 @@ pub(crate) async fn import(
     mapping: &str,
     xml: &str,
 ) -> Result<api::ImportXmlResponse, Status> {
-    let document = parse(xml)?;
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let schema_id = require_enabled(&mut tx, profile).await?;
-    let (_, template) = storage::load(&mut tx, &mut Catalog::new(schema_id), mapping).await?;
-    let record = extract(&template, &document)?;
-    let inserted =
-        data::insert_record(db, &mut tx, indexer, writer, profile, &template, &record).await?;
+    let pending = import_on(db, &mut tx, indexer, writer, profile, mapping, xml).await?;
     tx.commit().await.map_err(crate::error::internal)?;
-    data::notify(indexer, profile, &template, &inserted);
-    Ok(imported(&template, &inserted))
+    pending.notify(indexer, profile);
+    Ok(pending.response())
+}
+
+/// An import on the caller's transaction, waiting for its commit.
+pub(crate) struct PendingImport {
+    template: super::template::Template,
+    inserted: data::Inserted,
+}
+
+impl PendingImport {
+    pub(crate) fn response(&self) -> api::ImportXmlResponse {
+        imported(&self.template, &self.inserted)
+    }
+
+    /// Tells search about the rows once the caller has committed.
+    pub(crate) fn notify(&self, indexer: &mpsc::Sender<IndexCommand>, profile: &str) {
+        data::notify(indexer, profile, &self.template, &self.inserted);
+    }
+}
+
+/// Imports on the caller's transaction, so the rows commit together with
+/// whatever else the caller writes.
+pub(crate) async fn import_on(
+    db: &DatabaseContext,
+    tx: &mut Transaction<'static, Postgres>,
+    indexer: &mpsc::Sender<IndexCommand>,
+    writer: &Writer,
+    profile: &str,
+    mapping: &str,
+    xml: &str,
+) -> Result<PendingImport, Status> {
+    let document = parse(xml)?;
+    let schema_id = require_enabled(&mut *tx, profile).await?;
+    let (_, template) = storage::load(&mut *tx, &mut Catalog::new(schema_id), mapping).await?;
+    let record = extract(&template, &document)?;
+    let inserted = data::insert_record(db, tx, indexer, writer, profile, &template, &record).await?;
+    Ok(PendingImport { template, inserted })
 }
 
 pub(crate) async fn create_tables(

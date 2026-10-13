@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::format::{Checked, Format};
 use super::protocol::Protocol;
 use super::sapi::{self, Sapi};
-use super::storage::{self, Channel, DeliveryStatus, NewDelivery, NewReceived};
+use super::storage::{self, Channel, DeliveryStatus, NewDelivery, NewReceived, Progress};
 use super::{credential_missing, invalid_channel, provider_failed, transport};
 use crate::db::DatabaseContext;
 use crate::modules::{legal_archive, xml};
@@ -366,9 +366,12 @@ pub(crate) async fn inbound_mapping(
     Ok(channel.inbound.map(|(mapping, _)| mapping))
 }
 
-/// Fetches the documents waiting at the channel's endpoint. Each is kept
-/// before it is acknowledged, so a failure in between only fetches it again;
-/// one that cannot be fetched stays waiting there.
+/// Fetches the documents waiting at the channel's endpoint. Each is kept,
+/// then imported through the inbound mapping and archived when asked in one
+/// transaction, and acknowledged only after that. A document a receive kept
+/// but did not finish is finished by the next one; one another receive is
+/// finishing right now is left to it. Whatever fails stays waiting at the
+/// endpoint and is reported.
 pub(crate) async fn receive_documents(
     db: &DatabaseContext,
     indexer: &mpsc::Sender<IndexCommand>,
@@ -391,148 +394,254 @@ pub(crate) async fn receive_documents(
         return Err(invalid_channel("receiving needs the channel's participant id"));
     }
     let sapi = sapi_of(&channel)?;
-    let participant = channel.participant_id.as_str();
-    let waiting = sapi.waiting(participant).await.map_err(provider_failed)?;
+    let inbox = Inbox {
+        db,
+        indexer,
+        writer,
+        profile,
+        schema_id,
+        channel: &channel,
+        sapi: &sapi,
+        archive: request.archive,
+    };
+    let waiting = sapi.waiting(&channel.participant_id).await.map_err(provider_failed)?;
     let mut response = api::ReceiveDocumentsResponse::default();
     for id in waiting {
-        let kept = {
-            let mut connection = db.acquire().await.map_err(crate::error::internal)?;
-            storage::is_received(&mut connection, channel.id, &id).await?
+        let failed = |error: String| api::ReceiveFailure {
+            provider_document_id: id.clone(),
+            error,
         };
-        if !kept {
-            let (metadata, xml) = match sapi.fetch(participant, &id).await {
-                Ok(fetched) => fetched,
-                Err(failure) => {
-                    response.failures.push(api::ReceiveFailure {
-                        provider_document_id: id,
-                        error: failure.message,
-                    });
-                    continue;
-                }
-            };
-            let received = Received {
-                schema_id,
-                channel: &channel,
-                provider_document_id: &id,
-                metadata,
-                xml,
-            };
-            if let Some(document) =
-                keep(db, indexer, writer, profile, received, request.archive).await?
-            {
-                response.documents.push(document);
+        match inbox.take_up(&id).await {
+            Ok(Taken::Finished(document)) => response.documents.push(document),
+            Ok(Taken::Settled) => {}
+            Ok(Taken::Busy) => continue,
+            Err(error) => {
+                response.failures.push(failed(error));
+                continue;
             }
         }
-        if let Err(failure) = sapi.acknowledge(participant, &id).await {
-            response.failures.push(api::ReceiveFailure {
-                provider_document_id: id,
-                error: failure.message,
-            });
+        if let Err(failure) = sapi.acknowledge(&channel.participant_id, &id).await {
+            response.failures.push(failed(failure.message));
         }
     }
     Ok(response)
 }
 
-struct Received<'a> {
-    schema_id: i64,
-    channel: &'a Channel,
-    provider_document_id: &'a str,
-    metadata: serde_json::Value,
-    xml: String,
+/// What a receive did with one listed document.
+enum Taken {
+    /// Finished now.
+    Finished(api::ReceivedDocument),
+    /// Finished before; only the acknowledgement may be missing.
+    Settled,
+    /// Another receive is finishing it.
+    Busy,
 }
 
-/// Keeps a received document, imports it through the inbound mapping and
-/// archives it. None: a receive running at the same time kept it.
-async fn keep(
-    db: &DatabaseContext,
-    indexer: &mpsc::Sender<IndexCommand>,
-    writer: &xml::Writer,
-    profile: &str,
-    received: Received<'_>,
+/// One receive on a channel.
+struct Inbox<'a> {
+    db: &'a DatabaseContext,
+    indexer: &'a mpsc::Sender<IndexCommand>,
+    writer: &'a xml::Writer,
+    profile: &'a str,
+    schema_id: i64,
+    channel: &'a Channel,
+    sapi: &'a Sapi<'a>,
     archive: bool,
-) -> Result<Option<api::ReceivedDocument>, Status> {
-    let channel = received.channel;
-    let id = {
-        let mut connection = db.acquire().await.map_err(crate::error::internal)?;
-        let kept = NewReceived {
-            channel_id: channel.id,
-            provider_document_id: received.provider_document_id,
-            metadata: &received.metadata,
-            xml: &received.xml,
-        };
-        match storage::keep_received(&mut connection, kept).await? {
-            Some(id) => id,
-            None => return Ok(None),
-        }
-    };
-    // A document the mapping cannot read is kept all the same.
-    let (record_id, import_error) = match &channel.inbound {
-        None => (None, String::new()),
-        Some((mapping, _)) => {
-            match xml::service::import(db, indexer, writer, profile, mapping, &received.xml).await
-            {
-                Ok(imported) => (Some(imported.record_id), String::new()),
-                Err(status) => (None, status.message().to_string()),
-            }
-        }
-    };
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let archive_id = if archive {
-        let document_id = received.metadata["documentId"]
-            .as_str()
-            .unwrap_or(received.provider_document_id);
-        Some(
-            legal_archive::service::store_on(
-                &mut tx,
-                received.schema_id,
-                legal_archive::service::Store {
-                    kind: legal_archive::EntryKind::Xml,
-                    title: format!("{} {document_id}", channel.name),
-                    media_type: "application/xml".into(),
-                    content: received.xml.clone().into_bytes(),
-                    search_text: String::new(),
-                    source: channel
-                        .inbound
-                        .as_ref()
-                        .map(|(_, table_id)| *table_id)
-                        .zip(record_id),
-                    metadata: serde_json::json!({
-                        "channel": channel.name,
-                        "direction": "received",
-                        "endpoint": channel.endpoint,
-                        "protocol": channel.protocol.as_str(),
-                        "provider_document_id": received.provider_document_id,
-                        "routing": received.metadata,
-                        "import_error": import_error,
-                    }),
-                    archived_by: Some(writer.actor),
-                },
-            )
-            .await?,
-        )
-    } else {
-        None
-    };
-    storage::settle_received(&mut tx, id, record_id, &import_error, archive_id).await?;
-    let document = storage::received(&mut tx, channel, Some(id))
-        .await?
-        .pop()
-        .ok_or_else(|| crate::error::internal("the received document is missing"))?;
-    tx.commit().await.map_err(crate::error::internal)?;
-    Ok(Some(document))
 }
+
+impl Inbox<'_> {
+    async fn progress(&self, id: &str) -> Result<Progress, Status> {
+        let mut connection = self.db.acquire().await.map_err(crate::error::internal)?;
+        storage::received_progress(&mut connection, self.channel.id, id).await
+    }
+
+    /// Keeps a document unless it is kept, then finishes it unless it is
+    /// finished.
+    async fn take_up(&self, id: &str) -> Result<Taken, String> {
+        let message = |status: Status| status.message().to_string();
+        let kept = match self.progress(id).await.map_err(message)? {
+            Progress::Settled => return Ok(Taken::Settled),
+            Progress::Kept(kept) => kept,
+            Progress::New => {
+                let (metadata, xml) = self
+                    .sapi
+                    .fetch(&self.channel.participant_id, id)
+                    .await
+                    .map_err(|failure| failure.message)?;
+                let mut connection = self
+                    .db
+                    .acquire()
+                    .await
+                    .map_err(|error| message(crate::error::internal(error)))?;
+                let received = NewReceived {
+                    schema_id: self.schema_id,
+                    channel_id: self.channel.id,
+                    provider_document_id: id,
+                    metadata: &metadata,
+                    xml: &xml,
+                    archive: self.archive,
+                };
+                storage::keep_received(&mut connection, received).await.map_err(message)?;
+                drop(connection);
+                // A receive running at the same time may have kept it first.
+                match self.progress(id).await.map_err(message)? {
+                    Progress::Kept(kept) => kept,
+                    Progress::Settled => return Ok(Taken::Settled),
+                    Progress::New => return Err("the received document was not kept".into()),
+                }
+            }
+        };
+        match self.finish(kept).await.map_err(message)? {
+            Some(document) => Ok(Taken::Finished(document)),
+            None => match self.progress(id).await.map_err(message)? {
+                Progress::Settled => Ok(Taken::Settled),
+                _ => Ok(Taken::Busy),
+            },
+        }
+    }
+
+    /// Imports and archives a kept document and settles it, all in one
+    /// transaction, so it is done completely or not at all. None: it is
+    /// settled already or another receive holds it.
+    async fn finish(&self, id: i64) -> Result<Option<api::ReceivedDocument>, Status> {
+        let channel = self.channel;
+        let mut tx = self.db.begin().await.map_err(crate::error::internal)?;
+        let Some(claimed) = storage::claim_received(&mut tx, id, self.archive).await? else {
+            tx.rollback().await.map_err(crate::error::internal)?;
+            return Ok(None);
+        };
+        // A document the mapping cannot read is kept all the same; the
+        // savepoint drops what the failed import wrote.
+        let (pending, import_error) = match &channel.inbound {
+            None => (None, String::new()),
+            Some((mapping, _)) => {
+                savepoint(&mut tx, "SAVEPOINT receive_import").await?;
+                match xml::service::import_on(
+                    self.db,
+                    &mut tx,
+                    self.indexer,
+                    self.writer,
+                    self.profile,
+                    mapping,
+                    &claimed.xml,
+                )
+                .await
+                {
+                    Ok(pending) => {
+                        savepoint(&mut tx, "RELEASE SAVEPOINT receive_import").await?;
+                        (Some(pending), String::new())
+                    }
+                    Err(status) => {
+                        savepoint(&mut tx, "ROLLBACK TO SAVEPOINT receive_import").await?;
+                        (None, status.message().to_string())
+                    }
+                }
+            }
+        };
+        let record_id = pending.as_ref().map(|pending| pending.response().record_id);
+        let archive_id = if claimed.archive {
+            legal_archive::service::require_enabled(&mut tx, self.profile).await?;
+            let document_id = claimed.metadata["documentId"]
+                .as_str()
+                .unwrap_or(&claimed.provider_document_id);
+            Some(
+                legal_archive::service::store_on(
+                    &mut tx,
+                    self.schema_id,
+                    legal_archive::service::Store {
+                        kind: legal_archive::EntryKind::Xml,
+                        title: format!("{} {document_id}", channel.name),
+                        media_type: "application/xml".into(),
+                        content: claimed.xml.clone().into_bytes(),
+                        search_text: String::new(),
+                        source: channel
+                            .inbound
+                            .as_ref()
+                            .map(|(_, table_id)| *table_id)
+                            .zip(record_id),
+                        metadata: serde_json::json!({
+                            "channel": channel.name,
+                            "direction": "received",
+                            "endpoint": channel.endpoint,
+                            "protocol": channel.protocol.as_str(),
+                            "provider_document_id": claimed.provider_document_id,
+                            "routing": claimed.metadata,
+                            "import_error": import_error,
+                        }),
+                        archived_by: Some(self.writer.actor),
+                    },
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+        storage::settle_received(&mut tx, id, record_id, &import_error, archive_id).await?;
+        let (document, _) = storage::received_with_xml(&mut tx, channel, id)
+            .await?
+            .ok_or_else(|| crate::error::internal("the received document is missing"))?;
+        tx.commit().await.map_err(crate::error::internal)?;
+        if let Some(pending) = pending {
+            pending.notify(self.indexer, self.profile);
+        }
+        Ok(Some(document))
+    }
+}
+
+async fn savepoint(connection: &mut PgConnection, statement: &'static str) -> Result<(), Status> {
+    sqlx::query(statement)
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::error::internal)?;
+    Ok(())
+}
+
+/// Documents in a page unless the request asks for fewer; never more than
+/// the maximum.
+const RECEIVED_PAGE: i64 = 50;
+const RECEIVED_PAGE_MAX: i64 = 200;
 
 pub(crate) async fn list_received(
     db: &DatabaseContext,
-    profile: &str,
-    channel: &str,
-) -> Result<Vec<api::ReceivedDocument>, Status> {
+    request: &api::ListReceivedDocumentsRequest,
+) -> Result<api::ListReceivedDocumentsResponse, Status> {
+    let limit = match i64::from(request.page_size) {
+        size if size <= 0 => RECEIVED_PAGE,
+        size => size.min(RECEIVED_PAGE_MAX),
+    };
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let schema_id = require_enabled(&mut tx, profile).await?;
-    let channel = storage::load_channel(&mut tx, schema_id, channel).await?;
-    let documents = storage::received(&mut tx, &channel, None).await?;
+    let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
+    let channel = storage::load_channel(&mut tx, schema_id, &request.channel).await?;
+    let before = (request.before_id > 0).then_some(request.before_id);
+    let mut documents = storage::received_page(&mut tx, &channel, before, limit + 1).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
-    Ok(documents)
+    let next_before_id = if documents.len() as i64 > limit {
+        documents.truncate(limit as usize);
+        documents.last().map(|document| document.id).unwrap_or_default()
+    } else {
+        0
+    };
+    Ok(api::ListReceivedDocumentsResponse {
+        documents,
+        next_before_id,
+    })
+}
+
+pub(crate) async fn get_received(
+    db: &DatabaseContext,
+    request: &api::GetReceivedDocumentRequest,
+) -> Result<api::GetReceivedDocumentResponse, Status> {
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
+    let channel = storage::load_channel(&mut tx, schema_id, &request.channel).await?;
+    let found = storage::received_with_xml(&mut tx, &channel, request.id).await?;
+    tx.rollback().await.map_err(crate::error::internal)?;
+    let (document, xml) =
+        found.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5e2a9c7d1b84"))?;
+    Ok(api::GetReceivedDocumentResponse {
+        document: Some(document),
+        xml,
+    })
 }
 
 pub(crate) async fn list_deliveries(

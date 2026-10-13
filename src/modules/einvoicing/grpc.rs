@@ -55,6 +55,17 @@ impl EinvoicingService {
             .date();
         Ok((actor, today))
     }
+
+    /// The inbox is its own table, apart from what the channel sends.
+    async fn authorize_inbox<T>(
+        &self,
+        request: &Request<T>,
+        profile: &str,
+        action: &str,
+    ) -> Result<Uuid, Status> {
+        authorize_table_action(&self.db_pool, request, profile, super::RECEIVED_TABLE, action)
+            .await
+    }
 }
 
 #[tonic::async_trait]
@@ -199,15 +210,15 @@ impl Einvoicing for EinvoicingService {
         ))
     }
 
-    /// Receiving writes through the inbound mapping, so it needs inserting
-    /// into its tables.
+    /// Receiving loads documents into the inbox, so it takes `import` there,
+    /// and on the inbound mapping's tables when the channel has one.
     async fn receive_documents(
         &self,
         request: Request<ReceiveDocumentsRequest>,
     ) -> Result<Response<ReceiveDocumentsResponse>, Status> {
         let input = request.get_ref();
-        let (actor, _) = self
-            .authorize_document(&request, &input.profile_name, &input.channel)
+        let actor = self
+            .authorize_inbox(&request, &input.profile_name, action::IMPORT)
             .await?;
         if let Some(mapping) =
             service::inbound_mapping(&self.db_pool, &input.profile_name, &input.channel).await?
@@ -224,7 +235,7 @@ impl Einvoicing for EinvoicingService {
                     &request,
                     &input.profile_name,
                     &table,
-                    action::INSERT,
+                    action::IMPORT,
                 )
                 .await?;
             }
@@ -254,12 +265,21 @@ impl Einvoicing for EinvoicingService {
         request: Request<ListReceivedDocumentsRequest>,
     ) -> Result<Response<ListReceivedDocumentsResponse>, Status> {
         let input = request.get_ref();
-        self.authorize_document(&request, &input.profile_name, &input.channel)
+        self.authorize_inbox(&request, &input.profile_name, action::READ)
             .await?;
-        Ok(Response::new(ListReceivedDocumentsResponse {
-            documents: service::list_received(&self.db_pool, &input.profile_name, &input.channel)
-                .await?,
-        }))
+        Ok(Response::new(
+            service::list_received(&self.db_pool, input).await?,
+        ))
+    }
+
+    async fn get_received_document(
+        &self,
+        request: Request<GetReceivedDocumentRequest>,
+    ) -> Result<Response<GetReceivedDocumentResponse>, Status> {
+        let input = request.get_ref();
+        self.authorize_inbox(&request, &input.profile_name, action::READ)
+            .await?;
+        Ok(Response::new(service::get_received(&self.db_pool, input).await?))
     }
 
     async fn list_providers(

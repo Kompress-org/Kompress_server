@@ -26,6 +26,10 @@ pub(crate) use capability::EinvoicingCapability;
 
 pub(crate) const ID: &str = "einvoicing";
 
+/// Received documents, readable like a table. Its grants decide who reads
+/// the inbox (`read`) and who receives into it (`import`).
+pub(crate) const RECEIVED_TABLE: &str = "einvoicing_received";
+
 fn invalid_format(detail: impl Into<String>) -> tonic::Status {
     crate::i18n::status_args(
         tonic::Code::InvalidArgument,
