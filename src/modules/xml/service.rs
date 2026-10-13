@@ -53,6 +53,21 @@ pub(crate) async fn put_mapping(
     Ok(mapping.to_proto(&proto.profile_name))
 }
 
+/// Adds a mapping in the caller's transaction unless the profile has one by
+/// its name already. For modules that ship their own mappings.
+pub(crate) async fn add_mapping_on(
+    connection: &mut PgConnection,
+    proto: &api::XmlMapping,
+) -> Result<(), Status> {
+    let schema_id = require_enabled(&mut *connection, &proto.profile_name).await?;
+    if storage::exists(&mut *connection, schema_id, &proto.name).await? {
+        return Ok(());
+    }
+    let mut catalog = Catalog::new(schema_id);
+    let (mapping, _) = storage::resolve(&mut *connection, &mut catalog, proto).await?;
+    storage::save(&mut *connection, schema_id, &mapping).await
+}
+
 pub(crate) async fn get_mapping(
     db: &DatabaseContext,
     profile: &str,

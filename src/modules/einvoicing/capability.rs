@@ -75,6 +75,14 @@ impl Capability for EinvoicingCapability {
         Ok(())
     }
 
+    async fn enabled(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: ModuleContext<'_>,
+    ) -> Result<(), Status> {
+        super::received::install(tx, context).await
+    }
+
     async fn validate_deactivation(
         &self,
         tx: &mut Transaction<'_, Postgres>,

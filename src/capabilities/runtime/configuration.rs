@@ -342,6 +342,7 @@ pub(crate) async fn set_configuration(
     for module in &current.entries {
         if !previous.contains(module.id()) {
             module.activate(&mut tx, context).await?;
+            module.enabled(&mut tx, context).await?;
         }
     }
     if previous.ids() != current.ids() {

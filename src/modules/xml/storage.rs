@@ -247,6 +247,21 @@ pub(crate) async fn resolve(
     Ok((mapping, template))
 }
 
+pub(crate) async fn exists(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    name: &str,
+) -> Result<bool, Status> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM xml_mappings WHERE schema_id = $1 AND lower(name) = lower($2))",
+    )
+    .bind(schema_id)
+    .bind(name.trim())
+    .fetch_one(connection)
+    .await
+    .map_err(crate::error::internal)
+}
+
 pub(crate) async fn save(
     connection: &mut PgConnection,
     schema_id: i64,

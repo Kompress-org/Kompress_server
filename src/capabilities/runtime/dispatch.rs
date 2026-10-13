@@ -614,6 +614,31 @@ impl Module {
         self.register_tables(tx, context).await
     }
 
+    pub(crate) async fn enabled(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: super::ModuleContext<'_>,
+    ) -> Result<(), Status> {
+        match self {
+            Self::Accounting(module) => Capability::enabled(module, tx, context).await,
+            Self::ExchangeRates(module) => Capability::enabled(module, tx, context).await,
+            Self::DocumentsTypst(module) => Capability::enabled(module, tx, context).await,
+            Self::DocumentsText(module) => Capability::enabled(module, tx, context).await,
+            Self::FinancialReports(module) => Capability::enabled(module, tx, context).await,
+            Self::PostingTemplates(module) => Capability::enabled(module, tx, context).await,
+            Self::LegalArchive(module) => Capability::enabled(module, tx, context).await,
+            Self::Xml(module) => Capability::enabled(module, tx, context).await,
+            Self::Einvoicing(module) => Capability::enabled(module, tx, context).await,
+            Self::Eshop(module) => Capability::enabled(module, tx, context).await,
+            Self::BankReconciliation(module) => Capability::enabled(module, tx, context).await,
+            Self::SingleEntryAccounting(module) => Capability::enabled(module, tx, context).await,
+            Self::Sales(module) => Capability::enabled(module, tx, context).await,
+            Self::Companies(module) => Capability::enabled(module, tx, context).await,
+            Self::InventoryValuation(module) => Capability::enabled(module, tx, context).await,
+            Self::Pricing(module) => Capability::enabled(module, tx, context).await,
+        }
+    }
+
     pub(crate) async fn validate_deactivation(
         &self,
         tx: &mut Transaction<'_, Postgres>,

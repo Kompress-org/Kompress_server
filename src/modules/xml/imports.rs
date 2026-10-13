@@ -124,11 +124,12 @@ pub(crate) async fn get(
     schema_id: i64,
     id: i64,
 ) -> Result<api::XmlImport, Status> {
-    let row = sqlx::query(&format!(
+    // Only the COLUMNS constant is interpolated.
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM xml_imports kept
          JOIN table_definitions definition ON definition.id = kept.table_id
          WHERE kept.schema_id = $1 AND kept.id = $2"
-    ))
+    )))
     .bind(schema_id)
     .bind(id)
     .fetch_optional(connection)
@@ -154,7 +155,8 @@ pub(crate) async fn page(
     before: Option<i64>,
     limit: i64,
 ) -> Result<Vec<api::XmlImport>, Status> {
-    let rows = sqlx::query(&format!(
+    // Only the COLUMNS constant is interpolated.
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM xml_imports kept
          JOIN table_definitions definition ON definition.id = kept.table_id
          WHERE kept.table_id = $1
@@ -162,7 +164,7 @@ pub(crate) async fn page(
            AND ($4::BIGINT IS NULL OR kept.id < $4)
          ORDER BY kept.id DESC
          LIMIT $5"
-    ))
+    )))
     .bind(table_id)
     .bind(needs_revision)
     .bind(Outcome::Exact)

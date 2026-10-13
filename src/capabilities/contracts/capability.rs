@@ -107,6 +107,17 @@ pub(crate) trait Capability {
         Ok(())
     }
 
+    /// Runs after [`activate`](Self::activate) when the module is switched on
+    /// for a profile, never on a profile copy or blueprint import, which bring
+    /// their own tables. Tables a module offers its users are created here.
+    async fn enabled(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _context: super::ModuleContext<'_>,
+    ) -> Result<(), Status> {
+        Ok(())
+    }
+
     async fn validate_deactivation(
         &self,
         _tx: &mut Transaction<'_, Postgres>,
