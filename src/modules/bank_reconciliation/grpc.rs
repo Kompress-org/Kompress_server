@@ -98,17 +98,13 @@ impl BankReconciliation for BankReconciliationService {
         let (role, _) = self
             .authorize(&request, profile, "bank_bindings", action::READ)
             .await?;
-        rbac::authorize_table_for_role(
-            &self.db_pool,
-            &role,
-            profile,
-            "bank_statements",
-            action::READ,
-        )
-        .await?;
+        for table in ["bank_binding_sources", "bank_statements"] {
+            rbac::authorize_table_for_role(&self.db_pool, &role, profile, table, action::READ)
+                .await?;
+        }
         let (mut tx, schema) = self.begin(profile).await?;
         let ids: Vec<i64> = sqlx::query_scalar(
-            "SELECT id FROM bank_bindings WHERE schema_id = $1 ORDER BY name, id",
+            "SELECT id FROM bank_bindings WHERE schema_id = $1 AND deleted = FALSE ORDER BY name, id",
         )
         .bind(schema)
         .fetch_all(&mut *tx)
@@ -181,23 +177,6 @@ impl BankReconciliation for BankReconciliationService {
         .collect();
         tx.commit().await.map_err(crate::error::internal)?;
         Ok(Response::new(result))
-    }
-
-    async fn save_binding(
-        &self,
-        request: Request<api::SaveBindingRequest>,
-    ) -> Result<Response<api::Binding>, Status> {
-        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
-        let role = rbac::role_of(&self.db_pool, &request).await?;
-        let actor = rbac::claims(&request)?.sub;
-        let input = request.into_inner();
-        let (mut tx, schema) = self.begin(&input.profile_name).await?;
-        let binding = input.binding.ok_or_else(|| {
-            crate::i18n::status(tonic::Code::InvalidArgument, "server-a2821cd70cb9")
-        })?;
-        let binding = bindings::save(&mut tx, schema, &role, actor, binding).await?;
-        tx.commit().await.map_err(crate::error::internal)?;
-        Ok(Response::new(binding))
     }
 
     async fn preview_import(

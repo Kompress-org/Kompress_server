@@ -22,7 +22,11 @@ fn mapping_fingerprint(binding: &api::Binding, kind: api::SourceKind) -> String 
             .sources
             .iter()
             .filter(|source| source.kind == kind as i32)
-            .cloned()
+            .map(|source| api::SourceBinding {
+                id: String::new(),
+                revision: String::new(),
+                ..source.clone()
+            })
             .collect(),
         ..Default::default()
     };
@@ -77,7 +81,7 @@ impl CandidateIndex {
     ) -> Result<Self, Status> {
         let mut records = Vec::new();
         for mapping in &binding.sources {
-            let source = bindings::source(connection, schema, role, binding, mapping).await?;
+            let source = bindings::source(connection, schema, Some(role), binding, mapping).await?;
             records.extend(bindings::records(connection, &source, binding).await?);
         }
         let rows = sqlx::query("SELECT matching.kind, allocation.table_id, allocation.row_id, SUM(allocation.amount)::TEXT AS amount
@@ -297,7 +301,7 @@ pub(super) async fn current_record(
         .ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-835979c25c7d")
         })?;
-    let source = bindings::source(connection, schema, role, binding, mapping).await?;
+    let source = bindings::source(connection, schema, Some(role), binding, mapping).await?;
     if lock {
         let sql = format!(
             "LOCK TABLE {} IN SHARE MODE",
@@ -946,6 +950,7 @@ mod tests {
         binding.name = "Renamed account".into();
         binding.revision = "2".into();
         binding.ledger_opening_balance = "100".into();
+        binding.sources[0].revision = "4".into();
         assert_eq!(
             original,
             mapping_fingerprint(&binding, api::SourceKind::Invoice)

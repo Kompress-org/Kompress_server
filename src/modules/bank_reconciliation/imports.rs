@@ -206,7 +206,7 @@ pub(super) async fn preview(
                 crate::i18n::status(tonic::Code::InvalidArgument, "server-b2e2a02d5a83")
             })?;
         let id: Option<i64> = sqlx::query_scalar(
-            "SELECT id FROM bank_bindings WHERE schema_id = $1 AND iban = $2 AND currency = $3",
+            "SELECT binding_id FROM bank_binding_accounts WHERE schema_id = $1 AND iban = $2 AND currency = $3",
         )
         .bind(schema)
         .bind(&statement.iban)

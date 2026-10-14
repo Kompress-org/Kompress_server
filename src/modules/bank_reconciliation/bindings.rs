@@ -1,13 +1,11 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use common::proto::komp_ac::bank_reconciliation as api;
-use prost::Message;
 use rust_decimal::Decimal;
 use sqlx::{PgConnection, Row};
 use tonic::Status;
-use uuid::Uuid;
 
-use super::{model, storage};
+use super::model;
 use crate::auth::rbac;
 use crate::catalog::shared::{
     row_data::PhysicalRow,
@@ -75,7 +73,7 @@ fn require_type(column: &Column, allowed: &[&str]) -> Result<(), Status> {
 async fn table(
     connection: &mut PgConnection,
     schema: i64,
-    role: &str,
+    role: Option<&str>,
     id: &str,
 ) -> Result<TableSource, Status> {
     let id = model::id(id)?;
@@ -93,7 +91,10 @@ async fn table(
             "server-d41b4d6dffb9",
         ));
     }
-    rbac::authorize_catalogue_read_on(&mut *connection, role, id).await?;
+    // Row writes check structure only; every reader authorizes its own role.
+    if let Some(role) = role {
+        rbac::authorize_catalogue_read_on(&mut *connection, role, id).await?;
+    }
     Ok(table)
 }
 
@@ -116,7 +117,7 @@ pub(super) struct Source {
 pub(super) async fn source(
     connection: &mut PgConnection,
     schema: i64,
-    role: &str,
+    role: Option<&str>,
     binding: &api::Binding,
     mapping: &api::SourceBinding,
 ) -> Result<Source, Status> {
@@ -218,12 +219,15 @@ pub(super) async fn source(
     Ok(source)
 }
 
-pub(super) async fn validate(
+/// Checks the account part of a binding and refreshes its IBAN and currency
+/// from the bound account record. Sources are checked separately so each
+/// configuration row can be written on its own.
+pub(super) async fn validate_account(
     connection: &mut PgConnection,
     schema: i64,
-    role: &str,
+    role: Option<&str>,
     binding: &mut api::Binding,
-) -> Result<Vec<i64>, Status> {
+) -> Result<(), Status> {
     if binding.name.trim().is_empty() || binding.name.len() > 200 {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
@@ -257,13 +261,6 @@ pub(super) async fn validate(
         .map_err(Status::invalid_argument)?;
     model::date(&binding.ledger_start_date)?;
     model::decimal(&binding.ledger_opening_balance)?;
-    if binding.sources.is_empty() || binding.sources.len() > 32 {
-        return Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-69714da7f7ef",
-        ));
-    }
-    let mut ids = vec![iban.id, currency.id];
     if !binding.account_link_column_id.is_empty() {
         let linked = column(&columns, &binding.account_link_column_id)?;
         if linked.linked.is_none() {
@@ -273,34 +270,46 @@ pub(super) async fn validate(
             ));
         }
         model::id(text(&row, &linked)?)?;
-        ids.push(linked.id);
     }
-    let mut seen = HashSet::new();
+    Ok(())
+}
+
+pub(super) async fn validate_source(
+    connection: &mut PgConnection,
+    schema: i64,
+    role: Option<&str>,
+    binding: &api::Binding,
+    mapping: &api::SourceBinding,
+) -> Result<(), Status> {
+    if binding.sources.len() > 32 {
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-69714da7f7ef",
+        ));
+    }
+    source(connection, schema, role, binding, mapping).await?;
+    if binding.sources.iter().any(|other| {
+        other.id != mapping.id && other.kind == mapping.kind && other.table_id == mapping.table_id
+    }) {
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-d8dbdff634e7",
+        ));
+    }
+    Ok(())
+}
+
+async fn validate(
+    connection: &mut PgConnection,
+    schema: i64,
+    role: Option<&str>,
+    binding: &mut api::Binding,
+) -> Result<(), Status> {
+    validate_account(connection, schema, role, binding).await?;
     for mapping in &binding.sources {
-        let source = source(connection, schema, role, binding, mapping).await?;
-        if !seen.insert((source.kind, source.table_id)) {
-            return Err(crate::i18n::status(
-                tonic::Code::InvalidArgument,
-                "server-d8dbdff634e7",
-            ));
-        }
-        ids.extend([source.amount.id, source.date.id]);
-        ids.extend(
-            [
-                source.reference,
-                source.counterparty,
-                source.account,
-                source.currency,
-                source.credit,
-            ]
-            .into_iter()
-            .flatten()
-            .map(|column| column.id),
-        );
+        validate_source(connection, schema, role, binding, mapping).await?;
     }
-    ids.sort_unstable();
-    ids.dedup();
-    Ok(ids)
+    Ok(())
 }
 
 pub(super) async fn authorize(
@@ -310,7 +319,7 @@ pub(super) async fn authorize(
     binding: &api::Binding,
 ) -> Result<(), Status> {
     let mut current = binding.clone();
-    validate(connection, schema, role, &mut current).await?;
+    validate(connection, schema, Some(role), &mut current).await?;
     if current.iban != binding.iban || current.currency != binding.currency {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
@@ -326,87 +335,11 @@ pub(super) async fn authorize_tables(
     role: &str,
     binding: &api::Binding,
 ) -> Result<(), Status> {
-    table(connection, schema, role, &binding.account_table_id).await?;
+    table(connection, schema, Some(role), &binding.account_table_id).await?;
     for source in &binding.sources {
-        table(connection, schema, role, &source.table_id).await?;
+        table(connection, schema, Some(role), &source.table_id).await?;
     }
     Ok(())
-}
-
-pub(super) async fn save(
-    connection: &mut PgConnection,
-    schema: i64,
-    role: &str,
-    actor: Uuid,
-    mut binding: api::Binding,
-) -> Result<api::Binding, Status> {
-    let ids = validate(connection, schema, role, &mut binding).await?;
-    storage::lock(connection, schema).await?;
-    if binding.id.is_empty() {
-        let id: i64 = sqlx::query_scalar("INSERT INTO bank_bindings (schema_id, name, iban, currency, binding) VALUES ($1, $2, $3, $4, $5) RETURNING id")
-            .bind(schema).bind(&binding.name).bind(&binding.iban).bind(&binding.currency).bind(binding.encode_to_vec())
-            .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-        binding.id = id.to_string();
-        binding.revision = "1".into();
-    } else {
-        let old = storage::binding(connection, schema, &binding.id).await?;
-        if old.revision != binding.revision {
-            return Err(crate::i18n::status(
-                tonic::Code::FailedPrecondition,
-                "server-8991192d1d66",
-            ));
-        }
-        let has_history: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM bank_imports WHERE schema_id = $1 AND binding_id = $2)",
-        )
-        .bind(schema)
-        .bind(model::id(&binding.id)?)
-        .fetch_one(&mut *connection)
-        .await
-        .map_err(crate::error::internal)?;
-        if has_history
-            && (old.iban != binding.iban
-                || old.currency != binding.currency
-                || old.account_table_id != binding.account_table_id
-                || old.account_row_id != binding.account_row_id)
-        {
-            return Err(crate::i18n::status(
-                tonic::Code::FailedPrecondition,
-                "server-a8941359d0e1",
-            ));
-        }
-        let revision: i64 = sqlx::query_scalar("UPDATE bank_bindings SET name = $3, iban = $4, currency = $5, binding = $6, revision = revision + 1 WHERE schema_id = $1 AND id = $2 RETURNING revision")
-            .bind(schema).bind(model::id(&binding.id)?).bind(&binding.name).bind(&binding.iban).bind(&binding.currency).bind(binding.encode_to_vec())
-            .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-        binding.revision = revision.to_string();
-    }
-    let id = model::id(&binding.id)?;
-    sqlx::query("DELETE FROM bank_binding_columns WHERE binding_id = $1")
-        .bind(id)
-        .execute(&mut *connection)
-        .await
-        .map_err(crate::error::internal)?;
-    for column in ids {
-        sqlx::query("INSERT INTO bank_binding_columns (binding_id, column_id) VALUES ($1, $2)")
-            .bind(id)
-            .bind(column)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::error::internal)?;
-    }
-    storage::audit(
-        connection,
-        schema,
-        id,
-        None,
-        None,
-        actor,
-        storage::AuditAction::BindingSaved,
-        "",
-        &binding.encode_to_vec(),
-    )
-    .await?;
-    Ok(binding)
 }
 
 pub(super) async fn read_record(

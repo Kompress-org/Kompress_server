@@ -1,18 +1,22 @@
 mod bindings;
 mod camt;
+mod configuration;
 pub mod grpc;
 mod imports;
 mod matching;
 mod model;
 mod reconciliation;
 mod review;
+mod schema;
 mod storage;
+mod tables;
 
 use crate::capabilities::contracts::{
-    Capability, ColumnRestrictions, DefinitionContext, DefinitionPhase, ModuleContext, RowContext,
-    RowMutation, RowPhase,
+    Capability, ColumnRestrictions, DefinitionContext, DefinitionPhase, IntrinsicOptions,
+    ModuleContext, RowContext, RowMutation, RowPhase,
 };
 use crate::catalog::module_tables::exposure::ExposedTable;
+use crate::column_types::registry::ColumnTypeSpec;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
@@ -40,19 +44,31 @@ impl Capability for BankReconciliationCapability {
     }
 
     fn tables(&self) -> Vec<ExposedTable> {
-        vec![
-            ExposedTable::shared("bank_bindings")
-                .columns(["name", "iban", "currency", "revision"])
-                .display_by("name"),
-            ExposedTable::shared("bank_imports")
-                .columns(["filename", "sha256", "committed", "committed_at"])
-                .display_by("filename"),
-            ExposedTable::shared("bank_statements")
-                .columns(["bank_reference", "from_date", "to_date"])
-                .display_by("bank_reference"),
-            ExposedTable::shared("bank_matches").columns(["entry_id", "kind", "state"]),
-            ExposedTable::shared("bank_reconciliation_runs").columns(["binding_id", "actor"]),
-        ]
+        tables::declarations()
+    }
+
+    fn reserved_tables(&self) -> &'static [&'static str] {
+        tables::ALL
+    }
+
+    fn row_write_tables(&self) -> &'static [&'static str] {
+        tables::EDITABLE
+    }
+
+    fn column_types(&self) -> &'static [ColumnTypeSpec] {
+        schema::COLUMN_TYPES
+    }
+
+    fn storage_type(&self, field_type: &str) -> Option<&'static str> {
+        schema::storage_type(field_type)
+    }
+
+    fn validation_type(&self, field_type: &str) -> Option<&'static str> {
+        schema::storage_type(field_type)
+    }
+
+    fn intrinsic_options(&self, field_type: &str) -> Option<IntrinsicOptions> {
+        schema::intrinsic_options(field_type)
     }
 
     async fn activate(
@@ -74,12 +90,13 @@ impl Capability for BankReconciliationCapability {
         tx: &mut Transaction<'_, Postgres>,
         context: ModuleContext<'_>,
     ) -> Result<(), Status> {
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM bank_bindings WHERE schema_id = $1)")
-                .bind(context.schema_id)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(crate::error::internal)?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM bank_bindings WHERE schema_id = $1 AND deleted = FALSE)",
+        )
+        .bind(context.schema_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
         if exists {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
@@ -95,13 +112,14 @@ impl Capability for BankReconciliationCapability {
         table_id: i64,
         physicals: &[&str],
     ) -> Result<(), Status> {
+        let referenced = referenced_columns(&mut **tx, table_id).await?;
         let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM bank_binding_columns binding
-             JOIN table_definition_columns column_meta ON column_meta.id = binding.column_id
-             WHERE column_meta.table_definition_id = $1 AND column_meta.physical_name = ANY($2))",
+            "SELECT EXISTS (SELECT 1 FROM table_definition_columns
+             WHERE table_definition_id = $1 AND physical_name = ANY($2) AND id = ANY($3))",
         )
         .bind(table_id)
         .bind(physicals)
+        .bind(&referenced)
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
@@ -119,9 +137,7 @@ impl Capability for BankReconciliationCapability {
         connection: &mut sqlx::PgConnection,
         table_id: i64,
     ) -> Result<Vec<(i64, ColumnRestrictions)>, Status> {
-        let ids: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT binding.column_id FROM bank_binding_columns binding
-            JOIN table_definition_columns column_meta ON column_meta.id = binding.column_id WHERE column_meta.table_definition_id = $1")
-            .bind(table_id).fetch_all(connection).await.map_err(crate::error::internal)?;
+        let ids = referenced_columns(connection, table_id).await?;
         Ok(ids
             .into_iter()
             .map(|id| {
@@ -147,11 +163,11 @@ impl Capability for BankReconciliationCapability {
         if phase == DefinitionPhase::BeforeDelete
             && let Some(table_id) = table.table_definition_id
         {
-            let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM bank_binding_columns binding
-                JOIN table_definition_columns column_meta ON column_meta.id = binding.column_id WHERE column_meta.table_definition_id = $1)
+            let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM bank_bindings WHERE account_table_id = $1)
+                OR EXISTS (SELECT 1 FROM bank_binding_sources WHERE table_id = $1)
                 OR EXISTS (SELECT 1 FROM bank_allocations WHERE table_id = $1)")
                 .bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-            if used {
+            if used || !referenced_columns(&mut **tx, table_id).await?.is_empty() {
                 return Err(crate::i18n::status(
                     tonic::Code::FailedPrecondition,
                     "server-51272349adcc",
@@ -167,28 +183,33 @@ impl Capability for BankReconciliationCapability {
         phase: RowPhase,
         context: &RowContext<'_, ()>,
     ) -> Result<Option<()>, Status> {
+        match common::alias::canonical_table_name(context.table.table_name).as_str() {
+            tables::BINDINGS => {
+                configuration::binding(tx, phase, context).await?;
+                return Ok(None);
+            }
+            tables::SOURCES => {
+                configuration::source(tx, phase, context).await?;
+                return Ok(None);
+            }
+            _ => {}
+        }
         if phase != RowPhase::BeforeWrite || context.mutation == RowMutation::Insert {
             return Ok(None);
         }
         let ids: Vec<i64> = sqlx::query_scalar(
-            "SELECT DISTINCT binding.id FROM bank_bindings binding
-            JOIN bank_binding_columns dependency ON dependency.binding_id = binding.id
-            JOIN table_definition_columns column_meta ON column_meta.id = dependency.column_id
-            WHERE binding.schema_id = $1 AND column_meta.table_definition_id = $2",
+            "SELECT id FROM bank_bindings
+             WHERE schema_id = $1 AND account_table_id = $2 AND account_row_id = $3 AND deleted = FALSE",
         )
         .bind(context.table.schema_id)
         .bind(context.table.table_definition_id)
+        .bind(context.record_id)
         .fetch_all(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
         for id in ids {
             let binding =
                 storage::binding(&mut **tx, context.table.schema_id, &id.to_string()).await?;
-            if model::id(&binding.account_table_id)? != context.table.table_definition_id
-                || context.record_id != Some(model::id(&binding.account_row_id)?)
-            {
-                continue;
-            }
             if context.mutation == RowMutation::Delete {
                 return Err(crate::i18n::status(
                     tonic::Code::FailedPrecondition,
@@ -243,6 +264,11 @@ impl Capability for BankReconciliationCapability {
             .execute(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
+        sqlx::query("DELETE FROM bank_binding_sources WHERE schema_id = $1")
+            .bind(schema)
+            .execute(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?;
         sqlx::query("DELETE FROM bank_bindings WHERE schema_id = $1")
             .bind(schema)
             .execute(&mut **tx)
@@ -250,4 +276,27 @@ impl Capability for BankReconciliationCapability {
             .map_err(crate::error::internal)?;
         Ok(())
     }
+}
+
+async fn referenced_columns(
+    connection: &mut sqlx::PgConnection,
+    table_id: i64,
+) -> Result<Vec<i64>, Status> {
+    sqlx::query_scalar(
+        "SELECT column_meta.id FROM table_definition_columns column_meta
+         WHERE column_meta.table_definition_id = $1
+           AND (EXISTS (
+               SELECT 1 FROM bank_bindings binding WHERE column_meta.id = ANY(ARRAY[
+                   binding.iban_column_id, binding.currency_column_id, binding.account_link_column_id])
+           ) OR EXISTS (
+               SELECT 1 FROM bank_binding_sources source WHERE column_meta.id = ANY(ARRAY[
+                   source.amount_column_id, source.credit_column_id, source.date_column_id,
+                   source.reference_column_id, source.counterparty_column_id,
+                   source.account_column_id, source.currency_column_id])
+           )) ORDER BY column_meta.id",
+    )
+    .bind(table_id)
+    .fetch_all(connection)
+    .await
+    .map_err(crate::error::internal)
 }

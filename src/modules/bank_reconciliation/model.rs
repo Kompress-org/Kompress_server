@@ -97,6 +97,48 @@ pub(super) fn flow(value: i32) -> Result<api::Flow, Status> {
     }
 }
 
+pub(super) fn bank_code(value: &str) -> Result<api::Bank, Status> {
+    match value {
+        "vub" => Ok(api::Bank::Vub),
+        "slsp" => Ok(api::Bank::Slsp),
+        "tatra" => Ok(api::Bank::Tatra),
+        "csob" => Ok(api::Bank::Csob),
+        "unicredit" => Ok(api::Bank::Unicredit),
+        "fio" => Ok(api::Bank::Fio),
+        "prima" => Ok(api::Bank::Prima),
+        "other" => Ok(api::Bank::Other),
+        _ => Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-60873cd259c1",
+        )),
+    }
+}
+
+pub(super) fn kind_code(value: &str) -> Result<api::SourceKind, Status> {
+    match value {
+        "payment" => Ok(api::SourceKind::Payment),
+        "invoice" => Ok(api::SourceKind::Invoice),
+        "ledger" => Ok(api::SourceKind::Ledger),
+        _ => Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-b968489a344e",
+        )),
+    }
+}
+
+pub(super) fn flow_code(value: &str) -> Result<api::Flow, Status> {
+    match value {
+        "signed" => Ok(api::Flow::Signed),
+        "incoming" => Ok(api::Flow::Incoming),
+        "outgoing" => Ok(api::Flow::Outgoing),
+        "debit_credit" => Ok(api::Flow::DebitCredit),
+        _ => Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-b7c1e29a8e67",
+        )),
+    }
+}
+
 pub(super) fn signed(currency: &str, amount: Decimal, flow: api::Flow) -> Result<Decimal, Status> {
     let money = money(amount, currency)?;
     match flow {
@@ -253,6 +295,12 @@ mod tests {
         assert!(decimal("1e2").is_err());
         assert!(kind(99).is_err());
         assert!(flow(0).is_err());
+        assert_eq!(bank_code("tatra").unwrap(), api::Bank::Tatra);
+        assert!(bank_code("Tatra").is_err());
+        assert_eq!(kind_code("ledger").unwrap(), api::SourceKind::Ledger);
+        assert!(kind_code("").is_err());
+        assert_eq!(flow_code("debit_credit").unwrap(), api::Flow::DebitCredit);
+        assert!(flow_code("credit").is_err());
         assert!(signed("EUR", -Decimal::ONE, api::Flow::Incoming).is_err());
     }
 

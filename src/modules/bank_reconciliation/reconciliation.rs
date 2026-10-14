@@ -36,7 +36,7 @@ pub(super) async fn run(
         .filter(|source| source.kind == api::SourceKind::Ledger as i32)
     {
         source_count += 1;
-        let source = bindings::source(connection, schema, role, &binding, mapping).await?;
+        let source = bindings::source(connection, schema, Some(role), &binding, mapping).await?;
         let sql = format!(
             "LOCK TABLE {} IN SHARE MODE",
             source.table.physical_relation()

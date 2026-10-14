@@ -1,6 +1,6 @@
 use common::proto::komp_ac::bank_reconciliation as api;
 use prost::Message;
-use sqlx::{PgConnection, Row};
+use sqlx::{PgConnection, Row, postgres::PgRow};
 use tonic::Status;
 use uuid::Uuid;
 
@@ -58,28 +58,93 @@ pub(super) async fn binding(
     schema: i64,
     id: &str,
 ) -> Result<api::Binding, Status> {
+    let id = model::id(id)?;
     let row = sqlx::query(
-        "SELECT id, revision, binding FROM bank_bindings WHERE schema_id = $1 AND id = $2",
+        "SELECT binding.row_revision, binding.name, binding.bank, binding.account_table_id, binding.account_row_id,
+                binding.iban_column_id, binding.currency_column_id, binding.account_link_column_id,
+                binding.ledger_start_date, binding.ledger_opening_balance::TEXT AS ledger_opening_balance,
+                account.iban, account.currency
+         FROM bank_bindings binding
+         LEFT JOIN bank_binding_accounts account ON account.binding_id = binding.id
+         WHERE binding.schema_id = $1 AND binding.id = $2 AND binding.deleted = FALSE",
     )
     .bind(schema)
-    .bind(model::id(id)?)
-    .fetch_optional(connection)
+    .bind(id)
+    .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-ded89f4262ae"))?;
-    let mut binding: api::Binding = decode(
-        &row.try_get::<Vec<u8>, _>("binding")
-            .map_err(crate::error::internal)?,
-    )?;
-    binding.id = row
-        .try_get::<i64, _>("id")
-        .map_err(crate::error::internal)?
-        .to_string();
-    binding.revision = row
-        .try_get::<i64, _>("revision")
-        .map_err(crate::error::internal)?
-        .to_string();
-    Ok(binding)
+    let sources: Vec<api::SourceBinding> = sqlx::query(
+        "SELECT id, row_revision, kind, table_id, amount_column_id, credit_column_id, date_column_id,
+                reference_column_id, counterparty_column_id, account_column_id, currency_column_id, flow
+         FROM bank_binding_sources WHERE schema_id = $1 AND binding_id = $2 AND deleted = FALSE ORDER BY id",
+    )
+    .bind(schema)
+    .bind(id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?
+    .iter()
+    .map(|source| {
+        Ok(api::SourceBinding {
+            id: required(source, "id")?,
+            revision: required(source, "row_revision")?,
+            kind: model::kind_code(&text(source, "kind")?)? as i32,
+            table_id: required(source, "table_id")?,
+            amount_column_id: required(source, "amount_column_id")?,
+            date_column_id: required(source, "date_column_id")?,
+            reference_column_id: optional(source, "reference_column_id")?,
+            counterparty_column_id: optional(source, "counterparty_column_id")?,
+            account_column_id: optional(source, "account_column_id")?,
+            currency_column_id: optional(source, "currency_column_id")?,
+            flow: model::flow_code(&text(source, "flow")?)? as i32,
+            credit_column_id: optional(source, "credit_column_id")?,
+        })
+    })
+    .collect::<Result<_, Status>>()?;
+    Ok(api::Binding {
+        id: id.to_string(),
+        revision: required(&row, "row_revision")?,
+        name: text(&row, "name")?,
+        account_table_id: required(&row, "account_table_id")?,
+        account_row_id: required(&row, "account_row_id")?,
+        iban_column_id: required(&row, "iban_column_id")?,
+        currency_column_id: required(&row, "currency_column_id")?,
+        sources,
+        ledger_start_date: row
+            .try_get::<jiff_sqlx::Date, _>("ledger_start_date")
+            .map_err(crate::error::internal)?
+            .to_jiff()
+            .to_string(),
+        ledger_opening_balance: text(&row, "ledger_opening_balance")?,
+        // Recorded from the account row when the binding is written.
+        iban: row
+            .try_get::<Option<String>, _>("iban")
+            .map_err(crate::error::internal)?
+            .unwrap_or_default(),
+        currency: row
+            .try_get::<Option<String>, _>("currency")
+            .map_err(crate::error::internal)?
+            .unwrap_or_default(),
+        bank: model::bank_code(&text(&row, "bank")?)? as i32,
+        account_link_column_id: optional(&row, "account_link_column_id")?,
+    })
+}
+
+fn text(row: &PgRow, column: &str) -> Result<String, Status> {
+    row.try_get(column).map_err(crate::error::internal)
+}
+
+fn required(row: &PgRow, column: &str) -> Result<String, Status> {
+    row.try_get::<i64, _>(column)
+        .map(|value| value.to_string())
+        .map_err(crate::error::internal)
+}
+
+fn optional(row: &PgRow, column: &str) -> Result<String, Status> {
+    row.try_get::<Option<i64>, _>(column)
+        .map(|value| value.map(|value| value.to_string()).unwrap_or_default())
+        .map_err(crate::error::internal)
 }
 
 pub(super) async fn statement(
