@@ -64,8 +64,11 @@ impl Xml for XmlService {
         &self,
         request: Request<GetXmlMappingRequest>,
     ) -> Result<Response<XmlMapping>, Status> {
-        rbac::role_of(&self.db_pool, &request).await?;
-        let input = request.into_inner();
+        // A mapping shows the columns of its tables, so it takes reading them.
+        let input = request.get_ref();
+        let template = service::template(&self.db_pool, &input.profile_name, &input.name).await?;
+        self.authorize_tables(&request, &input.profile_name, template.read_tables(), action::READ)
+            .await?;
         Ok(Response::new(
             service::get_mapping(&self.db_pool, &input.profile_name, &input.name).await?,
         ))
@@ -75,8 +78,25 @@ impl Xml for XmlService {
         &self,
         request: Request<ListXmlMappingsRequest>,
     ) -> Result<Response<ListXmlMappingsResponse>, Status> {
-        rbac::role_of(&self.db_pool, &request).await?;
-        let mappings = service::list_mappings(&self.db_pool, &request.get_ref().profile_name).await?;
+        // Only mappings of tables the role reads are listed.
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let profile = &request.get_ref().profile_name;
+        let mut mappings = Vec::new();
+        for mapping in service::list_mappings(&self.db_pool, profile).await? {
+            match rbac::authorize_table_for_role(
+                &self.db_pool,
+                &role,
+                profile,
+                &mapping.table_name,
+                action::READ,
+            )
+            .await
+            {
+                Ok(()) => mappings.push(mapping),
+                Err(status) if status.code() == tonic::Code::PermissionDenied => {}
+                Err(status) => return Err(status),
+            }
+        }
         Ok(Response::new(ListXmlMappingsResponse { mappings }))
     }
 

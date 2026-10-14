@@ -1,4 +1,4 @@
-use super::{model, storage};
+use super::{storage, tables};
 use crate::auth::rbac::{self, action};
 use crate::db::DatabaseContext;
 use common::proto::komp_ac::sales::{self as api, sales_server::Sales};
@@ -59,27 +59,40 @@ impl SalesService {
                 columns,
             });
         }
+        let config: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, table_name FROM table_definitions WHERE schema_id = $1 AND table_name = ANY($2) AND deleted = FALSE ORDER BY id")
+            .bind(schema).bind(tables::ALL).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
+        for (id, name) in config {
+            match rbac::authorize_catalogue_read_on(&mut tx, role, id).await {
+                Ok(()) => setup.configuration_tables.push(name),
+                Err(error) if error.code() == tonic::Code::PermissionDenied => {}
+                Err(error) => return Err(error),
+            }
+        }
         let visible_columns: std::collections::HashSet<&str> = setup
             .tables
             .iter()
             .flat_map(|table| table.columns.iter().map(|column| column.id.as_str()))
             .collect();
-        setup.bindings = storage::bindings(&mut tx, profile)
-            .await?
-            .into_iter()
-            .filter(|binding| {
-                setup
-                    .tables
-                    .iter()
-                    .any(|table| table.id == binding.table_id)
-            })
-            .map(|mut binding| {
-                binding
+        for binding in storage::bindings(&mut tx, schema).await? {
+            let table_id = binding.table_id.to_string();
+            if !setup.tables.iter().any(|table| table.id == table_id) {
+                continue;
+            }
+            setup.bindings.push(api::Binding {
+                table_id,
+                state_column_id: binding.state_column_id.to_string(),
+                customer_column_id: binding.customer_column_id.to_string(),
+                total_column_id: binding.total_column_id.to_string(),
+                kind: binding.kind as i32,
+                line_link_column_ids: binding
                     .line_link_column_ids
-                    .retain(|id| visible_columns.contains(id.as_str()));
-                binding
-            })
-            .collect();
+                    .iter()
+                    .map(i64::to_string)
+                    .filter(|id| visible_columns.contains(id.as_str()))
+                    .collect(),
+            });
+        }
         tx.commit().await.map_err(crate::error::internal)?;
         Ok(setup)
     }
@@ -95,87 +108,5 @@ impl Sales for SalesService {
         Ok(Response::new(
             self.setup(&request.get_ref().profile_name, &role).await?,
         ))
-    }
-    async fn save_binding(
-        &self,
-        request: Request<api::SaveBindingRequest>,
-    ) -> Result<Response<api::Binding>, Status> {
-        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
-        let role = rbac::role_of(&self.db_pool, &request).await?;
-        let input = request.into_inner();
-        let binding = input.binding.ok_or_else(|| {
-            crate::i18n::status(tonic::Code::InvalidArgument, "server-f0bdc15e2b40")
-        })?;
-        let table = model::id(&binding.table_id)?;
-        let _schema_change =
-            crate::catalog::shared::read_plan_cache::begin_schema_change(&self.db_pool).await;
-        let mut tx = self.db_pool.begin().await.map_err(crate::error::internal)?;
-        let schema = storage::scope(&mut tx, &input.profile_name).await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('sales_bindings', $1))")
-            .bind(schema)
-            .execute(&mut *tx)
-            .await
-            .map_err(crate::error::internal)?;
-        rbac::authorize_catalogue_on(&mut tx, &role, table, action::READ).await?;
-        for link in &binding.line_link_column_ids {
-            let (line_table, _, _) = storage::column(&mut tx, model::id(link)?).await?;
-            rbac::authorize_catalogue_on(&mut tx, &role, line_table, action::READ).await?;
-        }
-        storage::validate_binding(&mut tx, &input.profile_name, schema, &binding).await?;
-        let saved = storage::save(&mut tx, &input.profile_name, &binding).await?;
-        _schema_change
-            .commit(tx)
-            .await
-            .map_err(crate::error::internal)?;
-        Ok(Response::new(saved))
-    }
-    async fn remove_binding(
-        &self,
-        request: Request<api::RemoveBindingRequest>,
-    ) -> Result<Response<api::Setup>, Status> {
-        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
-        let role = rbac::role_of(&self.db_pool, &request).await?;
-        let input = request.into_inner();
-        let table = model::id(&input.table_id)?;
-        {
-            let _schema_change =
-                crate::catalog::shared::read_plan_cache::begin_schema_change(&self.db_pool).await;
-            let mut tx = self.db_pool.begin().await.map_err(crate::error::internal)?;
-            let schema = storage::scope(&mut tx, &input.profile_name).await?;
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('sales_bindings', $1))")
-                .bind(schema)
-                .execute(&mut *tx)
-                .await
-                .map_err(crate::error::internal)?;
-            rbac::authorize_catalogue_on(&mut tx, &role, table, action::READ).await?;
-            let source = storage::ordinary(&mut tx, schema, table).await?;
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "LOCK TABLE {} IN ACCESS EXCLUSIVE MODE",
-                source.physical_relation()
-            )))
-            .execute(&mut *tx)
-            .await
-            .map_err(crate::error::internal)?;
-            let result = sqlx::query(storage::sql(
-                &input.profile_name,
-                "DELETE FROM {sales}sales_bindings WHERE table_id = $1 AND revision = $2",
-            ))
-            .bind(table)
-            .bind(model::id(&input.expected_revision)?)
-            .execute(&mut *tx)
-            .await
-            .map_err(crate::error::internal)?;
-            if result.rows_affected() != 1 {
-                return Err(crate::i18n::status(
-                    tonic::Code::Aborted,
-                    "server-9b50eedc6bbc",
-                ));
-            }
-            _schema_change
-                .commit(tx)
-                .await
-                .map_err(crate::error::internal)?;
-        }
-        Ok(Response::new(self.setup(&input.profile_name, &role).await?))
     }
 }

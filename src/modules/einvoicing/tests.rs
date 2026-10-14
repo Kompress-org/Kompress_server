@@ -105,7 +105,7 @@ fn formats_that_cannot_check_anything_are_rejected() {
 }
 
 mod database {
-    use std::collections::HashMap;
+    use std::collections::{BTreeSet, HashMap};
     use std::sync::{Arc, Mutex};
 
     use common::proto::komp_ac::einvoicing as api;
@@ -1078,13 +1078,11 @@ mod database {
         })
     }
 
-    const CREDIT_NOTE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
-<CreditNote xmlns="urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"><cbc:ID>CN-9</cbc:ID></CreditNote>"#;
-
     /// Plays a SAPI-SK access point: the sign-in checks the secret, the first
     /// inbox read refuses the token, sends answer accepted, invalid, busy,
-    /// then three successes that confirm nothing; the inbox lists three
-    /// documents over two pages, one of which cannot be fetched.
+    /// then three successes that confirm nothing; the inbox lists four
+    /// documents over two pages: an invoice, a credit note, one that cannot
+    /// be fetched and one addressed to another company.
     fn access_point(request: &Seen, before: &[Seen]) -> (u16, String) {
         let earlier = before
             .iter()
@@ -1117,7 +1115,7 @@ mod database {
             }
             ("GET", "/sapi/document/receive") => {
                 let page = if request.query.contains("pageToken=next") {
-                    serde_json::json!({"documents": [listed("in-2"), listed("gone")]})
+                    serde_json::json!({"documents": [listed("in-2"), listed("gone"), listed("in-3")]})
                 } else {
                     serde_json::json!({"documents": [listed("in-1")], "nextPageToken": "next"})
                 };
@@ -1128,7 +1126,12 @@ mod database {
                 (200, body.to_string())
             }
             ("GET", "/sapi/document/receive/in-2") => {
-                let body = serde_json::json!({"metadata": listed("in-2"), "payload": CREDIT_NOTE, "payloadFormat": "XML"});
+                let body = serde_json::json!({"metadata": listed("in-2"), "payload": FULL_CREDIT_NOTE, "payloadFormat": "XML"});
+                (200, body.to_string())
+            }
+            ("GET", "/sapi/document/receive/in-3") => {
+                let payload = EXPECTED.replace("2020654321", "1111111111");
+                let body = serde_json::json!({"metadata": listed("in-3"), "payload": payload, "payloadFormat": "XML"});
                 (200, body.to_string())
             }
             ("POST", path) if path.ends_with("/acknowledge") => {
@@ -1292,7 +1295,8 @@ mod database {
             .await
             .unwrap_err();
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
-        service::put_channel(&db, configure("", "0245:2020123456")).await.unwrap();
+        // From here on the channel receives for the buyer.
+        service::put_channel(&db, configure("", "0245:2020654321")).await.unwrap();
 
         // An earlier receive kept in-1, asking for the archive, and stopped
         // before importing it. Another receive is finishing it right now.
@@ -1332,16 +1336,19 @@ mod database {
                 .is_some()
         );
 
-        // Receiving keeps, imports and acknowledges each document; one the
-        // mapping cannot read is kept all the same, one the access point
-        // cannot hand over stays waiting there, and the one the other
-        // receive holds is left to it, unacknowledged.
+        // Receiving keeps, imports and acknowledges each document; a credit
+        // note is read by the credit note mapping, one for another company
+        // is kept but not imported, one the access point cannot hand over
+        // stays waiting there, and the one the other receive holds is left
+        // to it, unacknowledged.
         let receive = api::ReceiveDocumentsRequest {
             profile_name: PROFILE.into(),
             channel: CHANNEL.into(),
             archive: false,
         };
-        let received = service::receive_documents(&db, &mpsc::channel(64).0, &writer, &receive)
+        let importable =
+            BTreeSet::from([RECEIVED_INVOICE.to_string(), RECEIVED_CREDIT_NOTE.to_string()]);
+        let received = service::receive_documents(&db, &mpsc::channel(64).0, &writer, &importable, &receive)
             .await
             .unwrap();
         let ids = |documents: &[api::ReceivedDocument]| {
@@ -1350,15 +1357,34 @@ mod database {
                 .map(|document| document.provider_document_id.clone())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(ids(&received.documents), ["in-2"]);
+        assert_eq!(ids(&received.documents), ["in-2", "in-3"]);
         assert_eq!(received.failures.len(), 1);
         assert_eq!(received.failures[0].provider_document_id, "gone");
         assert!(received.failures[0].error.contains("SAPI-PROC-002"));
         let credit_note = &received.documents[0];
         assert!(credit_note.settled);
-        assert!(credit_note.record_id.is_none());
-        assert!(credit_note.import_error.contains("CreditNote"), "{}", credit_note.import_error);
+        assert!(credit_note.import_error.is_empty(), "{}", credit_note.import_error);
+        assert!(credit_note.import_id.is_some());
+        assert_eq!(credit_note.problem_count, 0);
         assert!(credit_note.archive_id.is_none());
+        let record = crate::tables_data::get_table_data(
+            &db,
+            common::proto::komp_ac::tables_data::GetTableDataRequest {
+                profile_name: PROFILE.into(),
+                table_name: "received_invoices".into(),
+                id: credit_note.record_id.unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(record.data["Number"], "CN-7");
+        assert_eq!(record.data["Type code"], "381");
+        let misdirected = &received.documents[1];
+        assert!(misdirected.settled);
+        assert!(misdirected.record_id.is_none());
+        assert!(misdirected.import_id.is_none());
+        let error = &misdirected.import_error;
+        assert!(error.contains("0245:1111111111"), "{error}");
         let acknowledged = |seen: &[Seen]| {
             seen.iter()
                 .filter(|seen| seen.path.ends_with("/acknowledge"))
@@ -1367,13 +1393,13 @@ mod database {
         };
         assert_eq!(
             acknowledged(&seen.lock().unwrap()),
-            ["/sapi/document/receive/in-2/acknowledge"]
+            ["/sapi/document/receive/in-2/acknowledge", "/sapi/document/receive/in-3/acknowledge"]
         );
 
         // Once the other receive gives up, the next one finishes in-1 from
         // what was kept, archive included, without fetching it again.
         other_receive.rollback().await.unwrap();
-        let resumed = service::receive_documents(&db, &mpsc::channel(64).0, &writer, &receive)
+        let resumed = service::receive_documents(&db, &mpsc::channel(64).0, &writer, &importable, &receive)
             .await
             .unwrap();
         assert_eq!(ids(&resumed.documents), ["in-1"]);
@@ -1417,19 +1443,21 @@ mod database {
             acknowledged(&seen.lock().unwrap()),
             [
                 "/sapi/document/receive/in-2/acknowledge",
+                "/sapi/document/receive/in-3/acknowledge",
                 "/sapi/document/receive/in-1/acknowledge",
                 "/sapi/document/receive/in-2/acknowledge",
+                "/sapi/document/receive/in-3/acknowledge",
             ]
         );
 
         // Listed again (an acknowledgement lost on the way), nothing is kept
         // or imported twice; it is only acknowledged again.
-        let again = service::receive_documents(&db, &mpsc::channel(64).0, &writer, &receive)
+        let again = service::receive_documents(&db, &mpsc::channel(64).0, &writer, &importable, &receive)
             .await
             .unwrap();
         assert!(again.documents.is_empty());
         assert_eq!(again.failures.len(), 1);
-        assert_eq!(acknowledged(&seen.lock().unwrap()).len(), 5);
+        assert_eq!(acknowledged(&seen.lock().unwrap()).len(), 8);
 
         // The inbox comes a page at a time without the XML; one document
         // comes with it.
@@ -1439,14 +1467,14 @@ mod database {
             page_size,
             before_id,
         };
-        let first = service::list_received(&db, &page(1, 0)).await.unwrap();
-        assert_eq!(ids(&first.documents), ["in-2"]);
+        let first = service::list_received(&db, &page(2, 0)).await.unwrap();
+        assert_eq!(ids(&first.documents), ["in-3", "in-2"]);
         assert_ne!(first.next_before_id, 0);
-        let second = service::list_received(&db, &page(1, first.next_before_id)).await.unwrap();
+        let second = service::list_received(&db, &page(2, first.next_before_id)).await.unwrap();
         assert_eq!(ids(&second.documents), ["in-1"]);
         assert_eq!(second.next_before_id, 0);
         let all = service::list_received(&db, &page(0, 0)).await.unwrap();
-        assert_eq!(ids(&all.documents), ["in-2", "in-1"]);
+        assert_eq!(ids(&all.documents), ["in-3", "in-2", "in-1"]);
         assert_eq!(all.next_before_id, 0);
         let opened = service::get_received(
             &db,
@@ -1954,6 +1982,13 @@ mod database {
         assert_eq!(property["Value"], "Blue");
         assert_eq!(property["Line ID"], ids["received_invoice_lines"][0].to_string());
 
+        // The same invoice again is refused and kept for review.
+        let again = import(RECEIVED_INVOICE, FULL_INVOICE.into()).await;
+        let kept = again.import.as_ref().unwrap();
+        assert_eq!(kept.outcome(), xml_api::XmlImportOutcome::Rejected);
+        assert!(kept.error.contains("received already"), "{}", kept.error);
+        assert!(again.record.is_none());
+
         let credit_note = import(RECEIVED_CREDIT_NOTE, FULL_CREDIT_NOTE.into()).await;
         let kept = credit_note.import.as_ref().unwrap();
         assert_eq!(kept.outcome(), xml_api::XmlImportOutcome::Exact, "{:?}", kept.problems);
@@ -1965,10 +2000,12 @@ mod database {
         assert!(!payment["Due date"].is_empty());
 
         // Peppol wants every amount in the document currency.
-        let mixed = FULL_INVOICE.replace(
-            r#"<cbc:PrepaidAmount currencyID="EUR">"#,
-            r#"<cbc:PrepaidAmount currencyID="USD">"#,
-        );
+        let mixed = FULL_INVOICE
+            .replace("<cbc:ID>INV-7</cbc:ID>", "<cbc:ID>INV-8</cbc:ID>")
+            .replace(
+                r#"<cbc:PrepaidAmount currencyID="EUR">"#,
+                r#"<cbc:PrepaidAmount currencyID="USD">"#,
+            );
         let mixed = import(RECEIVED_INVOICE, mixed).await;
         let kept = mixed.import.as_ref().unwrap();
         assert_eq!(kept.outcome(), xml_api::XmlImportOutcome::Partial);
@@ -2034,6 +2071,7 @@ mod database {
             &db,
             &mpsc::channel(64).0,
             &writer,
+            &BTreeSet::new(),
             &api::ReceiveDocumentsRequest {
                 profile_name: PROFILE.into(),
                 channel: CHANNEL.into(),

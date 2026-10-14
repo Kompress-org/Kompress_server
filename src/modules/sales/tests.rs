@@ -32,9 +32,12 @@ fn display_labels_and_invalid_numeric_values_are_not_domain_states() {
         assert!(model::state(input).is_err());
     }
     assert_eq!(model::state("accepted").unwrap(), State::Accepted);
-    for kind in [0, -1, 3, i32::MAX] {
+    for kind in ["Quote", "quotes", "1", ""] {
         assert!(model::kind(kind).is_err());
     }
+    assert_eq!(model::kind("order").unwrap(), Kind::Order);
+    assert_eq!(model::stored_kind(Kind::Quote).unwrap(), "quote");
+    assert!(model::stored_kind(Kind::Unspecified).is_err());
     for id in ["0", "-1", "1.5", "hello", "9223372036854775808"] {
         assert!(model::id(id).is_err());
     }
@@ -61,15 +64,29 @@ fn line_ids_preserve_integer_precision_and_reject_empty_links() {
 }
 
 #[test]
-fn sales_has_no_business_tables_or_new_column_types() {
-    assert!(SalesCapability.tables().is_empty());
-    assert!(SalesCapability.column_types().is_empty());
-    assert!(SalesCapability.migrations().is_none());
+fn sales_setup_is_exposed_as_catalog_tables_with_typed_fields() {
+    let tables = SalesCapability.tables();
+    let names: Vec<_> = tables.iter().map(|table| table.name()).collect();
+    assert_eq!(names, ["sales_bindings", "sales_line_bindings"]);
+    assert_eq!(SalesCapability.column_types().len(), 3);
+    assert_eq!(
+        SalesCapability
+            .intrinsic_options("sales_document_kind")
+            .unwrap()
+            .values,
+        model::KINDS
+    );
+    assert_eq!(
+        SalesCapability.storage_type("sales_column_ref"),
+        Some("BIGINT")
+    );
+    assert!(SalesCapability.migrations().is_some());
+    assert!(SalesCapability.profile_migrations().is_none());
     assert!(SalesCapability.profile_blueprint().is_some());
 }
 
 #[sqlx::test(migrations = false)]
-async fn ordinary_record_writes_enforce_agreement_and_disabling_preserves_data(pool: sqlx::PgPool) {
+async fn ordinary_record_writes_enforce_agreement_and_deleting_setup_releases_data(pool: sqlx::PgPool) {
     exercise_sales_customer_and_total(pool, true).await;
 }
 
@@ -81,12 +98,11 @@ async fn manual_money_totals_support_setup_workflow_copy_and_import(pool: sqlx::
 async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool) {
     use super::storage;
     use common::proto::komp_ac::{
-        sales::Binding,
         table_definition::{
             ColumnDefinition, ModuleScope, PostTableDefinitionRequest,
             SetModuleConfigurationRequest, module_scope,
         },
-        tables_data::{PostTableDataRequest, PutTableDataRequest},
+        tables_data::{DeleteTableDataRequest, PostTableDataRequest, PutTableDataRequest},
     };
     use std::collections::HashMap;
     crate::db::migrate(&pool).await.unwrap();
@@ -166,39 +182,79 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         .find(|(_, _, name)| name == "Customer")
         .unwrap();
     let (_, total_column, _) = columns.iter().find(|(_, _, name)| name == "Total").unwrap();
-    let binding = Binding {
-        table_id: document.to_string(),
-        state_column_id: state.to_string(),
-        customer_column_id: customer_column.to_string(),
-        total_column_id: total_column.to_string(),
-        kind: Kind::Quote as i32,
-        line_link_column_ids: vec![parent.to_string()],
-        revision: "0".into(),
-    };
-    let mut tx = pool.begin().await.unwrap();
-    let schema = storage::scope(&mut tx, "sales_rules").await.unwrap();
     let (_, text_total, _) = columns
         .iter()
         .find(|(_, _, name)| name == "Price agreed")
         .unwrap();
-    let invalid = Binding {
-        total_column_id: text_total.to_string(),
-        ..binding.clone()
+    let schema: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'sales_rules'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let text = |value: &str| Value {
+        kind: Some(value::Kind::StringValue(value.into())),
+    };
+    let (sender, _receiver) = tokio::sync::mpsc::channel(64);
+    let post = |table: &str, data: HashMap<String, Value>| PostTableDataRequest {
+        profile_name: "sales_rules".into(),
+        table_name: table.into(),
+        data,
+    };
+    // Setup rows use the ordinary catalog write path, exactly like forms.
+    let binding_row = |total: i64| {
+        HashMap::from([
+            ("Name".to_string(), text("Offers")),
+            ("Document table".into(), text(&document.to_string())),
+            ("Workflow".into(), text("quote")),
+            ("State column".into(), text(&state.to_string())),
+            ("Customer column".into(), text(&customer_column.to_string())),
+            ("Total column".into(), text(&total.to_string())),
+        ])
     };
     assert!(
-        storage::validate_binding(&mut tx, "sales_rules", schema, &invalid)
-            .await
-            .unwrap_err()
-            .message()
-            .contains("money total column")
+        crate::tables_data::post_table_data(
+            &pool,
+            post("sales_bindings", binding_row(*text_total)),
+            &sender
+        )
+        .await
+        .unwrap_err()
+        .message()
+        .contains("money total column")
     );
-    storage::validate_binding(&mut tx, "sales_rules", schema, &binding)
+    let binding = crate::tables_data::post_table_data(
+        &pool,
+        post("sales_bindings", binding_row(*total_column)),
+        &sender,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        crate::tables_data::post_table_data(
+            &pool,
+            post("sales_bindings", binding_row(*total_column)),
+            &sender
+        )
         .await
-        .unwrap();
-    storage::save(&mut tx, "sales_rules", &binding)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+        .unwrap_err()
+        .code(),
+        tonic::Code::AlreadyExists
+    );
+    let line_binding = crate::tables_data::post_table_data(
+        &pool,
+        post(
+            "sales_line_bindings",
+            HashMap::from([
+                (
+                    "Sales workflow".to_string(),
+                    text(&binding.inserted_id.to_string()),
+                ),
+                ("Document link".into(), text(&parent.to_string())),
+            ]),
+        ),
+        &sender,
+    )
+    .await
+    .unwrap();
     if calculated {
         for amount in ["200", "100"] {
             crate::table_script::post_table_script(
@@ -281,10 +337,6 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     )
     .await
     .unwrap();
-    let text = |value: &str| Value {
-        kind: Some(value::Kind::StringValue(value.into())),
-    };
-    let (sender, _receiver) = tokio::sync::mpsc::channel(64);
     let customer = crate::tables_data::post_table_data(
         &pool,
         PostTableDataRequest {
@@ -427,36 +479,47 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     )
     .await
     .unwrap();
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::query(
-        "UPDATE sales_rules.sales_bindings SET customer_column_id = NULL, total_column_id = NULL",
+    let edit_binding = |data: HashMap<String, Value>, revision| PutTableDataRequest {
+        profile_name: "sales_rules".into(),
+        table_name: "sales_bindings".into(),
+        id: binding.inserted_id,
+        expected_revision: revision,
+        data,
+    };
+    assert_eq!(
+        crate::tables_data::put_table_data_confirmed_for_timezone(
+            &pool,
+            edit_binding(
+                HashMap::from([("Workflow".into(), text("order"))]),
+                binding.row_revision
+            ),
+            &sender,
+            "UTC",
+            None,
+            vec!["sales_rules".into()]
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        tonic::Code::FailedPrecondition
+    );
+    let renamed = crate::tables_data::put_table_data_confirmed_for_timezone(
+        &pool,
+        edit_binding(
+            HashMap::from([("Name".into(), text("Customer offers"))]),
+            binding.row_revision,
+        ),
+        &sender,
+        "UTC",
+        None,
+        vec!["sales_rules".into()],
     )
-    .execute(&mut *tx)
     .await
     .unwrap();
-    let old = storage::bindings(&mut tx, "sales_rules")
-        .await
-        .unwrap()
-        .remove(0);
-    let completion = Binding {
-        revision: old.revision,
-        ..binding.clone()
-    };
-    let schema = storage::scope(&mut tx, "sales_rules").await.unwrap();
-    storage::validate_binding(&mut tx, "sales_rules", schema, &completion)
-        .await
-        .unwrap();
-    let completed = storage::save(&mut tx, "sales_rules", &completion)
-        .await
-        .unwrap();
-    assert_ne!(completed.revision, completion.revision);
-    assert_eq!(
-        storage::validate_binding(&mut tx, "sales_rules", schema, &completion)
-            .await
-            .unwrap_err()
-            .code(),
-        tonic::Code::Aborted
-    );
+    let mut tx = pool.begin().await.unwrap();
+    let stored = storage::bindings(&mut tx, schema).await.unwrap().remove(0);
+    assert_eq!(stored.kind, Kind::Quote);
+    assert_eq!(stored.line_link_column_ids, [*parent]);
     let source = storage::ordinary(&mut tx, schema, *document).await.unwrap();
     let (_, physical_state, _) = storage::column(&mut tx, *state).await.unwrap();
     let preserved: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -521,14 +584,20 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     .unwrap();
     let mut tx = pool.begin().await.unwrap();
     for profile in ["sales_copy", "sales_import"] {
-        let copied = storage::bindings(&mut tx, profile).await.unwrap().remove(0);
-        assert_ne!(copied.customer_column_id, completed.customer_column_id);
-        assert_ne!(copied.total_column_id, completed.total_column_id);
+        let target: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
+            .bind(profile)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        let copied = storage::bindings(&mut tx, target).await.unwrap().remove(0);
+        assert_ne!(copied.customer_column_id, *customer_column);
+        assert_ne!(copied.total_column_id, *total_column);
+        assert_eq!(copied.line_link_column_ids.len(), 1);
         storage::business_columns(
             &mut tx,
-            model::id(&copied.table_id).unwrap(),
-            model::id(&copied.customer_column_id).unwrap(),
-            model::id(&copied.total_column_id).unwrap(),
+            copied.table_id,
+            copied.customer_column_id,
+            copied.total_column_id,
         )
         .await
         .unwrap();
@@ -565,9 +634,33 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         .await
         .is_err()
     );
-    crate::capabilities::runtime::configuration::set_configuration(&db, selection(false))
-        .await
-        .unwrap();
+    let delete = |table: &str, record_id, expected_revision| DeleteTableDataRequest {
+        profile_name: "sales_rules".into(),
+        table_name: table.into(),
+        record_id,
+        expected_revision,
+    };
+    crate::tables_data::delete_table_data(
+        &pool,
+        delete(
+            "sales_line_bindings",
+            line_binding.inserted_id,
+            line_binding.row_revision,
+        ),
+        &sender,
+        None,
+    )
+    .await
+    .unwrap();
+    crate::tables_data::delete_table_data(
+        &pool,
+        delete("sales_bindings", binding.inserted_id, renamed.row_revision),
+        &sender,
+        None,
+    )
+    .await
+    .unwrap();
+    // Deleting the setup rows releases the documents; their data is unchanged.
     crate::tables_data::put_table_data_confirmed_for_timezone(
         &pool,
         edit_header,
@@ -581,15 +674,16 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     crate::tables_data::put_table_data(&pool, edit_line, &sender)
         .await
         .unwrap();
-    crate::capabilities::runtime::configuration::set_configuration(&db, selection(true))
-        .await
-        .unwrap();
     let mut tx = pool.begin().await.unwrap();
+    assert!(storage::bindings(&mut tx, schema).await.unwrap().is_empty());
+    tx.rollback().await.unwrap();
+    // Setup rows are retained records, so Sales stays enabled like other modules
+    // whose registered tables hold data.
     assert_eq!(
-        storage::bindings(&mut tx, "sales_rules")
+        crate::capabilities::runtime::configuration::set_configuration(&db, selection(false))
             .await
-            .unwrap()
-            .len(),
-        1
+            .unwrap_err()
+            .code(),
+        tonic::Code::FailedPrecondition
     );
 }

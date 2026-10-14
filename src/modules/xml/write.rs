@@ -14,6 +14,7 @@ use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
 use tonic::Status;
 
+use super::read::carried;
 use super::template::{Element, Slot, Template, Value};
 
 /// One row with what export and import need of its surroundings.
@@ -61,14 +62,19 @@ pub(crate) fn render(template: &Template, record: &Record) -> Result<String, Sta
         text: None,
         children: Vec::new(),
     });
-    let declarations = template.namespaces.iter().map(|(prefix, uri)| {
-        let name = if prefix.is_empty() {
-            "xmlns".to_string()
-        } else {
-            format!("xmlns:{prefix}")
-        };
-        (name, uri.clone())
-    });
+    // `xml:` needs no declaration.
+    let declarations = template
+        .namespaces
+        .iter()
+        .filter(|(prefix, _)| prefix != "xml")
+        .map(|(prefix, uri)| {
+            let name = if prefix.is_empty() {
+                "xmlns".to_string()
+            } else {
+                format!("xmlns:{prefix}")
+            };
+            (name, uri.clone())
+        });
     root.attributes = declarations.chain(std::mem::take(&mut root.attributes)).collect();
 
     let mut writer = Writer::new_with_indent(Vec::new(), b' ', 2);
@@ -154,6 +160,7 @@ fn element(template: &Element, record: &Record) -> (Option<Rendered>, Weight) {
 fn write(writer: &mut Writer<Vec<u8>>, element: &Rendered) -> Result<(), Status> {
     let mut start = BytesStart::new(element.name.as_str());
     for (name, value) in &element.attributes {
+        carried(value, &format!("'{}/@{name}'", element.name))?;
         start.push_attribute((name.as_str(), value.as_str()));
     }
     if element.text.is_none() && element.children.is_empty() {
@@ -165,6 +172,7 @@ fn write(writer: &mut Writer<Vec<u8>>, element: &Rendered) -> Result<(), Status>
         .write_event(Event::Start(start))
         .map_err(crate::error::internal)?;
     if let Some(text) = &element.text {
+        carried(text, &format!("'{}'", element.name))?;
         writer
             .write_event(Event::Text(BytesText::new(text)))
             .map_err(crate::error::internal)?;

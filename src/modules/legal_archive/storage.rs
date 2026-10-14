@@ -7,7 +7,7 @@ use uuid::Uuid;
 use super::{EntryKind, invalid_entry};
 
 /// Largest record kept, so one entry stays one gRPC message.
-const MAX_CONTENT: usize = 32 * 1024 * 1024;
+const MAX_CONTENT: usize = 100 * 1024 * 1024;
 
 pub(crate) struct NewEntry {
     pub schema_id: i64,
@@ -35,7 +35,7 @@ pub(crate) async fn insert(connection: &mut PgConnection, entry: NewEntry) -> Re
         return Err(invalid_entry("the record has no content"));
     }
     if entry.content.len() > MAX_CONTENT {
-        return Err(invalid_entry("the record is larger than 32 MiB"));
+        return Err(invalid_entry("the record is larger than 100 MiB"));
     }
     if !entry.metadata.is_object() {
         return Err(invalid_entry("metadata must be a JSON object"));

@@ -54,7 +54,7 @@ fn text(element: Option<&XmlElement>, path: &str) -> Result<String, String> {
 }
 
 /// `scheme:value` of a party's electronic address.
-fn participant(document: &XmlElement, party: &str) -> Result<String, String> {
+pub(super) fn participant(document: &XmlElement, party: &str) -> Result<String, String> {
     let path = format!("cac:{party}/cac:Party/cbc:EndpointID");
     let endpoint = child(document, CAC, party)
         .and_then(|party| child(party, CAC, "Party"))

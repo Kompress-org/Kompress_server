@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use common::proto::komp_ac::einvoicing::{einvoicing_server::Einvoicing, *};
 use jiff::civil::Date;
 use tokio::sync::mpsc;
@@ -54,6 +56,20 @@ impl EinvoicingService {
             .map_err(crate::error::internal)?
             .date();
         Ok((actor, today))
+    }
+
+    /// Importing through a mapping takes `import` on every table it fills.
+    async fn authorize_import<T>(
+        &self,
+        request: &Request<T>,
+        profile: &str,
+        tables: BTreeSet<&str>,
+    ) -> Result<(), Status> {
+        for table in tables {
+            authorize_table_action(&self.db_pool, request, profile, table, action::IMPORT)
+                .await?;
+        }
+        Ok(())
     }
 
     /// The inbox is its own table, apart from what the channel sends.
@@ -211,7 +227,9 @@ impl Einvoicing for EinvoicingService {
     }
 
     /// Receiving loads documents into the inbox, so it takes `import` there,
-    /// and on the inbound mapping's tables when the channel has one.
+    /// and on the inbound mapping's tables when the channel has one. A
+    /// document of another kind is read by another mapping into the same
+    /// table; only those whose tables the user imports into may be used.
     async fn receive_documents(
         &self,
         request: Request<ReceiveDocumentsRequest>,
@@ -220,24 +238,28 @@ impl Einvoicing for EinvoicingService {
         let actor = self
             .authorize_inbox(&request, &input.profile_name, action::IMPORT)
             .await?;
+        let mut importable = BTreeSet::new();
         if let Some(mapping) =
             service::inbound_mapping(&self.db_pool, &input.profile_name, &input.channel).await?
         {
-            let template = crate::modules::xml::service::template(
+            let templates = crate::modules::xml::service::templates_for(
                 &self.db_pool,
                 &input.profile_name,
                 &mapping,
             )
             .await?;
-            for table in template.write_tables() {
-                authorize_table_action(
-                    &self.db_pool,
-                    &request,
-                    &input.profile_name,
-                    table,
-                    action::IMPORT,
-                )
-                .await?;
+            for (position, template) in templates.into_iter().enumerate() {
+                let tables = template.write_tables();
+                match self.authorize_import(&request, &input.profile_name, tables).await {
+                    Ok(()) => {
+                        importable.insert(template.name.clone());
+                    }
+                    // The channel's own mapping is required; another one
+                    // only decides whether its kind of document is imported.
+                    Err(status)
+                        if position > 0 && status.code() == tonic::Code::PermissionDenied => {}
+                    Err(status) => return Err(status),
+                }
             }
         }
         if input.archive {
@@ -256,7 +278,14 @@ impl Einvoicing for EinvoicingService {
             timezone: preferences.timezone,
         };
         Ok(Response::new(
-            service::receive_documents(&self.db_pool, &self.indexer_tx, &writer, input).await?,
+            service::receive_documents(
+                &self.db_pool,
+                &self.indexer_tx,
+                &writer,
+                &importable,
+                input,
+            )
+            .await?,
         ))
     }
 

@@ -164,6 +164,10 @@ impl fmt::Display for Path {
     }
 }
 
+/// The namespace XML binds `xml:` to in every document, declared or not.
+const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
+const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
+
 /// Prefix to namespace URI, as declared by a mapping.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Namespaces(HashMap<String, String>);
@@ -177,6 +181,16 @@ impl Namespaces {
             }
             if uri.trim().is_empty() {
                 return Err(format!("namespace '{prefix}' has no URI"));
+            }
+            // XML fixes these: `xml:` has its one namespace and `xmlns:`
+            // declares namespaces.
+            if prefix == "xmlns" || uri == XMLNS_NAMESPACE {
+                return Err(format!("namespace prefix '{prefix}' is reserved by XML"));
+            }
+            if (prefix == "xml") != (uri == XML_NAMESPACE) {
+                return Err(format!(
+                    "the prefix 'xml' is bound to {XML_NAMESPACE} and to nothing else"
+                ));
             }
             if namespaces.insert(prefix.clone(), uri.clone()).is_some() {
                 return Err(format!("namespace prefix '{prefix}' is declared twice"));
@@ -200,6 +214,9 @@ impl Namespaces {
             } else {
                 None
             });
+        }
+        if name.prefix == "xml" {
+            return Ok(Some(XML_NAMESPACE.to_string()));
         }
         self.0
             .get(&name.prefix)
