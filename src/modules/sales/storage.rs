@@ -1,60 +1,67 @@
 pub(super) use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
-use common::proto::komp_ac::sales as api;
+use common::proto::komp_ac::sales::DocumentKind;
 use sqlx::{PgConnection, Row};
 use tonic::Status;
 
-pub(super) fn sql(profile: &str, query: &str) -> sqlx::AssertSqlSafe<String> {
-    sqlx::AssertSqlSafe(query.replace("{sales}", &format!("{}.", quote(profile))))
+/// A live Sales binding and its line links, identified by catalog IDs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Binding {
+    pub id: i64,
+    pub table_id: i64,
+    pub kind: DocumentKind,
+    pub state_column_id: i64,
+    pub customer_column_id: i64,
+    pub total_column_id: i64,
+    pub line_link_column_ids: Vec<i64>,
 }
-pub(super) async fn scope(connection: &mut PgConnection, profile: &str) -> Result<i64, Status> {
-    let schema =
-        crate::catalog::shared::table_resolution::require_data_scope(&mut *connection, profile)
-            .await?;
-    crate::capabilities::runtime::selection::require_enabled_on(connection, profile, super::ID)
-        .await?;
-    Ok(schema)
-}
+
 pub(super) async fn bindings(
     connection: &mut PgConnection,
-    profile: &str,
-) -> Result<Vec<api::Binding>, Status> {
-    let rows = sqlx::query(sql(profile,
-        "SELECT b.table_id, b.state_column_id, b.customer_column_id, b.total_column_id, b.kind, b.revision,
-                ARRAY(SELECT l.link_column_id FROM {sales}sales_line_bindings l WHERE l.document_table_id = b.table_id ORDER BY l.link_column_id) AS links
-         FROM {sales}sales_bindings b ORDER BY b.table_id"))
-        .fetch_all(connection).await.map_err(crate::error::internal)?;
+    schema: i64,
+) -> Result<Vec<Binding>, Status> {
+    load(connection, schema, None).await
+}
+
+pub(super) async fn binding(
+    connection: &mut PgConnection,
+    schema: i64,
+    id: i64,
+) -> Result<Binding, Status> {
+    load(connection, schema, Some(id))
+        .await?
+        .pop()
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-f0bdc15e2b40"))
+}
+
+async fn load(
+    connection: &mut PgConnection,
+    schema: i64,
+    id: Option<i64>,
+) -> Result<Vec<Binding>, Status> {
+    let rows = sqlx::query(
+        "SELECT b.id, b.table_id, b.kind, b.state_column_id, b.customer_column_id, b.total_column_id,
+                ARRAY(SELECT l.link_column_id FROM sales_line_bindings l WHERE l.binding_id = b.id AND NOT l.deleted ORDER BY l.link_column_id) AS links
+         FROM sales_bindings b WHERE b.schema_id = $1 AND NOT b.deleted AND ($2::BIGINT IS NULL OR b.id = $2) ORDER BY b.table_id")
+        .bind(schema).bind(id).fetch_all(connection).await.map_err(crate::error::internal)?;
     rows.into_iter()
         .map(|row| {
-            Ok(api::Binding {
-                table_id: row
-                    .try_get::<i64, _>("table_id")
-                    .map_err(crate::error::internal)?
-                    .to_string(),
+            Ok(Binding {
+                id: row.try_get("id").map_err(crate::error::internal)?,
+                table_id: row.try_get("table_id").map_err(crate::error::internal)?,
+                kind: super::model::kind(
+                    &row.try_get::<String, _>("kind")
+                        .map_err(crate::error::internal)?,
+                )?,
                 state_column_id: row
-                    .try_get::<i64, _>("state_column_id")
-                    .map_err(crate::error::internal)?
-                    .to_string(),
+                    .try_get("state_column_id")
+                    .map_err(crate::error::internal)?,
                 customer_column_id: row
-                    .try_get::<Option<i64>, _>("customer_column_id")
-                    .map_err(crate::error::internal)?
-                    .map(|id| id.to_string())
-                    .unwrap_or_default(),
+                    .try_get("customer_column_id")
+                    .map_err(crate::error::internal)?,
                 total_column_id: row
-                    .try_get::<Option<i64>, _>("total_column_id")
-                    .map_err(crate::error::internal)?
-                    .map(|id| id.to_string())
-                    .unwrap_or_default(),
-                kind: row.try_get("kind").map_err(crate::error::internal)?,
-                revision: row
-                    .try_get::<i64, _>("revision")
-                    .map_err(crate::error::internal)?
-                    .to_string(),
-                line_link_column_ids: row
-                    .try_get::<Vec<i64>, _>("links")
-                    .map_err(crate::error::internal)?
-                    .into_iter()
-                    .map(|id| id.to_string())
-                    .collect(),
+                    .try_get("total_column_id")
+                    .map_err(crate::error::internal)?,
+                line_link_column_ids: row.try_get("links").map_err(crate::error::internal)?,
             })
         })
         .collect()
@@ -154,78 +161,47 @@ pub(super) async fn business_columns(
 
 // Configuration changes take table locks before inspecting data. Record writes
 // and configuration therefore cannot race, including through another server.
+// Every configuration write validates the whole binding it leaves behind.
 pub(super) async fn validate_binding(
     connection: &mut PgConnection,
-    profile: &str,
     schema: i64,
-    binding: &api::Binding,
+    binding: &Binding,
+    workflow_changed: bool,
 ) -> Result<(), Status> {
-    let table = super::model::id(&binding.table_id)?;
-    let state_id = super::model::id(&binding.state_column_id)?;
-    let customer_id = super::model::id(&binding.customer_column_id)?;
-    let total_id = super::model::id(&binding.total_column_id)?;
-    if std::collections::HashSet::from([state_id, customer_id, total_id]).len() != 3 {
+    let table = binding.table_id;
+    let columns = [
+        binding.state_column_id,
+        binding.customer_column_id,
+        binding.total_column_id,
+    ];
+    if std::collections::HashSet::from(columns).len() != 3 {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-0aed7a92b2d3",
         ));
     }
-    let current = bindings(connection, profile)
-        .await?
-        .into_iter()
-        .find(|old| old.table_id == binding.table_id);
-    if let Some(current) = &current {
-        if current.revision != binding.revision {
-            return Err(crate::i18n::status(
-                tonic::Code::Aborted,
-                "server-9b50eedc6bbc",
-            ));
-        }
-        let mut old_links = current.line_link_column_ids.clone();
-        old_links.sort();
-        let mut new_links = binding.line_link_column_ids.clone();
-        new_links.sort();
-        if current.state_column_id != binding.state_column_id
-            || current.kind != binding.kind
-            || old_links != new_links
-            || (!current.customer_column_id.is_empty()
-                && current.customer_column_id != binding.customer_column_id)
-            || (!current.total_column_id.is_empty()
-                && current.total_column_id != binding.total_column_id)
-        {
-            return Err(crate::i18n::status(
-                tonic::Code::FailedPrecondition,
-                "server-c17c553c63b2",
-            ));
-        }
-    } else if binding.revision != "0" {
-        return Err(crate::i18n::status(
-            tonic::Code::Aborted,
-            "server-50a893daecde",
-        ));
-    }
-    super::model::kind(binding.kind)?;
     let source = ordinary(connection, schema, table).await?;
-    let (owner, state, field_type) = column(connection, state_id).await?;
+    let (owner, state, field_type) = column(connection, binding.state_column_id).await?;
     if owner != table || !field_type.eq_ignore_ascii_case("text") {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-37c16b701fde",
         ));
     }
-    let mut tables = std::collections::BTreeSet::from([table]);
-    let mut links = std::collections::BTreeSet::new();
-    for link in &binding.line_link_column_ids {
-        let link = super::model::id(link)?;
-        if !links.insert(link) {
-            return Err(crate::i18n::status(
-                tonic::Code::InvalidArgument,
-                "server-ea87b0d5880a",
-            ));
-        }
-        let (line_table, _, _) = column(connection, link).await?;
-        ordinary(connection, schema, line_table).await?;
-        if line_table == table || !tables.insert(line_table) {
+    let is_line: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sales_line_bindings l JOIN table_definition_columns c ON c.id = l.link_column_id WHERE l.schema_id = $1 AND NOT l.deleted AND c.table_definition_id = $2)")
+        .bind(schema).bind(table).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    if is_line {
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-ab1f7080a84a",
+        ));
+    }
+    let mut lines = Vec::new();
+    for &link in &binding.line_link_column_ids {
+        let (line_table, physical, _) = column(connection, link).await?;
+        let line_source = ordinary(connection, schema, line_table).await?;
+        if line_table == table {
             return Err(crate::i18n::status(
                 tonic::Code::InvalidArgument,
                 "server-7453f1de2747",
@@ -244,42 +220,60 @@ pub(super) async fn validate_binding(
                 "server-87c2c02dd68f",
             ));
         }
-        let occupied: bool = sqlx::query_scalar(sql(profile,
-            "SELECT EXISTS (SELECT 1 FROM {sales}sales_bindings WHERE table_id = $1)
-                 OR EXISTS (SELECT 1 FROM {sales}sales_line_bindings b JOIN table_definition_columns c ON c.id = b.link_column_id WHERE c.table_definition_id = $1 AND b.document_table_id <> $2)"))
-            .bind(line_table).bind(table).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-        if occupied {
+        // A line table belongs to one binding through one parent link.
+        let owners: Vec<i64> = sqlx::query_scalar(
+            "SELECT l.binding_id FROM sales_line_bindings l JOIN table_definition_columns c ON c.id = l.link_column_id
+             WHERE l.schema_id = $1 AND NOT l.deleted AND c.table_definition_id = $2 AND l.link_column_id <> $3")
+            .bind(schema).bind(line_table).bind(link).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+        if owners.contains(&binding.id) {
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-7453f1de2747",
+            ));
+        }
+        let document: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM sales_bindings WHERE schema_id = $1 AND table_id = $2 AND NOT deleted)",
+        )
+        .bind(schema)
+        .bind(line_table)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(crate::error::internal)?;
+        if document || !owners.is_empty() {
             return Err(crate::i18n::status(
                 tonic::Code::InvalidArgument,
                 "server-f60085689e73",
             ));
         }
+        lines.push((line_table, physical, line_source));
     }
-    let is_line: bool = sqlx::query_scalar(sql(profile,
-        "SELECT EXISTS (SELECT 1 FROM {sales}sales_line_bindings b JOIN table_definition_columns c ON c.id = b.link_column_id WHERE c.table_definition_id = $1)"))
-        .bind(table).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-    if is_line {
-        return Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-ab1f7080a84a",
-        ));
-    }
+    // Line writers lock their line table before their document row, so lines
+    // are locked first and the document table last.
+    let mut tables: Vec<i64> = lines.iter().map(|(id, _, _)| *id).collect();
+    tables.sort_unstable();
+    tables.push(table);
     for id in tables {
         sqlx::query("SELECT id FROM table_definitions WHERE id = $1 FOR UPDATE")
             .bind(id)
             .execute(&mut *connection)
             .await
             .map_err(crate::error::internal)?;
-        let source = ordinary(connection, schema, id).await?;
+        let locked = ordinary(connection, schema, id).await?;
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "LOCK TABLE {} IN ACCESS EXCLUSIVE MODE",
-            source.physical_relation()
+            locked.physical_relation()
         )))
         .execute(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
     }
-    let (customer, total) = business_columns(connection, table, customer_id, total_id).await?;
+    let (customer, total) = business_columns(
+        connection,
+        table,
+        binding.customer_column_id,
+        binding.total_column_id,
+    )
+    .await?;
     let incomplete: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS (SELECT 1 FROM {} WHERE deleted = FALSE AND ({} IS NULL OR {} IS NULL))",
         source.physical_relation(),
@@ -297,26 +291,26 @@ pub(super) async fn validate_binding(
     }
     // Binding existing data is explicit, but cannot retroactively claim already
     // agreed documents. The user must first resolve those records themselves.
-    let states: Vec<Option<String>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT DISTINCT {} FROM {}",
-        quote(&state),
-        source.physical_relation()
-    )))
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(crate::error::internal)?;
-    if current.is_none() && states.iter().any(|value| value.as_deref() != Some("draft")) {
-        return Err(crate::i18n::status(
-            tonic::Code::FailedPrecondition,
-            "server-d2893c684b24",
-        ));
+    if workflow_changed {
+        let states: Vec<Option<String>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT DISTINCT {} FROM {}",
+            quote(&state),
+            source.physical_relation()
+        )))
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(crate::error::internal)?;
+        if states.iter().any(|value| value.as_deref() != Some("draft")) {
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-d2893c684b24",
+            ));
+        }
     }
-    for link in &binding.line_link_column_ids {
-        let (line_table, physical, _) = column(connection, super::model::id(link)?).await?;
-        let lines = ordinary(connection, schema, line_table).await?;
+    for (_, physical, lines) in &lines {
         let invalid: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM {} line LEFT JOIN {} document ON document.id = line.{} WHERE line.deleted = FALSE AND (document.id IS NULL OR document.deleted = TRUE))",
-            lines.physical_relation(), source.physical_relation(), quote(&physical))))
+            lines.physical_relation(), source.physical_relation(), quote(physical))))
             .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         if invalid {
             return Err(crate::i18n::status(
@@ -328,35 +322,22 @@ pub(super) async fn validate_binding(
     Ok(())
 }
 
-pub(super) async fn save(
+/// Stores a binding without catalog processing; callers validate the result.
+pub(super) async fn insert(
     connection: &mut PgConnection,
-    profile: &str,
-    binding: &api::Binding,
-) -> Result<api::Binding, Status> {
-    let table = super::model::id(&binding.table_id)?;
-    if binding.revision != "0" {
-        let revision: Option<i64> = sqlx::query_scalar(sql(profile,
-            "UPDATE {sales}sales_bindings SET customer_column_id = $1, total_column_id = $2, revision = DEFAULT WHERE table_id = $3 AND revision = $4 RETURNING revision"))
-            .bind(super::model::id(&binding.customer_column_id)?).bind(super::model::id(&binding.total_column_id)?)
-            .bind(table).bind(super::model::id(&binding.revision)?).fetch_optional(connection).await.map_err(crate::error::internal)?;
-        return revision
-            .map(|revision| api::Binding {
-                revision: revision.to_string(),
-                ..binding.clone()
-            })
-            .ok_or_else(|| crate::i18n::status(tonic::Code::Aborted, "server-9b50eedc6bbc"));
-    }
-    let revision: i64 = sqlx::query_scalar(sql(profile,
-        "INSERT INTO {sales}sales_bindings (table_id, state_column_id, kind, customer_column_id, total_column_id) VALUES ($1, $2, $3, $4, $5) RETURNING revision"))
-        .bind(table).bind(super::model::id(&binding.state_column_id)?).bind(binding.kind)
-        .bind(super::model::id(&binding.customer_column_id)?).bind(super::model::id(&binding.total_column_id)?)
+    schema: i64,
+    name: &str,
+    binding: &Binding,
+) -> Result<i64, Status> {
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO sales_bindings (schema_id, name, table_id, kind, state_column_id, customer_column_id, total_column_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id")
+        .bind(schema).bind(name).bind(binding.table_id).bind(super::model::stored_kind(binding.kind)?)
+        .bind(binding.state_column_id).bind(binding.customer_column_id).bind(binding.total_column_id)
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     for link in &binding.line_link_column_ids {
-        sqlx::query(sql(profile, "INSERT INTO {sales}sales_line_bindings (link_column_id, document_table_id) VALUES ($1, $2)"))
-            .bind(super::model::id(link)?).bind(table).execute(&mut *connection).await.map_err(crate::error::internal)?;
+        sqlx::query("INSERT INTO sales_line_bindings (schema_id, binding_id, link_column_id) VALUES ($1, $2, $3)")
+            .bind(schema).bind(id).bind(link).execute(&mut *connection).await.map_err(crate::error::internal)?;
     }
-    Ok(api::Binding {
-        revision: revision.to_string(),
-        ..binding.clone()
-    })
+    Ok(id)
 }

@@ -1,4 +1,4 @@
-use super::{model, storage};
+use super::{configuration, model, storage};
 use crate::capabilities::contracts::*;
 use common::proto::komp_ac::sales as api;
 use serde::{Deserialize, Serialize};
@@ -61,7 +61,7 @@ fn decode(settings: &BlueprintSettings) -> Result<Vec<PortableBinding>, Status> 
         .unwrap_or_default();
     let mut tables = std::collections::HashSet::new();
     for binding in &bindings {
-        model::kind(binding.kind as i32)?;
+        model::stored_kind(binding.kind)?;
         if binding.table.trim().is_empty()
             || binding.state_column.trim().is_empty()
             || !tables.insert(common::alias::canonical_table_name(&binding.table))
@@ -91,47 +91,30 @@ async fn capture(
     schema: i64,
     selected: &[i64],
 ) -> Result<Vec<PortableBinding>, Status> {
-    let profile: String = sqlx::query_scalar("SELECT name FROM schemas WHERE id = $1")
-        .bind(schema)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?;
-    let installed: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
-        .bind(format!("{}.sales_bindings", storage::quote(&profile)))
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?;
-    if !installed {
-        return Ok(Vec::new());
-    }
     let mut result = Vec::new();
-    for binding in storage::bindings(&mut *tx, &profile).await? {
-        let table_id = model::id(&binding.table_id)?;
+    for binding in storage::bindings(&mut **tx, schema).await? {
+        let table_id = binding.table_id;
         let mut participating = vec![table_id];
         let (table, state_column): (String, String) = sqlx::query_as(
             "SELECT t.table_name, c.display_name FROM table_definitions t JOIN table_definition_columns c ON c.table_definition_id = t.id WHERE t.id = $1 AND c.id = $2")
-            .bind(table_id).bind(model::id(&binding.state_column_id)?).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            .bind(table_id).bind(binding.state_column_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         let mut business_columns = Vec::new();
-        for id in [&binding.customer_column_id, &binding.total_column_id] {
-            business_columns.push(if id.is_empty() {
-                None
-            } else {
-                Some(
-                    sqlx::query_scalar::<_, String>(
-                        "SELECT display_name FROM table_definition_columns WHERE id = $1",
-                    )
-                    .bind(model::id(id)?)
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(crate::error::internal)?,
+        for id in [binding.customer_column_id, binding.total_column_id] {
+            business_columns.push(Some(
+                sqlx::query_scalar::<_, String>(
+                    "SELECT display_name FROM table_definition_columns WHERE id = $1",
                 )
-            });
+                .bind(id)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(crate::error::internal)?,
+            ));
         }
         let mut lines = Vec::new();
         for link in &binding.line_link_column_ids {
             let (id, table, parent_column): (i64, String, String) = sqlx::query_as(
                 "SELECT t.id, t.table_name, c.display_name FROM table_definition_columns c JOIN table_definitions t ON t.id = c.table_definition_id WHERE c.id = $1")
-                .bind(model::id(link)?).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+                .bind(link).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             participating.push(id);
             lines.push(PortableLine {
                 table,
@@ -145,7 +128,7 @@ async fn capture(
                 state_column,
                 customer_column: business_columns[0].clone(),
                 total_column: business_columns[1].clone(),
-                kind: model::kind(binding.kind)?,
+                kind: binding.kind,
                 lines,
             });
         }
@@ -192,42 +175,36 @@ async fn apply(
     profile: &str,
     values: &[PortableBinding],
 ) -> Result<(), Status> {
+    configuration::lock(tx, schema).await?;
     for value in values {
         let (table, state) = resolve(tx, profile, &value.table, &value.state_column).await?;
         let (customer, total) = value.business_columns()?;
         let customer = resolve(tx, profile, &value.table, customer).await?.1;
         let total = resolve(tx, profile, &value.table, total).await?.1;
-        let mut binding = api::Binding {
-            table_id: table.to_string(),
-            state_column_id: state.to_string(),
-            customer_column_id: customer.to_string(),
-            total_column_id: total.to_string(),
-            kind: value.kind as i32,
-            revision: "0".into(),
+        let mut binding = storage::Binding {
+            id: 0,
+            table_id: table,
+            kind: value.kind,
+            state_column_id: state,
+            customer_column_id: customer,
+            total_column_id: total,
             line_link_column_ids: Vec::new(),
         };
         for line in &value.lines {
-            binding.line_link_column_ids.push(
-                resolve(tx, profile, &line.table, &line.parent_column)
-                    .await?
-                    .1
-                    .to_string(),
-            );
+            binding
+                .line_link_column_ids
+                .push(resolve(tx, profile, &line.table, &line.parent_column).await?.1);
         }
-        let existing = storage::bindings(&mut *tx, profile)
+        binding.line_link_column_ids.sort_unstable();
+        let existing = storage::bindings(&mut **tx, schema)
             .await?
             .into_iter()
             .find(|old| old.table_id == binding.table_id);
         if let Some(existing) = existing {
-            let mut old_links = existing.line_link_column_ids.clone();
-            old_links.sort();
-            let mut new_links = binding.line_link_column_ids.clone();
-            new_links.sort();
-            if existing.state_column_id == binding.state_column_id
-                && existing.customer_column_id == binding.customer_column_id
-                && existing.total_column_id == binding.total_column_id
-                && existing.kind == binding.kind
-                && old_links == new_links
+            if storage::Binding {
+                id: existing.id,
+                ..binding.clone()
+            } == existing
             {
                 continue;
             }
@@ -236,8 +213,8 @@ async fn apply(
                 "server-89c878ce0ee7",
             ));
         }
-        storage::validate_binding(&mut *tx, profile, schema, &binding).await?;
-        storage::save(&mut *tx, profile, &binding).await?;
+        binding.id = storage::insert(&mut **tx, schema, &value.table, &binding).await?;
+        storage::validate_binding(&mut **tx, schema, &binding, true).await?;
     }
     Ok(())
 }
