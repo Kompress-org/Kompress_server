@@ -201,10 +201,10 @@ async fn apply(
             .into_iter()
             .find(|old| old.table_id == binding.table_id);
         if let Some(existing) = existing {
-            if storage::Binding {
+            if (storage::Binding {
                 id: existing.id,
                 ..binding.clone()
-            } == existing
+            }) == existing
             {
                 continue;
             }
