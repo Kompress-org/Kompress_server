@@ -13,7 +13,7 @@ use super::invalid_document;
 use super::template::{Element, Slot, Template, Value};
 use super::write::Record;
 
-pub(crate) const MAX_DOCUMENT_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_DOCUMENT_BYTES: usize = 100 * 1024 * 1024;
 const MAX_DEPTH: usize = 128;
 const MAX_ELEMENTS: usize = 500_000;
 /// Misfits listed one by one; the rest are only counted.
@@ -77,6 +77,25 @@ impl XmlName {
     }
 }
 
+/// Whether XML 1.0 can carry the character at all, written or referenced.
+fn is_xml_char(character: char) -> bool {
+    matches!(
+        character,
+        '\t' | '\n' | '\r' | '\u{20}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}'
+    )
+}
+
+/// Refuses a value with a character XML cannot carry, naming where it is.
+pub(super) fn carried(value: &str, place: &str) -> Result<(), Status> {
+    match value.chars().find(|character| !is_xml_char(*character)) {
+        None => Ok(()),
+        Some(character) => Err(invalid_document(format!(
+            "{place} holds the character U+{:04X}, which XML cannot carry",
+            u32::from(character)
+        ))),
+    }
+}
+
 fn join(path: &str, step: &str) -> String {
     if path.is_empty() {
         step.to_string()
@@ -131,6 +150,7 @@ fn start(
         let value = attribute
             .unescape_value()
             .map_err(|error| invalid_document(error.to_string()))?;
+        carried(&value, "an attribute")?;
         element.attributes.push((
             XmlName {
                 namespace: namespace(resolved)?,
@@ -151,6 +171,7 @@ pub(crate) fn parse(input: &str) -> Result<XmlElement, Status> {
     if input.trim().is_empty() || input.len() > MAX_DOCUMENT_BYTES {
         return Err(invalid_document("the document is empty or too large"));
     }
+    carried(input, "the document")?;
     let mut reader = NsReader::from_str(input);
     let mut stack: Vec<XmlElement> = Vec::new();
     let mut root = None;
@@ -210,6 +231,7 @@ pub(crate) fn parse(input: &str) -> Result<XmlElement, Status> {
                     .resolve_char_ref()
                     .map_err(|error| invalid_document(error.to_string()))?
                 {
+                    carried(character.encode_utf8(&mut [0; 4]), "a character reference")?;
                     element.text.push(character);
                 } else {
                     let name = reference

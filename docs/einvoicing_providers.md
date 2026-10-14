@@ -39,8 +39,13 @@ Server (`server/src/modules/einvoicing/`):
 Receiving: each waiting document is fetched and **stored first** (raw XML,
 SHA-256, provider metadata, whether the archive was asked). Then, in one
 transaction holding the stored row, it is imported through the inbound XML
-mapping (a failed import is recorded, the document is still kept), optionally
-put in the legal archive, and marked settled. Only a settled document is
+mapping, optionally put in the legal archive, and marked settled. A document
+whose root element is not the inbound mapping's is read by the one other
+mapping into the same table with that root, so credit notes arrive next to
+invoices. A document addressed to another participant than the channel's is
+kept but not imported. Each import is kept in the XML import history, and the
+inbox shows how many values did not fit; a refused import (the same seller,
+number and issue date received again, for one) is recorded there too. Only a settled document is
 acknowledged. A receive that stops halfway leaves the document unsettled and
 unacknowledged; the next receive finishes it from the stored copy without
 fetching it again. A document another receive is finishing right now is
@@ -113,11 +118,9 @@ variant plus its client; nothing else in the module changes.
 
 ## Still not covered (unchanged from the gap list)
 
-Full XSD/Schematron validation (left to the access point), credit notes in the
-preset mapping, VAT totals computed by the server, reporting to Finančná správa
+Full XSD/Schematron validation (left to the access point), VAT totals computed by the server, reporting to Finančná správa
 (done by the certified provider in the 5-corner model), Peppol delivery status,
-archive hash chain/retention rules. Received documents have no preset inbound
-mapping; a purchase-invoice mapping must be built per profile.
+archive hash chain/retention rules.
 
 ## Tests
 
@@ -132,8 +135,9 @@ Run 2026-10-13 against the test database from `.env_test`.
   - the send envelope, headers and checksum;
   - 400 → rejected, 429 → failed (retry later);
   - a sender that is not the channel's participant is refused before sending;
-  - receiving over two pages: import through a mapping, an import failure on a
-    credit note, archiving, a document the access point cannot hand over;
+  - receiving over two pages: an invoice, a credit note read by the credit
+    note mapping, a document addressed to another company kept but not
+    imported, archiving, a document the access point cannot hand over;
   - a repeated listing only acknowledges again and keeps nothing twice;
   - invalid channel settings are refused.
 

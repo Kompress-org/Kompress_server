@@ -42,6 +42,9 @@ pub(super) const RESERVED: &[&str] = &[
     "received_invoice_line_properties",
 ];
 
+/// The unique index that keeps one row per seller, number and issue date.
+pub(super) const DOCUMENT_KEY: &str = "received_invoices_document_key";
+
 /// Words shown in capitals in the default column names.
 const CAPITALS: [&str; 4] = ["id", "vat", "mime", "uri"];
 

@@ -29,7 +29,10 @@ type Values = HashMap<String, String>;
 
 /// Reads a table's rows as canonical text keyed by physical column.
 struct TableReader {
-    select: String,
+    /// The value expressions, after `SELECT`.
+    expressions: String,
+    /// `FROM` and the live rows of the table.
+    from: String,
     columns: Vec<(String, TableColumnMapping, Option<TemporalType>)>,
 }
 
@@ -72,9 +75,9 @@ impl TableReader {
             "TRUE"
         };
         Ok(Self {
-            select: format!(
-                "SELECT {} FROM {} WHERE {live} AND {}",
-                expressions.join(", "),
+            expressions: expressions.join(", "),
+            from: format!(
+                "FROM {} WHERE {live} AND {}",
                 source.physical_relation(),
                 source.scope_predicate()
             ),
@@ -82,25 +85,30 @@ impl TableReader {
         })
     }
 
-    /// Rows whose `column` equals `value`, oldest first.
+    /// Rows whose `column` is one of `keys`, oldest first, each with the
+    /// key it matched, in one query.
     async fn rows(
         &self,
         connection: &mut PgConnection,
         column: &str,
-        value: i64,
-    ) -> Result<Vec<(i64, Values)>, Status> {
+        keys: &[i64],
+    ) -> Result<Vec<(i64, i64, Values)>, Status> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let column = quote_identifier(column);
         let sql = format!(
-            "{} AND {} = $1 ORDER BY id",
-            self.select,
-            quote_identifier(column)
+            "SELECT {column}::BIGINT AS xml_key, {} {} AND {column} = ANY($1) ORDER BY id",
+            self.expressions, self.from
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(value)
+            .bind(keys)
             .fetch_all(&mut *connection)
             .await
             .map_err(crate::error::internal)?;
         rows.iter()
             .map(|row| {
+                let key: i64 = row.try_get("xml_key").map_err(crate::error::internal)?;
                 let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
                 let mut values = HashMap::with_capacity(self.columns.len());
                 for (alias, mapping, temporal) in &self.columns {
@@ -114,7 +122,7 @@ impl TableReader {
                     )?;
                     values.insert(mapping.physical_name.clone(), value);
                 }
-                Ok((id, values))
+                Ok((key, id, values))
             })
             .collect()
     }
@@ -137,26 +145,42 @@ impl Loader<'_> {
         })
     }
 
-    async fn record(
+    /// Records of `scope` for its rows, with their linked rows and child
+    /// rows. Each table is read once per level, not once per row.
+    async fn records(
         &mut self,
         connection: &mut PgConnection,
         scope: usize,
-        id: i64,
-        values: Values,
-    ) -> Result<Record, Status> {
-        let mut record = Record {
-            values,
-            ..Default::default()
-        };
+        rows: Vec<(i64, Values)>,
+    ) -> Result<Vec<Record>, Status> {
         let template = self.template;
+        let ids = rows.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        let mut records = rows
+            .into_iter()
+            .map(|(_, values)| Record {
+                values,
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
         for (via, target) in &template.scopes[scope].linked {
-            let Some(linked_id) = record.values.get(via).and_then(|id| id.parse::<i64>().ok())
-            else {
-                continue;
-            };
-            let rows = self.reader(connection, target.id).await?.rows(connection, "id", linked_id).await?;
-            if let Some((_, row)) = rows.into_iter().next() {
-                record.linked.insert(via.clone(), row);
+            let linked_id =
+                |record: &Record| record.values.get(via).and_then(|id| id.parse::<i64>().ok());
+            let mut keys = records.iter().filter_map(linked_id).collect::<Vec<_>>();
+            keys.sort_unstable();
+            keys.dedup();
+            let rows = self
+                .reader(connection, target.id)
+                .await?
+                .rows(connection, "id", &keys)
+                .await?;
+            let linked = rows
+                .into_iter()
+                .map(|(key, _, values)| (key, values))
+                .collect::<HashMap<_, _>>();
+            for record in &mut records {
+                if let Some(row) = linked_id(&*record).and_then(|id| linked.get(&id)) {
+                    record.linked.insert(via.clone(), row.clone());
+                }
             }
         }
         for (child, child_scope) in template.scopes.iter().enumerate() {
@@ -167,16 +191,29 @@ impl Loader<'_> {
             let rows = self
                 .reader(connection, child_scope.table_id)
                 .await?
-                .rows(connection, link, id)
+                .rows(connection, link, &ids)
                 .await?;
-            let mut children = Vec::with_capacity(rows.len());
-            for (row_id, values) in rows {
-                // Recursion needs the indirection of a box.
-                children.push(Box::pin(self.record(connection, child, row_id, values)).await?);
+            let parents = rows.iter().map(|(parent, _, _)| *parent).collect::<Vec<_>>();
+            let rows = rows.into_iter().map(|(_, id, values)| (id, values)).collect();
+            // Recursion needs the indirection of a box.
+            let children = Box::pin(self.records(connection, child, rows)).await?;
+            let position = ids
+                .iter()
+                .enumerate()
+                .map(|(position, id)| (*id, position))
+                .collect::<HashMap<_, _>>();
+            for record in &mut records {
+                record.children.insert(child, Vec::new());
             }
-            record.children.insert(child, children);
+            for (parent, row) in parents.into_iter().zip(children) {
+                records[position[&parent]]
+                    .children
+                    .get_mut(&child)
+                    .expect("every record has the child scope")
+                    .push(row);
+            }
         }
-        Ok(record)
+        Ok(records)
     }
 }
 
@@ -193,13 +230,14 @@ pub(crate) async fn load_record(
     let rows = loader
         .reader(connection, template.scopes[0].table_id)
         .await?
-        .rows(connection, "id", id)
+        .rows(connection, "id", &[id])
         .await?;
-    let (_, values) = rows
+    let (_, id, values) = rows
         .into_iter()
         .next()
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674"))?;
-    loader.record(connection, 0, id, values).await
+    let mut records = loader.records(connection, 0, vec![(id, values)]).await?;
+    Ok(records.remove(0))
 }
 
 /// Who writes imported rows.

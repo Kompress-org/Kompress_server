@@ -34,6 +34,7 @@ impl Capability for EinvoicingCapability {
                     "provider_document_id",
                     "xml_sha256",
                     "record_id",
+                    "import_id",
                     "import_error",
                     "archive_id",
                     "received_at",
@@ -55,6 +56,21 @@ impl Capability for EinvoicingCapability {
     /// module is on.
     fn row_write_tables(&self) -> &'static [&'static str] {
         &super::received::RESERVED[1..]
+    }
+
+    fn storage_error(
+        &self,
+        error: &sqlx::Error,
+        _state: Option<&Self::WriteState>,
+    ) -> Option<Status> {
+        let error = error.as_database_error()?;
+        (error.code().as_deref() == Some("23505")
+            && error.constraint() == Some(super::received::DOCUMENT_KEY))
+        .then(|| {
+            Status::already_exists(
+                "This document was received already: the seller, number and issue date are taken",
+            )
+        })
     }
 
     fn profile_blueprint(&self) -> Option<Self::ProfileBlueprint> {
