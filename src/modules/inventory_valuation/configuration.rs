@@ -235,6 +235,7 @@ pub(super) async fn row(
             .bind(fingerprint(&snapshot)?).bind(snapshot).bind(actor).execute(&mut **tx).await.map_err(crate::error::internal)?;
     } else {
         let binding = Binding::load(&mut **tx, schema_id, id).await?;
+        authorize_binding_tables(tx, actor, &binding).await?;
         let fingerprint = binding.fingerprint()?;
         let history: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_events WHERE schema_id = $1 AND binding_id = $2)")
             .bind(schema_id).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
@@ -354,6 +355,27 @@ async fn validate_connections(
                 "server-2fb52bf6b235",
             ));
         }
+    }
+    Ok(())
+}
+
+/// A workflow may only map tables its author can read.
+async fn authorize_binding_tables(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: uuid::Uuid,
+    binding: &Binding,
+) -> Result<(), Status> {
+    let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
+        .bind(actor)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-bb0bb8377cf2"))?;
+    for table in std::iter::once(binding.source_table_id)
+        .chain(binding.header_table_id)
+        .chain(binding.item.target_table_id)
+    {
+        crate::auth::rbac::authorize_catalogue_read_on(&mut **tx, &role, table).await?;
     }
     Ok(())
 }
