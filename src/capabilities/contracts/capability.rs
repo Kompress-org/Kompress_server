@@ -377,6 +377,17 @@ pub(crate) trait Capability {
         Ok(None)
     }
 
+    /// Runs after every row hook and before the commit of record writes made
+    /// with this module's row options. Row hooks that leave cross-row checks
+    /// to the end of the writes make them here, so no commit can skip them.
+    async fn rows_written(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _options: &Self::RowOptions,
+    ) -> Result<(), Status> {
+        Ok(())
+    }
+
     async fn prepare_write(
         &self,
         _tx: &mut Transaction<'_, Postgres>,

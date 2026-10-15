@@ -10,6 +10,7 @@ pub(crate) mod link_display;
 pub(crate) mod link_projections;
 pub mod post_table_data;
 pub mod put_table_data;
+pub(crate) mod row_batch;
 pub mod row_versioning;
 
 use super::retry::{

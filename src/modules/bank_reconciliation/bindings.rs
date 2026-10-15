@@ -284,7 +284,7 @@ pub(super) async fn validate_source(
     if binding.sources.len() > 32 {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
-            "server-69714da7f7ef",
+            "server-3d0ab8ed3f06",
         ));
     }
     source(connection, schema, role, binding, mapping).await?;

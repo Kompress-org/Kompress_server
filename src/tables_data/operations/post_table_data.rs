@@ -330,6 +330,9 @@ async fn post_table_data_with_script_engine(
     ))
 }
 
+/// Inserts inside the caller's transaction. The caller chooses its isolation
+/// level, commits it and notifies the indexer after commit. Writes that carry
+/// module row options go through `RowBatch`, which does all of that.
 pub(crate) async fn insert_row_in_transaction(
     db_pool: &PgPool,
     transaction: &mut Transaction<'_, Postgres>,
@@ -343,7 +346,9 @@ pub(crate) async fn insert_row_in_transaction(
     .await
 }
 
-pub(crate) async fn insert_row_in_transaction_with_options(
+/// Only `RowBatch` lends its transaction with row options, because it runs
+/// `rows_written` for them before commit.
+pub(super) async fn insert_row_in_transaction_with_options(
     db_pool: &PgPool,
     transaction: &mut Transaction<'_, Postgres>,
     insert: TransactionalInsert,
@@ -1350,7 +1355,10 @@ async fn post_table_data_attempt(
             ));
         }
     }
-    if let TransactionScope::Owned(tx) = transaction {
+    if let TransactionScope::Owned(mut tx) = transaction {
+        if let Some(options) = &capability_options {
+            options.values().rows_written(&mut tx).await?;
+        }
         tx.commit().await.map_err(|error| {
             crate::error::internal(format!("Failed to commit data transaction: {}", error))
         })?;

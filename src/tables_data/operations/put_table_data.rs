@@ -252,7 +252,9 @@ async fn put_table_data_retrying(
     ))
 }
 
-pub(crate) async fn update_row_in_transaction(
+/// Updates inside a `RowBatch` transaction. The batch sets the isolation
+/// level, runs `rows_written` for the options, commits and notifies the indexer.
+pub(super) async fn update_row_in_transaction(
     db_pool: &PgPool,
     transaction: &mut Transaction<'_, Postgres>,
     request: PutTableDataRequest,
@@ -1398,7 +1400,10 @@ async fn put_table_data_attempt_with_transaction(
     .map_err(|error| {
         crate::error::internal(format!("Failed to persist search indexing job: {error}"))
     })?;
-    if let TransactionScope::Owned(tx) = transaction {
+    if let TransactionScope::Owned(mut tx) = transaction {
+        if let Some(options) = &capability_options {
+            options.values().rows_written(&mut tx).await?;
+        }
         tx.commit().await.map_err(|error| {
             crate::error::internal(format!("Failed to commit data transaction: {}", error))
         })?;

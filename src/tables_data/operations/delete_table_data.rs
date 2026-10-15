@@ -41,7 +41,9 @@ pub async fn delete_table_data(
     ))
 }
 
-pub(crate) async fn delete_row_in_transaction(
+/// Deletes inside a `RowBatch` transaction. The batch sets the isolation
+/// level, runs `rows_written` for the options, commits and notifies the indexer.
+pub(super) async fn delete_row_in_transaction(
     db_pool: &PgPool,
     transaction: &mut Transaction<'_, Postgres>,
     request: DeleteTableDataRequest,
@@ -292,7 +294,10 @@ async fn delete_table_data_attempt_with_transaction(
             ))
         })?;
     }
-    if let TransactionScope::Owned(tx) = transaction {
+    if let TransactionScope::Owned(mut tx) = transaction {
+        if let Some(options) = &capability_options {
+            options.values().rows_written(&mut tx).await?;
+        }
         tx.commit().await.map_err(|error| {
             crate::error::internal(format!("Failed to commit delete transaction: {}", error))
         })?;

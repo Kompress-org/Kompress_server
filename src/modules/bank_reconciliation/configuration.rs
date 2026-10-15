@@ -1,5 +1,5 @@
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use common::proto::komp_ac::bank_reconciliation as api;
 use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, PutTableDataRequest};
@@ -11,23 +11,37 @@ use uuid::Uuid;
 
 use crate::catalog::shared::column_mapping::load_table_column_mappings;
 use crate::catalog::shared::row_data::ColumnNames;
-use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
+use crate::search::IndexCommand;
+use crate::tables_data::grpc::UserTablePreferences;
 use crate::tables_data::operations::computed_value::ComputedValues;
-use crate::tables_data::operations::delete_table_data::delete_row_in_transaction;
-use crate::tables_data::operations::link_display::LinkDisplayCache;
-use crate::tables_data::operations::post_table_data::{
-    IncomingRow, TransactionalInsert, insert_row_in_transaction_with_options,
+use crate::tables_data::operations::post_table_data::{IncomingRow, TransactionalInsert};
+use crate::tables_data::operations::row_batch::RowBatch;
+use crate::tables_data::retry::{
+    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
 };
-use crate::tables_data::operations::put_table_data::update_row_in_transaction;
 use tonic::Status;
 
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 
 use super::{bindings, model, storage, tables};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WriteMode {
-    Batch,
+/// Row options of the bank editor's save. Row hooks only record the bindings
+/// such writes touch, and `rows_written` checks, revises and audits each of
+/// them once before commit. Create one per transaction attempt.
+#[derive(Default)]
+pub(crate) struct Deferred {
+    bindings: Mutex<BTreeMap<(i64, i64), Uuid>>,
+}
+
+impl Deferred {
+    fn record<O>(&self, context: &RowContext<'_, O>, binding: i64) -> Result<(), Status> {
+        let actor = actor(context)?;
+        self.bindings
+            .lock()
+            .map_err(|_| crate::error::internal("Deferred bank checks are poisoned"))?
+            .insert((context.table.schema_id, binding), actor);
+        Ok(())
+    }
 }
 
 const ACCOUNT_IDENTITY: &str = "bank_binding_accounts_identity";
@@ -37,7 +51,7 @@ const ACCOUNT_IDENTITY: &str = "bank_binding_accounts_identity";
 pub(super) async fn binding(
     tx: &mut Transaction<'_, Postgres>,
     phase: RowPhase,
-    context: &RowContext<'_, WriteMode>,
+    context: &RowContext<'_, Deferred>,
 ) -> Result<(), Status> {
     let schema = context.table.schema_id;
     if phase == RowPhase::BeforeWrite {
@@ -47,7 +61,7 @@ pub(super) async fn binding(
         {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
-                "server-5b0e2c7d9a41",
+                "server-93d6cb668ca0",
             ));
         }
         if context.mutation == RowMutation::Delete {
@@ -62,7 +76,7 @@ pub(super) async fn binding(
             if has_sources {
                 return Err(crate::i18n::status(
                     tonic::Code::FailedPrecondition,
-                    "server-4b2d8d0941a7",
+                    "server-6fcfca65398c",
                 ));
             }
         }
@@ -81,7 +95,7 @@ pub(super) async fn binding(
     let mut binding = storage::binding(&mut **tx, schema, &id.to_string()).await?;
     let recorded = (binding.iban.clone(), binding.currency.clone());
     bindings::validate_account(&mut **tx, schema, None, &mut binding).await?;
-    if context.options != Some(&WriteMode::Batch) {
+    if context.options.is_none() {
         for mapping in &binding.sources {
             bindings::validate_source(&mut **tx, schema, None, &binding, mapping).await?;
         }
@@ -102,7 +116,7 @@ pub(super) async fn binding(
     {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
-            "server-a8941359d0e1",
+            "server-9c22df4e4b8e",
         ));
     }
     sqlx::query(
@@ -120,12 +134,12 @@ pub(super) async fn binding(
             if database.code().as_deref() == Some("23505")
                 && database.constraint() == Some(ACCOUNT_IDENTITY) =>
         {
-            crate::i18n::status(tonic::Code::AlreadyExists, "server-9c4a1f6e3b27")
+            crate::i18n::status(tonic::Code::AlreadyExists, "server-61aba4aaec72")
         }
         _ => crate::error::internal(error),
     })?;
-    if context.options == Some(&WriteMode::Batch) {
-        return Ok(());
+    if let Some(deferred) = context.options {
+        return deferred.record(context, id);
     }
     audit(tx, context, id, &binding.encode_to_vec()).await
 }
@@ -135,14 +149,11 @@ pub(super) async fn binding(
 pub(super) async fn source(
     tx: &mut Transaction<'_, Postgres>,
     phase: RowPhase,
-    context: &RowContext<'_, WriteMode>,
+    context: &RowContext<'_, Deferred>,
 ) -> Result<(), Status> {
     let schema = context.table.schema_id;
     if phase == RowPhase::BeforeWrite {
         return storage::lock(&mut **tx, schema).await;
-    }
-    if context.options == Some(&WriteMode::Batch) {
-        return Ok(());
     }
     let id = record_id(context)?;
     let owner: i64 = sqlx::query_scalar(
@@ -161,6 +172,12 @@ pub(super) async fn source(
         .filter(|previous| *previous != owner)
     {
         owners.push(previous);
+    }
+    if let Some(deferred) = context.options {
+        for owner in owners {
+            deferred.record(context, owner)?;
+        }
+        return Ok(());
     }
     if context.mutation != RowMutation::Delete {
         let mut binding = storage::binding(&mut **tx, schema, &owner.to_string()).await?;
@@ -189,9 +206,59 @@ pub(super) async fn source(
     Ok(())
 }
 
+/// Checks every binding that deferred writes touched, with all its sources,
+/// then advances its revision and audits it once, as the row hooks do after a
+/// single write.
+pub(super) async fn rows_written(
+    tx: &mut Transaction<'_, Postgres>,
+    deferred: &Deferred,
+) -> Result<(), Status> {
+    let touched = {
+        let mut bindings = deferred
+            .bindings
+            .lock()
+            .map_err(|_| crate::error::internal("Deferred bank checks are poisoned"))?;
+        std::mem::take(&mut *bindings)
+    };
+    for ((schema, id), actor) in touched {
+        let live: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM bank_bindings WHERE schema_id = $1 AND id = $2 AND NOT deleted)",
+        )
+        .bind(schema)
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        if !live {
+            continue;
+        }
+        let mut binding = storage::binding(&mut **tx, schema, &id.to_string()).await?;
+        bindings::validate_account(&mut **tx, schema, None, &mut binding).await?;
+        for mapping in &binding.sources {
+            bindings::validate_source(&mut **tx, schema, None, &binding, mapping).await?;
+        }
+        // The revision trigger advances `row_revision` on every update.
+        sqlx::query("UPDATE bank_bindings SET row_revision = row_revision WHERE schema_id = $1 AND id = $2")
+            .bind(schema)
+            .bind(id)
+            .execute(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?;
+        let binding = storage::binding(&mut **tx, schema, &id.to_string()).await?;
+        storage::audit(
+            &mut **tx, schema, id, None, None, actor, storage::AuditAction::BindingSaved,
+            "", &binding.encode_to_vec(),
+        ).await?;
+    }
+    Ok(())
+}
+
+/// Imports and reconciliation runs are kept for the bound account, so a binding
+/// with either can neither be deleted nor moved to another account.
 async fn has_history(connection: &mut PgConnection, schema: i64, id: i64) -> Result<bool, Status> {
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM bank_imports WHERE schema_id = $1 AND binding_id = $2)",
+        "SELECT EXISTS (SELECT 1 FROM bank_imports WHERE schema_id = $1 AND binding_id = $2)
+         OR EXISTS (SELECT 1 FROM bank_reconciliation_runs WHERE schema_id = $1 AND binding_id = $2)",
     )
     .bind(schema)
     .bind(id)
@@ -206,9 +273,7 @@ async fn audit<O>(
     binding: i64,
     evidence: &[u8],
 ) -> Result<(), Status> {
-    let actor = context
-        .actor_id
-        .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-e83d5a0c7f12"))?;
+    let actor = actor(context)?;
     storage::audit(
         &mut **tx,
         context.table.schema_id,
@@ -223,6 +288,12 @@ async fn audit<O>(
     .await
 }
 
+fn actor<O>(context: &RowContext<'_, O>) -> Result<Uuid, Status> {
+    context
+        .actor_id
+        .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-c3b92336012f"))
+}
+
 fn record_id<O>(context: &RowContext<'_, O>) -> Result<i64, Status> {
     context
         .record_id
@@ -233,7 +304,7 @@ fn record_id<O>(context: &RowContext<'_, O>) -> Result<i64, Status> {
 fn batch_options() -> crate::capabilities::RowOptions {
     crate::capabilities::RowOptions::new(
         crate::capabilities::ModuleRowOptions {
-            bank_reconciliation: Some(Arc::new(WriteMode::Batch)),
+            bank_reconciliation: Some(Arc::new(Deferred::default())),
             ..Default::default()
         },
         b"bank-configuration-batch:v1".to_vec(),
@@ -244,7 +315,7 @@ fn validate_batch_sources(binding: &api::Binding) -> Result<(), Status> {
     if !(1..=32).contains(&binding.sources.len()) {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
-            "server-bank-configuration-source-count",
+            "server-69714da7f7ef",
         ));
     }
     let mut sources = HashSet::new();
@@ -261,7 +332,7 @@ fn validate_batch_sources(binding: &api::Binding) -> Result<(), Status> {
         }
         if !source.id.is_empty() && !identities.insert(model::id(&source.id)?) {
             return Err(crate::i18n::status(
-                tonic::Code::InvalidArgument, "server-bank-repeated-source",
+                tonic::Code::InvalidArgument, "server-79759934508a",
             ));
         }
     }
@@ -388,20 +459,49 @@ pub(super) async fn save_batch(
 ) -> Result<api::Binding, Status> {
     validate_batch_sources(&draft)?;
     let preferences = crate::tables_data::grpc::load_user_table_preferences(pool, actor).await?;
-    let mut tx = pool.begin().await.map_err(crate::error::internal)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-        .execute(&mut *tx).await.map_err(crate::error::internal)?;
-    let schema = storage::profile(&mut tx, profile).await?;
-    storage::lock(&mut tx, schema).await?;
+    for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
+        let result = save_batch_attempt(
+            pool, indexer, profile, role, actor, &draft, affected_profiles, &preferences,
+        ).await;
+        match result {
+            Err(status)
+                if attempt < TRANSACTION_MAX_ATTEMPTS
+                    && is_retryable_transaction_failure(&status) =>
+            {
+                tracing::warn!(attempt, "Retrying bank configuration transaction");
+                wait_before_transaction_retry(attempt).await;
+            }
+            result => return result,
+        }
+    }
+    Err(crate::error::internal(
+        "Serializable bank configuration retry loop exhausted",
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn save_batch_attempt(
+    pool: &PgPool,
+    indexer: &mpsc::Sender<IndexCommand>,
+    profile: &str,
+    role: &str,
+    actor: Uuid,
+    draft: &api::Binding,
+    affected_profiles: &[String],
+    preferences: &UserTablePreferences,
+) -> Result<api::Binding, Status> {
+    let mut batch = RowBatch::begin(pool, indexer, batch_options()).await?;
+    let schema = storage::profile(batch.connection(), profile).await?;
+    storage::lock(batch.connection(), schema).await?;
     let previous = if draft.id.is_empty() {
         if draft.sources.iter().any(|source| !source.id.is_empty()) {
             return Err(crate::i18n::status(
-                tonic::Code::InvalidArgument, "server-bank-new-binding-source-identity",
+                tonic::Code::InvalidArgument, "server-a0e2d2cfc837",
             ));
         }
         None
     } else {
-        let previous = storage::binding(&mut tx, schema, &draft.id).await?;
+        let previous = storage::binding(batch.connection(), schema, &draft.id).await?;
         if previous.revision != draft.revision {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition, "server-8991192d1d66",
@@ -418,55 +518,39 @@ pub(super) async fn save_batch(
         }
         Some(previous)
     };
-    let options = batch_options();
-    let mut cache = LinkDisplayCache::default();
-    let mut notifications = Vec::new();
-    let data = binding_record(pool, profile, &draft).await?;
+    let data = binding_record(pool, profile, draft).await?;
     let id = if draft.id.is_empty() {
-        let inserted = insert_row_in_transaction_with_options(
-            pool, &mut tx, TransactionalInsert {
-                profile_name: profile.to_string(),
-                table_name: tables::BINDINGS.to_string(),
-                row: IncomingRow::Public(data),
-                computed: ComputedValues::Supplied,
-                actor,
-                user_timezone: preferences.timezone.clone(),
-                phone_country: Some(preferences.phone_country.clone()),
-            }, indexer, &mut cache, Some(options.clone()),
-        ).await?;
-        inserted.inserted_id
+        batch.insert(TransactionalInsert {
+            profile_name: profile.to_string(),
+            table_name: tables::BINDINGS.to_string(),
+            row: IncomingRow::Public(data),
+            computed: ComputedValues::Supplied,
+            actor,
+            user_timezone: preferences.timezone.clone(),
+            phone_country: Some(preferences.phone_country.clone()),
+        }).await?
     } else {
         let id = model::id(&draft.id)?;
-        update_row_in_transaction(
-            pool, &mut tx, PutTableDataRequest {
+        batch.update(
+            PutTableDataRequest {
                 profile_name: profile.to_string(),
                 table_name: tables::BINDINGS.to_string(),
                 id,
                 data,
                 expected_revision: model::id(&draft.revision)?,
-            }, actor, indexer, &preferences.timezone, Some(&preferences.phone_country),
-            true, affected_profiles, options.clone(),
+            }, actor, &preferences.timezone, Some(&preferences.phone_country),
+            true, affected_profiles,
         ).await?;
         id
     };
-    notifications.push(IndexCommand::AddOrUpdate(IndexCommandData {
-        profile_name: profile.to_string(), table_name: tables::BINDINGS.to_string(), row_id: id,
-    }));
     if let Some(previous) = &previous {
         for source in previous.sources.iter().filter(|old| {
             !draft.sources.iter().any(|source| source.id == old.id)
         }) {
-            let source_id = model::id(&source.id)?;
-            delete_row_in_transaction(
-                pool, &mut tx, DeleteTableDataRequest {
-                    profile_name: profile.to_string(), table_name: tables::SOURCES.to_string(),
-                    record_id: source_id, expected_revision: model::id(&source.revision)?,
-                }, indexer, actor, options.clone(),
-            ).await?;
-            notifications.push(IndexCommand::Delete(IndexCommandData {
+            batch.delete(DeleteTableDataRequest {
                 profile_name: profile.to_string(), table_name: tables::SOURCES.to_string(),
-                row_id: source_id,
-            }));
+                record_id: model::id(&source.id)?, expected_revision: model::id(&source.revision)?,
+            }, actor).await?;
         }
     }
     for source in &draft.sources {
@@ -476,46 +560,31 @@ pub(super) async fn save_batch(
             continue;
         }
         let data = source_record(pool, profile, id, source).await?;
-        let source_id = if source.id.is_empty() {
-            insert_row_in_transaction_with_options(
-                pool, &mut tx, TransactionalInsert {
-                    profile_name: profile.to_string(), table_name: tables::SOURCES.to_string(),
-                    row: IncomingRow::Public(data), computed: ComputedValues::Supplied,
-                    actor, user_timezone: preferences.timezone.clone(),
-                    phone_country: Some(preferences.phone_country.clone()),
-                }, indexer, &mut cache, Some(options.clone()),
-            ).await?.inserted_id
+        if source.id.is_empty() {
+            batch.insert(TransactionalInsert {
+                profile_name: profile.to_string(), table_name: tables::SOURCES.to_string(),
+                row: IncomingRow::Public(data), computed: ComputedValues::Supplied,
+                actor, user_timezone: preferences.timezone.clone(),
+                phone_country: Some(preferences.phone_country.clone()),
+            }).await?;
         } else {
-            let source_id = model::id(&source.id)?;
-            update_row_in_transaction(
-                pool, &mut tx, PutTableDataRequest {
+            batch.update(
+                PutTableDataRequest {
                     profile_name: profile.to_string(), table_name: tables::SOURCES.to_string(),
-                    id: source_id, data, expected_revision: model::id(&source.revision)?,
-                }, actor, indexer, &preferences.timezone, Some(&preferences.phone_country),
-                false, &[], options.clone(),
+                    id: model::id(&source.id)?, data, expected_revision: model::id(&source.revision)?,
+                }, actor, &preferences.timezone, Some(&preferences.phone_country),
+                false, &[],
             ).await?;
-            source_id
-        };
-        notifications.push(IndexCommand::AddOrUpdate(IndexCommandData {
-            profile_name: profile.to_string(), table_name: tables::SOURCES.to_string(),
-            row_id: source_id,
-        }));
+        }
     }
-    let mut saved = storage::binding(&mut tx, schema, &id.to_string()).await?;
-    bindings::validate_account(&mut tx, schema, Some(role), &mut saved).await?;
-    for source in &saved.sources {
-        bindings::validate_source(&mut tx, schema, Some(role), &saved, source).await?;
-    }
-    bindings::authorize_tables(&mut tx, schema, role, &saved).await?;
-    storage::audit(
-        &mut tx, schema, id, None, None, actor, storage::AuditAction::BindingSaved,
-        "", &saved.encode_to_vec(),
-    ).await?;
-    tx.commit().await.map_err(crate::error::internal)?;
-    for command in notifications {
-        notify_indexer(indexer, command);
-    }
-    Ok(saved)
+    // Row writes check structure only; the editor's role must also be able to
+    // read every table the binding uses.
+    let saved = storage::binding(batch.connection(), schema, &id.to_string()).await?;
+    bindings::authorize_tables(batch.connection(), schema, role, &saved).await?;
+    batch.commit().await?;
+    // The commit checks and revises the binding, so it is read afterwards.
+    let mut connection = pool.acquire().await.map_err(crate::error::internal)?;
+    storage::binding(&mut connection, schema, &id.to_string()).await
 }
 
 

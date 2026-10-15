@@ -623,6 +623,23 @@ impl ModuleRowOptions {
         }
         modules
     }
+
+    /// Runs `Capability::rows_written` of every module these options belong to.
+    pub(crate) async fn rows_written(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<(), Status> {
+        if let Some(options) = &self.accounting {
+            AccountingCapability.rows_written(tx, options).await?;
+        }
+        if let Some(options) = &self.pricing {
+            PricingCapability.rows_written(tx, options).await?;
+        }
+        if let Some(options) = &self.bank_reconciliation {
+            BankReconciliationCapability.rows_written(tx, options).await?;
+        }
+        Ok(())
+    }
 }
 
 impl std::fmt::Debug for ModuleRowOptions {
