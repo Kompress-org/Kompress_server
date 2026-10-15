@@ -1,4 +1,3 @@
-use server::db::DatabaseContext;
 use crate::common::{
     SingleColumnAliasChange, provision_accounting, set_single_column_alias, setup_isolated_db,
     superadmin_request,
@@ -9,6 +8,7 @@ use common::proto::komp_ac::table_definition::{
 };
 use common::proto::komp_ac::table_structure::GetTableStructureRequest;
 use server::catalog::shared::object_naming::MAX_TABLE_NAME_LENGTH;
+use server::db::DatabaseContext;
 use server::table_definition::delete_table;
 use server::table_definition::set_column_presentation;
 use server::table_definition::{add_table_columns, post_table_definition};
@@ -17,11 +17,7 @@ use sqlx::Row;
 use tonic::Code;
 
 fn unique_profile_name(prefix: &str) -> String {
-    format!(
-        "{}_{}",
-        prefix,
-        jiff::Timestamp::now().as_nanosecond()
-    )
+    format!("{}_{}", prefix, jiff::Timestamp::now().as_nanosecond())
 }
 
 async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &str) -> i64 {
@@ -155,7 +151,14 @@ async fn presentation_preserves_unicode_aliases_and_rejects_equivalent_spellings
     .execute(&pool)
     .await
     .expect_err("the database must enforce canonical alias uniqueness");
-    assert_eq!(database_duplicate.as_database_error().unwrap().code().as_deref(), Some("23505"));
+    assert_eq!(
+        database_duplicate
+            .as_database_error()
+            .unwrap()
+            .code()
+            .as_deref(),
+        Some("23505")
+    );
 }
 
 #[tokio::test]
@@ -577,7 +580,20 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
                 required: true,
                 locked: false,
             }),
-            update_mask: Some(prost_types::FieldMask { paths: ["limits", "pattern", "allowed_values", "external_validation_enabled", "mask", "required", "locked"].into_iter().map(String::from).collect() }),
+            update_mask: Some(prost_types::FieldMask {
+                paths: [
+                    "limits",
+                    "pattern",
+                    "allowed_values",
+                    "external_validation_enabled",
+                    "mask",
+                    "required",
+                    "locked",
+                ]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            }),
         }))
         .await
         .expect_err("the public API must reject a real column name");
@@ -598,7 +614,20 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
                 required: true,
                 locked: false,
             }),
-            update_mask: Some(prost_types::FieldMask { paths: ["limits", "pattern", "allowed_values", "external_validation_enabled", "mask", "required", "locked"].into_iter().map(String::from).collect() }),
+            update_mask: Some(prost_types::FieldMask {
+                paths: [
+                    "limits",
+                    "pattern",
+                    "allowed_values",
+                    "external_validation_enabled",
+                    "mask",
+                    "required",
+                    "locked",
+                ]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            }),
         }))
         .await
         .expect("the API should accept the alias");
@@ -675,7 +704,20 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
                 required: true,
                 locked: false,
             }),
-            update_mask: Some(prost_types::FieldMask { paths: ["limits", "pattern", "allowed_values", "external_validation_enabled", "mask", "required", "locked"].into_iter().map(String::from).collect() }),
+            update_mask: Some(prost_types::FieldMask {
+                paths: [
+                    "limits",
+                    "pattern",
+                    "allowed_values",
+                    "external_validation_enabled",
+                    "mask",
+                    "required",
+                    "locked",
+                ]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            }),
         }))
         .await
         .expect_err("the old alias must stop working immediately");

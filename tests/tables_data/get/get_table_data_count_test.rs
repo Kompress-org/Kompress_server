@@ -35,7 +35,9 @@ async fn setup_test_environment(pool: &DatabaseContext) -> (String, String, i64)
         accounting_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
-        columns: vec![ColumnDefinition { linked_value: None, required: false,
+        columns: vec![ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -238,7 +240,9 @@ async fn test_empty_table_count(#[future] pool: DatabaseContext) {
         accounting_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: "adresar".to_string(),
-        columns: vec![ColumnDefinition { linked_value: None, required: false,
+        columns: vec![ColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,

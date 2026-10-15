@@ -17,15 +17,13 @@ pub fn random<const N: usize>() -> Result<[u8; N], Status> {
 }
 
 pub fn encryption_key() -> Result<aead::LessSafeKey, Status> {
-    let value = std::env::var("ERP_TOTP_ENCRYPTION_KEY").map_err(|_| {
-        crate::i18n::status(tonic::Code::FailedPrecondition, "server-94e4b572955b")
-    })?;
-    let bytes = HEXLOWER.decode(value.as_bytes()).map_err(|_| {
-        crate::i18n::status(tonic::Code::FailedPrecondition, "server-5e03d08dfba7")
-    })?;
-    let key = aead::UnboundKey::new(&aead::AES_256_GCM, &bytes).map_err(|_| {
-        crate::i18n::status(tonic::Code::FailedPrecondition, "server-3c2b1bd9dd90")
-    })?;
+    let value = std::env::var("ERP_TOTP_ENCRYPTION_KEY")
+        .map_err(|_| crate::i18n::status(tonic::Code::FailedPrecondition, "server-94e4b572955b"))?;
+    let bytes = HEXLOWER
+        .decode(value.as_bytes())
+        .map_err(|_| crate::i18n::status(tonic::Code::FailedPrecondition, "server-5e03d08dfba7"))?;
+    let key = aead::UnboundKey::new(&aead::AES_256_GCM, &bytes)
+        .map_err(|_| crate::i18n::status(tonic::Code::FailedPrecondition, "server-3c2b1bd9dd90"))?;
     Ok(aead::LessSafeKey::new(key))
 }
 
@@ -74,7 +72,9 @@ pub fn verify(secret: &[u8], supplied: &str, now: jiff::Timestamp, last_step: i6
     let Ok(now) = u64::try_from(now.as_second()) else {
         return Ok(None);
     };
-    let totp = authenticator(secret).build().map_err(crate::error::internal)?;
+    let totp = authenticator(secret)
+        .build()
+        .map_err(crate::error::internal)?;
     Ok(totp
         .check(supplied, now)
         .and_then(|step| i64::try_from(step).ok())
@@ -86,7 +86,10 @@ pub fn token() -> Result<String, Status> {
 }
 pub fn token_hash(value: &str) -> Result<Vec<u8>, Status> {
     if value.len() != 64 || HEXLOWER.decode(value.as_bytes()).is_err() {
-        return Err(crate::i18n::status(tonic::Code::Unauthenticated, "server-cbd9b8edf3d7"));
+        return Err(crate::i18n::status(
+            tonic::Code::Unauthenticated,
+            "server-cbd9b8edf3d7",
+        ));
     }
     Ok(Sha256::digest(value.as_bytes()).to_vec())
 }
@@ -135,7 +138,7 @@ pub(super) fn current_code(secret: &[u8]) -> String {
     authenticator(secret)
         .build()
         .unwrap()
-        .generate(crate::connection_management::sessions::now().as_second() as u64)
+        .generate(u64::try_from(crate::connection_management::sessions::now().as_second()).unwrap())
         .to_string()
 }
 
@@ -152,7 +155,14 @@ mod tests {
             (2000000000, "279037"),
             (20000000000, "353130"),
         ] {
-            assert_eq!(authenticator(b"12345678901234567890").build().unwrap().generate(time as u64).to_string(), expected);
+            assert_eq!(
+                authenticator(b"12345678901234567890")
+                    .build()
+                    .unwrap()
+                    .generate(time as u64)
+                    .to_string(),
+                expected
+            );
             assert_eq!(
                 verify(b"12345678901234567890", expected, jiff::Timestamp::from_second(time).unwrap(), -1).unwrap(),
                 Some(time / 30)
@@ -189,7 +199,12 @@ mod tests {
         assert_eq!(parsed.account_name(), user);
         let issuer = format!("komp_ac {}", &server.to_string()[..8]);
         assert_eq!(parsed.issuer(), Some(issuer.as_str()));
-        assert!(data_encoding::BASE64.decode(qr.as_bytes()).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(
+            data_encoding::BASE64
+                .decode(qr.as_bytes())
+                .unwrap()
+                .starts_with(b"\x89PNG\r\n\x1a\n")
+        );
         let code = parsed.generate(59).to_string();
         assert_eq!(verify(secret.as_bytes(), &code, jiff::Timestamp::from_second(59).unwrap(), -1).unwrap(), Some(1));
         assert!(verify(secret.as_bytes(), &code, jiff::Timestamp::from_second(59).unwrap(), 1).unwrap().is_none());

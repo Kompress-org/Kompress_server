@@ -71,7 +71,10 @@ pub async fn grant_permission(
             AuthEventRecord::new()
                 .actor(actor_id, actor.as_str())
                 .subject_name(target.as_str())
-                .detail(format!("Granted '{}' on '{}'", payload.action, payload.object)),
+                .detail(format!(
+                    "Granted '{}' on '{}'",
+                    payload.action, payload.object
+                )),
         )
         .await;
     }
@@ -94,7 +97,11 @@ pub async fn revoke_permission(
     let target = validate_role_name(&payload.role)?.to_string();
 
     if !rbac::outranks(&actor, &target) {
-        return Err(crate::i18n::status_args(tonic::Code::PermissionDenied, "server-template-8afd32158894", &[("v0", format!("{}", actor)), ("v1", format!("{}", target))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::PermissionDenied,
+            "server-template-8afd32158894",
+            &[("v0", format!("{}", actor)), ("v1", format!("{}", target))],
+        ));
     }
 
     // Keep revocation atomic with removal for the same reason as granting.
@@ -125,7 +132,15 @@ pub async fn revoke_permission(
     .map_err(database_error)?;
 
     if !removed {
-        return Err(crate::i18n::status_args(tonic::Code::NotFound, "server-template-d44e3f4d322b", &[("v0", format!("{}", target)), ("v1", format!("{}", payload.action)), ("v2", format!("{}", payload.object))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::NotFound,
+            "server-template-d44e3f4d322b",
+            &[
+                ("v0", format!("{}", target)),
+                ("v1", format!("{}", payload.action)),
+                ("v2", format!("{}", payload.object)),
+            ],
+        ));
     }
 
     audit::succeeded(
@@ -134,7 +149,10 @@ pub async fn revoke_permission(
         AuthEventRecord::new()
             .actor(actor_id, actor.as_str())
             .subject_name(target.as_str())
-            .detail(format!("Revoked '{}' on '{}'", payload.action, payload.object)),
+            .detail(format!(
+                "Revoked '{}' on '{}'",
+                payload.action, payload.object
+            )),
     )
     .await;
 
@@ -167,7 +185,11 @@ pub async fn list_grantable_objects(
     let target_role = load_role(pool, &target).await?;
 
     if !rbac::outranks(&actor, &target) {
-        return Err(crate::i18n::status_args(tonic::Code::PermissionDenied, "server-template-8afd32158894", &[("v0", format!("{}", actor)), ("v1", format!("{}", target))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::PermissionDenied,
+            "server-template-8afd32158894",
+            &[("v0", format!("{}", actor)), ("v1", format!("{}", target))],
+        ));
     }
 
     let target_kind =
@@ -259,7 +281,11 @@ pub async fn list_grantable_objects(
             profile: String::new(),
             table: String::new(),
             kind: "diagnostics".to_string(),
-            allowed_actions: if target_kind == RoleKind::Data { vec![rbac::action::DENY_READ.to_string()] } else { Vec::new() },
+            allowed_actions: if target_kind == RoleKind::Data {
+                vec![rbac::action::DENY_READ.to_string()]
+            } else {
+                Vec::new()
+            },
         },
     ];
 
@@ -339,16 +365,19 @@ async fn verify_object_exists(pool: &PgPool, object: &str) -> Result<(), Status>
         return Ok(());
     };
 
-    let profile_exists = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM schemas WHERE name = $1)",
-    )
-    .bind(profile)
-    .fetch_one(pool)
-    .await
-    .map_err(database_error)?;
+    let profile_exists =
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM schemas WHERE name = $1)")
+            .bind(profile)
+            .fetch_one(pool)
+            .await
+            .map_err(database_error)?;
 
     if !profile_exists {
-        return Err(crate::i18n::status_args(tonic::Code::NotFound, "server-template-e927b7623722", &[("v0", format!("{}", profile))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::NotFound,
+            "server-template-e927b7623722",
+            &[("v0", format!("{}", profile))],
+        ));
     }
 
     let Some(table) = rbac::object_table(object) else {
@@ -377,7 +406,11 @@ async fn verify_object_exists(pool: &PgPool, object: &str) -> Result<(), Status>
     .map_err(database_error)?;
 
     if !root_exists {
-        return Err(crate::i18n::status_args(tonic::Code::NotFound, "server-final-4a27ae17bf93", &[("v0", format!("{}", table)), ("v1", format!("{}", profile))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::NotFound,
+            "server-final-4a27ae17bf93",
+            &[("v0", format!("{}", table)), ("v1", format!("{}", profile))],
+        ));
     }
 
     Ok(())

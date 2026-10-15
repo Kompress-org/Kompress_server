@@ -10,7 +10,6 @@ macro_rules! choice {
         $visibility enum $name { $(#[serde(rename = $value)] $variant),+ }
         impl $name {
             pub const VALUES: &'static [&'static str] = &[$($value),+];
-            pub fn storage(self) -> &'static str { match self { $(Self::$variant => $value,)+ } }
             pub fn parse(value: &str) -> Result<Self, Status> {
                 match value { $($value => Ok(Self::$variant),)+
                     _ => Err(Status::invalid_argument(concat!("Invalid inventory ", stringify!($name)))) }
@@ -46,7 +45,12 @@ impl BindingEffect {
     pub fn requires_amount(self) -> bool {
         matches!(
             self,
-            Self::Opening | Self::Receipt | Self::StockCount | Self::AcquisitionInvoice | Self::SalesInvoice | Self::SalesCredit
+            Self::Opening
+                | Self::Receipt
+                | Self::StockCount
+                | Self::AcquisitionInvoice
+                | Self::SalesInvoice
+                | Self::SalesCredit
         )
     }
 

@@ -72,9 +72,10 @@ pub(super) async fn record(
             "The booking date is outside the selected period",
         ));
     }
+    let accounting = storage::accounting_currency(connection, schema).await?;
     let mut lines = Vec::with_capacity(input.lines.len());
     for line in &input.lines {
-        lines.push(line_from_api(connection, schema, line, new_obligation).await?);
+        lines.push(line_from_api(connection, schema, &accounting, line, new_obligation).await?);
     }
     let posting = Plan::new(lines).validate(kind)?;
     let foreign = posting.lines().iter().any(|line| line.foreign().is_some());
@@ -117,7 +118,9 @@ pub(super) async fn record(
     for line in posting.lines() {
         if let Target::Obligation(id) = line.target() {
             let issued = model::date(
-                &storage::obligation(connection, schema, *id, None).await?.issued_on,
+                &storage::obligation(connection, schema, *id, None)
+                    .await?
+                    .issued_on,
                 "issue date",
             )?;
             if kind == Kind::Opening && issued >= period.starts_on {
@@ -139,6 +142,7 @@ pub(super) async fn record(
 async fn line_from_api(
     connection: &mut PgConnection,
     schema: i64,
+    accounting: &str,
     input: &api::PostingLine,
     new_obligation: Option<i64>,
 ) -> Result<Line, Status> {
@@ -165,10 +169,13 @@ async fn line_from_api(
         LineTarget::Transit => {
             let reference =
                 model::text(&input.transfer_reference, "transfer reference", true, 256)?;
-            (Target::Transit(reference), "EUR".into(), None)
+            (Target::Transit(reference), accounting.to_string(), None)
         }
         LineTarget::Obligation => {
-            let id = match (model::optional_id(&input.item_id, "obligation")?, new_obligation) {
+            let id = match (
+                model::optional_id(&input.item_id, "obligation")?,
+                new_obligation,
+            ) {
                 (Some(id), _) | (None, Some(id)) => id,
                 (None, None) => {
                     return Err(Status::invalid_argument("Select a receivable or payable"));
@@ -180,7 +187,11 @@ async fn line_from_api(
         LineTarget::RegisterItem => {
             let id = model::id(&input.item_id, "register item")?;
             let item = storage::register_item(connection, schema, id, None).await?;
-            (Target::Register(id), "EUR".into(), Some(item.quantity_unit))
+            (
+                Target::Register(id),
+                accounting.to_string(),
+                Some(item.quantity_unit),
+            )
         }
         LineTarget::Category => {
             let id = model::id(&input.category_id, "category")?;
@@ -191,20 +202,29 @@ async fn line_from_api(
                 ));
             }
             let kind = model::choice(category.kind, "category kind")?;
-            (Target::Category(id, Flow::from_api(kind)?), "EUR".into(), None)
+            (
+                Target::Category(id, Flow::from_api(kind)?),
+                accounting.to_string(),
+                None,
+            )
         }
         LineTarget::Unspecified => {
             return Err(Status::invalid_argument("Select what the line moves"));
         }
     };
-    let amount_eur = model::eur(&input.amount_eur)?;
-    let mut line = Line::new(target, amount_eur)?;
-    if currency != "EUR" {
+    let amount_accounting = model::currency_amount(&input.amount_accounting, accounting)?;
+    let mut line = Line::new(target, amount_accounting, accounting)?;
+    if currency != accounting {
         line = line.with_foreign(&currency, model::currency_amount(&input.amount, &currency)?)?;
-    } else if !input.amount.is_empty() && !model::money(model::eur(&input.amount)?, "EUR")?
-        .eq(&model::money(amount_eur, "EUR")?).map_err(Status::out_of_range)? {
+    } else if !input.amount.is_empty()
+        && !model::same(
+            model::currency_amount(&input.amount, accounting)?,
+            amount_accounting,
+            accounting,
+        )?
+    {
         return Err(Status::invalid_argument(
-            "A EUR line has no separate currency amount",
+            "A line in the accounting currency has no separate currency amount",
         ));
     }
     if !input.quantity.is_empty() {
@@ -260,11 +280,14 @@ impl Item<'_> {
             Item::Id(_, id) => query.bind(*id),
             Item::Reference(reference) => query.bind(*reference),
         };
-        query.fetch_one(connection).await.map_err(crate::error::internal)
+        query
+            .fetch_one(connection)
+            .await
+            .map_err(crate::error::internal)
     }
 
     /// Whether the running balance of the item, posting by posting in booking
-    /// order, ever meets `condition` over `amount`, `amount_eur` and `quantity`.
+    /// order, ever meets `condition` over `amount`, `amount_accounting` and `quantity`.
     async fn ever(
         &self,
         connection: &mut PgConnection,
@@ -273,7 +296,7 @@ impl Item<'_> {
     ) -> Result<bool, Status> {
         let query = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM (
-                 SELECT SUM(SUM(line.amount)) OVER running AS amount, SUM(SUM(line.amount_eur)) OVER running AS amount_eur,
+                 SELECT SUM(SUM(line.amount)) OVER running AS amount, SUM(SUM(line.amount_accounting)) OVER running AS amount_accounting,
                         SUM(SUM(COALESCE(line.quantity, 0))) OVER running AS quantity
                  FROM single_entry_posting_lines line
                  JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
@@ -288,7 +311,10 @@ impl Item<'_> {
             Item::Id(_, id) => query.bind(*id),
             Item::Reference(reference) => query.bind(*reference),
         };
-        query.fetch_one(connection).await.map_err(crate::error::internal)
+        query
+            .fetch_one(connection)
+            .await
+            .map_err(crate::error::internal)
     }
 }
 
@@ -314,7 +340,9 @@ async fn opening(
         ));
     }
     for line in posting.lines() {
-        let Some(item) = Item::of(line.target()) else { continue };
+        let Some(item) = Item::of(line.target()) else {
+            continue;
+        };
         let opened = item.exists(connection, schema,
             "posting.kind = 'opening' AND NOT EXISTS (SELECT 1 FROM single_entry_postings reversal WHERE reversal.schema_id = posting.schema_id AND reversal.reverses_posting_id = posting.id)",
         ).await?;
@@ -390,19 +418,25 @@ async fn store(
             Target::Register(id) => (None, None, None, Some(id), None),
             Target::Category(id, _) => (None, None, None, None, Some(id)),
         };
-        let amount = line.foreign().map_or(line.amount_eur(), |foreign| *foreign.amount.amount());
+        let amount = line
+            .foreign()
+            .map_or(line.amount_accounting(), |foreign| *foreign.amount.amount());
         sqlx::query(
             "INSERT INTO single_entry_posting_lines
-                 (schema_id, posting_id, cash_account_id, transfer_reference, obligation_id, register_item_id, category_id, amount, amount_eur, quantity)
+                 (schema_id, posting_id, cash_account_id, transfer_reference, obligation_id, register_item_id, category_id, amount, amount_accounting, quantity)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         ).bind(schema).bind(id).bind(cash).bind(transit).bind(obligation).bind(register).bind(category)
-            .bind(amount).bind(line.amount_eur()).bind(line.quantity())
+            .bind(amount).bind(line.amount_accounting()).bind(line.quantity())
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
     }
     Ok(id)
 }
 
-async fn guard_posting(connection: &mut PgConnection, schema: i64, posting: &Posting) -> Result<(), Status> {
+async fn guard_posting(
+    connection: &mut PgConnection,
+    schema: i64,
+    posting: &Posting,
+) -> Result<(), Status> {
     let mut guarded: Vec<&Target> = Vec::new();
     for line in posting.lines() {
         if !guarded.contains(&line.target()) {
@@ -414,10 +448,12 @@ async fn guard_posting(connection: &mut PgConnection, schema: i64, posting: &Pos
 }
 
 /// Book items that cannot fall below zero at any booking date: a cash desk,
-/// a receivable or payable (which also cannot keep a EUR value once its
+/// a receivable or payable (which also cannot keep an accounting value once its
 /// currency amount is settled) and a register item.
 async fn guard(connection: &mut PgConnection, schema: i64, target: &Target) -> Result<(), Status> {
-    let Some(item) = Item::of(target) else { return Ok(()) };
+    let Some(item) = Item::of(target) else {
+        return Ok(());
+    };
     let (condition, message) = match target {
         Target::Cash(id) => {
             let account = storage::cash_account(connection, schema, *id, None).await?;
@@ -426,14 +462,17 @@ async fn guard(connection: &mut PgConnection, schema: i64, target: &Target) -> R
             {
                 return Ok(());
             }
-            ("amount < 0", "The cash account would have a negative balance; review the opening balance and transaction dates")
+            (
+                "amount < 0",
+                "The cash account would have a negative balance; review the opening balance and transaction dates",
+            )
         }
         Target::Obligation(_) => (
-            "amount < 0 OR amount_eur < 0 OR (amount = 0 AND amount_eur <> 0)",
-            "This posting would overpay the receivable or payable or leave a EUR value on a settled one; check its date and later postings",
+            "amount < 0 OR amount_accounting < 0 OR (amount = 0 AND amount_accounting <> 0)",
+            "This posting would overpay the receivable or payable or leave an accounting value on a settled one; check its date and later postings",
         ),
         Target::Register(_) => (
-            "quantity < 0 OR amount_eur < 0",
+            "quantity < 0 OR amount_accounting < 0",
             "The posting would create a negative register quantity or value; check its date and later postings",
         ),
         Target::Transit(_) | Target::Category(..) => return Ok(()),
@@ -462,18 +501,33 @@ pub(super) async fn reverse(
         ));
     }
     let booked_on = model::date(&request.booked_on, "correction date")?;
-    let document = model::text(&request.document_number, "correction document number", true, 256)?;
+    let document = model::text(
+        &request.document_number,
+        "correction document number",
+        true,
+        256,
+    )?;
     let reason = model::text(&request.reason, "correction reason", true, 4096)?;
-    let closing: Option<i64> = sqlx::query_scalar("SELECT id FROM single_entry_postings WHERE schema_id = $1 AND closes_posting_id = $2")
-        .bind(schema).bind(original_id).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
+    let closing: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM single_entry_postings WHERE schema_id = $1 AND closes_posting_id = $2",
+    )
+    .bind(schema)
+    .bind(original_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
     let mut reversals = Vec::new();
     let mut original_reversal = None;
     if let Some(closing) = closing {
         // The closing operation of a reversed posting is corrected on the
         // closing date of the period that contains the correction.
-        let ends_on = storage::require_open_date(connection, schema, booked_on).await?.ends_on;
-        let moves_items = storage::lines(connection, schema, closing).await?
-            .iter().any(|line| Item::of(line.target()).is_some() && !line.moves_nothing());
+        let ends_on = storage::require_open_date(connection, schema, booked_on)
+            .await?
+            .ends_on;
+        let moves_items = storage::lines(connection, schema, closing)
+            .await?
+            .iter()
+            .any(|line| Item::of(line.target()).is_some() && !line.moves_nothing());
         let closing = storage::posting(connection, schema, closing).await?;
         if moves_items {
             // A closing operation that moves a book item would stand alone
@@ -484,16 +538,38 @@ pub(super) async fn reverse(
                     "A posting whose closing operation moves a book item is corrected on the closing date of an open period",
                 ));
             }
-            reversals.push(reverse_one(connection, schema, actor, &closing, ends_on, &document, &reason).await?.1);
+            reversals.push(
+                reverse_one(
+                    connection, schema, actor, &closing, ends_on, &document, &reason,
+                )
+                .await?
+                .1,
+            );
         } else {
             // Category lines have no balance, so the posting keeps its own correction date.
-            original_reversal = Some(reverse_one(connection, schema, actor, &original, booked_on, &document, &reason).await?);
-            reversals.push(reverse_one(connection, schema, actor, &closing, ends_on, &document, &reason).await?.1);
+            original_reversal = Some(
+                reverse_one(
+                    connection, schema, actor, &original, booked_on, &document, &reason,
+                )
+                .await?,
+            );
+            reversals.push(
+                reverse_one(
+                    connection, schema, actor, &closing, ends_on, &document, &reason,
+                )
+                .await?
+                .1,
+            );
         }
     }
     let (id, reversal) = match original_reversal {
         Some(value) => value,
-        None => reverse_one(connection, schema, actor, &original, booked_on, &document, &reason).await?,
+        None => {
+            reverse_one(
+                connection, schema, actor, &original, booked_on, &document, &reason,
+            )
+            .await?
+        }
     };
     reversals.push(reversal);
     // Balances are checked once both reversals are recorded.

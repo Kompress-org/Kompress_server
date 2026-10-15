@@ -5,7 +5,9 @@ use sqlx::{PgPool, Postgres, Transaction};
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::{books, closing, inventory, journal, model, obligations, statements, storage, summary};
+use super::{
+    books, closing, form, inventory, journal, model, obligations, statements, storage, summary,
+};
 use crate::auth::rbac::{self, action};
 
 #[derive(Clone)]
@@ -71,26 +73,80 @@ fn save_action(id: Option<&str>) -> &'static str {
 
 #[tonic::async_trait]
 impl SingleEntryAccounting for SingleEntryAccountingService {
-    async fn save_comparatives(&self, request: Request<api::SaveComparativesRequest>) -> Result<Response<api::Comparatives>, Status> {
-        let (_, actor) = self.authorize(&request, &request.get_ref().profile_name, &[("single_entry_periods", action::READ), ("single_entry_periods", action::UPDATE)]).await?;
+    async fn save_comparatives(
+        &self,
+        request: Request<api::SaveComparativesRequest>,
+    ) -> Result<Response<api::Comparatives>, Status> {
+        let (_, actor) = self
+            .authorize(
+                &request,
+                &request.get_ref().profile_name,
+                &[
+                    ("single_entry_periods", action::READ),
+                    ("single_entry_periods", action::UPDATE),
+                    ("single_entry_form_lines", action::READ),
+                ],
+            )
+            .await?;
         let input = request.into_inner();
         let (mut tx, schema) = self.begin(&input.profile_name).await?;
-        let result = statements::save_comparatives(&mut tx, schema, actor, input.comparatives.ok_or_else(|| Status::invalid_argument("Comparative balances are required"))?).await?;
+        let result = statements::save_comparatives(
+            &mut tx,
+            schema,
+            actor,
+            input
+                .comparatives
+                .ok_or_else(|| Status::invalid_argument("Comparative balances are required"))?,
+        )
+        .await?;
         tx.commit().await.map_err(crate::error::internal)?;
         Ok(Response::new(result))
     }
 
-    async fn save_settings(&self, request: Request<api::SaveSettingsRequest>) -> Result<Response<api::Settings>, Status> {
-        let (_, actor) = self.authorize(&request, &request.get_ref().profile_name, &[("single_entry_periods", action::READ), ("single_entry_periods", action::UPDATE)]).await?;
+    async fn save_settings(
+        &self,
+        request: Request<api::SaveSettingsRequest>,
+    ) -> Result<Response<api::Settings>, Status> {
+        let (_, actor) = self
+            .authorize(
+                &request,
+                &request.get_ref().profile_name,
+                &[
+                    ("single_entry_periods", action::READ),
+                    ("single_entry_periods", action::UPDATE),
+                    ("single_entry_form_lines", action::READ),
+                ],
+            )
+            .await?;
         let input = request.into_inner();
         let (mut tx, schema) = self.begin(&input.profile_name).await?;
-        let result = books::save_settings(&mut tx, schema, actor, input.settings.ok_or_else(|| Status::invalid_argument("Accounting settings are required"))?).await?;
+        let result = books::save_settings(
+            &mut tx,
+            schema,
+            actor,
+            input
+                .settings
+                .ok_or_else(|| Status::invalid_argument("Accounting settings are required"))?,
+        )
+        .await?;
         tx.commit().await.map_err(crate::error::internal)?;
         Ok(Response::new(result))
     }
 
-    async fn reopen_period(&self, request: Request<api::ReopenPeriodRequest>) -> Result<Response<api::Period>, Status> {
-        let (_, actor) = self.authorize(&request, &request.get_ref().profile_name, &[("single_entry_periods", action::READ), ("single_entry_periods", action::UPDATE)]).await?;
+    async fn reopen_period(
+        &self,
+        request: Request<api::ReopenPeriodRequest>,
+    ) -> Result<Response<api::Period>, Status> {
+        let (_, actor) = self
+            .authorize(
+                &request,
+                &request.get_ref().profile_name,
+                &[
+                    ("single_entry_periods", action::READ),
+                    ("single_entry_periods", action::UPDATE),
+                ],
+            )
+            .await?;
         let input = request.into_inner();
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
@@ -99,7 +155,10 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         Ok(Response::new(result))
     }
 
-    async fn get_table_workflow(&self, request: Request<api::TableWorkflowRequest>) -> Result<Response<api::TableWorkflow>, Status> {
+    async fn get_table_workflow(
+        &self,
+        request: Request<api::TableWorkflowRequest>,
+    ) -> Result<Response<api::TableWorkflow>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let input = request.into_inner();
         let (mut tx, schema) = self.begin(&input.profile_name).await?;
@@ -110,24 +169,40 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         Ok(Response::new(result))
     }
 
-    async fn save_table_workflow(&self, request: Request<api::SaveTableWorkflowRequest>) -> Result<Response<api::TableWorkflow>, Status> {
+    async fn save_table_workflow(
+        &self,
+        request: Request<api::SaveTableWorkflowRequest>,
+    ) -> Result<Response<api::TableWorkflow>, Status> {
         rbac::authorize(&self.db_pool, &request, rbac::area::TABLE, rbac::MANAGE).await?;
         let actor = rbac::claims(&request)?.sub;
         let input = request.into_inner();
         let (mut tx, schema) = self.begin(&input.profile_name).await?;
-        let result = super::workflows::save(&mut tx, schema, actor, input.workflow.ok_or_else(|| Status::invalid_argument("A table workflow is required"))?).await?;
+        let result = super::workflows::save(
+            &mut tx,
+            schema,
+            actor,
+            input
+                .workflow
+                .ok_or_else(|| Status::invalid_argument("A table workflow is required"))?,
+        )
+        .await?;
         tx.commit().await.map_err(crate::error::internal)?;
         Ok(Response::new(result))
     }
 
-    async fn execute_batch(&self, request: Request<api::ExecuteBatchRequest>) -> Result<Response<api::ExecuteBatchResponse>, Status> {
+    async fn execute_batch(
+        &self,
+        request: Request<api::ExecuteBatchRequest>,
+    ) -> Result<Response<api::ExecuteBatchResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let actor = rbac::claims(&request)?.sub;
         let input = request.into_inner();
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
         let result = super::workflows::batch(&mut tx, schema, &role, actor, input).await?;
-        for value in &result.results { super::workflows::enqueue(&mut tx, &profile, value).await?; }
+        for value in &result.results {
+            super::workflows::enqueue(&mut tx, &profile, value).await?;
+        }
         tx.commit().await.map_err(crate::error::internal)?;
         Ok(Response::new(result))
     }
@@ -177,15 +252,17 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 .as_ref()
                 .map(|value| value.id.as_str()),
         );
-        let (_, actor) = self.authorize(
-            &request,
-            &request.get_ref().profile_name,
-            &[
-                ("single_entry_cash_accounts", action::READ),
-                ("single_entry_cash_accounts", operation),
-            ],
-        )
-        .await?;
+        let (_, actor) = self
+            .authorize(
+                &request,
+                &request.get_ref().profile_name,
+                &[
+                    ("single_entry_cash_accounts", action::READ),
+                    ("single_entry_cash_accounts", operation),
+                    ("single_entry_form_lines", action::READ),
+                ],
+            )
+            .await?;
         let input = request.into_inner();
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
@@ -205,15 +282,17 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 .as_ref()
                 .map(|value| value.id.as_str()),
         );
-        let (_, actor) = self.authorize(
-            &request,
-            &request.get_ref().profile_name,
-            &[
-                ("single_entry_categories", action::READ),
-                ("single_entry_categories", operation),
-            ],
-        )
-        .await?;
+        let (_, actor) = self
+            .authorize(
+                &request,
+                &request.get_ref().profile_name,
+                &[
+                    ("single_entry_categories", action::READ),
+                    ("single_entry_categories", operation),
+                    ("single_entry_form_lines", action::READ),
+                ],
+            )
+            .await?;
         let input = request.into_inner();
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
@@ -233,20 +312,54 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 .as_ref()
                 .map(|value| value.id.as_str()),
         );
-        let (_, actor) = self.authorize(
-            &request,
-            &request.get_ref().profile_name,
-            &[
-                ("single_entry_book_classes", action::READ),
-                ("single_entry_book_classes", operation),
-            ],
-        )
-        .await?;
+        let (_, actor) = self
+            .authorize(
+                &request,
+                &request.get_ref().profile_name,
+                &[
+                    ("single_entry_book_classes", action::READ),
+                    ("single_entry_book_classes", operation),
+                    ("single_entry_form_lines", action::READ),
+                ],
+            )
+            .await?;
         let input = request.into_inner();
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
         let result = books::save_book_class(&mut tx, schema, actor, input).await?;
         finish(tx, &profile, &[("single_entry_book_classes", &result.id)]).await?;
+        Ok(Response::new(result))
+    }
+
+    async fn save_form_line(
+        &self,
+        request: Request<api::SaveFormLineRequest>,
+    ) -> Result<Response<api::FormLine>, Status> {
+        let operation = save_action(
+            request
+                .get_ref()
+                .line
+                .as_ref()
+                .map(|value| value.id.as_str()),
+        );
+        let (role, actor) = self
+            .authorize(
+                &request,
+                &request.get_ref().profile_name,
+                &[
+                    ("single_entry_form_lines", action::READ),
+                    ("single_entry_form_lines", operation),
+                ],
+            )
+            .await?;
+        // Archiving or reshaping a line checks the items that refer to it.
+        self.read_books(&role, &request.get_ref().profile_name)
+            .await?;
+        let input = request.into_inner();
+        let profile = input.profile_name.clone();
+        let (mut tx, schema) = self.begin(&profile).await?;
+        let result = form::save_form_line(&mut tx, schema, actor, input).await?;
+        finish(tx, &profile, &[("single_entry_form_lines", &result.id)]).await?;
         Ok(Response::new(result))
     }
 
@@ -261,23 +374,29 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 .as_ref()
                 .map(|value| value.id.as_str()),
         );
-        let (_, actor) = self.authorize(
-            &request,
-            &request.get_ref().profile_name,
-            &[
-                ("single_entry_revaluation_rules", action::READ),
-                ("single_entry_revaluation_rules", operation),
-                ("single_entry_cash_accounts", action::READ),
-                ("single_entry_book_classes", action::READ),
-                ("single_entry_categories", action::READ),
-            ],
-        )
-        .await?;
+        let (_, actor) = self
+            .authorize(
+                &request,
+                &request.get_ref().profile_name,
+                &[
+                    ("single_entry_revaluation_rules", action::READ),
+                    ("single_entry_revaluation_rules", operation),
+                    ("single_entry_cash_accounts", action::READ),
+                    ("single_entry_book_classes", action::READ),
+                    ("single_entry_categories", action::READ),
+                ],
+            )
+            .await?;
         let input = request.into_inner();
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
         let result = books::save_revaluation_rule(&mut tx, schema, &profile, actor, input).await?;
-        finish(tx, &profile, &[("single_entry_revaluation_rules", &result.id)]).await?;
+        finish(
+            tx,
+            &profile,
+            &[("single_entry_revaluation_rules", &result.id)],
+        )
+        .await?;
         Ok(Response::new(result))
     }
 
@@ -295,7 +414,8 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 ],
             )
             .await?;
-        self.read_books(&role, &request.get_ref().profile_name).await?;
+        self.read_books(&role, &request.get_ref().profile_name)
+            .await?;
         let input = request.into_inner();
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
@@ -318,7 +438,8 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 ],
             )
             .await?;
-        self.read_books(&role, &request.get_ref().profile_name).await?;
+        self.read_books(&role, &request.get_ref().profile_name)
+            .await?;
         let input = request.into_inner();
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
@@ -346,7 +467,8 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 ],
             )
             .await?;
-        self.read_books(&role, &request.get_ref().profile_name).await?;
+        self.read_books(&role, &request.get_ref().profile_name)
+            .await?;
         let input = request.into_inner();
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
@@ -375,11 +497,13 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                     ("single_entry_obligations", operation),
                     ("single_entry_periods", action::READ),
                     ("single_entry_book_classes", action::READ),
+                    ("single_entry_form_lines", action::READ),
                 ],
             )
             .await?;
         if request.get_ref().posting.is_some() {
-            self.read_books(&role, &request.get_ref().profile_name).await?;
+            self.read_books(&role, &request.get_ref().profile_name)
+                .await?;
             rbac::authorize_table_for_role(
                 &self.db_pool,
                 &role,
@@ -477,7 +601,8 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         let (role, _) = self.authorize(&request, &input.profile_name, &[]).await?;
         self.read_books(&role, &input.profile_name).await?;
         let (mut tx, schema) = self.begin(&input.profile_name).await?;
-        let result = summary::summary(&mut tx, schema, model::id(&input.period_id, "period")?).await?;
+        let result =
+            summary::summary(&mut tx, schema, model::id(&input.period_id, "period")?).await?;
         tx.commit().await.map_err(crate::error::internal)?;
         Ok(Response::new(result))
     }
@@ -490,7 +615,8 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         let (role, _) = self.authorize(&request, &input.profile_name, &[]).await?;
         self.read_books(&role, &input.profile_name).await?;
         let (mut tx, schema) = self.begin(&input.profile_name).await?;
-        let result = closing::checklist(&mut tx, schema, model::id(&input.period_id, "period")?).await?;
+        let result =
+            closing::checklist(&mut tx, schema, model::id(&input.period_id, "period")?).await?;
         tx.commit().await.map_err(crate::error::internal)?;
         Ok(Response::new(result))
     }
@@ -516,7 +642,12 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
         let result = inventory::save(&mut tx, schema, actor, input).await?;
-        finish(tx, &profile, &[("single_entry_inventory_counts", &result.id)]).await?;
+        finish(
+            tx,
+            &profile,
+            &[("single_entry_inventory_counts", &result.id)],
+        )
+        .await?;
         Ok(Response::new(result))
     }
 }

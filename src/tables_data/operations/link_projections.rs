@@ -1,7 +1,10 @@
+pub(crate) use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use crate::catalog::shared::row_data::PhysicalRow;
+use crate::column_types::temporal::{
+    InstantText, SqlxTemporalValue, TemporalType, add_null_for_sqlx, read_for_sqlx, read_temporal_text,
+};
 use prost_types::{Value as ProtoValue, value::Kind};
 use sqlx::{Arguments, Postgres, Row, Transaction};
-use crate::column_types::temporal::{TemporalType, SqlxTemporalValue, add_null_for_sqlx, read_for_sqlx, read_temporal_text};
 use std::collections::HashMap;
 use tonic::Status;
 
@@ -22,7 +25,8 @@ impl ProjectionWrite {
             (Some(_), Some(value)) => value.clone().add_to(arguments),
             (Some(kind), None) => add_null_for_sqlx(arguments, kind),
             (None, _) => arguments.add(self.value.clone()),
-        }.map_err(crate::error::internal)
+        }
+        .map_err(crate::error::internal)
     }
 }
 
@@ -32,13 +36,20 @@ pub(crate) struct LinkWrites {
 }
 
 pub(crate) fn validation_values(projections: &[ProjectionWrite]) -> HashMap<String, ProtoValue> {
-    projections.iter().map(|projection| (
-        projection.output_physical_name.clone(),
-        ProtoValue { kind: Some(match &projection.value {
-            Some(value) => Kind::StringValue(value.clone()),
-            None => Kind::NullValue(0),
-        }) },
-    )).collect()
+    projections
+        .iter()
+        .map(|projection| {
+            (
+                projection.output_physical_name.clone(),
+                ProtoValue {
+                    kind: Some(match &projection.value {
+                        Some(value) => Kind::StringValue(value.clone()),
+                        None => Kind::NullValue(0),
+                    }),
+                },
+            )
+        })
+        .collect()
 }
 
 struct ProjectionMetadata {
@@ -75,9 +86,15 @@ pub(crate) async fn reject_user_writes(
     .bind(supplied)
     .fetch_optional(pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to inspect linked value writes: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to inspect linked value writes: {error}"))
+    })?;
     if let Some(output) = output {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4cd5edf2259e", &[("v0", format!("{}", output))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-4cd5edf2259e",
+            &[("v0", format!("{}", output))],
+        ));
     }
     Ok(())
 }
@@ -88,7 +105,14 @@ pub(crate) async fn resolve_writes(
     data: &PhysicalRow<ProtoValue>,
     current_values: Option<&PhysicalRow<String>>,
 ) -> Result<LinkWrites, Status> {
-    resolve_writes_with_versions(tx, table_definition_id, data, current_values, &HashMap::new()).await
+    resolve_writes_with_versions(
+        tx,
+        table_definition_id,
+        data,
+        current_values,
+        &HashMap::new(),
+    )
+    .await
 }
 
 pub(crate) fn extract_accepted_versions(
@@ -100,20 +124,32 @@ pub(crate) fn extract_accepted_versions(
         if crate::table_definition::models::link_target(&column.field_type).is_none() {
             continue;
         }
-        let Some(value) = data.get_mut(&column.name) else { continue };
-        let Some(Kind::StructValue(selection)) = &value.kind else { continue };
+        let Some(value) = data.get_mut(&column.name) else {
+            continue;
+        };
+        let Some(Kind::StructValue(selection)) = &value.kind else {
+            continue;
+        };
         if selection.fields.len() != 2
             || !selection.fields.contains_key("id")
             || !selection.fields.contains_key("version")
         {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-5c38f2d59ff4", &[("v0", format!("{}", column.name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-5c38f2d59ff4",
+                &[("v0", format!("{}", column.name))],
+            ));
         }
         let id = proto_i64(&selection.fields["id"], &column.name)?
             .filter(|id| *id > 0)
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7234fe50c5a9"))?;
+            .ok_or_else(|| {
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-7234fe50c5a9")
+            })?;
         let version = proto_i64(&selection.fields["version"], &column.name)?
             .filter(|version| *version > 0)
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-2ff1a09db7ad"))?;
+            .ok_or_else(|| {
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-2ff1a09db7ad")
+            })?;
         accepted.insert(column.name.clone(), version);
         value.kind = Some(Kind::StringValue(id.to_string()));
     }
@@ -139,7 +175,11 @@ pub(crate) async fn resolve_writes_with_versions(
         .flat_map(|link| link.projections.iter())
         .find(|projection| data.contains_key(&projection.output_physical_name))
     {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4cd5edf2259e", &[("v0", format!("{}", output.output_physical_name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-4cd5edf2259e",
+            &[("v0", format!("{}", output.output_physical_name))],
+        ));
     }
 
     let mut versions = HashMap::new();
@@ -147,7 +187,10 @@ pub(crate) async fn resolve_writes_with_versions(
     let mut effective_data = data.clone();
     let mut inherited_versions = HashMap::<String, Option<i64>>::new();
     let mut pending = links;
-    while let Some(index) = pending.iter().position(|link| effective_data.contains_key(&link.physical_name)) {
+    while let Some(index) = pending
+        .iter()
+        .position(|link| effective_data.contains_key(&link.physical_name))
+    {
         let link = pending.remove(index);
         let value = &effective_data[&link.physical_name];
         let target_row_id = proto_i64(value, &link.display_name)?;
@@ -157,28 +200,52 @@ pub(crate) async fn resolve_writes_with_versions(
                 .and_then(|value| value.parse::<i64>().ok())
                 == Some(id)
         });
-        if unchanged && !accepted_versions.contains_key(&link.physical_name) && !inherited_versions.contains_key(&link.physical_name) {
+        if unchanged
+            && !accepted_versions.contains_key(&link.physical_name)
+            && !inherited_versions.contains_key(&link.physical_name)
+        {
             continue;
         }
 
         let target_version = match target_row_id {
             Some(row_id) => {
-                let source = crate::catalog::shared::table_source::load(&mut **tx, link.target_table_id).await?;
-                let history = source.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions;
-                let inherited = inherited_versions.get(&link.physical_name).copied().flatten();
+                let source =
+                    crate::catalog::shared::table_source::load(&mut **tx, link.target_table_id)
+                        .await?;
+                let history = source.history()
+                    == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions;
+                let inherited = inherited_versions
+                    .get(&link.physical_name)
+                    .copied()
+                    .flatten();
                 if !history && inherited.is_some_and(|version| version != 1) {
-                    return Err(crate::i18n::status(tonic::Code::NotFound, "server-b50bea491765"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::NotFound,
+                        "server-b50bea491765",
+                    ));
                 }
                 if inherited_versions.contains_key(&link.physical_name) && inherited.is_none() {
-                    return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-4550169bbb78", &[("v0", format!("{}", link.display_name))]));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::FailedPrecondition,
+                        "server-template-4550169bbb78",
+                        &[("v0", format!("{}", link.display_name))],
+                    ));
                 }
                 let source_value = |column: &str| {
-                    let cast = if source.storage.as_ref().is_some_and(|storage| storage.columns.iter().any(|spec| {
-                        spec.physical_name == column && spec.column_type.text_representation()
-                    })) { "::TEXT" } else { "" };
+                    let cast = if source.storage.as_ref().is_some_and(|storage| {
+                        storage.columns.iter().any(|spec| {
+                            spec.physical_name == column && spec.column_type.text_representation()
+                        })
+                    }) {
+                        "::TEXT"
+                    } else {
+                        ""
+                    };
                     let column = quote(column);
                     if inherited.is_some() && history {
-                        format!("CASE WHEN source_row.version = $2 THEN source_row.{column} ELSE archived_row.{column}{cast} END")
+                        format!(
+                            "CASE WHEN source_row.version = $2 THEN source_row.{column} ELSE archived_row.{column}{cast} END"
+                        )
                     } else {
                         format!("source_row.{column}")
                     }
@@ -189,10 +256,21 @@ pub(crate) async fn resolve_writes_with_versions(
                     .enumerate()
                     .flat_map(|(index, projection)| {
                         let source_expression = source_value(&projection.source_physical_name);
-                        let expression = if projection.temporal_type.is_some() { source_expression } else { format!("({source_expression})::TEXT") };
-                        let mut selections = vec![format!("{expression} AS {}", quote(&format!("projection_{index}")))];
+                        let expression = if projection.temporal_type.is_some() {
+                            source_expression
+                        } else {
+                            format!("({source_expression})::TEXT")
+                        };
+                        let mut selections = vec![format!(
+                            "{expression} AS {}",
+                            quote(&format!("projection_{index}"))
+                        )];
                         if let Some(version) = &projection.source_version_column {
-                            selections.push(format!("{} AS {}", source_value(version), quote(&format!("projection_version_{index}"))));
+                            selections.push(format!(
+                                "{} AS {}",
+                                source_value(version),
+                                quote(&format!("projection_version_{index}"))
+                            ));
                         }
                         selections
                     })
@@ -200,7 +278,9 @@ pub(crate) async fn resolve_writes_with_versions(
                 let projection_clause = (!selections.is_empty())
                     .then(|| format!(", {}", selections.join(", ")))
                     .unwrap_or_default();
-                let lock = if link.projections.is_empty() && !accepted_versions.contains_key(&link.physical_name) {
+                let lock = if link.projections.is_empty()
+                    && !accepted_versions.contains_key(&link.physical_name)
+                {
                     "FOR KEY SHARE"
                 } else {
                     "FOR SHARE"
@@ -208,15 +288,20 @@ pub(crate) async fn resolve_writes_with_versions(
                 let qualified = source.read_sql();
                 let physical = source.physical_relation();
                 let sql = if inherited.is_some() && history {
-                    format!("SELECT $2::BIGINT AS version{projection_clause} FROM {qualified} source_row \
+                    format!(
+                        "SELECT $2::BIGINT AS version{projection_clause} FROM {qualified} source_row \
                         LEFT JOIN table_row_archives archive_row ON archive_row.table_definition_id = {} \
                         AND archive_row.source_row_id = source_row.id AND archive_row.version_number = $2 \
                         LEFT JOIN LATERAL jsonb_populate_record(NULL::{physical}, archive_row.snapshot) archived_row \
                         ON archive_row.id IS NOT NULL WHERE source_row.id = $1 \
-                        AND (source_row.version = $2 OR archive_row.id IS NOT NULL) {lock} OF source_row", link.target_table_id)
+                        AND (source_row.version = $2 OR archive_row.id IS NOT NULL) {lock} OF source_row",
+                        link.target_table_id
+                    )
                 } else {
-                    format!("SELECT source_row.version{projection_clause} FROM {qualified} source_row \
-                        WHERE source_row.id = $1 AND source_row.deleted = FALSE {lock} OF source_row")
+                    format!(
+                        "SELECT source_row.version{projection_clause} FROM {qualified} source_row \
+                        WHERE source_row.id = $1 AND source_row.deleted = FALSE {lock} OF source_row"
+                    )
                 };
                 let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id);
                 if let Some(version) = inherited.filter(|_| history) {
@@ -225,31 +310,61 @@ pub(crate) async fn resolve_writes_with_versions(
                 let row = query
                     .fetch_optional(&mut **tx)
                     .await
-                    .map_err(|error| crate::error::internal(format!(
-                        "Failed to load linked row values: {error}"
-                    )))?
-                    .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-3d3732f04ebb", &[("v0", format!("{}", link.display_name))]))?;
+                    .map_err(|error| {
+                        crate::error::internal(format!("Failed to load linked row values: {error}"))
+                    })?
+                    .ok_or_else(|| {
+                        crate::i18n::status_args(
+                            tonic::Code::InvalidArgument,
+                            "server-template-3d3732f04ebb",
+                            &[("v0", format!("{}", link.display_name))],
+                        )
+                    })?;
                 let version: i64 = row.try_get("version").map_err(row_error)?;
-                if accepted_versions.get(&link.physical_name).is_some_and(|expected| *expected != version) {
-                    return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-3dca6f49fc22", &[("v0", format!("{}", link.display_name))]));
+                if accepted_versions
+                    .get(&link.physical_name)
+                    .is_some_and(|expected| *expected != version)
+                {
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::FailedPrecondition,
+                        "server-template-3dca6f49fc22",
+                        &[("v0", format!("{}", link.display_name))],
+                    ));
                 }
                 for (index, projection) in link.projections.into_iter().enumerate() {
                     if let Some(output_version) = projection.output_version_column {
-                        let version = row.try_get(format!("projection_version_{index}").as_str()).map_err(row_error)?;
+                        let version = row
+                            .try_get(format!("projection_version_{index}").as_str())
+                            .map_err(row_error)?;
                         versions.insert(output_version, version);
                         inherited_versions.insert(projection.output_physical_name.clone(), version);
                     }
                     let alias = format!("projection_{index}");
                     let (value, temporal_value) = if let Some(kind) = projection.temporal_type {
                         let native = read_for_sqlx(&row, &alias, kind)?;
-                        let text = native.as_ref().map(|_| read_temporal_text(&row, &alias, kind)).transpose()?;
+                        let text = native
+                            .as_ref()
+                            .map(|_| read_temporal_text(&row, &alias, kind, InstantText::Canonical))
+                            .transpose()?;
                         (text, native)
                     } else {
-                        (row.try_get::<Option<String>, _>(alias.as_str()).map_err(row_error)?, None)
+                        (
+                            row.try_get::<Option<String>, _>(alias.as_str())
+                                .map_err(row_error)?,
+                            None,
+                        )
                     };
-                    effective_data.insert(projection.output_physical_name.clone(), ProtoValue {
-                        kind: Some(value.clone().map(Kind::StringValue).unwrap_or(Kind::NullValue(0))),
-                    });
+                    effective_data.insert(
+                        projection.output_physical_name.clone(),
+                        ProtoValue {
+                            kind: Some(
+                                value
+                                    .clone()
+                                    .map(Kind::StringValue)
+                                    .unwrap_or(Kind::NullValue(0)),
+                            ),
+                        },
+                    );
                     projection_writes.push(ProjectionWrite {
                         output_physical_name: projection.output_physical_name,
                         sql_type: projection.sql_type,
@@ -266,7 +381,12 @@ pub(crate) async fn resolve_writes_with_versions(
                         versions.insert(output_version, None);
                         inherited_versions.insert(projection.output_physical_name.clone(), None);
                     }
-                    effective_data.insert(projection.output_physical_name.clone(), ProtoValue { kind: Some(Kind::NullValue(0)) });
+                    effective_data.insert(
+                        projection.output_physical_name.clone(),
+                        ProtoValue {
+                            kind: Some(Kind::NullValue(0)),
+                        },
+                    );
                     ProjectionWrite {
                         output_physical_name: projection.output_physical_name,
                         sql_type: projection.sql_type,
@@ -303,7 +423,12 @@ pub(crate) async fn take_import_assertions(
     for link in links {
         for projection in link.projections {
             if let Some(value) = data.remove(&projection.output_physical_name) {
-                asserted.push((projection, value, link.target_table.clone(), link.physical_name.clone()));
+                asserted.push((
+                    projection,
+                    value,
+                    link.target_table.clone(),
+                    link.physical_name.clone(),
+                ));
             }
         }
     }
@@ -320,16 +445,36 @@ pub(crate) async fn verify_import_assertions(
     if asserted.is_empty() {
         return Ok(());
     }
-    let expected = resolve_writes(tx, table_definition_id, data, None).await?.projections
-        .into_iter().map(|projection| (projection.output_physical_name, projection.value))
+    let expected = resolve_writes(tx, table_definition_id, data, None)
+        .await?
+        .projections
+        .into_iter()
+        .map(|projection| (projection.output_physical_name, projection.value))
         .collect::<HashMap<_, _>>();
     for (projection, supplied, target_table, link_name) in asserted {
-        let expected = expected.get(&projection.output_physical_name).ok_or_else(|| {
-            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-93c20c8fcc07", &[("v0", format!("{}", link_name))])
-        })?;
+        let expected = expected
+            .get(&projection.output_physical_name)
+            .ok_or_else(|| {
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-93c20c8fcc07",
+                    &[("v0", format!("{}", link_name))],
+                )
+            })?;
         let supplied = proto_text(&supplied, &projection.output_physical_name)?;
         if &supplied != expected {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-8e201d28eb67", &[("v0", format!("{}", projection.output_physical_name)), ("v1", format!("{}", target_table)), ("v2", format!("{}", projection.source_display_name)), ("v3", format!("{}", link_name)), ("v4", format!("{}", expected.as_deref().unwrap_or("NULL"))), ("v5", format!("{}", supplied.as_deref().unwrap_or("NULL")))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-8e201d28eb67",
+                &[
+                    ("v0", format!("{}", projection.output_physical_name)),
+                    ("v1", format!("{}", target_table)),
+                    ("v2", format!("{}", projection.source_display_name)),
+                    ("v3", format!("{}", link_name)),
+                    ("v4", format!("{}", expected.as_deref().unwrap_or("NULL"))),
+                    ("v5", format!("{}", supplied.as_deref().unwrap_or("NULL"))),
+                ],
+            ));
         }
     }
     Ok(())
@@ -389,17 +534,23 @@ async fn load_links(
         let output_display: Option<String> = row.try_get("output_display").map_err(row_error)?;
         if output_display.is_some() {
             let field_type: String = row.try_get("output_field_type").map_err(row_error)?;
-            links.last_mut().expect("link was just inserted").projections.push(
-                ProjectionMetadata {
+            links
+                .last_mut()
+                .expect("link was just inserted")
+                .projections
+                .push(ProjectionMetadata {
                     output_physical_name: row.try_get("output_physical").map_err(row_error)?,
                     source_physical_name: row.try_get("source_physical").map_err(row_error)?,
                     sql_type: map_field_type(&field_type)?,
                     temporal_type: TemporalType::parse(&field_type).ok(),
                     source_display_name: row.try_get("source_display").map_err(row_error)?,
-                    source_version_column: row.try_get("source_version_column").map_err(row_error)?,
-                    output_version_column: row.try_get("output_version_column").map_err(row_error)?,
-                },
-            );
+                    source_version_column: row
+                        .try_get("source_version_column")
+                        .map_err(row_error)?,
+                    output_version_column: row
+                        .try_get("output_version_column")
+                        .map_err(row_error)?,
+                });
         }
     }
     Ok(links)
@@ -409,30 +560,28 @@ fn proto_text(value: &ProtoValue, column: &str) -> Result<Option<String>, Status
     match &value.kind {
         Some(Kind::StringValue(value)) => Ok(Some(value.clone())),
         Some(Kind::NullValue(_)) | None => Ok(None),
-        _ => Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-1d7ab948a04d", &[("v0", format!("{}", column))])),
+        _ => Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-1d7ab948a04d",
+            &[("v0", format!("{}", column))],
+        )),
     }
 }
 
 pub(crate) fn proto_i64(value: &ProtoValue, column: &str) -> Result<Option<i64>, Status> {
     match &value.kind {
         Some(Kind::NullValue(_)) | None => Ok(None),
-        Some(Kind::NumberValue(value))
-            if value.is_finite()
-                && value.fract() == 0.0
-                && value.abs() <= 9_007_199_254_740_991.0 =>
-        {
-            Ok(Some(*value as i64))
-        }
         Some(Kind::StringValue(value)) if value.is_empty() => Ok(None),
-        Some(Kind::StringValue(value)) => value.parse::<i64>().map(Some).map_err(|_| {
-            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-a6d843413672", &[("v0", format!("{}", column))])
-        }),
-        _ => Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-a6d843413672", &[("v0", format!("{}", column))])),
+        Some(kind) => super::integer_value::exact_bigint(kind)
+            .map(Some)
+            .map_err(|_| {
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-a6d843413672",
+                    &[("v0", format!("{}", column))],
+                )
+            }),
     }
-}
-
-pub(crate) fn quote(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
 fn row_error(error: sqlx::Error) -> Status {
@@ -450,28 +599,62 @@ mod tests {
     #[test]
     fn explicit_link_selection_preserves_identity_and_checks_its_shape() {
         let columns = vec![common::proto::komp_ac::table_definition::ColumnDefinition {
-            name: "1".into(), field_type: "link(customers)".into(),
+            name: "1".into(),
+            field_type: "link(customers)".into(),
             ..Default::default()
         }];
         let selection = |fields| value(Kind::StructValue(prost_types::Struct { fields }));
-        let mut data = PhysicalRow::from_storage(HashMap::from([("1".into(), selection([
-            ("id".into(), value(Kind::StringValue(i64::MAX.to_string()))),
-            ("version".into(), value(Kind::NumberValue(2.0))),
-        ].into()))]));
+        let mut data = PhysicalRow::from_storage(HashMap::from([(
+            "1".into(),
+            selection(
+                [
+                    ("id".into(), value(Kind::StringValue(i64::MAX.to_string()))),
+                    ("version".into(), value(Kind::NumberValue(2.0))),
+                ]
+                .into(),
+            ),
+        )]));
         let accepted = extract_accepted_versions(&mut data, &columns).unwrap();
         assert_eq!(accepted["1"], 2);
         assert_eq!(proto_i64(&data["1"], "1").unwrap(), Some(i64::MAX));
-        assert!(extract_accepted_versions(&mut data, &columns).unwrap().is_empty());
+        assert!(
+            extract_accepted_versions(&mut data, &columns)
+                .unwrap()
+                .is_empty()
+        );
 
         for fields in [
             [("id".into(), value(Kind::NumberValue(42.0)))].into(),
-            [("id".into(), value(Kind::NullValue(0))), ("version".into(), value(Kind::NumberValue(2.0)))].into(),
-            [("id".into(), value(Kind::NumberValue(42.0))), ("version".into(), value(Kind::NumberValue(0.0)))].into(),
-            [("id".into(), value(Kind::NumberValue(42.0))), ("version".into(), value(Kind::NumberValue(1.5)))].into(),
-            [("id".into(), value(Kind::NumberValue(42.0))), ("version".into(), value(Kind::NumberValue(2.0))), ("extra".into(), value(Kind::NullValue(0)))].into(),
+            [
+                ("id".into(), value(Kind::NullValue(0))),
+                ("version".into(), value(Kind::NumberValue(2.0))),
+            ]
+            .into(),
+            [
+                ("id".into(), value(Kind::NumberValue(42.0))),
+                ("version".into(), value(Kind::NumberValue(0.0))),
+            ]
+            .into(),
+            [
+                ("id".into(), value(Kind::NumberValue(42.0))),
+                ("version".into(), value(Kind::NumberValue(1.5))),
+            ]
+            .into(),
+            [
+                ("id".into(), value(Kind::NumberValue(42.0))),
+                ("version".into(), value(Kind::NumberValue(2.0))),
+                ("extra".into(), value(Kind::NullValue(0))),
+            ]
+            .into(),
         ] {
-            let mut data = PhysicalRow::from_storage(HashMap::from([("1".into(), selection(fields))]));
-            assert_eq!(extract_accepted_versions(&mut data, &columns).unwrap_err().code(), tonic::Code::InvalidArgument);
+            let mut data =
+                PhysicalRow::from_storage(HashMap::from([("1".into(), selection(fields))]));
+            assert_eq!(
+                extract_accepted_versions(&mut data, &columns)
+                    .unwrap_err()
+                    .code(),
+                tonic::Code::InvalidArgument
+            );
         }
     }
 
@@ -492,11 +675,7 @@ mod tests {
     #[test]
     fn link_row_ids_accept_the_full_i64_range_as_strings() {
         assert_eq!(
-            proto_i64(
-                &value(Kind::StringValue(i64::MAX.to_string())),
-                "customer",
-            )
-            .unwrap(),
+            proto_i64(&value(Kind::StringValue(i64::MAX.to_string())), "customer",).unwrap(),
             Some(i64::MAX)
         );
         assert!(
@@ -525,28 +704,66 @@ mod tests {
     #[sqlx::test(migrations = false)]
     async fn temporal_projections_ignore_database_display_settings(pool: sqlx::PgPool) {
         let mut tx = pool.begin().await.unwrap();
-        sqlx::query("SET LOCAL DateStyle TO 'SQL, DMY'").execute(&mut *tx).await.unwrap();
-        sqlx::query("SET LOCAL TIME ZONE 'Pacific/Honolulu'").execute(&mut *tx).await.unwrap();
+        sqlx::query("SET LOCAL DateStyle TO 'SQL, DMY'")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("SET LOCAL TIME ZONE 'Pacific/Honolulu'")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
         let original: jiff::Timestamp = "2026-03-29T03:30:00.123456+02:00".parse().unwrap();
         let calendar_date: jiff::civil::Date = "2024-02-29".parse().unwrap();
-        let row = sqlx::query("SELECT $1::DATE AS day, $2::TIMESTAMPTZ AS moment, NULL::TIMESTAMPTZ AS missing")
-            .bind(jiff_sqlx::Date::from(calendar_date)).bind(jiff_sqlx::Timestamp::from(original))
-            .fetch_one(&mut *tx).await.unwrap();
+        let row = sqlx::query(
+            "SELECT $1::DATE AS day, $2::TIMESTAMPTZ AS moment, NULL::TIMESTAMPTZ AS missing",
+        )
+        .bind(jiff_sqlx::Date::from(calendar_date))
+        .bind(jiff_sqlx::Timestamp::from(original))
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
         let mut arguments = sqlx::postgres::PgArguments::default();
-        for (name, kind) in [("day", "date"), ("moment", "instant(6)"), ("missing", "instant(6)")] {
+        for (name, kind) in [
+            ("day", "date"),
+            ("moment", "instant(6)"),
+            ("missing", "instant(6)"),
+        ] {
             let temporal_type = TemporalType::parse(kind).unwrap();
             let temporal_value = read_for_sqlx(&row, name, temporal_type).unwrap();
-            let value = temporal_value.as_ref().map(|_| read_temporal_text(&row, name, temporal_type).unwrap());
+            let value = temporal_value
+                .as_ref()
+                .map(|_| {
+                    read_temporal_text(&row, name, temporal_type, InstantText::Canonical).unwrap()
+                });
             ProjectionWrite {
-                output_physical_name: name.into(), sql_type: map_field_type(kind).unwrap(), value,
-                temporal_type: Some(temporal_type), temporal_value,
-            }.add_to(&mut arguments).unwrap();
+                output_physical_name: name.into(),
+                sql_type: map_field_type(kind).unwrap(),
+                value,
+                temporal_type: Some(temporal_type),
+                temporal_value,
+            }
+            .add_to(&mut arguments)
+            .unwrap();
         }
-        let copied = sqlx::query_with("SELECT $1::DATE AS day, $2::TIMESTAMPTZ AS moment, $3::TIMESTAMPTZ AS missing", arguments)
-            .fetch_one(&mut *tx).await.unwrap();
-        assert_eq!(copied.get::<jiff_sqlx::Date, _>("day").to_jiff(), calendar_date);
-        assert_eq!(copied.get::<jiff_sqlx::Timestamp, _>("moment").to_jiff(), original);
-        assert!(copied.get::<Option<jiff_sqlx::Timestamp>, _>("missing").is_none());
+        let copied = sqlx::query_with(
+            "SELECT $1::DATE AS day, $2::TIMESTAMPTZ AS moment, $3::TIMESTAMPTZ AS missing",
+            arguments,
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            copied.get::<jiff_sqlx::Date, _>("day").to_jiff(),
+            calendar_date
+        );
+        assert_eq!(
+            copied.get::<jiff_sqlx::Timestamp, _>("moment").to_jiff(),
+            original
+        );
+        assert!(
+            copied
+                .get::<Option<jiff_sqlx::Timestamp>, _>("missing")
+                .is_none()
+        );
     }
-
 }

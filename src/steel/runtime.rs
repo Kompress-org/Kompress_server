@@ -22,6 +22,10 @@ fn build_script_engine() -> Engine {
 /// clone of a cached base engine. Rebuilding avoids cross-request contamination
 /// if a script ever mutates its engine despite validation.
 pub(crate) fn get_fresh_engine() -> Result<Engine, RuntimeError> {
-    catch_unwind(AssertUnwindSafe(build_script_engine))
-        .map_err(|payload| RuntimeError(format!("Failed to initialize Steel engine: {}", crate::error::panic_detail(payload.as_ref()))))
+    catch_unwind(AssertUnwindSafe(build_script_engine)).map_err(|payload| {
+        RuntimeError(format!(
+            "Failed to initialize Steel engine: {}",
+            crate::error::panic_detail(payload.as_ref())
+        ))
+    })
 }

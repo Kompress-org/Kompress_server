@@ -1,20 +1,16 @@
-use server::db::DatabaseContext;
 use crate::common::{SingleColumnAliasChange, set_single_column_alias, setup_isolated_db};
 use common::proto::komp_ac::table_definition::{
     AliasChangeKind, ColumnDefinition, DeleteTableRequest, GetAliasChangeHistoryRequest,
     PostTableDefinitionRequest,
 };
+use server::db::DatabaseContext;
 use server::table_definition::delete_table;
 use server::table_definition::get_alias_change_history;
 use server::table_definition::post_table_definition;
 use tonic::Code;
 
 fn unique_profile_name(prefix: &str) -> String {
-    format!(
-        "{}_{}",
-        prefix,
-        jiff::Timestamp::now().as_nanosecond()
-    )
+    format!("{}_{}", prefix, jiff::Timestamp::now().as_nanosecond())
 }
 
 async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &str) -> i64 {
@@ -128,14 +124,23 @@ async fn get_alias_change_history_returns_column_entries_and_supports_table_filt
     assert_eq!(response.profile_name, profile_name);
     assert_eq!(response.entries.len(), 3);
     assert_eq!(response.entries[0].table_definition_id, orders_table_id);
-    assert_eq!(response.entries[0].old_alias.as_deref(), Some("total_amount"));
-    assert_eq!(response.entries[0].new_alias.as_deref(), Some("gross_amount"));
+    assert_eq!(
+        response.entries[0].old_alias.as_deref(),
+        Some("total_amount")
+    );
+    assert_eq!(
+        response.entries[0].new_alias.as_deref(),
+        Some("gross_amount")
+    );
     assert_eq!(response.entries[1].table_definition_id, invoices_table_id);
     assert_eq!(response.entries[1].old_alias.as_deref(), Some("amount"));
     assert_eq!(response.entries[1].new_alias.as_deref(), Some("net_amount"));
     assert_eq!(response.entries[2].table_definition_id, orders_table_id);
     assert_eq!(response.entries[2].old_alias.as_deref(), Some("amount"));
-    assert_eq!(response.entries[2].new_alias.as_deref(), Some("total_amount"));
+    assert_eq!(
+        response.entries[2].new_alias.as_deref(),
+        Some("total_amount")
+    );
     assert!(!response.entries[0].changed_at.is_empty());
 
     let filtered = get_alias_change_history(
@@ -198,7 +203,10 @@ async fn get_alias_change_history_returns_rows_after_table_and_profile_are_delet
     assert_eq!(response.entries.len(), 1);
     assert_eq!(response.entries[0].table_definition_id, table_id);
     assert_eq!(response.entries[0].old_alias.as_deref(), Some("amount"));
-    assert_eq!(response.entries[0].new_alias.as_deref(), Some("total_amount"));
+    assert_eq!(
+        response.entries[0].new_alias.as_deref(),
+        Some("total_amount")
+    );
 }
 
 #[tokio::test]

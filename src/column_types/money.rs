@@ -39,13 +39,27 @@ impl IsoMoney {
         Self(Money::from_decimal(amount, currency))
     }
 
-    pub fn amount(&self) -> &Decimal { self.0.amount() }
-    pub fn currency(&self) -> &'static iso::Currency { self.0.currency() }
-    pub fn is_zero(&self) -> bool { self.0.is_zero() }
-    pub fn is_positive(&self) -> bool { self.0.is_positive() }
-    pub fn is_negative(&self) -> bool { self.0.is_negative() }
-    pub fn abs(&self) -> Self { Self(self.0.abs()) }
-    pub fn negated(&self) -> Self { Self(-self.0) }
+    pub fn amount(&self) -> &Decimal {
+        self.0.amount()
+    }
+    pub fn currency(&self) -> &'static iso::Currency {
+        self.0.currency()
+    }
+    pub fn is_zero(&self) -> bool {
+        self.0.is_zero()
+    }
+    pub fn is_positive(&self) -> bool {
+        self.0.is_positive()
+    }
+    pub fn is_negative(&self) -> bool {
+        self.0.is_negative()
+    }
+    pub fn abs(&self) -> Self {
+        Self(self.0.abs())
+    }
+    pub fn negated(&self) -> Self {
+        Self(-self.0)
+    }
     pub fn round(&self, digits: u32, strategy: Round) -> Self {
         Self(self.0.round(digits, strategy))
     }
@@ -94,15 +108,28 @@ impl IsoMoney {
         self.convert_with_rate(&rate)
     }
 
-    pub fn eq(&self, other: &Self) -> Result<bool, String> { self.0.eq(&other.0).map_err(|e| e.to_string()) }
-    pub fn gt(&self, other: &Self) -> Result<bool, String> { self.0.gt(&other.0).map_err(|e| e.to_string()) }
-    pub fn gte(&self, other: &Self) -> Result<bool, String> { self.0.gte(&other.0).map_err(|e| e.to_string()) }
-    pub fn lt(&self, other: &Self) -> Result<bool, String> { self.0.lt(&other.0).map_err(|e| e.to_string()) }
-    pub fn lte(&self, other: &Self) -> Result<bool, String> { self.0.lte(&other.0).map_err(|e| e.to_string()) }
+    pub fn eq(&self, other: &Self) -> Result<bool, String> {
+        self.0.eq(&other.0).map_err(|e| e.to_string())
+    }
+    pub fn gt(&self, other: &Self) -> Result<bool, String> {
+        self.0.gt(&other.0).map_err(|e| e.to_string())
+    }
+    pub fn gte(&self, other: &Self) -> Result<bool, String> {
+        self.0.gte(&other.0).map_err(|e| e.to_string())
+    }
+    pub fn lt(&self, other: &Self) -> Result<bool, String> {
+        self.0.lt(&other.0).map_err(|e| e.to_string())
+    }
+    pub fn lte(&self, other: &Self) -> Result<bool, String> {
+        self.0.lte(&other.0).map_err(|e| e.to_string())
+    }
 }
 
 pub fn money_from_decimal(amount: Decimal, currency_code: &str) -> Result<IsoMoney, String> {
-    Ok(IsoMoney::from_decimal(amount, require_iso_currency_code(currency_code)?))
+    Ok(IsoMoney::from_decimal(
+        amount,
+        require_iso_currency_code(currency_code)?,
+    ))
 }
 
 pub fn money_from_strings(currency_code: String, amount: String) -> Result<IsoMoney, String> {
@@ -135,15 +162,35 @@ pub(crate) fn validate_money_input(
 ) -> Result<(), Status> {
     use prost_types::value::Kind;
 
-    for column in columns.iter().filter(|column| column.field_type.eq_ignore_ascii_case("money")) {
-        let Some(value) = data.get(&column.physical_name) else { continue; };
+    for column in columns
+        .iter()
+        .filter(|column| column.field_type.eq_ignore_ascii_case("money"))
+    {
+        let Some(value) = data.get(&column.physical_name) else {
+            continue;
+        };
         match value.kind.as_ref() {
             None | Some(Kind::NullValue(_)) => {}
             Some(Kind::StringValue(value)) if value.is_empty() => {}
             Some(Kind::StringValue(value)) => {
-                parse_decimal_exact(value).map_err(|_| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-3e28119d088b", &[("v0", format!("{}", column.display_name)), ("v1", format!("{}", value))]))?;
+                parse_decimal_exact(value).map_err(|_| {
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-3e28119d088b",
+                        &[
+                            ("v0", format!("{}", column.display_name)),
+                            ("v1", format!("{}", value)),
+                        ],
+                    )
+                })?;
             }
-            _ => return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-696d4792dd1f", &[("v0", format!("{}", column.display_name))])),
+            _ => {
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-696d4792dd1f",
+                    &[("v0", format!("{}", column.display_name))],
+                ));
+            }
         }
     }
     Ok(())
@@ -156,12 +203,17 @@ pub fn round_money(money: IsoMoney, rounding: MoneyRounding) -> IsoMoney {
     }
 }
 
-pub fn read_rounding(row: &sqlx::postgres::PgRow, column: &str) -> Result<MoneyRounding, sqlx::Error> {
+pub fn read_rounding(
+    row: &sqlx::postgres::PgRow,
+    column: &str,
+) -> Result<MoneyRounding, sqlx::Error> {
     use sqlx::Row;
-    row.try_get::<String, _>(column)?.parse().map_err(|error| sqlx::Error::ColumnDecode {
-        index: column.to_string(),
-        source: Box::new(error),
-    })
+    row.try_get::<String, _>(column)?
+        .parse()
+        .map_err(|error| sqlx::Error::ColumnDecode {
+            index: column.to_string(),
+            source: Box::new(error),
+        })
 }
 
 #[cfg(test)]
@@ -178,10 +230,23 @@ mod tests {
         assert!(negative.is_negative() && !negative.is_positive());
         assert!(positive.is_positive() && !positive.is_negative());
         assert!(!zero.is_positive() && !zero.is_negative());
-        assert_eq!(negative.compare(&positive).unwrap(), std::cmp::Ordering::Less);
-        assert_eq!(positive.compare(&positive).unwrap(), std::cmp::Ordering::Equal);
-        assert_eq!(positive.compare(&negative).unwrap(), std::cmp::Ordering::Greater);
-        assert!(positive.compare(&money_from_decimal(dec!(1), "USD").unwrap()).is_err());
+        assert_eq!(
+            negative.compare(&positive).unwrap(),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            positive.compare(&positive).unwrap(),
+            std::cmp::Ordering::Equal
+        );
+        assert_eq!(
+            positive.compare(&negative).unwrap(),
+            std::cmp::Ordering::Greater
+        );
+        assert!(
+            positive
+                .compare(&money_from_decimal(dec!(1), "USD").unwrap())
+                .is_err()
+        );
     }
 
     #[test]
@@ -201,7 +266,11 @@ mod tests {
         for (currency, amount) in [("EUR", dec!(0.03)), ("JPY", dec!(3)), ("KWD", dec!(0.003))] {
             for sign in [Decimal::ONE, Decimal::NEGATIVE_ONE, Decimal::ZERO] {
                 let total = money_from_decimal(amount * sign, currency).unwrap();
-                for parts in [total.split(2).unwrap(), total.split(3).unwrap(), total.allocate(vec![1, 2, 3]).unwrap()] {
+                for parts in [
+                    total.split(2).unwrap(),
+                    total.split(3).unwrap(),
+                    total.allocate(vec![1, 2, 3]).unwrap(),
+                ] {
                     let mut sum = money_from_decimal(Decimal::ZERO, currency).unwrap();
                     for part in parts {
                         assert_eq!(part.currency(), total.currency());
@@ -239,7 +308,10 @@ mod tests {
         for amount in [Decimal::MIN, Decimal::MAX] {
             let money = money_from_decimal(amount, "JPY").unwrap();
             for parts in [money.split(2).unwrap(), money.allocate(vec![1, 1]).unwrap()] {
-                assert_eq!(parts.iter().map(|part| *part.amount()).sum::<Decimal>(), amount);
+                assert_eq!(
+                    parts.iter().map(|part| *part.amount()).sum::<Decimal>(),
+                    amount
+                );
             }
         }
         let money = money_from_decimal(Decimal::MAX, "EUR").unwrap();
@@ -260,7 +332,10 @@ mod tests {
         assert_eq!(money.exchange_to(iso::EUR, &exchange).unwrap(), expected);
         let replacement = IsoExchangeRate::new(iso::USD, iso::EUR, dec!(0.9)).unwrap();
         exchange.set_rate(&replacement);
-        assert_eq!(money.exchange_to(iso::EUR, &exchange).unwrap(), money_from_decimal(dec!(9), "EUR").unwrap());
+        assert_eq!(
+            money.exchange_to(iso::EUR, &exchange).unwrap(),
+            money_from_decimal(dec!(9), "EUR").unwrap()
+        );
         assert!(expected.convert_with_rate(&rate).is_err());
         assert!(exchange.get_rate(iso::EUR, iso::USD).is_none());
         assert!(expected.exchange_to(iso::USD, &exchange).is_err());
@@ -269,15 +344,29 @@ mod tests {
     #[test]
     fn native_money_exchange_keeps_explicit_rounding_and_rejects_overflow() {
         let rate = IsoExchangeRate::new(iso::USD, iso::EUR, dec!(0.8515)).unwrap();
-        let converted = money_from_decimal(dec!(0.01), "USD").unwrap().convert_with_rate(&rate).unwrap();
+        let converted = money_from_decimal(dec!(0.01), "USD")
+            .unwrap()
+            .convert_with_rate(&rate)
+            .unwrap();
         assert_eq!(*converted.amount(), dec!(0.008515));
-        assert_eq!(*round_money(converted, MoneyRounding::HalfUp).amount(), dec!(0.01));
+        assert_eq!(
+            *round_money(converted, MoneyRounding::HalfUp).amount(),
+            dec!(0.01)
+        );
         let rate = IsoExchangeRate::new(iso::USD, iso::EUR, dec!(2)).unwrap();
         let money = money_from_decimal(Decimal::MAX, "USD").unwrap();
         let mut exchange = IsoExchange::new();
         exchange.set_rate(&rate);
-        assert!(catch_unwind(AssertUnwindSafe(|| money.convert_with_rate(&rate))).unwrap().is_err());
-        assert!(catch_unwind(AssertUnwindSafe(|| money.exchange_to(iso::EUR, &exchange))).unwrap().is_err());
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| money.convert_with_rate(&rate)))
+                .unwrap()
+                .is_err()
+        );
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| money.exchange_to(iso::EUR, &exchange)))
+                .unwrap()
+                .is_err()
+        );
     }
 
     #[test]
@@ -453,11 +542,17 @@ mod tests {
 
             assert_eq!(
                 *add_money(left, right).unwrap().amount(),
-                Decimal::from_i128_with_scale(left_amount.mantissa() + right_amount.mantissa(), scale)
+                Decimal::from_i128_with_scale(
+                    left_amount.mantissa() + right_amount.mantissa(),
+                    scale
+                )
             );
             assert_eq!(
                 *subtract_money(left, right).unwrap().amount(),
-                Decimal::from_i128_with_scale(left_amount.mantissa() - right_amount.mantissa(), scale)
+                Decimal::from_i128_with_scale(
+                    left_amount.mantissa() - right_amount.mantissa(),
+                    scale
+                )
             );
         }
     }

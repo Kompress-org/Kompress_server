@@ -35,7 +35,11 @@ impl InputKind {
             "date" => Ok(Self::Date),
             "account" => Ok(Self::Account),
             "record" => Ok(Self::Record),
-            _ => Err(crate::i18n::status_args(Code::InvalidArgument, "server-template-12f76262bcc7", &[("v0", value.to_string())])),
+            _ => Err(crate::i18n::status_args(
+                Code::InvalidArgument,
+                "server-template-12f76262bcc7",
+                &[("v0", value.to_string())],
+            )),
         }
     }
 
@@ -53,7 +57,11 @@ impl InputKind {
 
 pub(super) fn parse_side(value: &str) -> Result<AccountSide, Status> {
     value.parse::<AccountSide>().map_err(|_| {
-        crate::i18n::status_args(Code::InvalidArgument, "server-template-9a3f81b4ae35", &[("v0", value.to_string())])
+        crate::i18n::status_args(
+            Code::InvalidArgument,
+            "server-template-9a3f81b4ae35",
+            &[("v0", value.to_string())],
+        )
     })
 }
 
@@ -74,11 +82,17 @@ impl InputKey {
         let valid = !value.is_empty()
             && value.len() <= MAX_INPUT_KEY_LENGTH
             && value.starts_with(|c: char| c.is_ascii_lowercase())
-            && value.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+            && value
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
         if valid {
             Ok(Self(value.to_string()))
         } else {
-            Err(crate::i18n::status_args(Code::InvalidArgument, "server-template-91ecd97aa21a", &[("v0", value.to_string())]))
+            Err(crate::i18n::status_args(
+                Code::InvalidArgument,
+                "server-template-91ecd97aa21a",
+                &[("v0", value.to_string())],
+            ))
         }
     }
 
@@ -113,15 +127,28 @@ pub(super) struct TargetTable {
 
 impl TargetTable {
     pub(super) fn column(&self, id: i64) -> Result<&TargetColumn, Status> {
-        self.columns.iter().find(|column| column.id == id).ok_or_else(|| {
-            crate::i18n::status_args(Code::InvalidArgument, "server-template-9191973898d5", &[("v0", id.to_string()), ("v1", self.name.clone())])
-        })
+        self.columns
+            .iter()
+            .find(|column| column.id == id)
+            .ok_or_else(|| {
+                crate::i18n::status_args(
+                    Code::InvalidArgument,
+                    "server-template-9191973898d5",
+                    &[("v0", id.to_string()), ("v1", self.name.clone())],
+                )
+            })
     }
 
     fn is_bound(&self, column: &TargetColumn) -> bool {
-        [&self.document_column, &self.date_column, &self.account_column, &self.debit_column, &self.credit_column]
-            .into_iter()
-            .any(|bound| *bound == column.physical)
+        [
+            &self.document_column,
+            &self.date_column,
+            &self.account_column,
+            &self.debit_column,
+            &self.credit_column,
+        ]
+        .into_iter()
+        .any(|bound| *bound == column.physical)
     }
 }
 
@@ -189,17 +216,33 @@ impl Template {
         for input in &self.inputs {
             validate_label(&input.label)?;
             if !keys.insert(&input.key) {
-                return Err(crate::i18n::status_args(Code::AlreadyExists, "server-template-3bbd0faa56e0", &[("v0", input.key.as_str().to_string())]));
+                return Err(crate::i18n::status_args(
+                    Code::AlreadyExists,
+                    "server-template-3bbd0faa56e0",
+                    &[("v0", input.key.as_str().to_string())],
+                ));
             }
             match (&input.target_column, input.kind) {
                 (Some(column), _) if self.target.is_bound(column) => {
-                    return Err(crate::i18n::status_args(Code::InvalidArgument, "server-template-a3eb9dc0086b", &[("v0", column.public_name.clone())]));
+                    return Err(crate::i18n::status_args(
+                        Code::InvalidArgument,
+                        "server-template-a3eb9dc0086b",
+                        &[("v0", column.public_name.clone())],
+                    ));
                 }
                 (None, InputKind::Record) => {
-                    return Err(crate::i18n::status_args(Code::InvalidArgument, "server-template-9af63538989a", &[("v0", input.key.as_str().to_string())]));
+                    return Err(crate::i18n::status_args(
+                        Code::InvalidArgument,
+                        "server-template-9af63538989a",
+                        &[("v0", input.key.as_str().to_string())],
+                    ));
                 }
                 (Some(column), InputKind::Record) if column.linked_table.is_none() => {
-                    return Err(crate::i18n::status_args(Code::InvalidArgument, "server-template-d216f519726a", &[("v0", input.key.as_str().to_string())]));
+                    return Err(crate::i18n::status_args(
+                        Code::InvalidArgument,
+                        "server-template-d216f519726a",
+                        &[("v0", input.key.as_str().to_string())],
+                    ));
                 }
                 _ => {}
             }
@@ -211,7 +254,11 @@ impl Template {
                 match self.input(key) {
                     Some(input) if input.kind == InputKind::Account => {}
                     Some(_) => {
-                        return Err(crate::i18n::status_args(Code::InvalidArgument, "server-template-6c3abff47986", &[("v0", key.as_str().to_string())]));
+                        return Err(crate::i18n::status_args(
+                            Code::InvalidArgument,
+                            "server-template-6c3abff47986",
+                            &[("v0", key.as_str().to_string())],
+                        ));
                     }
                     None => return Err(undeclared(key.as_str())),
                 }
@@ -231,8 +278,16 @@ impl Template {
         }
         // A column takes its value from one place per row: an input for all
         // rows, a constant for all rows, or a constant for one line.
-        let shared_columns = self.inputs.iter().filter_map(|input| input.target_column.as_ref())
-            .chain(self.values.iter().filter(|value| value.line.is_none()).map(|value| &value.column));
+        let shared_columns = self
+            .inputs
+            .iter()
+            .filter_map(|input| input.target_column.as_ref())
+            .chain(
+                self.values
+                    .iter()
+                    .filter(|value| value.line.is_none())
+                    .map(|value| &value.column),
+            );
         let mut shared = BTreeSet::new();
         for column in shared_columns {
             if !shared.insert(column.id) {
@@ -242,11 +297,18 @@ impl Template {
         let mut per_line = BTreeSet::new();
         for value in &self.values {
             if self.target.is_bound(&value.column) {
-                return Err(crate::i18n::status_args(Code::InvalidArgument, "server-template-a3eb9dc0086b", &[("v0", value.column.public_name.clone())]));
+                return Err(crate::i18n::status_args(
+                    Code::InvalidArgument,
+                    "server-template-a3eb9dc0086b",
+                    &[("v0", value.column.public_name.clone())],
+                ));
             }
             let Some(line) = value.line else { continue };
             if !line_ids.contains(&line) {
-                return Err(crate::i18n::status(Code::InvalidArgument, "server-6bc33cf62df2"));
+                return Err(crate::i18n::status(
+                    Code::InvalidArgument,
+                    "server-6bc33cf62df2",
+                ));
             }
             if shared.contains(&value.column.id) || !per_line.insert((line, value.column.id)) {
                 return Err(duplicate_column(&value.column));
@@ -260,30 +322,57 @@ impl Template {
         self.validate_structure()?;
         let has = |side| self.lines.iter().any(|line| line.side == side);
         if !has(AccountSide::Debit) || !has(AccountSide::Credit) {
-            return Err(crate::i18n::status(Code::FailedPrecondition, "server-b5855d672326"));
+            return Err(crate::i18n::status(
+                Code::FailedPrecondition,
+                "server-b5855d672326",
+            ));
         }
-        let balancing = self.lines.iter().filter(|line| matches!(line.amount, LineAmount::Balance)).collect::<Vec<_>>();
+        let balancing = self
+            .lines
+            .iter()
+            .filter(|line| matches!(line.amount, LineAmount::Balance))
+            .collect::<Vec<_>>();
         if balancing.len() > 1 {
-            return Err(crate::i18n::status(Code::FailedPrecondition, "server-19978729127e"));
+            return Err(crate::i18n::status(
+                Code::FailedPrecondition,
+                "server-19978729127e",
+            ));
         }
         if balancing.iter().any(|line| line.when.is_some()) {
-            return Err(crate::i18n::status(Code::FailedPrecondition, "server-81e0e88cf409"));
+            return Err(crate::i18n::status(
+                Code::FailedPrecondition,
+                "server-81e0e88cf409",
+            ));
         }
         Ok(())
     }
 }
 
 fn validate_label(label: &str) -> Result<(), Status> {
-    if label.trim().is_empty() || label.len() > MAX_LABEL_LENGTH || label.chars().any(char::is_control) {
-        return Err(crate::i18n::status(Code::InvalidArgument, "server-1803bb86a356"));
+    if label.trim().is_empty()
+        || label.len() > MAX_LABEL_LENGTH
+        || label.chars().any(char::is_control)
+    {
+        return Err(crate::i18n::status(
+            Code::InvalidArgument,
+            "server-1803bb86a356",
+        ));
     }
     Ok(())
 }
 
 fn undeclared(key: &str) -> Status {
-    crate::i18n::status_args(Code::InvalidArgument, "server-template-9ad3706b3f79", &[("v0", key.to_string())])
+    crate::i18n::status_args(
+        Code::InvalidArgument,
+        "server-template-9ad3706b3f79",
+        &[("v0", key.to_string())],
+    )
 }
 
 fn duplicate_column(column: &TargetColumn) -> Status {
-    crate::i18n::status_args(Code::InvalidArgument, "server-template-b9f90617907f", &[("v0", column.public_name.clone())])
+    crate::i18n::status_args(
+        Code::InvalidArgument,
+        "server-template-b9f90617907f",
+        &[("v0", column.public_name.clone())],
+    )
 }

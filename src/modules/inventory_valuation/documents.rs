@@ -21,7 +21,12 @@ use super::operations;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum WarningRole { FailedDocument, QuantityRecord, SupportingEvidence, Configuration }
+pub(super) enum WarningRole {
+    FailedDocument,
+    QuantityRecord,
+    SupportingEvidence,
+    Configuration,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct WarningTarget {
@@ -32,10 +37,24 @@ pub(super) struct WarningTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case", no_pg_array)]
 pub(super) enum WarningReason {
-    InvalidDocument, InvalidValuation, InsufficientStock, ExcessReturn, OpeningAfterStart,
-    MappingChanged, InvalidMapping, InvalidSettings, SettingsCardinality, InvalidCurrency, InvalidStartDate,
-    InvalidTemporalPrecision, InvalidCostingPolicy, InvalidClosurePolicy, InvalidQuantityMapping,
-    QuantityMismatch, RefreshUnavailable, AccessDenied,
+    InvalidDocument,
+    InvalidValuation,
+    InsufficientStock,
+    ExcessReturn,
+    OpeningAfterStart,
+    MappingChanged,
+    InvalidMapping,
+    InvalidSettings,
+    SettingsCardinality,
+    InvalidCurrency,
+    InvalidStartDate,
+    InvalidTemporalPrecision,
+    InvalidCostingPolicy,
+    InvalidClosurePolicy,
+    InvalidQuantityMapping,
+    QuantityMismatch,
+    RefreshUnavailable,
+    AccessDenied,
 }
 
 impl WarningReason {
@@ -67,8 +86,13 @@ impl WarningReason {
             Self::InvalidValuation => crate::i18n::text("server-834cdde9db35"),
             Self::MappingChanged => crate::i18n::text("server-9091e21c2e4d"),
             Self::InvalidMapping => crate::i18n::text("server-de01cc3ac16e"),
-            Self::InvalidSettings | Self::SettingsCardinality | Self::InvalidCurrency | Self::InvalidStartDate
-            | Self::InvalidTemporalPrecision | Self::InvalidCostingPolicy | Self::InvalidClosurePolicy => crate::i18n::text("server-cd5ad5f25c0e"),
+            Self::InvalidSettings
+            | Self::SettingsCardinality
+            | Self::InvalidCurrency
+            | Self::InvalidStartDate
+            | Self::InvalidTemporalPrecision
+            | Self::InvalidCostingPolicy
+            | Self::InvalidClosurePolicy => crate::i18n::text("server-cd5ad5f25c0e"),
             Self::InvalidQuantityMapping => crate::i18n::text("server-42d4be6a5634"),
             Self::QuantityMismatch => crate::i18n::text("server-811dedb21231"),
             Self::RefreshUnavailable => crate::i18n::text("server-bcaeff5421b0"),
@@ -98,70 +122,132 @@ pub(super) struct RefreshFailure {
 impl From<Status> for RefreshFailure {
     fn from(status: Status) -> Self {
         let reason = match status.code() {
-            tonic::Code::PermissionDenied | tonic::Code::Unauthenticated => WarningReason::AccessDenied,
+            tonic::Code::PermissionDenied | tonic::Code::Unauthenticated => {
+                WarningReason::AccessDenied
+            }
             _ => WarningReason::RefreshUnavailable,
         };
-        Self { status, targets: Vec::new(), reason }
+        Self {
+            status,
+            targets: Vec::new(),
+            reason,
+        }
     }
 }
 
 impl From<RefreshFailure> for Status {
-    fn from(failure: RefreshFailure) -> Self { failure.status }
+    fn from(failure: RefreshFailure) -> Self {
+        failure.status
+    }
 }
 
 impl RefreshFailure {
     pub fn document(mut self, line: RecordIdentity, header: Option<RecordIdentity>) -> Self {
-        self.targets.push(WarningTarget { record: Some(line), role: WarningRole::FailedDocument });
-        if let Some(record) = header { self.targets.push(WarningTarget { record: Some(record), role: WarningRole::SupportingEvidence }); }
-        if self.reason == WarningReason::RefreshUnavailable && matches!(self.status.code(), tonic::Code::InvalidArgument | tonic::Code::FailedPrecondition | tonic::Code::OutOfRange) {
+        self.targets.push(WarningTarget {
+            record: Some(line),
+            role: WarningRole::FailedDocument,
+        });
+        if let Some(record) = header {
+            self.targets.push(WarningTarget {
+                record: Some(record),
+                role: WarningRole::SupportingEvidence,
+            });
+        }
+        if self.reason == WarningReason::RefreshUnavailable
+            && matches!(
+                self.status.code(),
+                tonic::Code::InvalidArgument
+                    | tonic::Code::FailedPrecondition
+                    | tonic::Code::OutOfRange
+            )
+        {
             self.reason = WarningReason::InvalidDocument;
         }
         self
     }
 
-    pub fn configuration(status: Status, reason: WarningReason, targets: Vec<WarningTarget>) -> Self {
+    pub fn configuration(
+        status: Status,
+        reason: WarningReason,
+        targets: Vec<WarningTarget>,
+    ) -> Self {
         let mut failure = Self::from(status);
-        if failure.reason != WarningReason::AccessDenied { failure.reason = reason; }
+        if failure.reason != WarningReason::AccessDenied {
+            failure.reason = reason;
+        }
         failure.targets = targets;
         failure
     }
 }
 
 pub(super) async fn configuration_targets(
-    tx: &mut Transaction<'_, Postgres>, schema: i64, table: &str, record_ids: &[i64],
+    tx: &mut Transaction<'_, Postgres>,
+    schema: i64,
+    table: &str,
+    record_ids: &[i64],
 ) -> Result<Vec<WarningTarget>, Status> {
     let table_id: Option<i64> = sqlx::query_scalar(
         "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND deleted = FALSE",
     ).bind(schema).bind(table).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-    Ok(record_ids.iter().map(|row_id| WarningTarget {
-        record: table_id.map(|table_id| RecordIdentity { table_id, row_id: *row_id }),
-        role: WarningRole::Configuration,
-    }).collect())
+    Ok(record_ids
+        .iter()
+        .map(|row_id| WarningTarget {
+            record: table_id.map(|table_id| RecordIdentity {
+                table_id,
+                row_id: *row_id,
+            }),
+            role: WarningRole::Configuration,
+        })
+        .collect())
 }
 
-pub(super) async fn settings_targets(tx: &mut Transaction<'_, Postgres>, schema: i64) -> Result<Vec<WarningTarget>, Status> {
-    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM inventory_settings WHERE schema_id = $1 AND deleted = FALSE ORDER BY id")
-        .bind(schema).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+pub(super) async fn settings_targets(
+    tx: &mut Transaction<'_, Postgres>,
+    schema: i64,
+) -> Result<Vec<WarningTarget>, Status> {
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM inventory_settings WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
+    )
+    .bind(schema)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
     configuration_targets(tx, schema, super::tables::SETTINGS, &ids).await
 }
 
 pub(super) fn source_targets(source: &SourceEvidence, role: WarningRole) -> Vec<WarningTarget> {
-    let mut targets = vec![WarningTarget { record: Some(source.line.source), role }];
+    let mut targets = vec![WarningTarget {
+        record: Some(source.line.source),
+        role,
+    }];
     if let Some(header) = &source.header {
-        targets.push(WarningTarget { record: Some(header.source), role: WarningRole::SupportingEvidence });
+        targets.push(WarningTarget {
+            record: Some(header.source),
+            role: WarningRole::SupportingEvidence,
+        });
     }
     targets
 }
 
 pub(super) async fn event_targets(
-    tx: &mut Transaction<'_, Postgres>, schema: i64, event: EventId, role: WarningRole,
+    tx: &mut Transaction<'_, Postgres>,
+    schema: i64,
+    event: EventId,
+    role: WarningRole,
 ) -> Result<Vec<WarningTarget>, Status> {
     let saved: Option<serde_json::Value> = sqlx::query_scalar(
         "SELECT COALESCE((SELECT evidence->'source' FROM inventory_movement_revisions WHERE event_id = event.id ORDER BY id DESC LIMIT 1), source_snapshot->'source')
          FROM inventory_events event WHERE schema_id = $1 AND id = $2",
     ).bind(schema).bind(event.0).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-    let source: Option<SourceEvidence> = saved.map(serde_json::from_value).transpose().map_err(crate::error::internal)?.flatten();
-    Ok(source.as_ref().map(|source| source_targets(source, role)).unwrap_or_default())
+    let source: Option<SourceEvidence> = saved
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(crate::error::internal)?
+        .flatten();
+    Ok(source
+        .as_ref()
+        .map(|source| source_targets(source, role))
+        .unwrap_or_default())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -244,12 +330,21 @@ impl Record {
             .get(&column.physical)
             .and_then(|value| value.as_ref())
             .ok_or_else(|| {
-                crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7fad08d43d6d", &[("v0", format!("{}", column.id)), ("v1", format!("{}", self.dependency.source.row_id))])
+                crate::i18n::status_args(
+                    tonic::Code::FailedPrecondition,
+                    "server-template-7fad08d43d6d",
+                    &[
+                        ("v0", format!("{}", column.id)),
+                        ("v1", format!("{}", self.dependency.source.row_id)),
+                    ],
+                )
             })
     }
 
     fn value(&self, column: &Column) -> Result<&str, Status> {
-        self.field(column)?.text().ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-4e51dc398d77"))
+        self.field(column)?
+            .text()
+            .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-4e51dc398d77"))
     }
 
     fn snapshot(&self) -> BTreeMap<String, Option<String>> {
@@ -267,17 +362,49 @@ async fn load_record(
     id: i64,
 ) -> Result<Record, Status> {
     use crate::tables_data::{SourceFieldKind, SourceFieldValue};
-    let fields = columns(binding, table).into_iter().map(|column| (column.physical.clone(), match column.kind {
-        ColumnKind::Date => SourceFieldKind::Date, ColumnKind::Instant => SourceFieldKind::Instant, _ => SourceFieldKind::Text,
-    })).collect::<Vec<_>>();
+    let fields = columns(binding, table)
+        .into_iter()
+        .map(|column| {
+            (
+                column.physical.clone(),
+                match column.kind {
+                    ColumnKind::Date => SourceFieldKind::Date,
+                    ColumnKind::Instant => SourceFieldKind::Instant,
+                    _ => SourceFieldKind::Text,
+                },
+            )
+        })
+        .collect::<Vec<_>>();
     let row = crate::tables_data::read_source_record(&mut **tx, table, id, &fields).await?;
-    let fields = row.fields.into_iter().map(|(name, value)| (name, value.map(|value| match value {
-        SourceFieldValue::Text(value) => FieldValue::Text(value),
-        SourceFieldValue::Date(value) => FieldValue::Temporal(EffectiveTime::Date(value)),
-        SourceFieldValue::Instant(value) => FieldValue::Temporal(EffectiveTime::Instant(value)),
-    }))).collect();
-    Ok(Record { dependency: SourceDependency { source: RecordIdentity { table_id: table, row_id: id }, revision: row.revision, deleted: row.deleted },
-        fields: PhysicalRow::from_storage(fields) })
+    let fields = row
+        .fields
+        .into_iter()
+        .map(|(name, value)| {
+            (
+                name,
+                value.map(|value| match value {
+                    SourceFieldValue::Text(value) => FieldValue::Text(value),
+                    SourceFieldValue::Date(value) => {
+                        FieldValue::Temporal(EffectiveTime::Date(value))
+                    }
+                    SourceFieldValue::Instant(value) => {
+                        FieldValue::Temporal(EffectiveTime::Instant(value))
+                    }
+                }),
+            )
+        })
+        .collect();
+    Ok(Record {
+        dependency: SourceDependency {
+            source: RecordIdentity {
+                table_id: table,
+                row_id: id,
+            },
+            revision: row.revision,
+            deleted: row.deleted,
+        },
+        fields: PhysicalRow::from_storage(fields),
+    })
 }
 
 fn identity(record: &Record, column: &Column) -> Result<RecordIdentity, Status> {
@@ -286,7 +413,10 @@ fn identity(record: &Record, column: &Column) -> Result<RecordIdentity, Status> 
         .parse::<i64>()
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-fdfbca874191"))?;
     if row_id <= 0 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-fdfbca874191"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-fdfbca874191",
+        ));
     }
     Ok(RecordIdentity {
         table_id: column
@@ -305,27 +435,45 @@ fn value<'a>(
         line.value(column)
     } else {
         header
-            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-30c1db22915f"))?
+            .ok_or_else(|| {
+                crate::i18n::status(tonic::Code::FailedPrecondition, "server-30c1db22915f")
+            })?
             .value(column)
     }
 }
 
-fn temporal(line: &Record, header: Option<&Record>, column: &Column) -> Result<EffectiveTime, Status> {
+fn temporal(
+    line: &Record,
+    header: Option<&Record>,
+    column: &Column,
+) -> Result<EffectiveTime, Status> {
     let record = if column.table_id == line.dependency.source.table_id {
         line
     } else {
-        header.ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-30c1db22915f"))?
+        header.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-30c1db22915f")
+        })?
     };
     match record.field(column)? {
         FieldValue::Temporal(value) => Ok(*value),
-        _ => Err(crate::i18n::status(tonic::Code::DataLoss, "server-4cd494c75cce")),
+        _ => Err(crate::i18n::status(
+            tonic::Code::DataLoss,
+            "server-4cd494c75cce",
+        )),
     }
 }
 
-fn date(line: &Record, header: Option<&Record>, column: &Column) -> Result<jiff::civil::Date, Status> {
+fn date(
+    line: &Record,
+    header: Option<&Record>,
+    column: &Column,
+) -> Result<jiff::civil::Date, Status> {
     match temporal(line, header, column)? {
         EffectiveTime::Date(date) => Ok(date),
-        _ => Err(crate::i18n::status(tonic::Code::DataLoss, "server-5c60fc16b4c0")),
+        _ => Err(crate::i18n::status(
+            tonic::Code::DataLoss,
+            "server-5c60fc16b4c0",
+        )),
     }
 }
 
@@ -333,11 +481,15 @@ fn flag(record: &Record, column: &Column) -> Result<bool, Status> {
     match record
         .fields
         .get(&column.physical)
-        .and_then(|value| value.as_ref()).and_then(FieldValue::text)
+        .and_then(|value| value.as_ref())
+        .and_then(FieldValue::text)
     {
         Some("true") => Ok(true),
         None | Some("false") => Ok(false),
-        _ => Err(crate::i18n::status(tonic::Code::DataLoss, "server-59fe78943e59")),
+        _ => Err(crate::i18n::status(
+            tonic::Code::DataLoss,
+            "server-59fe78943e59",
+        )),
     }
 }
 
@@ -347,14 +499,28 @@ fn unchanged(
     saved: &BTreeMap<String, Option<String>>,
     current: &Record,
 ) -> bool {
-    columns(binding, table).iter().all(|column| unchanged_column(column, saved, current))
+    columns(binding, table)
+        .iter()
+        .all(|column| unchanged_column(column, saved, current))
 }
 
-fn unchanged_column(column: &Column, saved: &BTreeMap<String, Option<String>>, current: &Record) -> bool {
-    let before = saved.get(&column.physical).and_then(|value| value.as_deref());
-    let after = current.fields.get(&column.physical).and_then(|value| value.as_ref()).map(FieldValue::snapshot);
+fn unchanged_column(
+    column: &Column,
+    saved: &BTreeMap<String, Option<String>>,
+    current: &Record,
+) -> bool {
+    let before = saved
+        .get(&column.physical)
+        .and_then(|value| value.as_deref());
+    let after = current
+        .fields
+        .get(&column.physical)
+        .and_then(|value| value.as_ref())
+        .map(FieldValue::snapshot);
     let after = after.as_deref();
-    if before == after { return true; }
+    if before == after {
+        return true;
+    }
     match (column.kind, before, after) {
         (ColumnKind::Decimal | ColumnKind::Money, Some(before), Some(after)) => {
             matches!((parse_decimal_exact(before), parse_decimal_exact(after)), (Ok(a), Ok(b)) if a == b)
@@ -363,9 +529,17 @@ fn unchanged_column(column: &Column, saved: &BTreeMap<String, Option<String>>, c
     }
 }
 
-fn receipt_cost_unchanged(binding: &Binding, saved: &SourceEvidence, line: &Record, header: Option<&Record>) -> bool {
-    std::iter::once(&binding.quantity).chain(binding.amount.iter())
-        .chain(binding.provisional.iter()).chain(binding.estimate_reason.iter()).chain(binding.estimate_date.iter())
+fn receipt_cost_unchanged(
+    binding: &Binding,
+    saved: &SourceEvidence,
+    line: &Record,
+    header: Option<&Record>,
+) -> bool {
+    std::iter::once(&binding.quantity)
+        .chain(binding.amount.iter())
+        .chain(binding.provisional.iter())
+        .chain(binding.estimate_reason.iter())
+        .chain(binding.estimate_date.iter())
         .all(|column| {
             if column.table_id == line.dependency.source.table_id {
                 unchanged_column(column, &saved.fields, line)
@@ -380,20 +554,22 @@ pub(super) async fn preflight(
     binding: &Binding,
 ) -> Result<(), Status> {
     if !matches!(
-            binding.effect,
-            BindingEffect::Opening
-                | BindingEffect::Receipt
-                | BindingEffect::Delivery
-                | BindingEffect::Scrap
-                | BindingEffect::CustomerReturn
-                | BindingEffect::SupplierReturn
-                | BindingEffect::Transfer
-                | BindingEffect::Dispatch
-                | BindingEffect::Arrival
-                | BindingEffect::StockCount
-        )
-    {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-8ff861728517"));
+        binding.effect,
+        BindingEffect::Opening
+            | BindingEffect::Receipt
+            | BindingEffect::Delivery
+            | BindingEffect::Scrap
+            | BindingEffect::CustomerReturn
+            | BindingEffect::SupplierReturn
+            | BindingEffect::Transfer
+            | BindingEffect::Dispatch
+            | BindingEffect::Arrival
+            | BindingEffect::StockCount
+    ) {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-8ff861728517",
+        ));
     }
     for table in std::iter::once(binding.source_table_id).chain(binding.header_table_id) {
         let kind: crate::table_definition::managed_table::ManagedTableKind =
@@ -403,21 +579,35 @@ pub(super) async fn preflight(
                 .await
                 .map_err(crate::error::internal)?;
         if kind != crate::table_definition::managed_table::ManagedTableKind::Dynamic {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6af82c065bce"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-6af82c065bce",
+            ));
         }
     }
     Ok(())
 }
 
 async fn derive_line(
-    tx: &mut Transaction<'_, Postgres>, actor: &OperationContext<'_>, binding: &Binding,
-    line: &Record, header: Option<&Record>, accepted_revision_id: i64, fingerprint: &str,
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &OperationContext<'_>,
+    binding: &Binding,
+    line: &Record,
+    header: Option<&Record>,
+    accepted_revision_id: i64,
+    fingerprint: &str,
     counted_locations: &mut BTreeSet<(i64, Location, RecordIdentity)>,
-    planned: &BTreeMap<i64, PoolChange>, sources: &BTreeMap<String, SourceEvidence>, unprocessed: &BTreeSet<EventId>,
+    planned: &BTreeMap<i64, PoolChange>,
+    sources: &BTreeMap<String, SourceEvidence>,
+    unprocessed: &BTreeSet<EventId>,
 ) -> Result<(i64, EventDraft, SourceEvidence), RefreshFailure> {
     if let Some(owned) = &binding.owned {
         if value(&line, header, owned)? != "true" {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-858c157a99d3").into());
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-858c157a99d3",
+            )
+            .into());
         }
     }
     let item = identity(&line, &binding.item)?;
@@ -425,20 +615,28 @@ async fn derive_line(
         .bind(binding.schema_id).bind(item.table_id).bind(item.row_id).bind(&binding.units.base).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-9829e133b25a", &[("v0", format!("{}", item.row_id))]))?;
     let quantity = binding.units.convert(
-        parse_decimal_exact(line.value(&binding.quantity)?)
-            .map_err(Status::invalid_argument)?,
+        parse_decimal_exact(line.value(&binding.quantity)?).map_err(Status::invalid_argument)?,
     )?;
     let source_time = temporal(&line, header, &binding.date)?;
     let opening = binding.effect == BindingEffect::Opening;
     let effective = if opening {
-        let cutover = configuration::Settings::load(&mut **tx, binding.schema_id).await?.cutover;
+        let cutover = configuration::Settings::load(&mut **tx, binding.schema_id)
+            .await?
+            .cutover;
         if !source_time.same_precision(cutover) || source_time > cutover {
-            return Err(RefreshFailure { status: crate::i18n::status(tonic::Code::InvalidArgument, "server-04772b030ee7"), targets: Vec::new(), reason: WarningReason::OpeningAfterStart });
+            return Err(RefreshFailure {
+                status: crate::i18n::status(tonic::Code::InvalidArgument, "server-04772b030ee7"),
+                targets: Vec::new(),
+                reason: WarningReason::OpeningAfterStart,
+            });
         }
         cutover
-    } else { source_time };
+    } else {
+        source_time
+    };
     let location = location(binding.location.as_ref(), &line, header)?;
-    let source_sequence = u64::try_from(line.dependency.source.row_id).map_err(crate::error::internal)?;
+    let source_sequence =
+        u64::try_from(line.dependency.source.row_id).map_err(crate::error::internal)?;
     let sequence = if opening { 0 } else { source_sequence };
     let original = if let Some(column) = &binding.original {
         let original = identity(&line, column)?;
@@ -446,21 +644,57 @@ async fn derive_line(
         let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM inventory_events WHERE schema_id = $1 AND pool_id = $2 AND source_table_id = $3 AND source_row_id = $4 ORDER BY id")
             .bind(binding.schema_id).bind(pool_id).bind(original.table_id).bind(original.row_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         let active_events = match active {
-            Some(active) => super::calculation::load(&mut **tx, binding.schema_id, pool_id, active).await?.snapshot.inputs().events().iter().map(|event| event.id.0).collect::<BTreeSet<_>>(),
+            Some(active) => super::calculation::load(&mut **tx, binding.schema_id, pool_id, active)
+                .await?
+                .snapshot
+                .inputs()
+                .events()
+                .iter()
+                .map(|event| event.id.0)
+                .collect::<BTreeSet<_>>(),
             None => BTreeSet::new(),
         };
         let change = planned.get(&pool_id);
-        let mut ids: Vec<_> = ids.into_iter().filter(|id| active_events.contains(id) && !change.is_some_and(|change|
-            change.corrections.iter().any(|correction| correction.event.0 == *id && matches!(correction.change, super::operation_model::MovementChange::Void)))).collect();
+        let mut ids: Vec<_> = ids
+            .into_iter()
+            .filter(|id| {
+                active_events.contains(id)
+                    && !change.is_some_and(|change| {
+                        change.corrections.iter().any(|correction| {
+                            correction.event.0 == *id
+                                && matches!(
+                                    correction.change,
+                                    super::operation_model::MovementChange::Void
+                                )
+                        })
+                    })
+            })
+            .collect();
         if let Some(change) = change {
             for draft in &change.events {
-                if draft.external_identity.as_ref().and_then(|key| sources.get(key)).is_some_and(|source| source.line.source == original) {
-                    ids.push(draft.reserved_id.ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-a15e709cbce5"))?.0);
+                if draft
+                    .external_identity
+                    .as_ref()
+                    .and_then(|key| sources.get(key))
+                    .is_some_and(|source| source.line.source == original)
+                {
+                    ids.push(
+                        draft
+                            .reserved_id
+                            .ok_or_else(|| {
+                                crate::i18n::status(tonic::Code::DataLoss, "server-a15e709cbce5")
+                            })?
+                            .0,
+                    );
                 }
             }
         }
         let [id] = ids.as_slice() else {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-317a6e146fc7").into());
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-317a6e146fc7",
+            )
+            .into());
         };
         Some(EventId(*id))
     } else {
@@ -476,7 +710,11 @@ async fn derive_line(
             }],
             acquisition_order: EffectiveOrder {
                 time: source_time,
-                sequence: if source_time == effective { 0 } else { source_sequence },
+                sequence: if source_time == effective {
+                    0
+                } else {
+                    source_sequence
+                },
                 event: EventId(0),
             },
             mode: OpeningMode::AttachExistingQuantity,
@@ -493,22 +731,62 @@ async fn derive_line(
             }
         }
         BindingEffect::StockCount => {
-            if !counted_locations.insert((pool_id, location, header.unwrap_or(line).dependency.source)) {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e249541be01b").into());
+            if !counted_locations.insert((
+                pool_id,
+                location,
+                header.unwrap_or(line).dependency.source,
+            )) {
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-e249541be01b",
+                )
+                .into());
             }
-            let before = count_balance(tx, binding.schema_id, pool_id, active, effective, sequence, location, line.dependency.source, planned.get(&pool_id), sources, unprocessed, actor.role).await?;
+            let before = count_balance(
+                tx,
+                binding.schema_id,
+                pool_id,
+                active,
+                effective,
+                sequence,
+                location,
+                line.dependency.source,
+                planned.get(&pool_id),
+                sources,
+                unprocessed,
+                actor.role,
+            )
+            .await?;
             let surplus = if quantity > before {
                 let difference = super::allocation::subtract(quantity, before)?;
-                Some(CostPortion { quantity: difference, total: accepted_cost(binding, &line, &currency, difference)?, finality: CostFinality::Final })
+                Some(CostPortion {
+                    quantity: difference,
+                    total: accepted_cost(binding, &line, &currency, difference)?,
+                    finality: CostFinality::Final,
+                })
             } else {
                 if let Some(amount) = &binding.amount {
-                    if line.fields.get(&amount.physical).and_then(|value| value.as_ref()).and_then(FieldValue::text).is_some_and(|value| !value.is_empty()) {
-                        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-268832f0f3bf").into());
+                    if line
+                        .fields
+                        .get(&amount.physical)
+                        .and_then(|value| value.as_ref())
+                        .and_then(FieldValue::text)
+                        .is_some_and(|value| !value.is_empty())
+                    {
+                        return Err(crate::i18n::status(
+                            tonic::Code::InvalidArgument,
+                            "server-268832f0f3bf",
+                        )
+                        .into());
                     }
                 }
                 None
             };
-            Movement::StockCount { location, counted: quantity, surplus }
+            Movement::StockCount {
+                location,
+                counted: quantity,
+                surplus,
+            }
         }
         BindingEffect::Delivery | BindingEffect::Scrap => Movement::Issue {
             location,
@@ -545,12 +823,19 @@ async fn derive_line(
             quantity,
         },
         _ => {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-01e2b0bec2bb").into());
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-01e2b0bec2bb",
+            )
+            .into());
         }
     };
     let key = format!(
         "document:{}:{}:{}:{}",
-        binding.id, binding.source_table_id, line.dependency.source.row_id, line.dependency.revision
+        binding.id,
+        binding.source_table_id,
+        line.dependency.source.row_id,
+        line.dependency.revision
     );
     let evidence = SourceEvidence {
         binding: BindingDependency {
@@ -563,41 +848,71 @@ async fn derive_line(
         fields: line.snapshot(),
         header_fields: header.map(Record::snapshot).unwrap_or_default(),
     };
-    let draft = EventDraft { reserved_id: None, replaces: None,
+    let draft = EventDraft {
+        reserved_id: None,
+        replaces: None,
         effective,
         sequence,
         movement,
         external_identity: Some(key),
-        accounting_date: binding.accounting_date.as_ref().map(|column| {
-            date(&line, header, column).map(super::accounting::BusinessDate)
-        }).transpose()?,
+        accounting_date: binding
+            .accounting_date
+            .as_ref()
+            .map(|column| date(&line, header, column).map(super::accounting::BusinessDate))
+            .transpose()?,
     };
     Ok((pool_id, draft, evidence))
 }
 
 fn require_original(original: Option<EventId>) -> Result<EventId, Status> {
-    original.ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-67587f1c60ac"))
+    original
+        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-67587f1c60ac"))
 }
 
-fn accepted_cost(binding: &Binding, line: &Record, currency: &str, base_quantity: rust_decimal::Decimal) -> Result<crate::column_types::money::IsoMoney, Status> {
-    let column = binding.amount.as_ref().ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-61e422e63b76"))?;
+fn accepted_cost(
+    binding: &Binding,
+    line: &Record,
+    currency: &str,
+    base_quantity: rust_decimal::Decimal,
+) -> Result<crate::column_types::money::IsoMoney, Status> {
+    let column = binding.amount.as_ref().ok_or_else(|| {
+        crate::i18n::status(tonic::Code::FailedPrecondition, "server-61e422e63b76")
+    })?;
     if column.currency.as_deref() != Some(currency) {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5974caf2422a"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-5974caf2422a",
+        ));
     }
-    let amount = money_from_decimal(parse_decimal_exact(line.value(column)?).map_err(Status::invalid_argument)?, currency)
-        .map_err(Status::invalid_argument)?;
+    let amount = money_from_decimal(
+        parse_decimal_exact(line.value(column)?).map_err(Status::invalid_argument)?,
+        currency,
+    )
+    .map_err(Status::invalid_argument)?;
     match binding.amount_semantics {
         AmountSemantics::LineTotal => Ok(amount),
-        AmountSemantics::UnitCost => MoneyCalculation::from(amount).mul(base_quantity)
+        AmountSemantics::UnitCost => MoneyCalculation::from(amount)
+            .mul(base_quantity)
             .and_then(|amount| amount.mul(binding.units.denominator))
             .and_then(|amount| amount.div(binding.units.numerator))
-            .and_then(|amount| amount.finish(MoneyRounding::HalfUp)).map_err(Status::out_of_range),
+            .and_then(|amount| amount.finish(MoneyRounding::HalfUp))
+            .map_err(Status::out_of_range),
     }
 }
 
 async fn count_balance(
-    tx: &mut Transaction<'_, Postgres>, schema: i64, pool: i64, active: Option<i64>,
-    effective: EffectiveTime, sequence: u64, location: Location, source_line: RecordIdentity, planned: Option<&PoolChange>, sources: &BTreeMap<String, SourceEvidence>, unprocessed: &BTreeSet<EventId>, role: &str,
+    tx: &mut Transaction<'_, Postgres>,
+    schema: i64,
+    pool: i64,
+    active: Option<i64>,
+    effective: EffectiveTime,
+    sequence: u64,
+    location: Location,
+    source_line: RecordIdentity,
+    planned: Option<&PoolChange>,
+    sources: &BTreeMap<String, SourceEvidence>,
+    unprocessed: &BTreeSet<EventId>,
+    role: &str,
 ) -> Result<rust_decimal::Decimal, RefreshFailure> {
     let inputs = match active {
         Some(active) => {
@@ -605,7 +920,11 @@ async fn count_balance(
             calculation.snapshot.verify()?;
             calculation.snapshot.inputs().clone()
         }
-        None => super::snapshot::Inputs::new(operations::load_pool(tx, schema, pool, role).await?.0, vec![], vec![]),
+        None => super::snapshot::Inputs::new(
+            operations::load_pool(tx, schema, pool, role).await?.0,
+            vec![],
+            vec![],
+        ),
     };
     let replaced: Vec<i64> = sqlx::query_scalar("SELECT id FROM inventory_events WHERE schema_id = $1 AND pool_id = $2 AND source_table_id = $3 AND source_row_id = $4")
         .bind(schema).bind(pool).bind(source_line.table_id).bind(source_line.row_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
@@ -614,49 +933,94 @@ async fn count_balance(
     if let Some(planned) = planned {
         super::movement_corrections::revise(active, &mut events, &mut costs, &planned.corrections)?;
         for draft in &planned.events {
-            let id = draft.reserved_id.ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-a15e709cbce5"))?;
-            events.push(Event { id, order: EffectiveOrder { time: draft.effective, sequence: draft.sequence, event: id }, movement: draft.movement.clone() });
+            let id = draft
+                .reserved_id
+                .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-a15e709cbce5"))?;
+            events.push(Event {
+                id,
+                order: EffectiveOrder {
+                    time: draft.effective,
+                    sequence: draft.sequence,
+                    event: id,
+                },
+                movement: draft.movement.clone(),
+            });
         }
     }
-    events.retain(|event| !replaced.contains(&event.id.0) && !unprocessed.contains(&event.id) && (event.order.time, event.order.sequence) <= (effective, sequence));
+    events.retain(|event| {
+        !replaced.contains(&event.id.0)
+            && !unprocessed.contains(&event.id)
+            && (event.order.time, event.order.sequence) <= (effective, sequence)
+    });
     let ids: BTreeSet<_> = events.iter().map(|event| event.id).collect();
     costs.retain(|cost| ids.contains(&cost.receipt));
-    let before = match super::snapshot::Inputs::new(inputs.pool().clone(), events, costs).evaluate_attributed() {
+    let before = match super::snapshot::Inputs::new(inputs.pool().clone(), events, costs)
+        .evaluate_attributed()
+    {
         Ok(result) => result,
         Err(error) => {
             let mut targets = Vec::new();
             if let Some(event) = error.event {
-                let pending_source = planned.and_then(|plan| plan.events.iter().find(|draft| draft.reserved_id == Some(event)))
-                    .and_then(|draft| draft.external_identity.as_ref()).and_then(|identity| sources.get(identity))
+                let pending_source = planned
+                    .and_then(|plan| {
+                        plan.events
+                            .iter()
+                            .find(|draft| draft.reserved_id == Some(event))
+                    })
+                    .and_then(|draft| draft.external_identity.as_ref())
+                    .and_then(|identity| sources.get(identity))
                     .or_else(|| sources.get(&format!("correction:{}", event.0)));
                 targets = match pending_source {
                     Some(source) => source_targets(source, WarningRole::FailedDocument),
                     None => event_targets(tx, schema, event, WarningRole::FailedDocument).await?,
                 };
             }
-            return Err(RefreshFailure { status: error.status, targets, reason: error.reason.into() });
+            return Err(RefreshFailure {
+                status: error.status,
+                targets,
+                reason: error.reason.into(),
+            });
         }
     };
     Ok(before.physical.get(&location).copied().unwrap_or_default())
 }
 
-fn finality(binding: &Binding, line: &Record, header: Option<&Record>) -> Result<CostFinality, Status> {
-    let Some(column) = &binding.provisional else { return Ok(CostFinality::Final); };
+fn finality(
+    binding: &Binding,
+    line: &Record,
+    header: Option<&Record>,
+) -> Result<CostFinality, Status> {
+    let Some(column) = &binding.provisional else {
+        return Ok(CostFinality::Final);
+    };
     match value(line, header, column)? {
         "false" => Ok(CostFinality::Final),
         "true" => {
-            let reason = binding.estimate_reason.as_ref().ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-b71307f41058"))?;
-            let estimate_date = binding.estimate_date.as_ref().ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-cac2afa81930"))?;
+            let reason = binding.estimate_reason.as_ref().ok_or_else(|| {
+                crate::i18n::status(tonic::Code::FailedPrecondition, "server-b71307f41058")
+            })?;
+            let estimate_date = binding.estimate_date.as_ref().ok_or_else(|| {
+                crate::i18n::status(tonic::Code::FailedPrecondition, "server-cac2afa81930")
+            })?;
             let reason = value(line, header, reason)?;
-            if reason.trim().is_empty() || reason.len() > 2048 || reason.chars().any(char::is_control) {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1bc337383407"));
+            if reason.trim().is_empty()
+                || reason.len() > 2048
+                || reason.chars().any(char::is_control)
+            {
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-1bc337383407",
+                ));
             }
             Ok(CostFinality::Provisional {
                 reason: reason.to_owned(),
                 estimated_on: date(line, header, estimate_date)?,
             })
         }
-        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9b0091f6dca0")),
+        _ => Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-9b0091f6dca0",
+        )),
     }
 }
 
@@ -671,7 +1035,9 @@ fn location(
             let record = if column.table_id == line.dependency.source.table_id {
                 line
             } else {
-                header.ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-7b96a0f694f1"))?
+                header.ok_or_else(|| {
+                    crate::i18n::status(tonic::Code::FailedPrecondition, "server-7b96a0f694f1")
+                })?
             };
             Ok(Location::Site(identity(record, column)?))
         }
@@ -684,48 +1050,102 @@ fn location_value(
     header: Option<&Record>,
 ) -> Result<Location, Status> {
     if column.is_none() {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-c872b1505f03"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-c872b1505f03",
+        ));
     }
     location(column, line, header)
 }
 
-
-fn evidence(binding: &Binding, revision: i64, fingerprint: &str, line: &Record, header: Option<&Record>) -> SourceEvidence {
+fn evidence(
+    binding: &Binding,
+    revision: i64,
+    fingerprint: &str,
+    line: &Record,
+    header: Option<&Record>,
+) -> SourceEvidence {
     SourceEvidence {
-        binding: BindingDependency { binding_id: binding.id, accepted_revision_id: revision, fingerprint: fingerprint.to_owned() },
-        line: line.dependency.clone(), header: header.map(|record| record.dependency.clone()),
-        fields: line.snapshot(), header_fields: header.map(Record::snapshot).unwrap_or_default(),
+        binding: BindingDependency {
+            binding_id: binding.id,
+            accepted_revision_id: revision,
+            fingerprint: fingerprint.to_owned(),
+        },
+        line: line.dependency.clone(),
+        header: header.map(|record| record.dependency.clone()),
+        fields: line.snapshot(),
+        header_fields: header.map(Record::snapshot).unwrap_or_default(),
     }
 }
 
 async fn active_source(
-    tx: &mut Transaction<'_, Postgres>, schema: i64, binding: i64, source: RecordIdentity,
+    tx: &mut Transaction<'_, Postgres>,
+    schema: i64,
+    binding: i64,
+    source: RecordIdentity,
 ) -> Result<Option<(i64, i64, Event, SourceEvidence)>, Status> {
     let rows: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT event.id, event.pool_id FROM inventory_events event WHERE event.schema_id = $1 AND event.binding_id = $2 AND event.source_table_id = $3 AND event.source_row_id = $4 ORDER BY event.id DESC",
     ).bind(schema).bind(binding).bind(source.table_id).bind(source.row_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let mut found = None;
     for (id, pool) in rows {
-        let active: Option<i64> = sqlx::query_scalar("SELECT active_calculation_id FROM inventory_pools WHERE schema_id = $1 AND id = $2")
-            .bind(schema).bind(pool).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        let Some(active) = active else { continue; };
+        let active: Option<i64> = sqlx::query_scalar(
+            "SELECT active_calculation_id FROM inventory_pools WHERE schema_id = $1 AND id = $2",
+        )
+        .bind(schema)
+        .bind(pool)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        let Some(active) = active else {
+            continue;
+        };
         let calculation = super::calculation::load(&mut **tx, schema, pool, active).await?;
-        let Some(event) = calculation.snapshot.inputs().events().iter().find(|event| event.id.0 == id) else { continue; };
+        let Some(event) = calculation
+            .snapshot
+            .inputs()
+            .events()
+            .iter()
+            .find(|event| event.id.0 == id)
+        else {
+            continue;
+        };
         let saved: serde_json::Value = sqlx::query_scalar(
             "SELECT COALESCE((SELECT evidence->'source' FROM inventory_movement_revisions WHERE event_id = event.id ORDER BY id DESC LIMIT 1), source_snapshot->'source') FROM inventory_events event WHERE id = $1 AND schema_id = $2",
         ).bind(id).bind(schema).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        if found.is_some() { return Err(crate::i18n::status(tonic::Code::DataLoss, "server-315e09cec906")); }
-        let mut event = event.clone();
-        if let Some(revision) = calculation.snapshot.inputs().cost_revisions().iter().rev().find(|revision| revision.receipt == event.id) {
-            if let Movement::Receipt { portions, .. } = &mut event.movement { *portions = revision.portions.clone(); }
+        if found.is_some() {
+            return Err(crate::i18n::status(
+                tonic::Code::DataLoss,
+                "server-315e09cec906",
+            ));
         }
-        found = Some((pool, active, event, serde_json::from_value(saved).map_err(crate::error::internal)?));
+        let mut event = event.clone();
+        if let Some(revision) = calculation
+            .snapshot
+            .inputs()
+            .cost_revisions()
+            .iter()
+            .rev()
+            .find(|revision| revision.receipt == event.id)
+        {
+            if let Movement::Receipt { portions, .. } = &mut event.movement {
+                *portions = revision.portions.clone();
+            }
+        }
+        found = Some((
+            pool,
+            active,
+            event,
+            serde_json::from_value(saved).map_err(crate::error::internal)?,
+        ));
     }
     Ok(found)
 }
 
 pub(super) async fn refresh_sources(
-    tx: &mut Transaction<'_, Postgres>, actor: &OperationContext<'_>, schema: i64,
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &OperationContext<'_>,
+    schema: i64,
 ) -> Result<(), RefreshFailure> {
     let mut current_line = None;
     let mut current_header = None;
@@ -863,8 +1283,17 @@ pub(super) async fn refresh_sources(
     Ok::<(), RefreshFailure>(())
     }.await;
     result.map_err(|error| {
-        if error.targets.is_empty() && !matches!(error.reason, WarningReason::InvalidValuation | WarningReason::InsufficientStock | WarningReason::ExcessReturn) {
-            if let Some(line) = current_line { return error.document(line, current_header); }
+        if error.targets.is_empty()
+            && !matches!(
+                error.reason,
+                WarningReason::InvalidValuation
+                    | WarningReason::InsufficientStock
+                    | WarningReason::ExcessReturn
+            )
+        {
+            if let Some(line) = current_line {
+                return error.document(line, current_header);
+            }
         }
         error
     })

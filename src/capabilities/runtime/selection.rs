@@ -39,11 +39,15 @@ pub(crate) async fn for_profile(
     profile_name: &str,
 ) -> Result<CapabilityRegistry, Status> {
     let mut tx = pool.begin().await.map_err(|error| {
-        crate::error::internal(format!("Failed to start module selection transaction: {error}"))
+        crate::error::internal(format!(
+            "Failed to start module selection transaction: {error}"
+        ))
     })?;
     let selected = for_profile_on(&mut tx, profile_name).await?;
     tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to finish module selection transaction: {error}"))
+        crate::error::internal(format!(
+            "Failed to finish module selection transaction: {error}"
+        ))
     })?;
     Ok(selected)
 }
@@ -86,11 +90,15 @@ pub(crate) async fn for_schema(
     schema_id: i64,
 ) -> Result<CapabilityRegistry, Status> {
     let mut tx = pool.begin().await.map_err(|error| {
-        crate::error::internal(format!("Failed to start module selection transaction: {error}"))
+        crate::error::internal(format!(
+            "Failed to start module selection transaction: {error}"
+        ))
     })?;
     let selected = for_schema_on(&mut tx, schema_id).await?;
     tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to finish module selection transaction: {error}"))
+        crate::error::internal(format!(
+            "Failed to finish module selection transaction: {error}"
+        ))
     })?;
     Ok(selected)
 }
@@ -135,11 +143,15 @@ pub(crate) async fn for_table(
     table_definition_id: i64,
 ) -> Result<CapabilityRegistry, Status> {
     let mut tx = pool.begin().await.map_err(|error| {
-        crate::error::internal(format!("Failed to start module selection transaction: {error}"))
+        crate::error::internal(format!(
+            "Failed to start module selection transaction: {error}"
+        ))
     })?;
     let selected = for_table_on(&mut tx, table_definition_id).await?;
     tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to finish module selection transaction: {error}"))
+        crate::error::internal(format!(
+            "Failed to finish module selection transaction: {error}"
+        ))
     })?;
     Ok(selected)
 }
@@ -149,8 +161,18 @@ pub(crate) async fn require_enabled_on(
     profile_name: &str,
     module: &str,
 ) -> Result<(), Status> {
-    if !for_profile_on(connection, profile_name).await?.contains(module) {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-6510a59da499", &[("v0", format!("{}", module)), ("v1", format!("{}", profile_name))]));
+    if !for_profile_on(connection, profile_name)
+        .await?
+        .contains(module)
+    {
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-6510a59da499",
+            &[
+                ("v0", format!("{}", module)),
+                ("v1", format!("{}", profile_name)),
+            ],
+        ));
     }
     Ok(())
 }
@@ -161,7 +183,14 @@ pub(crate) async fn require_enabled(
     module: &str,
 ) -> Result<(), Status> {
     if !for_profile(pool, profile_name).await?.contains(module) {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-6510a59da499", &[("v0", format!("{}", module)), ("v1", format!("{}", profile_name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-6510a59da499",
+            &[
+                ("v0", format!("{}", module)),
+                ("v1", format!("{}", profile_name)),
+            ],
+        ));
     }
     Ok(())
 }

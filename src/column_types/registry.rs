@@ -64,7 +64,10 @@ impl ColumnTypeSpec {
     }
 
     pub(crate) const fn requiring_modules(self, required_modules: &'static [&'static str]) -> Self {
-        Self { required_modules, ..self }
+        Self {
+            required_modules,
+            ..self
+        }
     }
 
     pub(crate) const fn in_group(self, group: &'static str) -> Self {
@@ -134,9 +137,7 @@ impl ColumnTypeSpec {
             TypeSpelling::Bare => normalized == self.name,
             TypeSpelling::Link => normalized
                 .strip_prefix(self.name)
-                .is_some_and(|arguments| {
-                    arguments.starts_with('(') && arguments.ends_with(')')
-                }),
+                .is_some_and(|arguments| arguments.starts_with('(') && arguments.ends_with(')')),
         }
     }
 }
@@ -153,9 +154,15 @@ pub(crate) const CORE_COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::declarable("email_address").projection_atomic(),
     ColumnTypeSpec::declarable("duration").projection_atomic(),
     ColumnTypeSpec::declarable("period").projection_atomic(),
-    ColumnTypeSpec::declarable("numeric").projection_atomic().quantity_ledger(),
-    ColumnTypeSpec::declarable("int").projection_atomic().quantity_ledger(),
-    ColumnTypeSpec::declarable("bigint").projection_atomic().quantity_ledger(),
+    ColumnTypeSpec::declarable("numeric")
+        .projection_atomic()
+        .quantity_ledger(),
+    ColumnTypeSpec::declarable("int")
+        .projection_atomic()
+        .quantity_ledger(),
+    ColumnTypeSpec::declarable("bigint")
+        .projection_atomic()
+        .quantity_ledger(),
     ColumnTypeSpec::declarable("money")
         .projection_atomic()
         .with_currency()
@@ -164,14 +171,30 @@ pub(crate) const CORE_COLUMN_TYPES: &[ColumnTypeSpec] = &[
         spelling: TypeSpelling::Link,
         ..ColumnTypeSpec::declarable(LINK_FIELD_TYPE)
     },
-    ColumnTypeSpec::declarable("date").projection_atomic().in_group("temporal"),
-    ColumnTypeSpec::declarable("time").projection_atomic().in_group("temporal"),
-    ColumnTypeSpec::declarable("instant").projection_atomic().in_group("temporal"),
-    ColumnTypeSpec::declarable("raw_datetime").projection_atomic().in_group("temporal"),
-    ColumnTypeSpec::declarable("gtin_8").projection_atomic().in_group("gtin"),
-    ColumnTypeSpec::declarable("gtin_12").projection_atomic().in_group("gtin"),
-    ColumnTypeSpec::declarable("gtin_13").projection_atomic().in_group("gtin"),
-    ColumnTypeSpec::declarable("gtin_14").projection_atomic().in_group("gtin"),
+    ColumnTypeSpec::declarable("date")
+        .projection_atomic()
+        .in_group("temporal"),
+    ColumnTypeSpec::declarable("time")
+        .projection_atomic()
+        .in_group("temporal"),
+    ColumnTypeSpec::declarable("instant")
+        .projection_atomic()
+        .in_group("temporal"),
+    ColumnTypeSpec::declarable("raw_datetime")
+        .projection_atomic()
+        .in_group("temporal"),
+    ColumnTypeSpec::declarable("gtin_8")
+        .projection_atomic()
+        .in_group("gtin"),
+    ColumnTypeSpec::declarable("gtin_12")
+        .projection_atomic()
+        .in_group("gtin"),
+    ColumnTypeSpec::declarable("gtin_13")
+        .projection_atomic()
+        .in_group("gtin"),
+    ColumnTypeSpec::declarable("gtin_14")
+        .projection_atomic()
+        .in_group("gtin"),
     ColumnTypeSpec::generated("phone_extension"),
     ColumnTypeSpec::generated("phone_type"),
     ColumnTypeSpec::generated("phone_country"),
@@ -183,12 +206,15 @@ pub(crate) const CORE_COLUMN_TYPES: &[ColumnTypeSpec] = &[
 ];
 
 pub(crate) fn column_type_catalog() -> Vec<&'static ColumnTypeSpec> {
-    CORE_COLUMN_TYPES.iter().chain(crate::capabilities::registry().column_types()).collect()
+    CORE_COLUMN_TYPES
+        .iter()
+        .chain(crate::capabilities::registry().column_types())
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{column_type_catalog, ColumnTypeSpec, TypeSpelling};
+    use super::{ColumnTypeSpec, TypeSpelling, column_type_catalog};
     use crate::table_definition::models::{
         GeneratedAliases, PREDEFINED_FIELD_TYPES, expand_generated_columns,
         validate_ledger_configuration,
@@ -239,8 +265,10 @@ mod tests {
     fn declarable_is_the_negation_of_what_expansion_refuses() {
         for spec in column_type_catalog() {
             let field_type = spelled(spec);
-            let expanded =
-                expand_generated_columns(vec![column(&field_type, &field_type)], &GeneratedAliases::default());
+            let expanded = expand_generated_columns(
+                vec![column(&field_type, &field_type)],
+                &GeneratedAliases::default(),
+            );
             assert_eq!(
                 expanded.is_ok(),
                 spec.declarable,
@@ -281,8 +309,16 @@ mod tests {
     #[test]
     fn compound_types_leave_no_column_of_their_own_name() {
         for spec in column_type_catalog().iter().filter(|spec| spec.compound) {
-            let expanded = expand_generated_columns(vec![column(spec.name, spec.name)], &GeneratedAliases::default()).unwrap();
-            assert!(!expanded.iter().any(|column| column.definition.name == spec.name));
+            let expanded = expand_generated_columns(
+                vec![column(spec.name, spec.name)],
+                &GeneratedAliases::default(),
+            )
+            .unwrap();
+            assert!(
+                !expanded
+                    .iter()
+                    .any(|column| column.definition.name == spec.name)
+            );
             assert!(expanded.len() > 1);
         }
     }

@@ -23,7 +23,10 @@ pub(super) async fn run(
     let end = model::date(&input.through_date)?;
     let start = model::date(&binding.ledger_start_date)?;
     if end < start {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-fd9df20f70d3"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-fd9df20f70d3",
+        ));
     }
     let mut ledger = Vec::new();
     let mut source_count = 0;
@@ -47,13 +50,19 @@ pub(super) async fn run(
                 continue;
             }
             if record.currency != binding.currency {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-eeb690d8e362"));
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-eeb690d8e362",
+                ));
             }
             ledger.push(record);
         }
     }
     if source_count == 0 {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-3340b2f5aa71"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-3340b2f5aa71",
+        ));
     }
     let mut fingerprint = binding.encode_to_vec();
     for record in &ledger {
@@ -64,8 +73,10 @@ pub(super) async fn run(
     let rows = sqlx::query("SELECT id, statement, issues FROM bank_statements WHERE schema_id = $1 AND binding_id = $2 AND from_date >= $3 AND to_date <= $4 ORDER BY from_date, to_date, id")
         .bind(schema).bind(model::id(&binding.id)?).bind(start.to_sqlx()).bind(end.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     let opening = model::decimal(&binding.ledger_opening_balance)?;
-    let closing =
-        model::sum(&binding.currency, std::iter::once(opening).chain(ledger.iter().map(|record| record.amount)))?;
+    let closing = model::sum(
+        &binding.currency,
+        std::iter::once(opening).chain(ledger.iter().map(|record| record.amount)),
+    )?;
     let mut report = api::Reconciliation {
         binding_id: binding.id.clone(),
         through_date: input.through_date.clone(),
@@ -90,10 +101,18 @@ pub(super) async fn run(
         if from > expected {
             report.issues.push(model::issue(
                 api::IssueKind::StatementGap,
-                crate::i18n::text_args("server-bank-coverage-gap", &[
-                    ("from", expected.to_string()),
-                    ("to", from.yesterday().map_err(crate::error::internal)?.to_string()),
-                ]),
+                crate::i18n::text_args(
+                    "server-bank-coverage-gap",
+                    &[
+                        ("from", expected.to_string()),
+                        (
+                            "to",
+                            from.yesterday()
+                                .map_err(crate::error::internal)?
+                                .to_string(),
+                        ),
+                    ],
+                ),
                 true,
             ));
         }
@@ -109,7 +128,8 @@ pub(super) async fn run(
             issue.blocking = true;
             report.issues.push(issue);
         }
-        let ledger_opening = model::sum(&binding.currency,
+        let ledger_opening = model::sum(
+            &binding.currency,
             std::iter::once(opening).chain(
                 ledger
                     .iter()
@@ -117,7 +137,8 @@ pub(super) async fn run(
                     .map(|record| record.amount),
             ),
         )?;
-        let ledger_closing = model::sum(&binding.currency,
+        let ledger_closing = model::sum(
+            &binding.currency,
             std::iter::once(ledger_opening).chain(
                 ledger
                     .iter()
@@ -127,25 +148,43 @@ pub(super) async fn run(
                     .map(|record| record.amount),
             ),
         )?;
-        if !model::money(model::decimal(&statement.opening_balance)?, &binding.currency)?
-            .eq(&model::money(ledger_opening, &binding.currency)?).map_err(Status::out_of_range)? {
+        if !model::money(
+            model::decimal(&statement.opening_balance)?,
+            &binding.currency,
+        )?
+        .eq(&model::money(ledger_opening, &binding.currency)?)
+        .map_err(Status::out_of_range)?
+        {
             report.issues.push(model::issue(
                 api::IssueKind::BalanceDifference,
-                crate::i18n::text_args("server-bank-opening-difference", &[
-                    ("reference", statement.bank_reference.clone()), ("bank", statement.opening_balance.clone()),
-                    ("ledger", ledger_opening.to_string()),
-                ]),
+                crate::i18n::text_args(
+                    "server-bank-opening-difference",
+                    &[
+                        ("reference", statement.bank_reference.clone()),
+                        ("bank", statement.opening_balance.clone()),
+                        ("ledger", ledger_opening.to_string()),
+                    ],
+                ),
                 true,
             ));
         }
-        if !model::money(model::decimal(&statement.closing_balance)?, &binding.currency)?
-            .eq(&model::money(ledger_closing, &binding.currency)?).map_err(Status::out_of_range)? {
+        if !model::money(
+            model::decimal(&statement.closing_balance)?,
+            &binding.currency,
+        )?
+        .eq(&model::money(ledger_closing, &binding.currency)?)
+        .map_err(Status::out_of_range)?
+        {
             report.issues.push(model::issue(
                 api::IssueKind::BalanceDifference,
-                crate::i18n::text_args("server-bank-closing-difference", &[
-                    ("reference", statement.bank_reference.clone()), ("bank", statement.closing_balance.clone()),
-                    ("ledger", ledger_closing.to_string()),
-                ]),
+                crate::i18n::text_args(
+                    "server-bank-closing-difference",
+                    &[
+                        ("reference", statement.bank_reference.clone()),
+                        ("bank", statement.closing_balance.clone()),
+                        ("ledger", ledger_closing.to_string()),
+                    ],
+                ),
                 true,
             ));
         }
@@ -180,7 +219,10 @@ pub(super) async fn run(
                     entry_id: entry.id.clone(),
                     ..model::issue(
                         kind,
-                        crate::i18n::text_args("server-bank-transaction-unmatched", &[("id", entry.id.clone())]),
+                        crate::i18n::text_args(
+                            "server-bank-transaction-unmatched",
+                            &[("id", entry.id.clone())],
+                        ),
                         true,
                     )
                 });
@@ -205,10 +247,9 @@ pub(super) async fn run(
                     && matching.state == api::MatchState::Confirmed as i32
             }) {
                 for allocation in &matching.allocations {
-                    let reference = allocation
-                        .record
-                        .as_ref()
-                        .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-ae0f8bb7b39b"))?;
+                    let reference = allocation.record.as_ref().ok_or_else(|| {
+                        crate::i18n::status(tonic::Code::DataLoss, "server-ae0f8bb7b39b")
+                    })?;
                     let key = (reference.table_id.clone(), reference.row_id.clone());
                     let amount = model::decimal(&allocation.amount)?;
                     let current = statement_ledger.entry(key.clone()).or_default();
@@ -223,7 +264,15 @@ pub(super) async fn run(
                             && record.date >= statement.from_date
                             && record.date <= statement.to_date
                     }) {
-                        report.issues.push(api::Issue { entry_id: entry.id.clone(), record_id: reference.row_id.clone(), ..model::issue(api::IssueKind::MissingLedger, crate::i18n::text("server-7cfe2e6fa3c5"), true) });
+                        report.issues.push(api::Issue {
+                            entry_id: entry.id.clone(),
+                            record_id: reference.row_id.clone(),
+                            ..model::issue(
+                                api::IssueKind::MissingLedger,
+                                crate::i18n::text("server-7cfe2e6fa3c5"),
+                                true,
+                            )
+                        });
                     }
                 }
             }
@@ -251,10 +300,14 @@ pub(super) async fn run(
                     record_id: record.reference.row_id.clone(),
                     ..model::issue(
                         kind,
-                        crate::i18n::text_args("server-bank-allocation-difference", &[
-                            ("id", record.reference.row_id.clone()), ("record", record_amount.amount().to_string()),
-                            ("allocated", amount.to_string()),
-                        ]),
+                        crate::i18n::text_args(
+                            "server-bank-allocation-difference",
+                            &[
+                                ("id", record.reference.row_id.clone()),
+                                ("record", record_amount.amount().to_string()),
+                                ("allocated", amount.to_string()),
+                            ],
+                        ),
                         true,
                     )
                 });
@@ -288,7 +341,7 @@ pub(super) async fn run(
             });
         }
     }
-    report.source_fingerprint = model::sha256(&fingerprint);
+    report.source_fingerprint = crate::digest::sha256_hex(&fingerprint);
     let id: i64 = sqlx::query_scalar("INSERT INTO bank_reconciliation_runs (schema_id, binding_id, report, actor) VALUES ($1, $2, $3, $4) RETURNING id")
         .bind(schema).bind(model::id(&binding.id)?).bind(report.encode_to_vec()).bind(actor).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     report.id = id.to_string();

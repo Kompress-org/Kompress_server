@@ -12,8 +12,8 @@ use std::collections::HashMap;
 use tokio::sync::mpsc;
 
 use server::search::IndexCommand;
-use server::steel::execution::{self, Value};
 use server::steel::builtins::functions::{ScriptValue, SteelContext};
+use server::steel::execution::{self, Value};
 use server::table_definition::post_table_definition;
 use server::table_script::post_table_script;
 use server::tables_data::post_table_data;
@@ -79,7 +79,9 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
         columns: vec![
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -87,7 +89,9 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
                 field_type: "numeric".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -95,7 +99,9 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
                 field_type: "int".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -103,7 +109,9 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
                 field_type: "numeric".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -477,7 +485,9 @@ async fn test_advanced_math_functions(pool: sqlx::PgPool) {
         profile_name: "test_advanced_math".to_string(),
         table_name: "calculations".to_string(),
         columns: vec![
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -485,7 +495,9 @@ async fn test_advanced_math_functions(pool: sqlx::PgPool) {
                 field_type: "numeric".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -493,7 +505,9 @@ async fn test_advanced_math_functions(pool: sqlx::PgPool) {
                 field_type: "numeric".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -594,7 +608,9 @@ async fn test_financial_calculations(pool: sqlx::PgPool) {
         profile_name: "test_financial".to_string(),
         table_name: "finance".to_string(),
         columns: vec![
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -602,7 +618,9 @@ async fn test_financial_calculations(pool: sqlx::PgPool) {
                 field_type: "numeric".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -610,7 +628,9 @@ async fn test_financial_calculations(pool: sqlx::PgPool) {
                 field_type: "numeric".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -618,7 +638,9 @@ async fn test_financial_calculations(pool: sqlx::PgPool) {
                 field_type: "numeric".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -626,7 +648,9 @@ async fn test_financial_calculations(pool: sqlx::PgPool) {
                 field_type: "numeric".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,

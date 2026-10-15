@@ -1,5 +1,4 @@
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 use tonic::Status;
 
@@ -28,10 +27,15 @@ pub(super) struct Settings {
 
 impl Settings {
     pub async fn load(connection: &mut PgConnection, schema_id: i64) -> Result<Self, Status> {
-        Self::load_attributed(connection, schema_id).await.map_err(Into::into)
+        Self::load_attributed(connection, schema_id)
+            .await
+            .map_err(Into::into)
     }
 
-    pub async fn load_attributed(connection: &mut PgConnection, schema_id: i64) -> Result<Self, RefreshFailure> {
+    pub async fn load_attributed(
+        connection: &mut PgConnection,
+        schema_id: i64,
+    ) -> Result<Self, RefreshFailure> {
         let invalid = |status, reason| RefreshFailure::configuration(status, reason, Vec::new());
         let rows = sqlx::query(
             "SELECT id, currency, costing_policy, temporal_precision, cutover_date,
@@ -39,7 +43,10 @@ impl Settings {
              FROM inventory_settings WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
         ).bind(schema_id).fetch_all(connection).await.map_err(crate::error::internal)?;
         if rows.len() != 1 {
-            return Err(invalid(crate::i18n::status(tonic::Code::FailedPrecondition, "server-51143da09097"), WarningReason::SettingsCardinality));
+            return Err(invalid(
+                crate::i18n::status(tonic::Code::FailedPrecondition, "server-51143da09097"),
+                WarningReason::SettingsCardinality,
+            ));
         }
         let row = &rows[0];
         let text = |column: &str| {
@@ -47,8 +54,14 @@ impl Settings {
                 .map_err(crate::error::internal)
         };
         let currency = text("currency")?;
-        require_iso_currency_code(&currency).map_err(|message| invalid(Status::invalid_argument(message), WarningReason::InvalidCurrency))?;
-        let precision = TemporalPrecision::parse(&text("temporal_precision")?).map_err(|status| invalid(status, WarningReason::InvalidTemporalPrecision))?;
+        require_iso_currency_code(&currency).map_err(|message| {
+            invalid(
+                Status::invalid_argument(message),
+                WarningReason::InvalidCurrency,
+            )
+        })?;
+        let precision = TemporalPrecision::parse(&text("temporal_precision")?)
+            .map_err(|status| invalid(status, WarningReason::InvalidTemporalPrecision))?;
         let date: Option<jiff_sqlx::Date> = row
             .try_get("cutover_date")
             .map_err(crate::error::internal)?;
@@ -61,18 +74,24 @@ impl Settings {
                 EffectiveTime::Instant(instant.to_jiff())
             }
             _ => {
-                return Err(invalid(crate::i18n::status(tonic::Code::InvalidArgument, "server-a6b5e57920ca"), WarningReason::InvalidStartDate));
+                return Err(invalid(
+                    crate::i18n::status(tonic::Code::InvalidArgument, "server-a6b5e57920ca"),
+                    WarningReason::InvalidStartDate,
+                ));
             }
         };
         Ok(Self {
             id: row.try_get("id").map_err(crate::error::internal)?,
             schema_id,
             currency,
-            costing: CostingPolicy::parse(&text("costing_policy")?).map_err(|status| invalid(status, WarningReason::InvalidCostingPolicy))?,
+            costing: CostingPolicy::parse(&text("costing_policy")?)
+                .map_err(|status| invalid(status, WarningReason::InvalidCostingPolicy))?,
             precision,
             cutover,
-            provisional_closure: ProvisionalClosure::parse(&text("provisional_closure")?).map_err(|status| invalid(status, WarningReason::InvalidClosurePolicy))?,
-            closed_period: ClosedPeriodTreatment::parse(&text("closed_period_treatment")?).map_err(|status| invalid(status, WarningReason::InvalidClosurePolicy))?,
+            provisional_closure: ProvisionalClosure::parse(&text("provisional_closure")?)
+                .map_err(|status| invalid(status, WarningReason::InvalidClosurePolicy))?,
+            closed_period: ClosedPeriodTreatment::parse(&text("closed_period_treatment")?)
+                .map_err(|status| invalid(status, WarningReason::InvalidClosurePolicy))?,
             sales_enabled: row
                 .try_get("sales_enabled")
                 .map_err(crate::error::internal)?,
@@ -126,11 +145,16 @@ pub(super) async fn row(
                 _ => false,
             };
             if used {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b6c9b443c6da"));
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-b6c9b443c6da",
+                ));
             }
             if context.table.table_name == tables::BINDINGS {
-                crate::capabilities::for_schema_on(&mut **tx, schema_id).await?
-                    .guard_inventory_binding_removal(&mut **tx, schema_id, id).await?;
+                crate::capabilities::for_schema_on(&mut **tx, schema_id)
+                    .await?
+                    .guard_inventory_binding_removal(&mut **tx, schema_id, id)
+                    .await?;
             }
         }
         return Ok(());
@@ -153,11 +177,14 @@ pub(super) async fn row(
     .await
     .map_err(crate::error::internal)?;
     if name.trim().is_empty() || name.len() > 2048 || name.chars().any(char::is_control) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9aba3f33f196"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-9aba3f33f196",
+        ));
     }
-    let actor = context.actor_id.ok_or_else(|| {
-        crate::i18n::status(tonic::Code::Unauthenticated, "server-19d37a41c05c")
-    })?;
+    let actor = context
+        .actor_id
+        .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-19d37a41c05c"))?;
     let settings = Settings::load(&mut **tx, schema_id).await?;
     validate_connections(tx, &settings, context.table.profile_name).await?;
     if table == tables::SETTINGS {
@@ -172,9 +199,9 @@ pub(super) async fn row(
         .await
         .map_err(crate::error::internal)?;
         if history {
-            let previous = previous.as_ref().ok_or_else(|| {
-                crate::i18n::status(tonic::Code::DataLoss, "server-e1dbea794330")
-            })?;
+            let previous = previous
+                .as_ref()
+                .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-e1dbea794330"))?;
             for field in [
                 "currency",
                 "costing_policy",
@@ -182,13 +209,23 @@ pub(super) async fn row(
                 "cutover",
             ] {
                 if previous.get(field) != snapshot.get(field) {
-                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-229b4abb7f00"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::FailedPrecondition,
+                        "server-229b4abb7f00",
+                    ));
                 }
             }
-            if settings.accounting_enabled && previous.get("accounting_enabled") != Some(&Value::Bool(true)) {
+            if settings.accounting_enabled
+                && previous.get("accounting_enabled") != Some(&Value::Bool(true))
+            {
                 let valued: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_pools WHERE schema_id = $1 AND active_calculation_id IS NOT NULL)")
                     .bind(schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-                if valued { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-16145735bb47")); }
+                if valued {
+                    return Err(crate::i18n::status(
+                        tonic::Code::FailedPrecondition,
+                        "server-16145735bb47",
+                    ));
+                }
             }
         }
         sqlx::query(
@@ -198,6 +235,7 @@ pub(super) async fn row(
             .bind(fingerprint(&snapshot)?).bind(snapshot).bind(actor).execute(&mut **tx).await.map_err(crate::error::internal)?;
     } else {
         let binding = Binding::load(&mut **tx, schema_id, id).await?;
+        authorize_binding_tables(tx, actor, &binding).await?;
         let fingerprint = binding.fingerprint()?;
         let history: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_events WHERE schema_id = $1 AND binding_id = $2)")
             .bind(schema_id).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
@@ -205,7 +243,10 @@ pub(super) async fn row(
             let previous: Option<String> = sqlx::query_scalar("SELECT fingerprint FROM inventory_binding_revisions WHERE schema_id = $1 AND binding_id = $2 ORDER BY id DESC LIMIT 1")
                 .bind(schema_id).bind(id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
             if previous.as_deref() != Some(fingerprint.as_str()) {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-71895357d96a"));
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-71895357d96a",
+                ));
             }
         }
         if binding.enabled && binding.preflight_fingerprint.as_deref() != Some(fingerprint.as_str())
@@ -246,30 +287,41 @@ pub(super) async fn validate_bindings(
         if binding.enabled
             && binding.preflight_fingerprint.as_deref() != Some(binding.fingerprint()?.as_str())
         {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-a2dd38e95598"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-a2dd38e95598",
+            ));
         }
         let kind = match settings.precision {
             TemporalPrecision::Date => ColumnKind::Date,
             TemporalPrecision::Instant => ColumnKind::Instant,
         };
         if binding.date.kind != kind {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ef6f31931d05"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-ef6f31931d05",
+            ));
         }
-        let item_table = binding
-            .item
-            .target_table_id
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-69ee46563e85"))?;
+        let item_table = binding.item.target_table_id.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-69ee46563e85")
+        })?;
         if units
             .insert(item_table, binding.units.base.clone())
             .is_some_and(|previous| previous != binding.units.base)
         {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-8a476bde0f04"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-8a476bde0f04",
+            ));
         }
         if binding.enabled
             && binding.effect.moves_quantity()
             && !sources.insert(binding.source_table_id)
         {
-            return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-79314f0157eb"));
+            return Err(crate::i18n::status(
+                tonic::Code::AlreadyExists,
+                "server-79314f0157eb",
+            ));
         }
     }
     Ok(())
@@ -283,9 +335,14 @@ async fn validate_connections(
     if settings.accounting_enabled {
         let selected = crate::capabilities::for_profile_on(&mut **tx, profile).await?;
         if let Some(provider) = selected.inventory_accounting_provider()? {
-            let currency = provider.inventory_accounting_currency(tx, settings.schema_id).await?;
+            let currency = provider
+                .inventory_accounting_currency(tx, settings.schema_id)
+                .await?;
             if currency != settings.currency {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9e9061d4a93a"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-9e9061d4a93a",
+                ));
             }
         }
     }
@@ -293,8 +350,32 @@ async fn validate_connections(
         let linked: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_document_allocations WHERE schema_id = $1 AND allocation_kind IN ('sales_invoice', 'sales_credit'))")
             .bind(settings.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if linked {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2fb52bf6b235"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-2fb52bf6b235",
+            ));
         }
+    }
+    Ok(())
+}
+
+/// A workflow may only map tables its author can read.
+async fn authorize_binding_tables(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: uuid::Uuid,
+    binding: &Binding,
+) -> Result<(), Status> {
+    let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
+        .bind(actor)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-bb0bb8377cf2"))?;
+    for table in std::iter::once(binding.source_table_id)
+        .chain(binding.header_table_id)
+        .chain(binding.item.target_table_id)
+    {
+        crate::auth::rbac::authorize_catalogue_read_on(&mut **tx, &role, table).await?;
     }
     Ok(())
 }
@@ -306,8 +387,7 @@ fn record_id(context: &RowContext<'_, ()>) -> Result<i64, Status> {
 }
 
 fn fingerprint(value: &Value) -> Result<String, Status> {
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(value).map_err(crate::error::internal)?)
+    Ok(crate::digest::sha256_hex(
+        &serde_json::to_vec(value).map_err(crate::error::internal)?,
     ))
 }

@@ -154,8 +154,8 @@ pub(super) async fn audit(
 
 pub(super) async fn timestamp(connection: &mut PgConnection) -> Result<String, Status> {
     sqlx::query_scalar::<_, jiff_sqlx::Timestamp>("SELECT CURRENT_TIMESTAMP")
-    .fetch_one(connection)
-    .await
-    .map(|value| value.to_jiff().to_string())
-    .map_err(crate::error::internal)
+        .fetch_one(connection)
+        .await
+        .map(|value| value.to_jiff().to_string())
+        .map_err(crate::error::internal)
 }

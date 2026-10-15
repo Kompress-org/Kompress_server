@@ -42,7 +42,10 @@ impl AccountBinding {
         Ok(self.public_name.clone())
     }
 
-    pub(crate) fn add_input_name(&self, names: &mut crate::catalog::shared::row_data::ColumnNames) -> Result<(), Status> {
+    pub(crate) fn add_input_name(
+        &self,
+        names: &mut crate::catalog::shared::row_data::ColumnNames,
+    ) -> Result<(), Status> {
         names.insert(&self.public_name, &self.physical_name)
     }
 
@@ -107,15 +110,36 @@ enum AccountInput {
 impl AccountInput {
     fn parse(value: Value, mode: ImportReferenceMatch, field: &str) -> Result<Self, Status> {
         let text = match value.kind {
-            None | Some(Kind::NullValue(_)) => return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c4ecd03c684b", &[("v0", format!("{}", field))])),
+            None | Some(Kind::NullValue(_)) => {
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-c4ecd03c684b",
+                    &[("v0", format!("{}", field))],
+                ));
+            }
             Some(Kind::StringValue(text)) => text,
-            _ => return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-bb317a6d0aad", &[("v0", format!("{}", field))])),
+            _ => {
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-bb317a6d0aad",
+                    &[("v0", format!("{}", field))],
+                ));
+            }
         };
         match mode {
             ImportReferenceMatch::Key => Ok(Self::Path(text)),
-            ImportReferenceMatch::Id => text.parse::<i64>().ok().filter(|id| *id > 0)
+            ImportReferenceMatch::Id => text
+                .parse::<i64>()
+                .ok()
+                .filter(|id| *id > 0)
                 .map(Self::Id)
-                .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-6f671426ba9c", &[("v0", format!("{}", field))])),
+                .ok_or_else(|| {
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-6f671426ba9c",
+                        &[("v0", format!("{}", field))],
+                    )
+                }),
         }
     }
 }
@@ -129,8 +153,13 @@ pub(crate) async fn resolve_account_input(
     reference_match: ImportReferenceMatch,
     data: &mut crate::catalog::shared::row_data::PhysicalRow<Value>,
 ) -> Result<(), Status> {
-    if reference_match == ImportReferenceMatch::Id && !binding.is_some_and(AccountBinding::is_reference) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9ebd4c8e4744"));
+    if reference_match == ImportReferenceMatch::Id
+        && !binding.is_some_and(AccountBinding::is_reference)
+    {
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-9ebd4c8e4744",
+        ));
     }
     let Some(binding) = binding else {
         return Ok(());
@@ -140,24 +169,38 @@ pub(crate) async fn resolve_account_input(
     }
     let Some(value) = data.remove(&binding.physical_name) else {
         if account_required {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-a0ce29281359", &[("v0", format!("{}", binding.public_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-a0ce29281359",
+                &[("v0", format!("{}", binding.public_name))],
+            ));
         }
         return Ok(());
     };
     let account = AccountInput::parse(value, reference_match, &binding.public_name)?;
-    let currency = crate::modules::accounting::accounting_reference_currency(
-        db_pool,
-        table_definition_id,
-    )
-    .await?
-    .ok_or_else(|| crate::error::internal("Accounting table has no account currency"))?;
+    let currency =
+        crate::modules::accounting::accounting_reference_currency(db_pool, table_definition_id)
+            .await?
+            .ok_or_else(|| crate::error::internal("Accounting table has no account currency"))?;
     let account_id = match account {
-        AccountInput::Path(account) => crate::modules::accounting::resolve_external_account_id(
-            db_pool, profile_name, &account, &currency,
-        ).await,
-        AccountInput::Id(account_id) => super::accounts::tracking::validate_account_id(
-            db_pool, profile_name, account_id, &currency,
-        ).await,
+        AccountInput::Path(account) => {
+            crate::modules::accounting::resolve_external_account_id(
+                db_pool,
+                profile_name,
+                &account,
+                &currency,
+            )
+            .await
+        }
+        AccountInput::Id(account_id) => {
+            super::accounts::tracking::validate_account_id(
+                db_pool,
+                profile_name,
+                account_id,
+                &currency,
+            )
+            .await
+        }
     }
     .map_err(|mut status| {
         let missing_account = status
@@ -197,7 +240,8 @@ pub(crate) async fn expose_account_output(
         let account_id = stored.parse::<i64>().map_err(|_| {
             crate::error::internal(format!("Stored account reference '{stored}' is invalid"))
         })?;
-        crate::modules::accounting::external_account_for_id(db_pool, profile_name, account_id).await?
+        crate::modules::accounting::external_account_for_id(db_pool, profile_name, account_id)
+            .await?
     };
     data.insert(binding.public_name.clone(), account);
     Ok(())
@@ -205,10 +249,16 @@ pub(crate) async fn expose_account_output(
 
 impl crate::capabilities::contracts::ValueBinding for AccountBinding {
     fn import_binding(&self) -> Option<crate::capabilities::contracts::ImportBinding<'_>> {
-        Some(crate::capabilities::contracts::ImportBinding { physical_name: &self.physical_name, reference: self.is_reference() })
+        Some(crate::capabilities::contracts::ImportBinding {
+            physical_name: &self.physical_name,
+            reference: self.is_reference(),
+        })
     }
 
-    fn add_input_names(&self, names: &mut crate::catalog::shared::row_data::ColumnNames) -> Result<(), Status> {
+    fn add_input_names(
+        &self,
+        names: &mut crate::catalog::shared::row_data::ColumnNames,
+    ) -> Result<(), Status> {
         self.add_input_name(names)
     }
 
@@ -232,7 +282,9 @@ impl crate::capabilities::contracts::ValueBinding for AccountBinding {
         profile_name: &str,
         data: &mut serde_json::Map<String, serde_json::Value>,
     ) -> Result<Option<String>, Status> {
-        AccountBinding::expose_search_output(self, pool, profile_name, data).await.map(Some)
+        AccountBinding::expose_search_output(self, pool, profile_name, data)
+            .await
+            .map(Some)
     }
 
     async fn decorate_read_response(
@@ -243,10 +295,12 @@ impl crate::capabilities::contracts::ValueBinding for AccountBinding {
         record_id: i64,
         response: &mut common::proto::komp_ac::tables_data::GetTableDataResponse,
     ) -> Result<(), Status> {
-        let posting = super::journal_id_for_source(
-            pool, profile_name, table_definition_id, record_id,
-        ).await?;
-        response.module_records.extend(posting.map(super::capability::posting_reference));
+        let posting =
+            super::journal_id_for_source(pool, profile_name, table_definition_id, record_id)
+                .await?;
+        response
+            .module_records
+            .extend(posting.map(super::capability::posting_reference));
         Ok(())
     }
 }
@@ -259,33 +313,73 @@ mod tests {
 
     #[test]
     fn account_input_mode_distinguishes_numeric_paths_from_ids() {
-        let value = || Value { kind: Some(Kind::StringValue("1015".into())) };
-        assert_eq!(AccountInput::parse(value(), ImportReferenceMatch::Key, "Account").unwrap(), AccountInput::Path("1015".into()));
-        assert_eq!(AccountInput::parse(value(), ImportReferenceMatch::Id, "Account").unwrap(), AccountInput::Id(1015));
-        let path = Value { kind: Some(Kind::StringValue("221/20/1".into())) };
-        assert_eq!(AccountInput::parse(path, ImportReferenceMatch::Key, "Renamed account").unwrap(), AccountInput::Path("221/20/1".into()));
+        let value = || Value {
+            kind: Some(Kind::StringValue("1015".into())),
+        };
+        assert_eq!(
+            AccountInput::parse(value(), ImportReferenceMatch::Key, "Account").unwrap(),
+            AccountInput::Path("1015".into())
+        );
+        assert_eq!(
+            AccountInput::parse(value(), ImportReferenceMatch::Id, "Account").unwrap(),
+            AccountInput::Id(1015)
+        );
+        let path = Value {
+            kind: Some(Kind::StringValue("221/20/1".into())),
+        };
+        assert_eq!(
+            AccountInput::parse(path, ImportReferenceMatch::Key, "Renamed account").unwrap(),
+            AccountInput::Path("221/20/1".into())
+        );
     }
 
     #[test]
     fn account_id_input_requires_a_positive_exact_i64() {
         for invalid in ["", "0", "-1", "1.5", "221/20/1", "9223372036854775808"] {
-            let value = Value { kind: Some(Kind::StringValue(invalid.into())) };
-            assert_eq!(AccountInput::parse(value, ImportReferenceMatch::Id, "Account").unwrap_err().code(), tonic::Code::InvalidArgument);
+            let value = Value {
+                kind: Some(Kind::StringValue(invalid.into())),
+            };
+            assert_eq!(
+                AccountInput::parse(value, ImportReferenceMatch::Id, "Account")
+                    .unwrap_err()
+                    .code(),
+                tonic::Code::InvalidArgument
+            );
         }
-        for kind in [Kind::NumberValue(1015.0), Kind::NullValue(0), Kind::BoolValue(true)] {
-            assert!(AccountInput::parse(Value { kind: Some(kind) }, ImportReferenceMatch::Id, "Account").is_err());
+        for kind in [
+            Kind::NumberValue(1015.0),
+            Kind::NullValue(0),
+            Kind::BoolValue(true),
+        ] {
+            assert!(
+                AccountInput::parse(
+                    Value { kind: Some(kind) },
+                    ImportReferenceMatch::Id,
+                    "Account"
+                )
+                .is_err()
+            );
         }
-        let value = Value { kind: Some(Kind::StringValue(i64::MAX.to_string())) };
-        assert_eq!(AccountInput::parse(value, ImportReferenceMatch::Id, "Account").unwrap(), AccountInput::Id(i64::MAX));
+        let value = Value {
+            kind: Some(Kind::StringValue(i64::MAX.to_string())),
+        };
+        assert_eq!(
+            AccountInput::parse(value, ImportReferenceMatch::Id, "Account").unwrap(),
+            AccountInput::Id(i64::MAX)
+        );
     }
 
     fn bindings(public_name: &str, physical_name: &str) -> ValueBindings {
-        ValueBindings::new(vec![crate::capabilities::runtime::ModuleValueBinding::Accounting(AccountValueBinding::Account(AccountBinding {
-            public_name: public_name.to_string(),
-            mapped_name: "stored_alias".to_string(),
-            physical_name: physical_name.to_string(),
-            defines_account: false,
-        }))])
+        ValueBindings::new(vec![
+            crate::capabilities::runtime::ModuleValueBinding::Accounting(
+                AccountValueBinding::Account(AccountBinding {
+                    public_name: public_name.to_string(),
+                    mapped_name: "stored_alias".to_string(),
+                    physical_name: physical_name.to_string(),
+                    defines_account: false,
+                }),
+            ),
+        ])
     }
 
     #[test]
@@ -301,7 +395,9 @@ mod tests {
                         physical_name: "8".into(),
                         defines_account,
                     })),
-                    ModuleValueBinding::Accounting(AccountValueBinding::Managed(ManagedAccountBinding)),
+                    ModuleValueBinding::Accounting(AccountValueBinding::Managed(
+                        ManagedAccountBinding,
+                    )),
                 ]);
                 let imports = bindings.import_bindings();
                 assert_eq!(imports.len(), 1);
@@ -316,7 +412,9 @@ mod tests {
         use crate::capabilities::ValueBindings;
         use serde_json::{Value, json};
 
-        fn require_send<T: Send>(value: T) -> T { value }
+        fn require_send<T: Send>(value: T) -> T {
+            value
+        }
         fn binding(mapped: &str, public: &str) -> AccountValueBinding {
             AccountValueBinding::Account(AccountBinding {
                 public_name: public.to_string(),
@@ -326,18 +424,31 @@ mod tests {
             })
         }
 
-        let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused").unwrap();
-        let original = ValueBindings::new(vec![binding("stored", "first"), binding("first", "second")].into_iter().map(crate::capabilities::runtime::ModuleValueBinding::Accounting).collect());
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/unused")
+            .unwrap();
+        let original = ValueBindings::new(
+            vec![binding("stored", "first"), binding("first", "second")]
+                .into_iter()
+                .map(crate::capabilities::runtime::ModuleValueBinding::Accounting)
+                .collect(),
+        );
         let bindings = original.clone();
         drop(original);
         assert_eq!(bindings.expose_name("stored"), "second");
 
         let mut data = HashMap::from([("stored".to_string(), String::new())]);
-        require_send(bindings.expose_output(&pool, "profile", 1, &mut data)).await.unwrap();
+        require_send(bindings.expose_output(&pool, "profile", 1, &mut data))
+            .await
+            .unwrap();
         assert_eq!(data, HashMap::from([("second".to_string(), String::new())]));
 
-        let Value::Object(mut search) = json!({"stored": ""}) else { unreachable!() };
-        let fallback = require_send(bindings.expose_search_output(&pool, "profile", &mut search)).await.unwrap();
+        let Value::Object(mut search) = json!({"stored": ""}) else {
+            unreachable!()
+        };
+        let fallback = require_send(bindings.expose_search_output(&pool, "profile", &mut search))
+            .await
+            .unwrap();
         assert_eq!(fallback.as_deref(), Some("first"));
         assert_eq!(Value::Object(search), json!({"second": ""}));
 
@@ -345,28 +456,44 @@ mod tests {
             ("stored".to_string(), "invalid".to_string()),
             ("first".to_string(), String::new()),
         ]);
-        assert!(require_send(bindings.expose_output(&pool, "profile", 1, &mut data)).await.is_err());
+        assert!(
+            require_send(bindings.expose_output(&pool, "profile", 1, &mut data))
+                .await
+                .is_err()
+        );
         assert!(data.contains_key("first"));
         assert!(!data.contains_key("second"));
 
         let empty = ValueBindings::default();
         let before = data.clone();
-        require_send(empty.expose_output(&pool, "profile", 1, &mut data)).await.unwrap();
+        require_send(empty.expose_output(&pool, "profile", 1, &mut data))
+            .await
+            .unwrap();
         assert_eq!(data, before);
         let mut response = common::proto::komp_ac::tables_data::GetTableDataResponse::default();
-        require_send(empty.decorate_read_response(&pool, "profile", 1, 1, &mut response)).await.unwrap();
+        require_send(empty.decorate_read_response(&pool, "profile", 1, 1, &mut response))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
     async fn search_output_preserves_projected_account_paths() {
         use serde_json::{Value, json};
 
-        let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused").unwrap();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/unused")
+            .unwrap();
         for public_name in ["Account", "Renamed Account", "7", "stored_alias"] {
             for path in ["311", "311/11/2", "Assets/Bank/Main", ""] {
                 let bindings = bindings(public_name, "account_id");
-                let Value::Object(mut content) = json!({"stored_alias": path, "unrelated": "kept"}) else { unreachable!() };
-                let fallback = bindings.expose_search_output(&pool, "profile", &mut content).await.unwrap();
+                let Value::Object(mut content) = json!({"stored_alias": path, "unrelated": "kept"})
+                else {
+                    unreachable!()
+                };
+                let fallback = bindings
+                    .expose_search_output(&pool, "profile", &mut content)
+                    .await
+                    .unwrap();
                 assert_eq!(fallback.as_deref(), Some(public_name));
                 assert_eq!(content.get(public_name), Some(&json!(path)));
                 assert_eq!(content.get("unrelated"), Some(&json!("kept")));
@@ -375,8 +502,15 @@ mod tests {
         }
         for invalid in [json!(311), json!(true), json!([]), json!({})] {
             let bindings = bindings("Account", "account_id");
-            let Value::Object(mut content) = json!({"stored_alias": invalid}) else { unreachable!() };
-            assert!(bindings.expose_search_output(&pool, "profile", &mut content).await.is_err());
+            let Value::Object(mut content) = json!({"stored_alias": invalid}) else {
+                unreachable!()
+            };
+            assert!(
+                bindings
+                    .expose_search_output(&pool, "profile", &mut content)
+                    .await
+                    .is_err()
+            );
         }
     }
 
@@ -386,18 +520,28 @@ mod tests {
             let mut names = ColumnNames::default();
             let bindings = bindings(alias, "7");
             bindings.add_input_names(&mut names).unwrap();
-            let row = PhysicalRow::from_public(
-                HashMap::from([(alias.to_string(), 42)]), &names, &[],
-            ).unwrap();
+            let row =
+                PhysicalRow::from_public(HashMap::from([(alias.to_string(), 42)]), &names, &[])
+                    .unwrap();
             assert_eq!(row.get("7"), Some(&42));
             for invalid in ["7", "unknown"] {
-                assert!(PhysicalRow::from_public(
-                    HashMap::from([(invalid.to_string(), 42)]), &names, &[],
-                ).is_err());
+                assert!(
+                    PhysicalRow::from_public(
+                        HashMap::from([(invalid.to_string(), 42)]),
+                        &names,
+                        &[],
+                    )
+                    .is_err()
+                );
             }
-            assert!(PhysicalRow::from_public(
-                HashMap::from([(alias.to_string(), 42), (alias.to_uppercase(), 43)]), &names, &[],
-            ).is_err());
+            assert!(
+                PhysicalRow::from_public(
+                    HashMap::from([(alias.to_string(), 42), (alias.to_uppercase(), 43)]),
+                    &names,
+                    &[],
+                )
+                .is_err()
+            );
             assert_eq!(bindings.clone().expose_name("stored_alias"), alias);
             assert_eq!(bindings.expose_name("unrelated"), "unrelated");
         }
@@ -409,11 +553,18 @@ mod tests {
         names.insert("Account", "7").unwrap();
         bindings("7", "8").add_input_names(&mut names).unwrap();
         let row = PhysicalRow::from_public(
-            HashMap::from([("Account".to_string(), 42), ("7".to_string(), 43)]), &names, &[],
-        ).unwrap();
+            HashMap::from([("Account".to_string(), 42), ("7".to_string(), 43)]),
+            &names,
+            &[],
+        )
+        .unwrap();
         assert_eq!(row.get("7"), Some(&42));
         assert_eq!(row.get("8"), Some(&43));
-        assert!(bindings("ACCOUNT", "9").add_input_names(&mut names).is_err());
+        assert!(
+            bindings("ACCOUNT", "9")
+                .add_input_names(&mut names)
+                .is_err()
+        );
     }
 }
 
@@ -447,7 +598,10 @@ impl crate::capabilities::contracts::ValueBinding for AccountValueBinding {
         }
     }
 
-    fn add_input_names(&self, names: &mut crate::catalog::shared::row_data::ColumnNames) -> Result<(), Status> {
+    fn add_input_names(
+        &self,
+        names: &mut crate::catalog::shared::row_data::ColumnNames,
+    ) -> Result<(), Status> {
         use crate::capabilities::contracts::ValueBinding;
         match self {
             Self::Account(binding) => ValueBinding::add_input_names(binding, names),
@@ -472,8 +626,12 @@ impl crate::capabilities::contracts::ValueBinding for AccountValueBinding {
     ) -> Result<(), Status> {
         use crate::capabilities::contracts::ValueBinding;
         match self {
-            Self::Account(binding) => ValueBinding::expose_output(binding, pool, profile_name, record_id, data).await,
-            Self::Managed(binding) => ValueBinding::expose_output(binding, pool, profile_name, record_id, data).await,
+            Self::Account(binding) => {
+                ValueBinding::expose_output(binding, pool, profile_name, record_id, data).await
+            }
+            Self::Managed(binding) => {
+                ValueBinding::expose_output(binding, pool, profile_name, record_id, data).await
+            }
         }
     }
 
@@ -485,8 +643,12 @@ impl crate::capabilities::contracts::ValueBinding for AccountValueBinding {
     ) -> Result<Option<String>, Status> {
         use crate::capabilities::contracts::ValueBinding;
         match self {
-            Self::Account(binding) => ValueBinding::expose_search_output(binding, pool, profile_name, data).await,
-            Self::Managed(binding) => ValueBinding::expose_search_output(binding, pool, profile_name, data).await,
+            Self::Account(binding) => {
+                ValueBinding::expose_search_output(binding, pool, profile_name, data).await
+            }
+            Self::Managed(binding) => {
+                ValueBinding::expose_search_output(binding, pool, profile_name, data).await
+            }
         }
     }
 
@@ -500,8 +662,28 @@ impl crate::capabilities::contracts::ValueBinding for AccountValueBinding {
     ) -> Result<(), Status> {
         use crate::capabilities::contracts::ValueBinding;
         match self {
-            Self::Account(binding) => ValueBinding::decorate_read_response(binding, pool, profile_name, table_definition_id, record_id, response).await,
-            Self::Managed(binding) => ValueBinding::decorate_read_response(binding, pool, profile_name, table_definition_id, record_id, response).await,
+            Self::Account(binding) => {
+                ValueBinding::decorate_read_response(
+                    binding,
+                    pool,
+                    profile_name,
+                    table_definition_id,
+                    record_id,
+                    response,
+                )
+                .await
+            }
+            Self::Managed(binding) => {
+                ValueBinding::decorate_read_response(
+                    binding,
+                    pool,
+                    profile_name,
+                    table_definition_id,
+                    record_id,
+                    response,
+                )
+                .await
+            }
         }
     }
 }
@@ -528,7 +710,9 @@ pub(crate) async fn load_value_bindings(
     .bind(super::LEDGER_ACCOUNTS_TABLE_NAME)
     .fetch_one(connection)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load account table binding: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to load account table binding: {error}"))
+    })?;
     if managed_accounts {
         bindings.push(AccountValueBinding::Managed(ManagedAccountBinding));
     }

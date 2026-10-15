@@ -1,9 +1,9 @@
-use server::db::DatabaseContext;
 use crate::common::{setup_isolated_db, unique_profile_name};
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,
     PlanProfileBlueprintImportRequest, PostTableDefinitionRequest,
 };
+use server::db::DatabaseContext;
 use server::table_definition::{
     export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import,
     post_table_definition,
@@ -47,96 +47,184 @@ async fn portable_ledger_dependency_requires_account_catalog_in_export_and_impor
     let source_pool = setup_isolated_db().await;
     let target_pool = setup_isolated_db().await;
     let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
-        .fetch_one(&target_pool).await.unwrap();
+        .fetch_one(&target_pool)
+        .await
+        .unwrap();
     let source_profile = unique_profile_name();
     let target_profile = unique_profile_name();
     crate::common::enable_profile_modules(&source_pool, &source_profile, &["accounting"]).await;
     crate::common::enable_profile_modules(&target_pool, &target_profile, &["accounting"]).await;
-    post_table_definition(&source_pool, PostTableDefinitionRequest {
-        profile_name: source_profile.clone(), table_name: ACCOUNT_TABLE.into(),
-        columns: vec![column("account", "account")], accounting_currency: "EUR".into(),
-        rate_source_id: String::new(), ..Default::default()
-    }).await.expect("source account catalogue");
-    post_table_definition(&source_pool, PostTableDefinitionRequest {
-        profile_name: source_profile.clone(), table_name: LOCAL_TABLE.into(),
-        columns: vec![ColumnDefinition {
-            name: "accounting".into(),
-            field_type: "accounting".into(),
-            currency: "EUR".into(),
+    post_table_definition(
+        &source_pool,
+        PostTableDefinitionRequest {
+            profile_name: source_profile.clone(),
+            table_name: ACCOUNT_TABLE.into(),
+            columns: vec![column("account", "account")],
+            accounting_currency: "EUR".into(),
+            rate_source_id: String::new(),
             ..Default::default()
-        }],
-        ..Default::default()
-    }).await.expect("accounting table requiring an account catalogue");
-    let exported = export_profile_blueprint(&source_pool, ExportProfileBlueprintRequest {
-        profile_name: source_profile, table_names: vec![LOCAL_TABLE.into()],
-    }).await.expect("export ledger consumer");
+        },
+    )
+    .await
+    .expect("source account catalogue");
+    post_table_definition(
+        &source_pool,
+        PostTableDefinitionRequest {
+            profile_name: source_profile.clone(),
+            table_name: LOCAL_TABLE.into(),
+            columns: vec![ColumnDefinition {
+                name: "accounting".into(),
+                field_type: "accounting".into(),
+                currency: "EUR".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("accounting table requiring an account catalogue");
+    let exported = export_profile_blueprint(
+        &source_pool,
+        ExportProfileBlueprintRequest {
+            profile_name: source_profile,
+            table_names: vec![LOCAL_TABLE.into()],
+        },
+    )
+    .await
+    .expect("export ledger consumer");
     let mut blueprint: serde_json::Value = serde_json::from_str(&exported.blueprint_json).unwrap();
     let tables = blueprint["tables"].as_array_mut().unwrap();
-    let catalogue = tables.iter().find(|table| table["name"] == ACCOUNT_TABLE)
+    let catalogue = tables
+        .iter()
+        .find(|table| table["name"] == ACCOUNT_TABLE)
         .expect("implicit ACCOUNT catalogue must be exported as a dependency");
     assert_eq!(catalogue["create"], false);
     tables.retain(|table| table["name"] != ACCOUNT_TABLE);
     let edited = serde_json::to_string(&blueprint).unwrap();
     let before = destination_snapshot(&target_pool, &target_profile).await;
-    let plan = plan_profile_blueprint_import(&target_pool, PlanProfileBlueprintImportRequest {
-        target_profile_name: target_profile.clone(), blueprint_json: edited.clone(),
-    }).await.expect("edited blueprint preflight");
+    let plan = plan_profile_blueprint_import(
+        &target_pool,
+        PlanProfileBlueprintImportRequest {
+            target_profile_name: target_profile.clone(),
+            blueprint_json: edited.clone(),
+        },
+    )
+    .await
+    .expect("edited blueprint preflight");
     assert!(!plan.can_import);
     assert!(plan.actions.iter().any(|action| action.action == "conflict"
-        && action.detail.contains("ACCOUNT") && action.detail.contains(LOCAL_TABLE)));
-    let error = import_profile_blueprint(&target_pool, ImportProfileBlueprintRequest {
-        target_profile_name: target_profile.clone(), blueprint_json: edited.clone(),
-        expected_plan_sha256: plan.plan_sha256,
-    }, actor).await.expect_err("import without the required account catalogue must fail");
+        && action.detail.contains("ACCOUNT")
+        && action.detail.contains(LOCAL_TABLE)));
+    let error = import_profile_blueprint(
+        &target_pool,
+        ImportProfileBlueprintRequest {
+            target_profile_name: target_profile.clone(),
+            blueprint_json: edited.clone(),
+            expected_plan_sha256: plan.plan_sha256,
+        },
+        actor,
+    )
+    .await
+    .expect_err("import without the required account catalogue must fail");
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    assert!(error.message().contains("destination conflicts"), "unexpected import failure: {error:?}");
+    assert!(
+        error.message().contains("destination conflicts"),
+        "unexpected import failure: {error:?}"
+    );
     let after = destination_snapshot(&target_pool, &target_profile).await;
-    assert_eq!(after, before, "rejected import must preserve the existing destination");
-    let physical_tables = after["physical_tables"].as_array()
+    assert_eq!(
+        after, before,
+        "rejected import must preserve the existing destination"
+    );
+    let physical_tables = after["physical_tables"]
+        .as_array()
         .expect("destination physical tables must be listed");
     for table in [ACCOUNT_TABLE, LOCAL_TABLE] {
         assert!(
-            !physical_tables.iter().any(|existing| existing.as_str() == Some(table)),
+            !physical_tables
+                .iter()
+                .any(|existing| existing.as_str() == Some(table)),
             "rejected import must not create table '{table}'"
         );
     }
-    post_table_definition(&target_pool, PostTableDefinitionRequest {
-        profile_name: target_profile.clone(), table_name: ACCOUNT_TABLE.into(),
-        columns: vec![column("account", "account")], accounting_currency: "EUR".into(),
-        rate_source_id: String::new(), ..Default::default()
-    }).await.expect("destination account catalogue");
-    let plan = plan_profile_blueprint_import(&target_pool, PlanProfileBlueprintImportRequest {
-        target_profile_name: target_profile, blueprint_json: edited,
-    }).await.expect("preflight with existing catalogue");
-    assert!(plan.can_import, "existing catalogue satisfies dependency: {:?}", plan.actions);
+    post_table_definition(
+        &target_pool,
+        PostTableDefinitionRequest {
+            profile_name: target_profile.clone(),
+            table_name: ACCOUNT_TABLE.into(),
+            columns: vec![column("account", "account")],
+            accounting_currency: "EUR".into(),
+            rate_source_id: String::new(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("destination account catalogue");
+    let plan = plan_profile_blueprint_import(
+        &target_pool,
+        PlanProfileBlueprintImportRequest {
+            target_profile_name: target_profile,
+            blueprint_json: edited,
+        },
+    )
+    .await
+    .expect("preflight with existing catalogue");
+    assert!(
+        plan.can_import,
+        "existing catalogue satisfies dependency: {:?}",
+        plan.actions
+    );
 }
 
 fn column(name: &str, field_type: &str) -> ColumnDefinition {
-    ColumnDefinition { name: name.into(), field_type: field_type.into(), ..Default::default() }
+    ColumnDefinition {
+        name: name.into(),
+        field_type: field_type.into(),
+        ..Default::default()
+    }
 }
 
 async fn create_source_contract(pool: &DatabaseContext, profile: &str) {
-    post_table_definition(pool, PostTableDefinitionRequest {
-        global: true,
-        table_name: GLOBAL_TABLE.into(),
-        columns: vec![column("code", "text")],
-        ..Default::default()
-    }).await.expect("source global table");
-    post_table_definition(pool, PostTableDefinitionRequest {
-        profile_name: profile.into(),
-        table_name: LOCAL_TABLE.into(),
-        columns: vec![column("tax code", &format!("link({GLOBAL_TABLE})")), column("note", "text")],
-        accounting_currency: String::new(),
-        rate_source_id: String::new(),
-        ..Default::default()
-    }).await.expect("source local table");
+    post_table_definition(
+        pool,
+        PostTableDefinitionRequest {
+            global: true,
+            table_name: GLOBAL_TABLE.into(),
+            columns: vec![column("code", "text")],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("source global table");
+    post_table_definition(
+        pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.into(),
+            table_name: LOCAL_TABLE.into(),
+            columns: vec![
+                column("tax code", &format!("link({GLOBAL_TABLE})")),
+                column("note", "text"),
+            ],
+            accounting_currency: String::new(),
+            rate_source_id: String::new(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("source local table");
 }
 
 async fn export(pool: &DatabaseContext, profile: &str) -> String {
-    export_profile_blueprint(pool, ExportProfileBlueprintRequest {
-        profile_name: profile.into(),
-        table_names: Vec::new(),
-    }).await.expect("blueprint export").blueprint_json
+    export_profile_blueprint(
+        pool,
+        ExportProfileBlueprintRequest {
+            profile_name: profile.into(),
+            table_names: Vec::new(),
+        },
+    )
+    .await
+    .expect("blueprint export")
+    .blueprint_json
 }
 
 #[tokio::test]
@@ -145,46 +233,76 @@ async fn portable_import_creates_missing_global_and_never_copies_rows() {
     let source_pool = setup_isolated_db().await;
     let target_pool = setup_isolated_db().await;
     let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
-        .fetch_one(&target_pool).await.unwrap();
+        .fetch_one(&target_pool)
+        .await
+        .unwrap();
     let source_profile = unique_profile_name();
     let target_profile = unique_profile_name();
-    let global_profile_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM schemas WHERE name = 'global'",
-    ).fetch_one(&target_pool).await.expect("built-in global profile");
+    let global_profile_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM schemas WHERE name = 'global'")
+            .fetch_one(&target_pool)
+            .await
+            .expect("built-in global profile");
     assert_eq!(global_profile_count, 1);
-    let global_schema_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'global')",
-    ).fetch_one(&target_pool).await.expect("built-in global schema");
+    let global_schema_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'global')")
+            .fetch_one(&target_pool)
+            .await
+            .expect("built-in global schema");
     assert!(global_schema_exists);
     create_source_contract(&source_pool, &source_profile).await;
 
     let global_id: i64 = sqlx::query_scalar(
         r#"INSERT INTO "global"."portable_tax_codes" ("1") VALUES ('VAT') RETURNING id"#,
-    ).fetch_one(&source_pool).await.expect("source global row");
+    )
+    .fetch_one(&source_pool)
+    .await
+    .expect("source global row");
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO \"{}\".\"{}\" (\"1\", \"2\") VALUES ($1, 'source-only')",
         source_profile, LOCAL_TABLE,
-    ))).bind(global_id).execute(&source_pool).await.expect("source local row");
+    )))
+    .bind(global_id)
+    .execute(&source_pool)
+    .await
+    .expect("source local row");
 
     let blueprint_json = export(&source_pool, &source_profile).await;
-    let plan = plan_profile_blueprint_import(&target_pool, PlanProfileBlueprintImportRequest {
-        target_profile_name: target_profile.clone(),
-        blueprint_json: blueprint_json.clone(),
-    }).await.expect("import preflight");
+    let plan = plan_profile_blueprint_import(
+        &target_pool,
+        PlanProfileBlueprintImportRequest {
+            target_profile_name: target_profile.clone(),
+            blueprint_json: blueprint_json.clone(),
+        },
+    )
+    .await
+    .expect("import preflight");
     assert!(plan.can_import, "preflight conflicts: {:?}", plan.actions);
 
-    import_profile_blueprint(&target_pool, ImportProfileBlueprintRequest {
-        target_profile_name: target_profile.clone(),
-        blueprint_json,
-        expected_plan_sha256: plan.plan_sha256,
-    }, actor).await.expect("blueprint import");
+    import_profile_blueprint(
+        &target_pool,
+        ImportProfileBlueprintRequest {
+            target_profile_name: target_profile.clone(),
+            blueprint_json,
+            expected_plan_sha256: plan.plan_sha256,
+        },
+        actor,
+    )
+    .await
+    .expect("blueprint import");
 
     let local_rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT COUNT(*) FROM \"{}\".\"{}\"", target_profile, LOCAL_TABLE,
-    ))).fetch_one(&target_pool).await.expect("target local rows");
-    let global_rows: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "global"."portable_tax_codes""#,
-    ).fetch_one(&target_pool).await.expect("target global rows");
+        "SELECT COUNT(*) FROM \"{}\".\"{}\"",
+        target_profile, LOCAL_TABLE,
+    )))
+    .fetch_one(&target_pool)
+    .await
+    .expect("target local rows");
+    let global_rows: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "global"."portable_tax_codes""#)
+            .fetch_one(&target_pool)
+            .await
+            .expect("target global rows");
     assert_eq!(local_rows, 0);
     assert_eq!(global_rows, 0);
 }
@@ -195,7 +313,9 @@ async fn portable_import_completes_manually_created_tables_and_preserves_rows() 
     let source_pool = setup_isolated_db().await;
     let target_pool = setup_isolated_db().await;
     let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
-        .fetch_one(&target_pool).await.unwrap();
+        .fetch_one(&target_pool)
+        .await
+        .unwrap();
     let source_profile = unique_profile_name();
     let target_profile = unique_profile_name();
     create_source_contract(&source_pool, &source_profile).await;
@@ -208,38 +328,82 @@ async fn portable_import_completes_manually_created_tables_and_preserves_rows() 
          WHERE profile.name = $1
              AND definition.table_name = $2
              AND definition.deleted = FALSE",
-    ).bind(&source_profile).bind(LOCAL_TABLE).fetch_one(&source_pool).await.expect("source table");
-    server::table_script::post_table_script(&source_pool, common::proto::komp_ac::table_script::PostTableScriptRequest {
-        table_definition_id: source_table_id, target_column: "note".into(),
-        script: "(begin \"imported\")".into(), description: String::new(),
-    }).await.expect("source script");
-    post_table_definition(&source_pool, PostTableDefinitionRequest {
-        profile_name: source_profile.clone(), table_name: "remaining".into(),
-        columns: vec![column("note", "text")], ..Default::default()
-    }).await.expect("remaining source table");
+    )
+    .bind(&source_profile)
+    .bind(LOCAL_TABLE)
+    .fetch_one(&source_pool)
+    .await
+    .expect("source table");
+    server::table_script::post_table_script(
+        &source_pool,
+        common::proto::komp_ac::table_script::PostTableScriptRequest {
+            table_definition_id: source_table_id,
+            target_column: "note".into(),
+            script: "(begin \"imported\")".into(),
+            description: String::new(),
+        },
+    )
+    .await
+    .expect("source script");
+    post_table_definition(
+        &source_pool,
+        PostTableDefinitionRequest {
+            profile_name: source_profile.clone(),
+            table_name: "remaining".into(),
+            columns: vec![column("note", "text")],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("remaining source table");
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO \"{}\".\"{}\" (\"2\")\n         VALUES ('keep me')",
         target_profile, LOCAL_TABLE,
-    ))).execute(&target_pool).await.expect("existing destination row");
+    )))
+    .execute(&target_pool)
+    .await
+    .expect("existing destination row");
     let blueprint_json = export(&source_pool, &source_profile).await;
     for expected_created in [1, 0] {
-        let plan = plan_profile_blueprint_import(&target_pool, PlanProfileBlueprintImportRequest {
-            target_profile_name: target_profile.clone(), blueprint_json: blueprint_json.clone(),
-        }).await.expect("resumed preflight");
+        let plan = plan_profile_blueprint_import(
+            &target_pool,
+            PlanProfileBlueprintImportRequest {
+                target_profile_name: target_profile.clone(),
+                blueprint_json: blueprint_json.clone(),
+            },
+        )
+        .await
+        .expect("resumed preflight");
         assert!(plan.can_import, "preflight conflicts: {:?}", plan.actions);
-        let result = import_profile_blueprint(&target_pool, ImportProfileBlueprintRequest {
-            target_profile_name: target_profile.clone(), blueprint_json: blueprint_json.clone(),
-            expected_plan_sha256: plan.plan_sha256,
-        }, actor).await.expect("resumed import");
+        let result = import_profile_blueprint(
+            &target_pool,
+            ImportProfileBlueprintRequest {
+                target_profile_name: target_profile.clone(),
+                blueprint_json: blueprint_json.clone(),
+                expected_plan_sha256: plan.plan_sha256,
+            },
+            actor,
+        )
+        .await
+        .expect("resumed import");
         assert_eq!(result.tables_created, expected_created);
     }
     let note: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT \"2\"\n         FROM \"{}\".\"{}\"", target_profile, LOCAL_TABLE,
-    ))).fetch_one(&target_pool).await.expect("preserved destination row");
+        "SELECT \"2\"\n         FROM \"{}\".\"{}\"",
+        target_profile, LOCAL_TABLE,
+    )))
+    .fetch_one(&target_pool)
+    .await
+    .expect("preserved destination row");
     assert_eq!(note, "keep me");
-    let restored: serde_json::Value = serde_json::from_str(&export(&target_pool, &target_profile).await).unwrap();
-    let table = restored["tables"].as_array().unwrap().iter()
-        .find(|table| table["name"] == LOCAL_TABLE).unwrap();
+    let restored: serde_json::Value =
+        serde_json::from_str(&export(&target_pool, &target_profile).await).unwrap();
+    let table = restored["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|table| table["name"] == LOCAL_TABLE)
+        .unwrap();
     assert_eq!(table["scripts"].as_array().unwrap().len(), 1);
     assert_eq!(table["scripts"][0]["script"], "(begin \"imported\")");
 }
@@ -250,33 +414,59 @@ async fn differing_global_contract_blocks_the_entire_import() {
     let source_pool = setup_isolated_db().await;
     let target_pool = setup_isolated_db().await;
     let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
-        .fetch_one(&target_pool).await.unwrap();
+        .fetch_one(&target_pool)
+        .await
+        .unwrap();
     let source_profile = unique_profile_name();
     let target_profile = unique_profile_name();
     create_source_contract(&source_pool, &source_profile).await;
-    post_table_definition(&target_pool, PostTableDefinitionRequest {
-        global: true,
-        table_name: GLOBAL_TABLE.into(),
-        columns: vec![column("different", "bigint")],
-        ..Default::default()
-    }).await.expect("conflicting target global");
+    post_table_definition(
+        &target_pool,
+        PostTableDefinitionRequest {
+            global: true,
+            table_name: GLOBAL_TABLE.into(),
+            columns: vec![column("different", "bigint")],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("conflicting target global");
 
     let blueprint_json = export(&source_pool, &source_profile).await;
-    let plan = plan_profile_blueprint_import(&target_pool, PlanProfileBlueprintImportRequest {
-        target_profile_name: target_profile.clone(),
-        blueprint_json: blueprint_json.clone(),
-    }).await.expect("conflict preflight");
+    let plan = plan_profile_blueprint_import(
+        &target_pool,
+        PlanProfileBlueprintImportRequest {
+            target_profile_name: target_profile.clone(),
+            blueprint_json: blueprint_json.clone(),
+        },
+    )
+    .await
+    .expect("conflict preflight");
     assert!(!plan.can_import);
-    assert!(plan.actions.iter().any(|action| action.action == "conflict" && action.resource.contains(GLOBAL_TABLE)));
+    assert!(
+        plan.actions
+            .iter()
+            .any(|action| action.action == "conflict" && action.resource.contains(GLOBAL_TABLE))
+    );
 
-    let error = import_profile_blueprint(&target_pool, ImportProfileBlueprintRequest {
-        target_profile_name: target_profile.clone(),
-        blueprint_json,
-        expected_plan_sha256: plan.plan_sha256,
-    }, actor).await.expect_err("conflicting import must fail");
+    let error = import_profile_blueprint(
+        &target_pool,
+        ImportProfileBlueprintRequest {
+            target_profile_name: target_profile.clone(),
+            blueprint_json,
+            expected_plan_sha256: plan.plan_sha256,
+        },
+        actor,
+    )
+    .await
+    .expect_err("conflicting import must fail");
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    let target_exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)")
-        .bind(target_profile).fetch_one(&target_pool).await.expect("target profile lookup");
+    let target_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)")
+            .bind(target_profile)
+            .fetch_one(&target_pool)
+            .await
+            .expect("target profile lookup");
     assert!(!target_exists, "failed import must leave no profile behind");
 }
 
@@ -286,28 +476,42 @@ async fn concurrent_global_creation_cannot_duplicate_or_overwrite_the_global() {
     let source_pool = setup_isolated_db().await;
     let target_pool = setup_isolated_db().await;
     let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
-        .fetch_one(&target_pool).await.unwrap();
+        .fetch_one(&target_pool)
+        .await
+        .unwrap();
     let source_profile = unique_profile_name();
     let target_profile = unique_profile_name();
     create_source_contract(&source_pool, &source_profile).await;
     let blueprint_json = export(&source_pool, &source_profile).await;
-    let plan = plan_profile_blueprint_import(&target_pool, PlanProfileBlueprintImportRequest {
-        target_profile_name: target_profile.clone(),
-        blueprint_json: blueprint_json.clone(),
-    }).await.expect("initial preflight");
+    let plan = plan_profile_blueprint_import(
+        &target_pool,
+        PlanProfileBlueprintImportRequest {
+            target_profile_name: target_profile.clone(),
+            blueprint_json: blueprint_json.clone(),
+        },
+    )
+    .await
+    .expect("initial preflight");
     assert!(plan.can_import);
 
-    let import = import_profile_blueprint(&target_pool, ImportProfileBlueprintRequest {
-        target_profile_name: target_profile,
-        blueprint_json,
-        expected_plan_sha256: plan.plan_sha256,
-    }, actor);
-    let create = post_table_definition(&target_pool, PostTableDefinitionRequest {
-        global: true,
-        table_name: GLOBAL_TABLE.into(),
-        columns: vec![column("code", "text")],
-        ..Default::default()
-    });
+    let import = import_profile_blueprint(
+        &target_pool,
+        ImportProfileBlueprintRequest {
+            target_profile_name: target_profile,
+            blueprint_json,
+            expected_plan_sha256: plan.plan_sha256,
+        },
+        actor,
+    );
+    let create = post_table_definition(
+        &target_pool,
+        PostTableDefinitionRequest {
+            global: true,
+            table_name: GLOBAL_TABLE.into(),
+            columns: vec![column("code", "text")],
+            ..Default::default()
+        },
+    );
     let (import_result, create_result) = tokio::join!(import, create);
     assert!(import_result.is_ok() || create_result.is_ok());
     assert!(!(import_result.is_ok() && create_result.is_ok()));
@@ -324,32 +528,50 @@ async fn portable_import_registers_account_catalog_and_ledger_foreign_key() {
     let source_pool = setup_isolated_db().await;
     let target_pool = setup_isolated_db().await;
     let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
-        .fetch_one(&target_pool).await.unwrap();
+        .fetch_one(&target_pool)
+        .await
+        .unwrap();
     let source_profile = unique_profile_name();
     let target_profile = unique_profile_name();
     crate::common::enable_profile_modules(&source_pool, &source_profile, &["accounting"]).await;
     crate::common::enable_profile_modules(&target_pool, &target_profile, &["accounting"]).await;
-    post_table_definition(&source_pool, PostTableDefinitionRequest {
-        profile_name: source_profile.clone(),
-        table_name: ACCOUNT_TABLE.into(),
-        columns: vec![column("account", "account"), column("note", "text")],
-        accounting_currency: "EUR".into(),
-        rate_source_id: String::new(),
-        ..Default::default()
-    }).await.expect("source accounting table");
+    post_table_definition(
+        &source_pool,
+        PostTableDefinitionRequest {
+            profile_name: source_profile.clone(),
+            table_name: ACCOUNT_TABLE.into(),
+            columns: vec![column("account", "account"), column("note", "text")],
+            accounting_currency: "EUR".into(),
+            rate_source_id: String::new(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("source accounting table");
 
     let blueprint_json = export(&source_pool, &source_profile).await;
-    let plan = plan_profile_blueprint_import(&target_pool, PlanProfileBlueprintImportRequest {
-        target_profile_name: target_profile.clone(),
-        blueprint_json: blueprint_json.clone(),
-    }).await.expect("import preflight");
+    let plan = plan_profile_blueprint_import(
+        &target_pool,
+        PlanProfileBlueprintImportRequest {
+            target_profile_name: target_profile.clone(),
+            blueprint_json: blueprint_json.clone(),
+        },
+    )
+    .await
+    .expect("import preflight");
     assert!(plan.can_import, "preflight conflicts: {:?}", plan.actions);
 
-    import_profile_blueprint(&target_pool, ImportProfileBlueprintRequest {
-        target_profile_name: target_profile.clone(),
-        blueprint_json,
-        expected_plan_sha256: plan.plan_sha256,
-    }, actor).await.expect("blueprint import");
+    import_profile_blueprint(
+        &target_pool,
+        ImportProfileBlueprintRequest {
+            target_profile_name: target_profile.clone(),
+            blueprint_json,
+            expected_plan_sha256: plan.plan_sha256,
+        },
+        actor,
+    )
+    .await
+    .expect("blueprint import");
 
     let linked_table: (String, String) = sqlx::query_as(
         r#"SELECT target.table_name, target.table_kind

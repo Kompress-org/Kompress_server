@@ -16,20 +16,38 @@ impl CurrencyConversion for CorporateConversion {
     ) -> Result<ConversionRecord, Status> {
         let table_definition_id = sqlx::query_scalar::<_, i64>(
             "SELECT id FROM table_definitions WHERE table_name = 'treasury_conversions'",
-        ).fetch_one(&mut **tx).await.map_err(db)?;
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
         let record_id = sqlx::query_scalar::<_, i64>(
             r#"INSERT INTO company.treasury_conversions (
                 original_amount, converted_amount, selected_by_user_id, provider_evidence, usage
             )
             VALUES ($1, $2, $3, $4, $5)
             RETURNING id"#,
-        ).bind(*request.original.amount()).bind(*result.converted.amount())
-            .bind(context.actor.to_string()).bind(result.details.evidence.to_string())
-            .bind(serde_json::to_string(&context.target).unwrap())
-            .fetch_one(&mut **tx).await.map_err(db)?;
-        crate::search::enqueue_search_index_job(tx, "company", "treasury_conversions", record_id, crate::search::SearchIndexOperation::Upsert)
-            .await.map_err(db)?;
-        Ok(ConversionRecord { table_definition_id, record_id })
+        )
+        .bind(*request.original.amount())
+        .bind(*result.converted.amount())
+        .bind(context.actor.to_string())
+        .bind(result.details.evidence.to_string())
+        .bind(serde_json::to_string(&context.target).unwrap())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
+        crate::search::enqueue_search_index_job(
+            tx,
+            "company",
+            "treasury_conversions",
+            record_id,
+            crate::search::SearchIndexOperation::Upsert,
+        )
+        .await
+        .map_err(db)?;
+        Ok(ConversionRecord {
+            table_definition_id,
+            record_id,
+        })
     }
     async fn quote(
         &self,
@@ -40,12 +58,17 @@ impl CurrencyConversion for CorporateConversion {
             Some(options) => {
                 let value: serde_json::Value = serde_json::from_str(&options.options_json)
                     .map_err(|error| Status::invalid_argument(error.to_string()))?;
-                value["treasury_multiplier"].as_str()
+                value["treasury_multiplier"]
+                    .as_str()
                     .ok_or_else(|| Status::invalid_argument("treasury_multiplier is required"))?
-                    .parse::<Decimal>().map_err(|error| Status::invalid_argument(error.to_string()))?
+                    .parse::<Decimal>()
+                    .map_err(|error| Status::invalid_argument(error.to_string()))?
             }
             None => match &request.purpose {
-                ConversionPurpose::ClosingValuation { policy: ClosingRatePolicy::Saved, .. } => Decimal::from(4),
+                ConversionPurpose::ClosingValuation {
+                    policy: ClosingRatePolicy::Saved,
+                    ..
+                } => Decimal::from(4),
                 _ => Decimal::from(3),
             },
         };
@@ -114,34 +137,71 @@ async fn setup(pool: &sqlx::PgPool) -> Uuid {
     .await
     .unwrap();
     let mut tx = pool.begin().await.unwrap();
-    use crate::table_definition::managed_table::{create_managed_table, ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind};
+    use crate::table_definition::managed_table::{
+        ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
+    };
     let columns = [
-        ("original_amount", "NUMERIC"), ("converted_amount", "NUMERIC"),
-        ("selected_by_user_id", "TEXT"), ("provider_evidence", "TEXT"), ("usage", "TEXT"),
+        ("original_amount", "NUMERIC"),
+        ("converted_amount", "NUMERIC"),
+        ("selected_by_user_id", "TEXT"),
+        ("provider_evidence", "TEXT"),
+        ("usage", "TEXT"),
     ];
-    create_managed_table(&mut tx, &ManagedTableDefinition {
-        default_currency: None,
-        schema_id: 2, global: false, profile_name: "company".into(), table_name: "treasury_conversions".into(),
-        stored_columns: columns.iter().map(|(name, field_type)| common::proto::komp_ac::table_definition::ColumnDefinition {
-            name: (*name).into(), field_type: (*field_type).into(), ..Default::default()
-        }).collect(),
-        columns: columns.iter().enumerate().map(|(index, (name, field_type))| ManagedColumnDefinition {
-            ordinal: (index + 1) as i32, display_name: (*name).into(), physical_name: (*name).into(),
-            field_type: (*field_type).into(), rounding: MoneyRounding::None, currency: None,
-            required: false, quantity_ledger: false, boolean_ledger: 0,
-            generated_from_physical_column: None, generated_role: None,
-                    hidden_from_forms: false, invoice_template_managed: false, option_aliases: Vec::new(),
-        }).collect(),
-        indexes: Vec::new(), links: Vec::new(), row_display_columns: vec!["converted_amount".into()],
-        table_kind: ManagedTableKind::System,
-    }).await.unwrap();
+    create_managed_table(
+        &mut tx,
+        &ManagedTableDefinition {
+            default_currency: None,
+            schema_id: 2,
+            global: false,
+            profile_name: "company".into(),
+            table_name: "treasury_conversions".into(),
+            stored_columns: columns
+                .iter()
+                .map(|(name, field_type)| {
+                    common::proto::komp_ac::table_definition::ColumnDefinition {
+                        name: (*name).into(),
+                        field_type: (*field_type).into(),
+                        ..Default::default()
+                    }
+                })
+                .collect(),
+            columns: columns
+                .iter()
+                .enumerate()
+                .map(|(index, (name, field_type))| ManagedColumnDefinition {
+                    ordinal: (index + 1) as i32,
+                    display_name: (*name).into(),
+                    physical_name: (*name).into(),
+                    field_type: (*field_type).into(),
+                    rounding: MoneyRounding::None,
+                    currency: None,
+                    required: false,
+                    quantity_ledger: false,
+                    boolean_ledger: 0,
+                    generated_from_physical_column: None,
+                    generated_role: None,
+                    hidden_from_forms: false,
+                    invoice_template_managed: false,
+                    option_aliases: Vec::new(),
+                })
+                .collect(),
+            indexes: Vec::new(),
+            links: Vec::new(),
+            row_display_columns: vec!["converted_amount".into()],
+            table_kind: ManagedTableKind::System,
+        },
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     let actor = Uuid::new_v4();
-    sqlx::query("INSERT INTO users (id, username, phone_country) VALUES ($1, 'conversion-test', 'SK')")
-        .bind(actor)
-        .execute(pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO users (id, username, phone_country) VALUES ($1, 'conversion-test', 'SK')",
+    )
+    .bind(actor)
+    .execute(pool)
+    .await
+    .unwrap();
     actor
 }
 
@@ -189,7 +249,10 @@ async fn alternative_provider_records_its_own_evidence_atomically(pool: sqlx::Pg
         r#"SELECT
             (SELECT COUNT(*) FROM company.treasury_conversions),
             (SELECT COUNT(*) FROM search_index_outbox WHERE profile_name = 'company')"#,
-    ).fetch_one(&pool).await.unwrap();
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(rolled_back, (0, 0));
 
     let mut tx = pool.begin().await.unwrap();
@@ -209,26 +272,35 @@ async fn alternative_provider_records_its_own_evidence_atomically(pool: sqlx::Pg
         FROM company.treasury_conversions
         WHERE id = $1"#,
     )
-        .bind(result.evidence_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    .bind(result.evidence_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert!(result.table_definition_id > 0);
-    assert_eq!(row.get::<String, _>("selected_by_user_id"), actor.to_string());
-    assert_eq!(row.get::<Decimal, _>("original_amount"), Decimal::from(10));
     assert_eq!(
-        row.get::<Decimal, _>("converted_amount"),
-        Decimal::from(30)
+        row.get::<String, _>("selected_by_user_id"),
+        actor.to_string()
     );
-    assert_eq!(row.get::<serde_json::Value, _>("usage")["reference"], "invoice-42");
+    assert_eq!(row.get::<Decimal, _>("original_amount"), Decimal::from(10));
+    assert_eq!(row.get::<Decimal, _>("converted_amount"), Decimal::from(30));
+    assert_eq!(
+        row.get::<serde_json::Value, _>("usage")["reference"],
+        "invoice-42"
+    );
     assert_eq!(
         row.get::<serde_json::Value, _>("provider_evidence"),
         result.conversion.details.evidence
     );
     assert!(row.try_get::<jiff_sqlx::Timestamp, _>("created_at").is_ok());
     assert_eq!(
-        crate::catalog::shared::system_table::reject_system_table_rows_by_name(&pool, 2, "treasury_conversions")
-            .await.unwrap_err().code(),
+        crate::catalog::shared::system_table::reject_system_table_rows_by_name(
+            &pool,
+            2,
+            "treasury_conversions"
+        )
+        .await
+        .unwrap_err()
+        .code(),
         tonic::Code::FailedPrecondition,
     );
     let indexed_tables = sqlx::query_scalar::<_, String>(
@@ -238,9 +310,11 @@ async fn alternative_provider_records_its_own_evidence_atomically(pool: sqlx::Pg
     let exchange_storage: bool = sqlx::query_scalar(
         r#"SELECT to_regclass('exchange_rate_import_batches') IS NOT NULL
             OR to_regclass('company.currency_conversions') IS NOT NULL"#,
-    ).fetch_one(&pool).await.unwrap();
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert!(!exchange_storage);
-
 }
 
 #[sqlx::test(migrations = false)]
@@ -351,7 +425,9 @@ fn conversion_dispatch_rejects_ambiguity_instead_of_choosing_by_order() {
 }
 
 #[sqlx::test(migrations = false)]
-async fn alternative_provider_accepts_its_own_posting_options_and_closing_policies(pool: sqlx::PgPool) {
+async fn alternative_provider_accepts_its_own_posting_options_and_closing_policies(
+    pool: sqlx::PgPool,
+) {
     let actor = setup(&pool).await;
     let provider = CorporateConversion { currency: iso::EUR };
     let mut tx = pool.begin().await.unwrap();
@@ -360,22 +436,45 @@ async fn alternative_provider_accepts_its_own_posting_options_and_closing_polici
         module_id: "conversions2".into(),
         options_json: r#"{"treasury_multiplier":"7"}"#.into(),
     });
-    let receipt = convert_with_provider(&mut tx, &request, context(actor), "conversions2", &provider).await.unwrap();
+    let receipt =
+        convert_with_provider(&mut tx, &request, context(actor), "conversions2", &provider)
+            .await
+            .unwrap();
     assert_eq!(*receipt.conversion.converted.amount(), Decimal::from(70));
-    assert_eq!(receipt.conversion.details.evidence["options"]["module_id"], "conversions2");
+    assert_eq!(
+        receipt.conversion.details.evidence["options"]["module_id"],
+        "conversions2"
+    );
     request.options = None;
-    for (policy, expected) in [(ClosingRatePolicy::Published, 30), (ClosingRatePolicy::Saved, 40)] {
+    for (policy, expected) in [
+        (ClosingRatePolicy::Published, 30),
+        (ClosingRatePolicy::Saved, 40),
+    ] {
         request.purpose = ConversionPurpose::ClosingValuation {
             policy,
             source_id: Some("treasury".into()),
             reason: "Configured closing revaluation for bank/usd".into(),
         };
-        let preview = quote_with_provider(&mut tx, &request, "conversions2", &provider).await.unwrap();
-        let receipt = convert_with_provider(&mut tx, &request, context(actor), "conversions2", &provider).await.unwrap();
-        assert_eq!(*receipt.conversion.converted.amount(), Decimal::from(expected));
+        let preview = quote_with_provider(&mut tx, &request, "conversions2", &provider)
+            .await
+            .unwrap();
+        let receipt =
+            convert_with_provider(&mut tx, &request, context(actor), "conversions2", &provider)
+                .await
+                .unwrap();
+        assert_eq!(
+            *receipt.conversion.converted.amount(),
+            Decimal::from(expected)
+        );
         assert_eq!(preview.converted, receipt.conversion.converted);
-        assert_eq!(receipt.conversion.details.evidence["purpose"]["kind"], "closing_valuation");
-        assert_eq!(receipt.conversion.details.evidence["purpose"]["source_id"], "treasury");
+        assert_eq!(
+            receipt.conversion.details.evidence["purpose"]["kind"],
+            "closing_valuation"
+        );
+        assert_eq!(
+            receipt.conversion.details.evidence["purpose"]["source_id"],
+            "treasury"
+        );
     }
     tx.rollback().await.unwrap();
 }
@@ -390,12 +489,18 @@ async fn changing_provider_rejects_options_owned_by_the_previous_provider(pool: 
         module_id: "previous_provider".into(),
         options_json: "must not reach the new provider".into(),
     });
-    let error = quote_with_provider(&mut tx, &request, "conversions2", &provider).await.unwrap_err();
+    let error = quote_with_provider(&mut tx, &request, "conversions2", &provider)
+        .await
+        .unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    let error = convert_with_provider(&mut tx, &request, context(actor), "conversions2", &provider).await.unwrap_err();
+    let error = convert_with_provider(&mut tx, &request, context(actor), "conversions2", &provider)
+        .await
+        .unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM company.treasury_conversions")
-        .fetch_one(&mut *tx).await.unwrap();
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
     assert_eq!(count, 0);
     tx.rollback().await.unwrap();
 }

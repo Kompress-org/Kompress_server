@@ -5,13 +5,14 @@ pub const NAVIGATION_BLOCK_SIZE: i64 = 65_536;
 
 async fn direct_source(pool: &PgPool, table_id: i64) -> Result<Option<String>, Status> {
     let source = crate::catalog::shared::table_source::load(pool, table_id).await?;
-    Ok((source.navigation() == crate::catalog::module_tables::table_spec::NavigationPolicy::Direct).then(|| source.read_sql()))
+    Ok(
+        (source.navigation()
+            == crate::catalog::module_tables::table_spec::NavigationPolicy::Direct)
+            .then(|| source.read_sql()),
+    )
 }
 
-pub async fn visible_total(
-    db_pool: &PgPool,
-    table_definition_id: i64,
-) -> Result<u64, Status> {
+pub async fn visible_total(db_pool: &PgPool, table_definition_id: i64) -> Result<u64, Status> {
     if let Some(source) = direct_source(db_pool, table_definition_id).await? {
         return Ok(super::direct_navigation::last(db_pool, &source).await?.1);
     }
@@ -24,8 +25,7 @@ pub async fn visible_total(
     .fetch_one(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Navigation total query failed: {error}")))?;
-    u64::try_from(total)
-        .map_err(|_| crate::error::internal("Navigation total cannot be negative"))
+    u64::try_from(total).map_err(|_| crate::error::internal("Navigation total cannot be negative"))
 }
 
 pub async fn last_id_and_total(
@@ -52,7 +52,9 @@ pub async fn last_id_and_total(
     .bind(table_definition_id)
     .fetch_one(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Last-row navigation query failed: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Last-row navigation query failed: {error}"))
+    })?;
     let total: i64 = row
         .try_get("visible_count")
         .map_err(|error| crate::error::internal(format!("Invalid navigation total: {error}")))?;
@@ -98,7 +100,9 @@ pub async fn adjacent_id_and_total(
     .bind(anchor_id)
     .fetch_one(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Adjacent-row navigation query failed: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Adjacent-row navigation query failed: {error}"))
+    })?;
     let total: i64 = row
         .try_get("visible_count")
         .map_err(|error| crate::error::internal(format!("Invalid navigation total: {error}")))?;
@@ -122,7 +126,10 @@ pub async fn id_at_position(
         return super::direct_navigation::at_position(db_pool, &source, position).await;
     }
     if position == 0 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3519b9f4b88f"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-3519b9f4b88f",
+        ));
     }
     let position = i64::try_from(position)
         .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-c340124bf4a1"))?;
@@ -165,7 +172,9 @@ pub async fn id_at_position(
         .map_err(|error| crate::error::internal(format!("Invalid navigation total: {error}")))?;
     let local_offset = position - preceding_count - 1;
     if !(0..NAVIGATION_BLOCK_SIZE).contains(&local_offset) {
-        return Err(crate::error::internal("Navigation block metadata is inconsistent"));
+        return Err(crate::error::internal(
+            "Navigation block metadata is inconsistent",
+        ));
     }
     let block_start = block_number
         .checked_mul(NAVIGATION_BLOCK_SIZE)
@@ -202,7 +211,10 @@ pub async fn position_of_id(
         return super::direct_navigation::position(db_pool, &source, id).await;
     }
     if id < 0 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-acc8e63d05d5"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-acc8e63d05d5",
+        ));
     }
     let block_number = id / NAVIGATION_BLOCK_SIZE;
     let block_start = block_number * NAVIGATION_BLOCK_SIZE;
@@ -237,7 +249,10 @@ pub async fn position_of_id(
     .await
     .map_err(|error| crate::error::internal(format!("Bounded navigation rank failed: {error}")))?;
     if local_rank == 0 {
-        return Err(crate::i18n::status(tonic::Code::NotFound, "server-b83a481cc78c"));
+        return Err(crate::i18n::status(
+            tonic::Code::NotFound,
+            "server-b83a481cc78c",
+        ));
     }
     Ok((
         u64::try_from(preceding + local_rank)

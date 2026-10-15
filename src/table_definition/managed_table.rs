@@ -1,10 +1,13 @@
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use common::system_column::{LEADING_SYSTEM_COLUMNS, ROW_VERSION_COLUMN, TRAILING_SYSTEM_COLUMNS};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use crate::catalog::shared::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
-use crate::table_definition::models::{map_field_type};
+use crate::catalog::shared::object_naming::{
+    column_index_name, foreign_key_index_name, foreign_key_name,
+};
+use crate::table_definition::models::map_field_type;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ManagedTableKind {
@@ -113,10 +116,7 @@ pub(crate) fn link_version_column_name(link_physical_name: &str) -> String {
     format!("{link_physical_name}_version")
 }
 
-pub(crate) fn managed_system_ddl(
-    profile_name: &str,
-    table_name: &str,
-) -> ManagedSystemDdl {
+pub(crate) fn managed_system_ddl(profile_name: &str, table_name: &str) -> ManagedSystemDdl {
     let qualified_table = format!(
         "{}.{}",
         quote_identifier(profile_name),
@@ -165,8 +165,7 @@ pub(crate) fn navigation_index_sql(
             "CREATE TRIGGER track_table_navigation_visibility \
              AFTER INSERT OR DELETE OR UPDATE OF deleted ON {} \
              FOR EACH ROW EXECUTE FUNCTION public.track_table_navigation_visibility('{}')",
-            qualified_table,
-            table_definition_id
+            qualified_table, table_definition_id
         ),
     ]
 }
@@ -208,19 +207,50 @@ pub(crate) async fn create_managed_table(
     definition: &ManagedTableDefinition,
 ) -> Result<CreatedManagedTable, Status> {
     let modules = crate::capabilities::for_profile_on(&mut **tx, &definition.profile_name).await?;
-    modules.validate_field_types(definition.columns.iter().map(|column| column.field_type.as_str()))?;
+    modules.validate_field_types(
+        definition
+            .columns
+            .iter()
+            .map(|column| column.field_type.as_str()),
+    )?;
     let table_definition_id = crate::catalog::shared::entries::create_catalog_entry(
-        tx, definition, crate::catalog::shared::entries::ValidationPolicy::Defaults,
-    ).await?;
-    let mut create_sql = create_table_storage(tx, &definition.profile_name, &definition.table_name, &definition.columns, table_definition_id).await?;
+        tx,
+        definition,
+        crate::catalog::shared::entries::ValidationPolicy::Defaults,
+    )
+    .await?;
+    let mut create_sql = create_table_storage(
+        tx,
+        &definition.profile_name,
+        &definition.table_name,
+        &definition.columns,
+        table_definition_id,
+    )
+    .await?;
     for (target_id, alias) in &definition.links {
-        let column = definition.columns.iter().find(|column| &column.display_name == alias)
+        let column = definition
+            .columns
+            .iter()
+            .find(|column| &column.display_name == alias)
             .ok_or_else(|| crate::error::internal("Link column is missing"))?;
         create_sql.push_str(";\n");
-        create_sql.push_str(&attach_table_relationship(tx, &definition.profile_name, &definition.table_name, &column.physical_name, *target_id).await?);
+        create_sql.push_str(
+            &attach_table_relationship(
+                tx,
+                &definition.profile_name,
+                &definition.table_name,
+                &column.physical_name,
+                *target_id,
+            )
+            .await?,
+        );
     }
     let index_sql = finalize_table_indexes(tx, definition).await?;
-    Ok(CreatedManagedTable { table_definition_id, create_sql, index_sql })
+    Ok(CreatedManagedTable {
+        table_definition_id,
+        create_sql,
+        index_sql,
+    })
 }
 
 pub(crate) async fn create_table_storage(
@@ -233,17 +263,47 @@ pub(crate) async fn create_table_storage(
     let system = managed_system_ddl(profile, table);
     let mut definitions = system.leading_columns;
     for column in columns {
-        let ledger = if column.quantity_ledger { " NOT NULL DEFAULT 0" }
-            else if column.boolean_ledger != 0 { " NOT NULL DEFAULT FALSE" } else { "" };
-        definitions.push(format!("{} {}{}", quote_identifier(&column.physical_name), managed_sql_type(&column.field_type)?, ledger));
+        let ledger = if column.quantity_ledger {
+            " NOT NULL DEFAULT 0"
+        } else if column.boolean_ledger != 0 {
+            " NOT NULL DEFAULT FALSE"
+        } else {
+            ""
+        };
+        definitions.push(format!(
+            "{} {}{}",
+            quote_identifier(&column.physical_name),
+            managed_sql_type(&column.field_type)?,
+            ledger
+        ));
     }
     definitions.extend(system.trailing_columns);
-    let sql = format!("CREATE TABLE {}.{} ({})", quote_identifier(profile), quote_identifier(table), definitions.join(", "));
-    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA IF NOT EXISTS {}", quote_identifier(profile))))
-        .execute(&mut **tx).await.map_err(crate::error::internal)?;
-    sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).execute(&mut **tx).await.map_err(crate::error::internal)?;
-    for statement in system.post_create_statements.into_iter().chain(navigation_index_sql(profile, table, table_id)) {
-        sqlx::query(sqlx::AssertSqlSafe(statement)).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    let sql = format!(
+        "CREATE TABLE {}.{} ({})",
+        quote_identifier(profile),
+        quote_identifier(table),
+        definitions.join(", ")
+    );
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE SCHEMA IF NOT EXISTS {}",
+        quote_identifier(profile)
+    )))
+    .execute(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+    for statement in system
+        .post_create_statements
+        .into_iter()
+        .chain(navigation_index_sql(profile, table, table_id))
+    {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?;
     }
     Ok(sql)
 }
@@ -258,11 +318,18 @@ pub(crate) async fn attach_table_relationship(
     let target = get_table_by_id(tx, target_id).await?;
     let sql = format!(
         "ALTER TABLE {}.{} ADD COLUMN {} BIGINT, ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {}.{}(id)",
-        quote_identifier(profile), quote_identifier(table), quote_identifier(&link_version_column_name(physical)),
-        quote_identifier(&foreign_key_name(physical)), quote_identifier(physical),
-        quote_identifier(&target.schema_name), quote_identifier(&target.table_name),
+        quote_identifier(profile),
+        quote_identifier(table),
+        quote_identifier(&link_version_column_name(physical)),
+        quote_identifier(&foreign_key_name(physical)),
+        quote_identifier(physical),
+        quote_identifier(&target.schema_name),
+        quote_identifier(&target.table_name),
     );
-    sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
     Ok(sql)
 }
 
@@ -272,7 +339,10 @@ pub(crate) async fn finalize_table_indexes(
 ) -> Result<Vec<String>, Status> {
     let indexes = generate_index_sql(tx, definition).await?;
     for sql in &indexes {
-        sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .execute(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?;
     }
     Ok(indexes)
 }
@@ -298,7 +368,11 @@ async fn generate_index_sql(
                 .find(|column| &column.display_name == display_name)
                 .map(|column| column.physical_name.as_str())
                 .ok_or_else(|| {
-                    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-25d8b0f138ea", &[("v0", format!("{}", display_name))])
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-25d8b0f138ea",
+                        &[("v0", format!("{}", display_name))],
+                    )
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -322,17 +396,25 @@ async fn generate_index_sql(
             quote_identifier(&column.physical_name)
         ));
     }
-    let capability_columns = definition.columns.iter().map(|column| crate::capabilities::IndexColumn {
-        display_name: &column.display_name,
-        physical_name: &column.physical_name,
-        field_type: &column.field_type,
-    }).collect::<Vec<_>>();
-    all_indexes.extend(crate::capabilities::for_profile_on(&mut **tx, &definition.profile_name).await?.indexes(&crate::capabilities::IndexContext {
-        profile_name: &definition.profile_name,
-        table_name: &definition.table_name,
-        columns: &capability_columns,
-        explicit_indexes: &definition.indexes,
-    })?);
+    let capability_columns = definition
+        .columns
+        .iter()
+        .map(|column| crate::capabilities::IndexColumn {
+            display_name: &column.display_name,
+            physical_name: &column.physical_name,
+            field_type: &column.field_type,
+        })
+        .collect::<Vec<_>>();
+    all_indexes.extend(
+        crate::capabilities::for_profile_on(&mut **tx, &definition.profile_name)
+            .await?
+            .indexes(&crate::capabilities::IndexContext {
+                profile_name: &definition.profile_name,
+                table_name: &definition.table_name,
+                columns: &capability_columns,
+                explicit_indexes: &definition.indexes,
+            })?,
+    );
     for physical_name in index_columns {
         all_indexes.push(format!(
             "CREATE INDEX {} ON {} ({})",
@@ -365,10 +447,6 @@ async fn get_table_by_id(
     })
 }
 
-fn quote_identifier(identifier: &str) -> String {
-    format!(r#""{}""#, identifier.replace('"', "\"\""))
-}
-
 fn managed_sql_type(field_type: &str) -> Result<String, Status> {
     if field_type.eq_ignore_ascii_case("numeric") {
         Ok("NUMERIC".to_string())
@@ -386,7 +464,11 @@ mod tests {
     #[test]
     fn managed_system_ddl_contains_only_shared_infrastructure() {
         let ddl = managed_system_ddl("profile", "rows");
-        assert!(!ddl.leading_columns.iter().any(|column| column.contains("account_id")));
+        assert!(
+            !ddl.leading_columns
+                .iter()
+                .any(|column| column.contains("account_id"))
+        );
         assert!(ddl.index_statements.is_empty());
         assert_eq!(ddl.post_create_statements.len(), 1);
     }

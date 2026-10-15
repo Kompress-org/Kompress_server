@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tonic::Status;
 
 use crate::column_types::money::IsoMoney;
@@ -52,16 +51,23 @@ impl Inputs {
 
     fn require_supported(&self) -> Result<(), Status> {
         if self.format_version != FORMAT_VERSION {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-876553dd95b6"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-876553dd95b6",
+            ));
         }
         if self.calculation_policy_version != CALCULATION_POLICY_VERSION {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-816e0f624bbb"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-816e0f624bbb",
+            ));
         }
         Ok(())
     }
 
     pub fn evaluate_attributed(&self) -> Result<ReplayResult, super::engine::ReplayFailure> {
-        self.require_supported().map_err(super::engine::ReplayFailure::from)?;
+        self.require_supported()
+            .map_err(super::engine::ReplayFailure::from)?;
         super::engine::replay_attributed(&self.pool, &self.events, &self.cost_revisions)
     }
 
@@ -73,7 +79,10 @@ impl Inputs {
     pub fn at(&self, cutoff: EffectiveTime) -> Result<ReplayResult, Status> {
         self.require_supported()?;
         if !self.pool.cutover.same_precision(cutoff) || cutoff < self.pool.cutover {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-84474142f316"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-84474142f316",
+            ));
         }
         let events = self
             .events
@@ -122,7 +131,9 @@ impl Snapshot {
         Self::calculate_attributed(inputs).map_err(|error| error.status)
     }
 
-    pub fn calculate_attributed(inputs: Inputs) -> Result<(Self, ReplayResult), super::engine::ReplayFailure> {
+    pub fn calculate_attributed(
+        inputs: Inputs,
+    ) -> Result<(Self, ReplayResult), super::engine::ReplayFailure> {
         let result = inputs.evaluate_attributed()?;
         let projection = projection(&result);
         let evidence = Evidence {
@@ -142,16 +153,28 @@ impl Snapshot {
             Status::data_loss(format!("Invalid retained inventory result: {error}"))
         })?;
         if inputs.format_version != FORMAT_VERSION {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-876553dd95b6"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-876553dd95b6",
+            ));
         }
         if evidence.format_version != FORMAT_VERSION {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-22cde77c4811"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-22cde77c4811",
+            ));
         }
         if fingerprint(&inputs.canonical_value()?)? != evidence.input_fingerprint {
-            return Err(crate::i18n::status(tonic::Code::DataLoss, "server-33fbc35452eb"));
+            return Err(crate::i18n::status(
+                tonic::Code::DataLoss,
+                "server-33fbc35452eb",
+            ));
         }
         if fingerprint(&evidence.projection)? != evidence.projection_fingerprint {
-            return Err(crate::i18n::status(tonic::Code::DataLoss, "server-66a5daf706b9"));
+            return Err(crate::i18n::status(
+                tonic::Code::DataLoss,
+                "server-66a5daf706b9",
+            ));
         }
         Ok(Self { inputs, evidence })
     }
@@ -159,7 +182,10 @@ impl Snapshot {
     pub fn verify(&self) -> Result<ReplayResult, Status> {
         let result = self.inputs.evaluate()?;
         if projection(&result) != self.evidence.projection {
-            return Err(crate::i18n::status(tonic::Code::DataLoss, "server-1c3beecb4e28"));
+            return Err(crate::i18n::status(
+                tonic::Code::DataLoss,
+                "server-1c3beecb4e28",
+            ));
         }
         Ok(result)
     }
@@ -188,7 +214,7 @@ pub(super) fn fingerprint(value: &Value) -> Result<String, Status> {
     let mut canonical = value.clone();
     canonical.sort_all_objects();
     let bytes = serde_json::to_vec(&canonical).map_err(crate::error::internal)?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    Ok(crate::digest::sha256_hex(&bytes))
 }
 
 fn amount(value: IsoMoney) -> Value {
@@ -230,12 +256,16 @@ pub(super) fn projection(result: &ReplayResult) -> Value {
         .iter()
         .map(|(receipt, revision)| json!({ "receipt": receipt, "revision": revision }))
         .collect::<Vec<_>>();
-    let quantity_effects = result.quantity_effects.iter().map(|(event, effects)| {
-        let effects = effects.iter().map(|(location, quantity)| {
+    let quantity_effects = result
+        .quantity_effects
+        .iter()
+        .map(|(event, effects)| {
+            let effects = effects.iter().map(|(location, quantity)| {
             json!({ "location": location, "quantity": quantity.normalize().to_string() })
         }).collect::<Vec<_>>();
-        json!({ "event": event, "effects": effects })
-    }).collect::<Vec<_>>();
+            json!({ "event": event, "effects": effects })
+        })
+        .collect::<Vec<_>>();
     let value_effects = result.value_effects.iter().map(|(event, effect)| {
         json!({ "event": event, "acquisition": amount(effect.acquisition), "carrying": amount(effect.carrying), "provisional": effect.provisional })
     }).collect::<Vec<_>>();

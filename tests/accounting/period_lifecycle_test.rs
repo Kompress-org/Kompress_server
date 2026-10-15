@@ -1,20 +1,21 @@
 use crate::common::close_balance_only_fixture as close_accounting_period;
-use server::db::DatabaseContext;
-use crate::common::{create_account_fixture, provision_accounting, setup_isolated_db, test_profile_name};
+use crate::common::{
+    create_account_fixture, provision_accounting, setup_isolated_db, test_profile_name,
+};
 use common::proto::komp_ac::accounting::{
     AccountingPeriodStatus, AccountingPeriodType, ApproveProfileRequest,
-    CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest, ConfigureClosingPeriodRequest,
-    GetTrialBalanceRequest, JournalLineInput, JournalSide,
+    CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest,
+    ConfigureClosingPeriodRequest, GetTrialBalanceRequest, JournalLineInput, JournalSide,
     ListPeriodBalancesRequest, PostJournalRequest, ReopenAccountingPeriodRequest,
     ReopenJournalRequest,
 };
+use server::db::DatabaseContext;
 use server::modules::accounting::{
     approve_profile, close_journal, configure_accounting_period, configure_closing_period,
-    list_period_balances, post_journal, reopen_accounting_period,
-    reopen_journal,
+    list_period_balances, post_journal, reopen_accounting_period, reopen_journal,
 };
-use std::time::Duration;
 use server::modules::financial_reports_basic::get_trial_balance;
+use std::time::Duration;
 use tokio::time::timeout;
 use tonic::Code;
 use uuid::Uuid;
@@ -23,22 +24,43 @@ async fn setup_accounting_db() -> (DatabaseContext, String) {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
     provision_accounting(&pool, &profile_name).await;
-    use common::proto::komp_ac::table_definition::{self as td, table_definition_server::TableDefinition};
+    use common::proto::komp_ac::table_definition::{
+        self as td, table_definition_server::TableDefinition,
+    };
     let service = server::table_definition::grpc::TableDefinitionService::new(pool.clone());
-    let scope = Some(td::ModuleScope { target: Some(td::module_scope::Target::ProfileName(profile_name.clone())) });
-    let current = service.get_module_configuration(crate::common::superadmin_request(td::GetModuleConfigurationRequest { scope: scope.clone() }))
-        .await.unwrap().into_inner();
+    let scope = Some(td::ModuleScope {
+        target: Some(td::module_scope::Target::ProfileName(profile_name.clone())),
+    });
+    let current = service
+        .get_module_configuration(crate::common::superadmin_request(
+            td::GetModuleConfigurationRequest {
+                scope: scope.clone(),
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
     let mut selected = current.selected_modules;
     selected.push("financial_reports_basic".into());
-    service.set_module_configuration(crate::common::superadmin_request(td::SetModuleConfigurationRequest {
-        scope, enabled_modules: selected, accounting_currency: String::new(),
-        data_access_updates: vec![td::ModuleDataAccessUpdate {
-            requesting_module: "financial_reports_basic".into(), export_id: Some(td::ModuleDataExportId {
-                providing_module: "accounting".into(), name: "period_balances".into(), version: 1,
-            }),
-            decision: td::ModuleDataAccessDecision::Allow.into(),
-        }],
-    })).await.unwrap();
+    service
+        .set_module_configuration(crate::common::superadmin_request(
+            td::SetModuleConfigurationRequest {
+                scope,
+                enabled_modules: selected,
+                accounting_currency: String::new(),
+                data_access_updates: vec![td::ModuleDataAccessUpdate {
+                    requesting_module: "financial_reports_basic".into(),
+                    export_id: Some(td::ModuleDataExportId {
+                        providing_module: "accounting".into(),
+                        name: "period_balances".into(),
+                        version: 1,
+                    }),
+                    decision: td::ModuleDataAccessDecision::Allow.into(),
+                }],
+            },
+        ))
+        .await
+        .unwrap();
     for account in ["221", "311", "311/105/11", "604"] {
         create_account_fixture(
             &pool,
@@ -76,28 +98,83 @@ fn balanced_lines() -> Vec<JournalLineInput> {
 #[tokio::test]
 #[serial_test::serial]
 async fn trial_balance_data_access_can_be_revoked_without_blocking_accounting_balances() {
-    use common::proto::komp_ac::table_definition::{self as td, table_definition_server::TableDefinition};
+    use common::proto::komp_ac::table_definition::{
+        self as td, table_definition_server::TableDefinition,
+    };
     let (pool, profile) = setup_accounting_db().await;
-    let period = configure_accounting_period(&pool, ConfigureAccountingPeriodRequest {
-        profile_name: profile.clone(), period_start: "2027-01-01".into(), period_type: AccountingPeriodType::Month.into(),
-        period_end: String::new(), previous_period_id: None,
-    }).await.unwrap();
-    get_trial_balance(&pool, GetTrialBalanceRequest { period_id: period.id }).await.unwrap();
-    let scope = Some(td::ModuleScope { target: Some(td::module_scope::Target::ProfileName(profile)) });
+    let period = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile.clone(),
+            period_start: "2027-01-01".into(),
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+            previous_period_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    get_trial_balance(
+        &pool,
+        GetTrialBalanceRequest {
+            period_id: period.id,
+        },
+    )
+    .await
+    .unwrap();
+    let scope = Some(td::ModuleScope {
+        target: Some(td::module_scope::Target::ProfileName(profile)),
+    });
     let service = server::table_definition::grpc::TableDefinitionService::new(pool.clone());
-    let configuration = service.get_module_configuration(crate::common::superadmin_request(td::GetModuleConfigurationRequest { scope: scope.clone() }))
-        .await.unwrap().into_inner();
-    service.set_module_configuration(crate::common::superadmin_request(td::SetModuleConfigurationRequest {
-        scope, enabled_modules: configuration.selected_modules, accounting_currency: String::new(),
-        data_access_updates: vec![td::ModuleDataAccessUpdate {
-            requesting_module: "financial_reports_basic".into(), export_id: Some(td::ModuleDataExportId {
-                providing_module: "accounting".into(), name: "period_balances".into(), version: 1,
-            }),
-            decision: td::ModuleDataAccessDecision::Revoke.into(),
-        }],
-    })).await.unwrap();
-    assert_eq!(get_trial_balance(&pool, GetTrialBalanceRequest { period_id: period.id }).await.unwrap_err().code(), Code::PermissionDenied);
-    list_period_balances(&pool, ListPeriodBalancesRequest { period_id: period.id, preview_revaluation: false }).await.unwrap();
+    let configuration = service
+        .get_module_configuration(crate::common::superadmin_request(
+            td::GetModuleConfigurationRequest {
+                scope: scope.clone(),
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    service
+        .set_module_configuration(crate::common::superadmin_request(
+            td::SetModuleConfigurationRequest {
+                scope,
+                enabled_modules: configuration.selected_modules,
+                accounting_currency: String::new(),
+                data_access_updates: vec![td::ModuleDataAccessUpdate {
+                    requesting_module: "financial_reports_basic".into(),
+                    export_id: Some(td::ModuleDataExportId {
+                        providing_module: "accounting".into(),
+                        name: "period_balances".into(),
+                        version: 1,
+                    }),
+                    decision: td::ModuleDataAccessDecision::Revoke.into(),
+                }],
+            },
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        get_trial_balance(
+            &pool,
+            GetTrialBalanceRequest {
+                period_id: period.id
+            }
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        Code::PermissionDenied
+    );
+    list_period_balances(
+        &pool,
+        ListPeriodBalancesRequest {
+            period_id: period.id,
+            preview_revaluation: false,
+        },
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -133,7 +210,9 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
             period_type: AccountingPeriodType::Month.into(),
             period_end: String::new(),
         },
-    ).await.expect("January closing period must configure");
+    )
+    .await
+    .expect("January closing period must configure");
     configure_closing_period(
         &pool,
         ConfigureClosingPeriodRequest {
@@ -142,7 +221,9 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
             period_type: AccountingPeriodType::Month.into(),
             period_end: String::new(),
         },
-    ).await.expect("February closing period must configure");
+    )
+    .await
+    .expect("February closing period must configure");
 
     let journal = post_journal(
         &pool,
@@ -197,11 +278,19 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
     );
     assert_eq!(provisional_trial_balance.rows.len(), 2);
     assert_eq!(
-        provisional_trial_balance.totals.as_ref().unwrap().period_debit,
+        provisional_trial_balance
+            .totals
+            .as_ref()
+            .unwrap()
+            .period_debit,
         "1000",
     );
     assert_eq!(
-        provisional_trial_balance.totals.as_ref().unwrap().period_credit,
+        provisional_trial_balance
+            .totals
+            .as_ref()
+            .unwrap()
+            .period_credit,
         "1000",
     );
     let provisional_snapshot_rows = sqlx::query_scalar::<_, i64>(
@@ -315,10 +404,18 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
 #[serial_test::serial]
 async fn open_successor_uses_provisional_predecessor_closing_as_its_opening() {
     let (pool, profile_name) = setup_accounting_db().await;
-    let annual = configure_accounting_period(&pool, ConfigureAccountingPeriodRequest {
-        profile_name: profile_name.clone(), period_start: "2027-01-01".into(), period_type: AccountingPeriodType::Year.into(),
-        period_end: String::new(), previous_period_id: None,
-    }).await.unwrap();
+    let annual = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-01-01".into(),
+            period_type: AccountingPeriodType::Year.into(),
+            period_end: String::new(),
+            previous_period_id: None,
+        },
+    )
+    .await
+    .unwrap();
     let accountant_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)
            VALUES ($1, 'accountant', 'Europe/Bratislava', 'SK')
@@ -385,12 +482,16 @@ async fn open_successor_uses_provisional_predecessor_closing_as_its_opening() {
     )
     .await
     .expect("an open successor must use its predecessor's provisional closing");
-    let provisional_cash = provisional.rows.iter()
+    let provisional_cash = provisional
+        .rows
+        .iter()
         .find(|row| row.account == "221")
         .expect("cash opening must be carried provisionally");
     assert_eq!(provisional_cash.opening_debit, "1000");
     assert_eq!(provisional_cash.period_debit, "0");
-    let provisional_receivable = provisional.rows.iter()
+    let provisional_receivable = provisional
+        .rows
+        .iter()
         .find(|row| row.account == "311")
         .expect("receivable opening must be carried provisionally");
     assert_eq!(provisional_receivable.opening_credit, "1000");
@@ -414,14 +515,21 @@ async fn open_successor_uses_provisional_predecessor_closing_as_its_opening() {
     )
     .await
     .expect("the successor must switch to its predecessor's frozen closing");
-    let final_cash = final_predecessor.rows.iter()
+    let final_cash = final_predecessor
+        .rows
+        .iter()
         .find(|row| row.account == "221")
         .expect("cash frozen opening must remain present");
-    let final_receivable = final_predecessor.rows.iter()
+    let final_receivable = final_predecessor
+        .rows
+        .iter()
         .find(|row| row.account == "311")
         .expect("receivable frozen opening must remain present");
     assert_eq!(final_cash.opening_debit, provisional_cash.opening_debit);
-    assert_eq!(final_receivable.opening_credit, provisional_receivable.opening_credit);
+    assert_eq!(
+        final_receivable.opening_credit,
+        provisional_receivable.opening_credit
+    );
 
     close_accounting_period(
         &pool,
@@ -442,10 +550,14 @@ async fn open_successor_uses_provisional_predecessor_closing_as_its_opening() {
     )
     .await
     .expect("February's final snapshot must load");
-    let frozen_cash = frozen_february.balances.iter()
+    let frozen_cash = frozen_february
+        .balances
+        .iter()
         .find(|balance| balance.account == "221")
         .expect("February's frozen cash opening must exist");
-    let frozen_receivable = frozen_february.balances.iter()
+    let frozen_receivable = frozen_february
+        .balances
+        .iter()
         .find(|balance| balance.account == "311")
         .expect("February's frozen receivable opening must exist");
     assert_eq!(frozen_cash.opening_balance, "1000");
@@ -717,10 +829,18 @@ async fn closed_period_can_reopen_but_approved_period_is_final() {
 #[serial_test::serial]
 async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
     let (pool, profile_name) = setup_accounting_db().await;
-    let annual = configure_accounting_period(&pool, ConfigureAccountingPeriodRequest {
-        profile_name: profile_name.clone(), period_start: "2027-01-01".into(), period_type: AccountingPeriodType::Year.into(),
-        period_end: String::new(), previous_period_id: None,
-    }).await.unwrap();
+    let annual = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-01-01".into(),
+            period_type: AccountingPeriodType::Year.into(),
+            period_end: String::new(),
+            previous_period_id: None,
+        },
+    )
+    .await
+    .unwrap();
     let accountant_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)
            VALUES ($1, 'accountant', 'Europe/Bratislava', 'SK')
@@ -883,7 +1003,16 @@ async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
     .expect_err("an earlier period must not reopen while a later period is closed");
     assert_eq!(reopen_earlier.code(), Code::FailedPrecondition);
 
-    close_accounting_period(&pool, CloseAccountingPeriodRequest { period_id: annual.id, revaluation_preview: String::new() }, accountant_id).await.unwrap();
+    close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: annual.id,
+            revaluation_preview: String::new(),
+        },
+        accountant_id,
+    )
+    .await
+    .unwrap();
     // Approval makes the entire financial year final.
     approve_profile(
         &pool,
@@ -1171,10 +1300,12 @@ async fn failed_period_snapshot_rolls_back_every_partial_balance_and_close_marke
     .await
     .expect_err("injected second-row failure must abort period close");
 
-    sqlx::query("DROP TRIGGER fail_period_snapshot_for_atomicity_test ON accounting_period_balances")
-        .execute(&pool)
-        .await
-        .expect("failure trigger must be removed");
+    sqlx::query(
+        "DROP TRIGGER fail_period_snapshot_for_atomicity_test ON accounting_period_balances",
+    )
+    .execute(&pool)
+    .await
+    .expect("failure trigger must be removed");
     sqlx::query("DROP FUNCTION fail_second_period_snapshot_row()")
         .execute(&pool)
         .await
@@ -1207,115 +1338,447 @@ async fn failed_period_snapshot_rolls_back_every_partial_balance_and_close_marke
 #[serial_test::serial]
 async fn internal_closes_preserve_the_annual_workspace_and_close_atomically() {
     use common::proto::komp_ac::accounting::ListAccountingPeriodsRequest;
-    use server::modules::accounting::{list_closing_periods, list_accounting_periods};
+    use server::modules::accounting::{list_accounting_periods, list_closing_periods};
     let (pool, profile) = setup_accounting_db().await;
     let actor: Uuid = sqlx::query_scalar("INSERT INTO users (username, role, timezone, phone_country) VALUES ('internal-closer', 'accountant', 'UTC', 'SK') RETURNING id")
         .fetch_one(&pool).await.unwrap();
-    let annual = configure_accounting_period(&pool, ConfigureAccountingPeriodRequest {
-        profile_name: profile.clone(), period_start: "2027-01-01".into(), period_type: AccountingPeriodType::Year.into(),
-        period_end: String::new(), previous_period_id: None,
-    }).await.unwrap();
-    let january = configure_closing_period(&pool, ConfigureClosingPeriodRequest {
-        financial_year_id: annual.id, period_start: "2027-01-01".into(), period_type: AccountingPeriodType::Month.into(), period_end: String::new(),
-    }).await.unwrap();
-    let february = configure_closing_period(&pool, ConfigureClosingPeriodRequest {
-        financial_year_id: annual.id, period_start: "2027-02-01".into(), period_type: AccountingPeriodType::Month.into(), period_end: String::new(),
-    }).await.unwrap();
-    for (parent, start) in [(annual.id, "2027-02-01"), (annual.id, "2027-04-01"), (annual.id, "2028-01-01"), (january.id, "2027-01-01")] {
-        assert!(configure_closing_period(&pool, ConfigureClosingPeriodRequest {
-            financial_year_id: parent, period_start: start.into(), period_type: AccountingPeriodType::Partial.into(), period_end: start.into(),
-        }).await.is_err());
+    let annual = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile.clone(),
+            period_start: "2027-01-01".into(),
+            period_type: AccountingPeriodType::Year.into(),
+            period_end: String::new(),
+            previous_period_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let january = configure_closing_period(
+        &pool,
+        ConfigureClosingPeriodRequest {
+            financial_year_id: annual.id,
+            period_start: "2027-01-01".into(),
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let february = configure_closing_period(
+        &pool,
+        ConfigureClosingPeriodRequest {
+            financial_year_id: annual.id,
+            period_start: "2027-02-01".into(),
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+    for (parent, start) in [
+        (annual.id, "2027-02-01"),
+        (annual.id, "2027-04-01"),
+        (annual.id, "2028-01-01"),
+        (january.id, "2027-01-01"),
+    ] {
+        assert!(
+            configure_closing_period(
+                &pool,
+                ConfigureClosingPeriodRequest {
+                    financial_year_id: parent,
+                    period_start: start.into(),
+                    period_type: AccountingPeriodType::Partial.into(),
+                    period_end: start.into(),
+                }
+            )
+            .await
+            .is_err()
+        );
     }
-    let repeated = configure_closing_period(&pool, ConfigureClosingPeriodRequest {
-        financial_year_id: annual.id, period_start: "2027-01-01".into(), period_type: AccountingPeriodType::Month.into(), period_end: String::new(),
-    }).await.unwrap();
+    let repeated = configure_closing_period(
+        &pool,
+        ConfigureClosingPeriodRequest {
+            financial_year_id: annual.id,
+            period_start: "2027-01-01".into(),
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(repeated.id, january.id);
-    let workspace = list_accounting_periods(&pool, ListAccountingPeriodsRequest { profile_name: profile.clone() }).await.unwrap();
+    let workspace = list_accounting_periods(
+        &pool,
+        ListAccountingPeriodsRequest {
+            profile_name: profile.clone(),
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(workspace.periods.len(), 1);
     assert_eq!(workspace.periods[0].id, annual.id);
-    assert_eq!(list_closing_periods(&pool, annual.id).await.unwrap().periods.len(), 2);
-    assert_eq!(close_accounting_period(&pool, CloseAccountingPeriodRequest { period_id: february.id, revaluation_preview: String::new() }, actor).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(
+        list_closing_periods(&pool, annual.id)
+            .await
+            .unwrap()
+            .periods
+            .len(),
+        2
+    );
+    assert_eq!(
+        close_accounting_period(
+            &pool,
+            CloseAccountingPeriodRequest {
+                period_id: february.id,
+                revaluation_preview: String::new()
+            },
+            actor
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        Code::FailedPrecondition
+    );
 
-    let january_journal = post_journal(&pool, PostJournalRequest {
-        profile_name: profile.clone(), journal_id: None, currency: "EUR".into(), description: "January".into(),
-        lines: balanced_lines(), journal_name: "INT-JAN".into(), accounting_date: "2027-01-15".into(),
-    }).await.unwrap();
-    close_journal(&pool, CloseJournalRequest { profile_name: profile.clone(), journal_id: january_journal.id }, actor).await.unwrap();
-    close_accounting_period(&pool, CloseAccountingPeriodRequest { period_id: january.id, revaluation_preview: String::new() }, actor).await.unwrap();
-    assert_eq!(reopen_journal(&pool, ReopenJournalRequest { profile_name: profile.clone(), journal_id: january_journal.id }).await.unwrap_err().code(), Code::FailedPrecondition);
-    let february_journal = post_journal(&pool, PostJournalRequest {
-        profile_name: profile.clone(), journal_id: None, currency: "EUR".into(), description: "February".into(),
-        lines: balanced_lines(), journal_name: "INT-FEB".into(), accounting_date: "2027-02-15".into(),
-    }).await.unwrap();
-    assert_eq!(close_accounting_period(&pool, CloseAccountingPeriodRequest { period_id: annual.id, revaluation_preview: String::new() }, actor).await.unwrap_err().code(), Code::FailedPrecondition);
+    let january_journal = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: profile.clone(),
+            journal_id: None,
+            currency: "EUR".into(),
+            description: "January".into(),
+            lines: balanced_lines(),
+            journal_name: "INT-JAN".into(),
+            accounting_date: "2027-01-15".into(),
+        },
+    )
+    .await
+    .unwrap();
+    close_journal(
+        &pool,
+        CloseJournalRequest {
+            profile_name: profile.clone(),
+            journal_id: january_journal.id,
+        },
+        actor,
+    )
+    .await
+    .unwrap();
+    close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: january.id,
+            revaluation_preview: String::new(),
+        },
+        actor,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reopen_journal(
+            &pool,
+            ReopenJournalRequest {
+                profile_name: profile.clone(),
+                journal_id: january_journal.id
+            }
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        Code::FailedPrecondition
+    );
+    let february_journal = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: profile.clone(),
+            journal_id: None,
+            currency: "EUR".into(),
+            description: "February".into(),
+            lines: balanced_lines(),
+            journal_name: "INT-FEB".into(),
+            accounting_date: "2027-02-15".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        close_accounting_period(
+            &pool,
+            CloseAccountingPeriodRequest {
+                period_id: annual.id,
+                revaluation_preview: String::new()
+            },
+            actor
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        Code::FailedPrecondition
+    );
     let after_failure = list_closing_periods(&pool, annual.id).await.unwrap();
     assert_eq!(after_failure.periods.len(), 2);
-    assert_eq!(after_failure.periods[0].status, AccountingPeriodStatus::Closed as i32);
-    assert_eq!(after_failure.periods[1].status, AccountingPeriodStatus::Open as i32);
+    assert_eq!(
+        after_failure.periods[0].status,
+        AccountingPeriodStatus::Closed as i32
+    );
+    assert_eq!(
+        after_failure.periods[1].status,
+        AccountingPeriodStatus::Open as i32
+    );
 
-    close_journal(&pool, CloseJournalRequest { profile_name: profile.clone(), journal_id: february_journal.id }, actor).await.unwrap();
+    close_journal(
+        &pool,
+        CloseJournalRequest {
+            profile_name: profile.clone(),
+            journal_id: february_journal.id,
+        },
+        actor,
+    )
+    .await
+    .unwrap();
     sqlx::query("CREATE FUNCTION reject_final_internal_close() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected closing failure'; END $$")
         .execute(&pool).await.unwrap();
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE TRIGGER reject_final_internal_close BEFORE UPDATE ON accounting_periods FOR EACH ROW WHEN (NEW.financial_year_id = {} AND NEW.period_end = DATE '2027-12-31' AND NEW.status = 'closed') EXECUTE FUNCTION reject_final_internal_close()", annual.id
     ))).execute(&pool).await.unwrap();
-    assert!(close_accounting_period(&pool, CloseAccountingPeriodRequest { period_id: annual.id, revaluation_preview: String::new() }, actor).await.is_err());
-    let rolled_back = list_closing_periods(&pool, annual.id).await.unwrap().periods;
+    assert!(
+        close_accounting_period(
+            &pool,
+            CloseAccountingPeriodRequest {
+                period_id: annual.id,
+                revaluation_preview: String::new()
+            },
+            actor
+        )
+        .await
+        .is_err()
+    );
+    let rolled_back = list_closing_periods(&pool, annual.id)
+        .await
+        .unwrap()
+        .periods;
     assert_eq!(rolled_back.len(), 2);
     assert_eq!(rolled_back[1].status, AccountingPeriodStatus::Open as i32);
-    assert!(list_period_balances(&pool, ListPeriodBalancesRequest { period_id: february.id, preview_revaluation: false }).await.unwrap().balances.is_empty());
-    sqlx::query("DROP TRIGGER reject_final_internal_close ON accounting_periods").execute(&pool).await.unwrap();
-    sqlx::query("DROP FUNCTION reject_final_internal_close()").execute(&pool).await.unwrap();
-    close_accounting_period(&pool, CloseAccountingPeriodRequest { period_id: annual.id, revaluation_preview: String::new() }, actor).await.unwrap();
-    let children = list_closing_periods(&pool, annual.id).await.unwrap().periods;
+    assert!(
+        list_period_balances(
+            &pool,
+            ListPeriodBalancesRequest {
+                period_id: february.id,
+                preview_revaluation: false
+            }
+        )
+        .await
+        .unwrap()
+        .balances
+        .is_empty()
+    );
+    sqlx::query("DROP TRIGGER reject_final_internal_close ON accounting_periods")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DROP FUNCTION reject_final_internal_close()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: annual.id,
+            revaluation_preview: String::new(),
+        },
+        actor,
+    )
+    .await
+    .unwrap();
+    let children = list_closing_periods(&pool, annual.id)
+        .await
+        .unwrap()
+        .periods;
     assert_eq!(children.len(), 3);
     assert_eq!(children[2].period_start, "2027-03-01");
     assert_eq!(children[2].period_end, "2027-12-31");
-    assert!(children.iter().all(|p| p.status == AccountingPeriodStatus::Closed as i32));
-    let annual_report = get_trial_balance(&pool, GetTrialBalanceRequest { period_id: annual.id }).await.unwrap();
+    assert!(
+        children
+            .iter()
+            .all(|p| p.status == AccountingPeriodStatus::Closed as i32)
+    );
+    let annual_report = get_trial_balance(
+        &pool,
+        GetTrialBalanceRequest {
+            period_id: annual.id,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(annual_report.totals.unwrap().period_debit, "2000");
-    let february_balances = list_period_balances(&pool, ListPeriodBalancesRequest { period_id: february.id, preview_revaluation: false }).await.unwrap();
-    let cash = february_balances.balances.iter().find(|b| b.account == "221").unwrap();
+    let february_balances = list_period_balances(
+        &pool,
+        ListPeriodBalancesRequest {
+            period_id: february.id,
+            preview_revaluation: false,
+        },
+    )
+    .await
+    .unwrap();
+    let cash = february_balances
+        .balances
+        .iter()
+        .find(|b| b.account == "221")
+        .unwrap();
     assert_eq!(cash.opening_balance, "1000");
     assert_eq!(cash.period_debit, "1000");
     assert_eq!(cash.closing_balance, "2000");
-    assert_eq!(reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: january.id }, actor).await.unwrap_err().code(), Code::FailedPrecondition);
-    reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: annual.id }, actor).await.unwrap();
-    assert!(list_closing_periods(&pool, annual.id).await.unwrap().periods.iter().all(|p| p.status == AccountingPeriodStatus::Open as i32));
+    assert_eq!(
+        reopen_accounting_period(
+            &pool,
+            ReopenAccountingPeriodRequest {
+                period_id: january.id
+            },
+            actor
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        Code::FailedPrecondition
+    );
+    reopen_accounting_period(
+        &pool,
+        ReopenAccountingPeriodRequest {
+            period_id: annual.id,
+        },
+        actor,
+    )
+    .await
+    .unwrap();
+    assert!(
+        list_closing_periods(&pool, annual.id)
+            .await
+            .unwrap()
+            .periods
+            .iter()
+            .all(|p| p.status == AccountingPeriodStatus::Open as i32)
+    );
     let snapshots: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounting_period_balances WHERE period_id IN (SELECT id FROM accounting_periods WHERE financial_year_id = $1 OR id = $1)")
         .bind(annual.id).fetch_one(&pool).await.unwrap();
     assert_eq!(snapshots, 0);
-    close_accounting_period(&pool, CloseAccountingPeriodRequest { period_id: january.id, revaluation_preview: String::new() }, actor).await.unwrap();
-    close_accounting_period(&pool, CloseAccountingPeriodRequest { period_id: february.id, revaluation_preview: String::new() }, actor).await.unwrap();
-    assert_eq!(reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: january.id }, actor).await.unwrap_err().code(), Code::FailedPrecondition);
-    reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: february.id }, actor).await.unwrap();
-    reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: january.id }, actor).await.unwrap();
-    reopen_journal(&pool, ReopenJournalRequest { profile_name: profile, journal_id: january_journal.id }).await.unwrap();
+    close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: january.id,
+            revaluation_preview: String::new(),
+        },
+        actor,
+    )
+    .await
+    .unwrap();
+    close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: february.id,
+            revaluation_preview: String::new(),
+        },
+        actor,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reopen_accounting_period(
+            &pool,
+            ReopenAccountingPeriodRequest {
+                period_id: january.id
+            },
+            actor
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        Code::FailedPrecondition
+    );
+    reopen_accounting_period(
+        &pool,
+        ReopenAccountingPeriodRequest {
+            period_id: february.id,
+        },
+        actor,
+    )
+    .await
+    .unwrap();
+    reopen_accounting_period(
+        &pool,
+        ReopenAccountingPeriodRequest {
+            period_id: january.id,
+        },
+        actor,
+    )
+    .await
+    .unwrap();
+    reopen_journal(
+        &pool,
+        ReopenJournalRequest {
+            profile_name: profile,
+            journal_id: january_journal.id,
+        },
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
 #[serial_test::serial]
 async fn journal_stores_the_configured_annual_period_for_different_posting_dates() {
     let (pool, profile) = setup_accounting_db().await;
-    let period = configure_accounting_period(&pool, ConfigureAccountingPeriodRequest {
-        profile_name: profile.clone(), period_start: "2017-01-01".into(),
-        period_type: AccountingPeriodType::Year.into(), period_end: String::new(), previous_period_id: None,
-    }).await.unwrap();
-    let journal = post_journal(&pool, PostJournalRequest {
-        profile_name: profile.clone(), journal_id: None, journal_name: "7107".into(),
-        currency: "EUR".into(), description: String::new(), lines: balanced_lines(), accounting_date: "2017-12-06".into(),
-    }).await.unwrap();
-    let appended = post_journal(&pool, PostJournalRequest {
-        profile_name: profile.clone(), journal_id: Some(journal.id), journal_name: String::new(),
-        currency: String::new(), description: String::new(), lines: balanced_lines(), accounting_date: "2017-12-15".into(),
-    }).await.unwrap();
+    let period = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile.clone(),
+            period_start: "2017-01-01".into(),
+            period_type: AccountingPeriodType::Year.into(),
+            period_end: String::new(),
+            previous_period_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let journal = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: profile.clone(),
+            journal_id: None,
+            journal_name: "7107".into(),
+            currency: "EUR".into(),
+            description: String::new(),
+            lines: balanced_lines(),
+            accounting_date: "2017-12-06".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let appended = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: profile.clone(),
+            journal_id: Some(journal.id),
+            journal_name: String::new(),
+            currency: String::new(),
+            description: String::new(),
+            lines: balanced_lines(),
+            accounting_date: "2017-12-15".into(),
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(appended.id, journal.id);
     assert_eq!(appended.accounting_period_id, period.id);
     assert_eq!(appended.period_start, "2017-01-01");
     assert_eq!(appended.period_end, "2017-12-31");
     assert_eq!(appended.lines.len(), 4);
-    let stored: i64 = sqlx::query_scalar("SELECT accounting_period_id FROM general_ledger WHERE id = $1")
-        .bind(journal.id).fetch_one(&pool).await.unwrap();
+    let stored: i64 =
+        sqlx::query_scalar("SELECT accounting_period_id FROM general_ledger WHERE id = $1")
+            .bind(journal.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(stored, period.id);
     let has_date: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'general_ledger' AND column_name = 'accounting_date')",

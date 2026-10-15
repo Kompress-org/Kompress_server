@@ -53,8 +53,9 @@ pub(crate) async fn require_available(
             .fetch_one(connection)
             .await?;
     if !enabled {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-bef1bc6e8385")
-        .into());
+        return Err(
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-bef1bc6e8385").into(),
+        );
     }
     Ok(())
 }
@@ -76,12 +77,14 @@ pub(crate) async fn register_on(
 ) -> Result<DocumentTemplateVersionRow> {
     let name = input.template_name.trim();
     if name.is_empty() || name.len() > 512 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-20a746a01f96")
-        .into());
+        return Err(
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-20a746a01f96").into(),
+        );
     }
     if input.source_code.is_empty() || input.source_code.len() > 1024 * 1024 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f7ca67248a79")
-        .into());
+        return Err(
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-f7ca67248a79").into(),
+        );
     }
     input.format.fields(&input.source_code)?;
     input.format.validate_renderer(&input.renderer_version)?;
@@ -109,7 +112,7 @@ pub(crate) async fn register_on(
             "INSERT INTO document_templates (template_name, input_table_name, format, created_by) VALUES ($1, $2, $3, $4) RETURNING id",
         ).bind(name).bind(&table).bind(input.format).bind(input.created_by).fetch_one(&mut *connection).await?,
     };
-    let hash = super::repo::sha256_bytes(input.source_code.as_bytes());
+    let hash = crate::digest::sha256_hex(input.source_code.as_bytes());
     let latest: Option<(i64, i32, String, String, String)> = sqlx::query_as(
         "SELECT id, version, source_sha256, source_code, renderer_version FROM document_template_versions WHERE template_id = $1 ORDER BY version DESC LIMIT 1",
     ).bind(template_id).fetch_optional(&mut *connection).await?;
@@ -165,8 +168,9 @@ pub async fn get_document_template_version(
         .as_ref()
         .is_some_and(|version| version.format != context.format)
     {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-009b753047c5")
-        .into());
+        return Err(
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-009b753047c5").into(),
+        );
     }
     tx.commit().await?;
     Ok(version)

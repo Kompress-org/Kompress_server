@@ -16,14 +16,30 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
             .logical_type("target_table_id", "posting_template_table_ref")
             .display_by("name"),
         ExposedTable::shared(INPUTS)
-            .columns(["template_id", "ordinal", "key", "label", "kind", "required", "target_column_id"])
+            .columns([
+                "template_id",
+                "ordinal",
+                "key",
+                "label",
+                "kind",
+                "required",
+                "target_column_id",
+            ])
             .catalog_managed()
             .link("template_id", TEMPLATES, "template_version")
             .logical_type("kind", "posting_template_input_kind")
             .logical_type("target_column_id", "posting_template_column_ref")
             .display_columns(["template_id", "key"]),
         ExposedTable::shared(LINES)
-            .columns(["template_id", "ordinal", "account", "account_input", "side", "amount", "when_input"])
+            .columns([
+                "template_id",
+                "ordinal",
+                "account",
+                "account_input",
+                "side",
+                "amount",
+                "when_input",
+            ])
             .catalog_managed()
             .link("template_id", TEMPLATES, "template_version")
             .logical_type("side", "posting_template_side")

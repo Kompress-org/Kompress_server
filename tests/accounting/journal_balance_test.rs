@@ -1,14 +1,11 @@
-use server::modules::accounting::post_accounting_table_data_idempotent_for_timezone;
-use server::db::DatabaseContext;
 use crate::common::{
     SingleColumnAliasChange, create_account_fixture, provision_accounting, set_single_column_alias,
     setup_isolated_db, setup_isolated_db_with_max_connections, test_profile_name,
 };
 use common::proto::komp_ac::accounting::{
-    CloseJournalRequest, CorrectJournalRequest, GetAccountingStatusRequest,
-    GetJournalRequest, JournalLineCorrection, JournalLineInput, JournalSide,
-    ListUnbalancedJournalsRequest, PostJournalRequest, ReopenJournalRequest, SearchJournalsRequest,
-    SoftDeleteJournalLineRequest,
+    CloseJournalRequest, CorrectJournalRequest, GetAccountingStatusRequest, GetJournalRequest,
+    JournalLineCorrection, JournalLineInput, JournalSide, ListUnbalancedJournalsRequest,
+    PostJournalRequest, ReopenJournalRequest, SearchJournalsRequest, SoftDeleteJournalLineRequest,
 };
 use common::proto::komp_ac::exchange_rates::{
     ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
@@ -26,17 +23,16 @@ use prost_types::Value;
 use prost_types::value::Kind;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
+use server::db::DatabaseContext;
+use server::modules::accounting::post_accounting_table_data_idempotent_for_timezone;
 use server::modules::accounting::{
-    close_journal, correct_journal, get_accounting_status,
-    get_journal, list_unbalanced_journals, post_journal, post_journal_for_actor,
-    provision_journal_system_table, reopen_journal, search_journals, soft_delete_journal_line,
+    close_journal, correct_journal, get_accounting_status, get_journal, list_unbalanced_journals,
+    post_journal, post_journal_for_actor, provision_journal_system_table, reopen_journal,
+    search_journals, soft_delete_journal_line,
 };
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
-use server::tables_data::{
-    get_table_data, post_table_data,
-    put_table_data,
-};
+use server::tables_data::{get_table_data, post_table_data, put_table_data};
 use sqlx::Row;
 use std::sync::Arc;
 use tokio::sync::Barrier;
@@ -59,10 +55,21 @@ async fn setup_single_connection_accounting_db() -> DatabaseContext {
 
 async fn provision_test_accounting(pool: &DatabaseContext, profile_name: &str) {
     provision_accounting(pool, profile_name).await;
-    crate::common::configure_accounting_dates_fixture(pool, profile_name, "2026-01-01", "2027-12-31").await;
+    crate::common::configure_accounting_dates_fixture(
+        pool,
+        profile_name,
+        "2026-01-01",
+        "2027-12-31",
+    )
+    .await;
 }
 
-async fn define_accounts(pool: &DatabaseContext, profile_name: &str, currency: &str, accounts: &[&str]) {
+async fn define_accounts(
+    pool: &DatabaseContext,
+    profile_name: &str,
+    currency: &str,
+    accounts: &[&str],
+) {
     for account in accounts {
         create_account_fixture(
             pool,
@@ -83,7 +90,12 @@ fn text_value(value: &str) -> Value {
     }
 }
 
-async fn import_ecb_rate(pool: &DatabaseContext, rate_date: Date, currency: &str, units_per_eur: Decimal) {
+async fn import_ecb_rate(
+    pool: &DatabaseContext,
+    rate_date: Date,
+    currency: &str,
+    units_per_eur: Decimal,
+) {
     let payload_hash = "a".repeat(64);
     let batch_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO exchange_rate_import_batches (source_id, requested_from, requested_through, endpoint)
@@ -253,8 +265,8 @@ async fn foreign_currency_posting_uses_its_existing_transaction_connection() {
         .expect("posting must not wait for a second pool connection")
         .expect("foreign-currency journal must post");
 
-    assert_eq!(journal.total_debit, "100");
-    assert_eq!(journal.total_credit, "100");
+    assert_eq!(journal.total_debit, "100.00");
+    assert_eq!(journal.total_credit, "100.00");
     assert_eq!(journal.balance, "0");
 }
 
@@ -328,7 +340,10 @@ async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity()
     .await
     .expect("renamed accounting columns must still post");
     let journal_id = inserted
-        .module_records.first().expect("accounting insert response must expose its posting").record_id;
+        .module_records
+        .first()
+        .expect("accounting insert response must expose its posting")
+        .record_id;
 
     let updated = put_table_data(
         &pool,
@@ -694,7 +709,8 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
             manual_foreign_units: None,
             reason: String::new(),
             rate_source_id: None,
-        }).unwrap(),
+        })
+        .unwrap(),
         accountant_id,
         Uuid::new_v4(),
         &indexer_tx,
@@ -724,7 +740,10 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
     .await
     .expect("converted journal line and evidence must exist");
     assert_eq!(journal_line.get::<String, _>("currency"), "EUR");
-    assert_eq!(journal_line.get::<String, _>("conversion_table"), "currency_conversions");
+    assert_eq!(
+        journal_line.get::<String, _>("conversion_table"),
+        "currency_conversions"
+    );
     assert_eq!(journal_line.get::<Decimal, _>("amount"), dec!(100));
     assert_eq!(
         journal_line.get::<Decimal, _>("original_amount"),
@@ -757,7 +776,8 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
             manual_foreign_units: None,
             reason: String::new(),
             rate_source_id: None,
-        }).unwrap(),
+        })
+        .unwrap(),
         accountant_id,
         Uuid::new_v4(),
         &indexer_tx,
@@ -876,7 +896,8 @@ async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
             manual_foreign_units: Some("25".to_string()),
             reason: "Rate stated on the accounting document".to_string(),
             rate_source_id: None,
-        }).unwrap(),
+        })
+        .unwrap(),
         accountant_id,
         Uuid::new_v4(),
         &indexer_tx,
@@ -1050,7 +1071,8 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
 async fn account_catalog_provisions_books_before_accounting_uses_them() {
     let pool = setup_isolated_db().await;
     let profile_name = format!("fresh_{}", Uuid::new_v4().simple());
-    crate::common::enable_profile_modules(&pool, &profile_name, &["accounting", "exchange_rates"]).await;
+    crate::common::enable_profile_modules(&pool, &profile_name, &["accounting", "exchange_rates"])
+        .await;
 
     post_table_definition(
         &pool,
@@ -1165,7 +1187,13 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
     )
     .await
     .expect("account must be created");
-    crate::common::configure_accounting_dates_fixture(&pool, &profile_name, "2026-01-01", "2026-12-31").await;
+    crate::common::configure_accounting_dates_fixture(
+        &pool,
+        &profile_name,
+        "2026-01-01",
+        "2026-12-31",
+    )
+    .await;
     let source_row = post_table_data(
         &pool,
         PostTableDataRequest {
@@ -1420,9 +1448,15 @@ async fn postgres_numeric_outside_decimal_domain_fails_decoding() {
 
 fn profile_table(profile_name: &str, table_name: &str) -> String {
     if table_name == "quantity_ledger" {
-        return format!("(SELECT * FROM quantity_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}'))", profile_name.replace('\'', "''"));
+        return format!(
+            "(SELECT * FROM quantity_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}'))",
+            profile_name.replace('\'', "''")
+        );
     }
-    if matches!(table_name, "general_ledger" | "journal_lines" | "ledger_accounts") {
+    if matches!(
+        table_name,
+        "general_ledger" | "journal_lines" | "ledger_accounts"
+    ) {
         return format!(r#"public."{table_name}""#);
     }
     format!(r#""{profile_name}"."{table_name}""#)
@@ -1489,7 +1523,10 @@ async fn journals_are_registered_read_only_system_tables() {
     )
     .await
     .expect("journal line must be readable through the generic table API");
-    assert_eq!(line.row_display_columns, ["journal_entry_id", "line_number"]);
+    assert_eq!(
+        line.row_display_columns,
+        ["journal_entry_id", "line_number"]
+    );
     assert_eq!(line.data["Account path"], "311");
     assert!(!line.data.contains_key("account_id"));
 
@@ -2507,22 +2544,12 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
         .begin()
         .await
         .expect("provisioning transaction must start");
-    provision_journal_system_table(
-        &mut tx,
-        schema_id,
-        &profile_name,
-        Some("EUR"),
-    )
-    .await
-    .expect("first repeated provisioning must succeed");
-    provision_journal_system_table(
-        &mut tx,
-        schema_id,
-        &profile_name,
-        Some("EUR"),
-    )
-    .await
-    .expect("second repeated provisioning must succeed");
+    provision_journal_system_table(&mut tx, schema_id, &profile_name, Some("EUR"))
+        .await
+        .expect("first repeated provisioning must succeed");
+    provision_journal_system_table(&mut tx, schema_id, &profile_name, Some("EUR"))
+        .await
+        .expect("second repeated provisioning must succeed");
     tx.commit().await.expect("provisioning must commit");
 
     let columns_after = sqlx::query_as::<_, (i64, String, i64, String, String)>(columns_sql)
@@ -2601,14 +2628,17 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
     .await
     .expect("correcting accountant must be created");
 
-    let manual_selection = |rate: &str, reason: &str| server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
-        date_rule: ExchangeRateDateRule::SpecificPublicationDate as i32,
-        source: ExchangeRateSource::Manual as i32,
-        specific_rate_date: Some("2026-08-12".to_string()),
-        manual_foreign_units: Some(rate.to_string()),
-        reason: reason.to_string(),
-        rate_source_id: None,
-    }).unwrap();
+    let manual_selection = |rate: &str, reason: &str| {
+        server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
+            date_rule: ExchangeRateDateRule::SpecificPublicationDate as i32,
+            source: ExchangeRateSource::Manual as i32,
+            specific_rate_date: Some("2026-08-12".to_string()),
+            manual_foreign_units: Some(rate.to_string()),
+            reason: reason.to_string(),
+            rate_source_id: None,
+        })
+        .unwrap()
+    };
     let input_line =
         |side: JournalSide, account: &str, rate: &str, reason: &str| JournalLineInput {
             side: side as i32,
@@ -2637,7 +2667,7 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
     .await
     .expect("manual-rate journal must be posted");
     assert_eq!(created.balance, "0");
-    assert!(created.lines.iter().all(|line| line.amount == "50"));
+    assert!(created.lines.iter().all(|line| line.amount == "50.00"));
 
     let closed = close_journal(
         &pool,
@@ -2730,7 +2760,7 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
     .expect("balanced multi-line correction must commit and close again");
     assert!(corrected.closed);
     assert_eq!(corrected.balance, "0");
-    assert!(corrected.lines.iter().all(|line| line.amount == "25"));
+    assert!(corrected.lines.iter().all(|line| line.amount == "25.00"));
     assert!(corrected.lines.iter().all(|line| {
         original_ids.contains(&line.supersedes_line_id)
             && line.correction_reason == "Wrong rate copied from source document"
@@ -3130,49 +3160,102 @@ async fn search_outbox_insert_failure_rolls_back_the_complete_journal() {
 #[tokio::test]
 #[serial]
 async fn source_dates_resolve_to_journal_period_without_requiring_identical_dates() {
-    use common::proto::komp_ac::accounting::{AccountingPeriodType, ConfigureAccountingPeriodRequest, ConfigureClosingPeriodRequest};
+    use common::proto::komp_ac::accounting::{
+        AccountingPeriodType, ConfigureAccountingPeriodRequest, ConfigureClosingPeriodRequest,
+    };
     use server::modules::accounting::{configure_accounting_period, configure_closing_period};
     let pool = setup_accounting_db().await;
     let profile = test_profile_name(&pool).await;
     create_accounting_table(&pool, &profile, "period_rows").await;
-    let annual = configure_accounting_period(&pool, ConfigureAccountingPeriodRequest {
-        profile_name: profile.clone(), period_start: "2017-01-01".into(),
-        period_type: AccountingPeriodType::Year.into(), period_end: String::new(), previous_period_id: None,
-    }).await.unwrap();
-    let january = configure_closing_period(&pool, ConfigureClosingPeriodRequest {
-        financial_year_id: annual.id, period_start: "2017-01-01".into(),
-        period_type: AccountingPeriodType::Month.into(), period_end: String::new(),
-    }).await.unwrap();
-    let february = configure_closing_period(&pool, ConfigureClosingPeriodRequest {
-        financial_year_id: annual.id, period_start: "2017-02-01".into(),
-        period_type: AccountingPeriodType::Month.into(), period_end: String::new(),
-    }).await.unwrap();
+    let annual = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile.clone(),
+            period_start: "2017-01-01".into(),
+            period_type: AccountingPeriodType::Year.into(),
+            period_end: String::new(),
+            previous_period_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let january = configure_closing_period(
+        &pool,
+        ConfigureClosingPeriodRequest {
+            financial_year_id: annual.id,
+            period_start: "2017-01-01".into(),
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let february = configure_closing_period(
+        &pool,
+        ConfigureClosingPeriodRequest {
+            financial_year_id: annual.id,
+            period_start: "2017-02-01".into(),
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+        },
+    )
+    .await
+    .unwrap();
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
-    for (date, account, side) in [("2017-01-06", "311", "debit"), ("2017-01-15", "604", "credit")] {
-        post_table_data(&pool, PostTableDataRequest {
-            profile_name: profile.clone(), table_name: "period_rows".into(),
-            data: std::collections::HashMap::from([
-                ("name".into(), text_value("7107")), ("tax_point_date".into(), text_value(date)),
-                ("account".into(), text_value(account)), (side.into(), text_value("10")),
-            ]),
-        }, &indexer_tx).await.expect("different dates in one period must share the journal");
+    for (date, account, side) in [
+        ("2017-01-06", "311", "debit"),
+        ("2017-01-15", "604", "credit"),
+    ] {
+        post_table_data(
+            &pool,
+            PostTableDataRequest {
+                profile_name: profile.clone(),
+                table_name: "period_rows".into(),
+                data: std::collections::HashMap::from([
+                    ("name".into(), text_value("7107")),
+                    ("tax_point_date".into(), text_value(date)),
+                    ("account".into(), text_value(account)),
+                    (side.into(), text_value("10")),
+                ]),
+            },
+            &indexer_tx,
+        )
+        .await
+        .expect("different dates in one period must share the journal");
     }
-    let journals = search_journals(&pool, SearchJournalsRequest {
-        profile_name: profile.clone(), name_query: "7107".into(), page_size: 10, page_token: String::new(),
-    }).await.unwrap();
+    let journals = search_journals(
+        &pool,
+        SearchJournalsRequest {
+            profile_name: profile.clone(),
+            name_query: "7107".into(),
+            page_size: 10,
+            page_token: String::new(),
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(journals.journals.len(), 1);
     assert_eq!(journals.journals[0].accounting_period_id, january.id);
     assert_eq!(journals.journals[0].active_line_count, 2);
     assert_eq!(journals.journals[0].period_start, "2017-01-01");
     assert_eq!(journals.journals[0].period_end, "2017-01-31");
     for date in ["2017-02-06", "2017-03-06", "2018-01-06"] {
-        let error = post_table_data(&pool, PostTableDataRequest {
-            profile_name: profile.clone(), table_name: "period_rows".into(),
-            data: std::collections::HashMap::from([
-                ("name".into(), text_value("7107")), ("tax_point_date".into(), text_value(date)),
-                ("account".into(), text_value("311")), ("debit".into(), text_value("10")),
-            ]),
-        }, &indexer_tx).await.expect_err("another period, a gap, or an out-of-profile date must not join this journal");
+        let error = post_table_data(
+            &pool,
+            PostTableDataRequest {
+                profile_name: profile.clone(),
+                table_name: "period_rows".into(),
+                data: std::collections::HashMap::from([
+                    ("name".into(), text_value("7107")),
+                    ("tax_point_date".into(), text_value(date)),
+                    ("account".into(), text_value("311")),
+                    ("debit".into(), text_value("10")),
+                ]),
+            },
+            &indexer_tx,
+        )
+        .await
+        .expect_err("another period, a gap, or an out-of-profile date must not join this journal");
         if date == "2017-02-06" {
             assert!(error.message().contains(&format!("period {}", february.id)));
         }

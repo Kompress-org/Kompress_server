@@ -13,9 +13,13 @@ pub(crate) const PROFILE_TABLES: &[&str] = &[
 
 pub(crate) fn validate_table_name(name: &str) -> Result<(), Status> {
     if PROFILE_TABLES.contains(&common::alias::canonical_table_name(name).as_str())
-        || ["document_archive", "document_templates", "document_template_versions"]
-            .contains(&common::alias::canonical_table_name(name).as_str()) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-dcef11d4bb50"));
+        || ["document_templates", "document_template_versions"]
+        .contains(&common::alias::canonical_table_name(name).as_str())
+    {
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-dcef11d4bb50",
+        ));
     }
     Ok(())
 }
@@ -26,7 +30,10 @@ pub(crate) async fn activate(
     format: DocumentFormat,
 ) -> Result<(), Status> {
     if context.global {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6ecbe945beaf"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-6ecbe945beaf",
+        ));
     }
     format.require_on(&mut **tx, context.profile_name).await?;
     Ok(())
@@ -46,17 +53,11 @@ pub(crate) async fn validate_deactivation(
         .await
         .map_err(crate::error::internal)?;
         if has_rows {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2412ee846c21"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-2412ee846c21",
+            ));
         }
-    }
-    let archived: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM document_archive WHERE schema_id = $1)")
-            .bind(context.schema_id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(crate::error::internal)?;
-    if archived {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-c0caf808d93b"));
     }
     Ok(())
 }
@@ -118,10 +119,18 @@ pub(crate) async fn copy(
         let version: i64 = row
             .try_get("applied_template_version_id")
             .map_err(crate::error::internal)?;
-        super::repo::ensure_enabled_template(tx, context.target_schema_id,
-            row.try_get("template_id").map_err(crate::error::internal)?, version,
-            &row.try_get::<String, _>("template_name").map_err(crate::error::internal)?,
-            &row.try_get::<String, _>("input_table_name").map_err(crate::error::internal)?, *target_root).await?;
+        super::repo::ensure_enabled_template(
+            tx,
+            context.target_schema_id,
+            row.try_get("template_id").map_err(crate::error::internal)?,
+            version,
+            &row.try_get::<String, _>("template_name")
+                .map_err(crate::error::internal)?,
+            &row.try_get::<String, _>("input_table_name")
+                .map_err(crate::error::internal)?,
+            *target_root,
+        )
+        .await?;
         super::blueprint::copy_bindings(tx, context, version).await?;
     }
     super::tables::reindex_configuration(tx, context.target_profile_name).await?;

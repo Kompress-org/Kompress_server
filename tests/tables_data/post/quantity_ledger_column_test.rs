@@ -1,4 +1,3 @@
-use server::db::DatabaseContext;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
@@ -9,6 +8,7 @@ use common::proto::komp_ac::tables_data::{
 };
 use prost_types::Value;
 use prost_types::value::Kind;
+use server::db::DatabaseContext;
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
 use server::table_script::post_table_script;
@@ -124,7 +124,9 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
             profile_name: profile.to_string(),
             table_name: table.to_string(),
             columns: vec![
-                ColumnDefinition { linked_value: None, required: false,
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     name: "name".to_string(),
                     field_type: "text".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -132,7 +134,9 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
                     boolean_ledger: 0,
                     currency: String::new(),
                 },
-                ColumnDefinition { linked_value: None, required: false,
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     name: "stock".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -245,7 +249,9 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
 
 #[sqlx::test]
 #[serial]
-async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_balance(pool: sqlx::PgPool) {
+async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_balance(
+    pool: sqlx::PgPool,
+) {
     let pool = DatabaseContext::uncached(pool);
     const SAME_PRODUCT_DELIVERIES: usize = 32;
     const DISTRIBUTED_PRODUCTS: usize = 8;
@@ -265,7 +271,9 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
             profile_name: profile.to_string(),
             table_name: product_table.to_string(),
             columns: vec![
-                ColumnDefinition { linked_value: None, required: false,
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     name: "name".to_string(),
                     field_type: "text".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -273,7 +281,9 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
                     boolean_ledger: 0,
                     currency: String::new(),
                 },
-                ColumnDefinition { linked_value: None, required: false,
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     name: "stock".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -294,7 +304,9 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
             profile_name: profile.to_string(),
             table_name: delivery_table.to_string(),
             columns: vec![
-                ColumnDefinition { linked_value: None, required: false,
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     name: product_table.to_string(),
                     field_type: format!("link({})", product_table),
                     rounding: 0,
@@ -302,7 +314,9 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
                     boolean_ledger: 0,
                     currency: String::new(),
                 },
-                ColumnDefinition { linked_value: None, required: false,
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     name: "quantity".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -310,7 +324,9 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
                     boolean_ledger: 0,
                     currency: String::new(),
                 },
-                ColumnDefinition { linked_value: None, required: false,
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     name: "processed".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -494,7 +510,9 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             profile_name: profile.to_string(),
             table_name: product_table.to_string(),
             columns: vec![
-            ColumnDefinition { linked_value: None, required: false,
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     name: "name".to_string(),
                     field_type: "text".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -502,7 +520,9 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                     boolean_ledger: 0,
                     currency: String::new(),
                 },
-                ColumnDefinition { linked_value: None, required: false,
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     name: "stock".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -510,7 +530,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                     boolean_ledger: 0,
                     currency: String::new(),
                 },
-        ],
+            ],
             ..Default::default()
         },
     )
@@ -523,15 +543,19 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             profile_name: profile.to_string(),
             table_name: delivery_table.to_string(),
             columns: vec![
-            ColumnDefinition { linked_value: None, required: false,
-                name: product_table.to_string(),
-                field_type: format!("link({})", product_table),
-                rounding: 0,
-                quantity_ledger: false,
-                boolean_ledger: 0,
-                currency: String::new(),
-            },
-            ColumnDefinition { linked_value: None, required: false,
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
+                    name: product_table.to_string(),
+                    field_type: format!("link({})", product_table),
+                    rounding: 0,
+                    quantity_ledger: false,
+                    boolean_ledger: 0,
+                    currency: String::new(),
+                },
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     name: "quantity".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -539,7 +563,9 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                     boolean_ledger: 0,
                     currency: String::new(),
                 },
-                ColumnDefinition { linked_value: None, required: false,
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     name: "processed".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -547,7 +573,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                     boolean_ledger: 0,
                     currency: String::new(),
                 },
-        ],
+            ],
             ..Default::default()
         },
     )
@@ -746,7 +772,8 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             record_id: delivery.inserted_id,
             expected_revision: moved.row_revision,
         },
-        &indexer_tx, None
+        &indexer_tx,
+        None,
     )
     .await
     .unwrap();

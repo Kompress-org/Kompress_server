@@ -3,20 +3,24 @@ use crate::db::DatabaseContext;
 use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::komp_ac::table_definition::{
     ApplyInvoiceTemplateTableRequest, CreateInvoiceTemplateTableRequest,
-    CreateInvoiceTemplateTableResponse, GeneratedInvoiceTemplateTable,
-    InvoiceTemplateFieldBinding,
+    CreateInvoiceTemplateTableResponse, GeneratedInvoiceTemplateTable, InvoiceTemplateFieldBinding,
     InvoiceTemplateTableDefinition, PostTableDefinitionRequest,
 };
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
-use crate::table_definition::operations::post_table_definition::{execute_table_definition, prepare_table_definition};
+use crate::table_definition::operations::post_table_definition::{
+    execute_table_definition, prepare_table_definition,
+};
 
 pub async fn create_invoice_template_table(
     _db_pool: &DatabaseContext,
     _request: CreateInvoiceTemplateTableRequest,
 ) -> Result<CreateInvoiceTemplateTableResponse, Status> {
-    Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-43de97292806"))
+    Err(crate::i18n::status(
+        tonic::Code::FailedPrecondition,
+        "server-43de97292806",
+    ))
 }
 
 pub async fn apply_invoice_template_table(
@@ -25,34 +29,50 @@ pub async fn apply_invoice_template_table(
 ) -> Result<CreateInvoiceTemplateTableResponse, Status> {
     let selected_template_name = request.template_name.trim();
     if selected_template_name.is_empty() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-daeed4c50d96"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-daeed4c50d96",
+        ));
     }
     if request.template_version_id <= 0 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-70b831bc5a71"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-70b831bc5a71",
+        ));
     }
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
         .await
         .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
-    let profile_name = crate::table_definition::operations::post_table_definition::validate_user_profile(&request.profile_name)?;
+    let profile_name =
+        crate::table_definition::operations::post_table_definition::validate_user_profile(
+            &request.profile_name,
+        )?;
     crate::capabilities::runtime::configuration::lock_configuration(&mut tx).await?;
-    let modules = crate::capabilities::runtime::configuration::selection_for_creation_on(&mut tx, &profile_name).await?;
-    let format = modules.document_format()?.ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-d2d30028c9fb"))?;
+    let modules = crate::capabilities::runtime::configuration::selection_for_creation_on(
+        &mut tx,
+        &profile_name,
+    )
+    .await?;
+    let format = modules.document_format()?.ok_or_else(|| {
+        crate::i18n::status(tonic::Code::FailedPrecondition, "server-d2d30028c9fb")
+    })?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(lower(btrim($1)), 0))")
         .bind(selected_template_name)
         .execute(&mut *tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to lock document template: {error}")))?;
-    let template = load_global_template(
-        &mut tx,
-        selected_template_name,
-        request.template_version_id,
-    )
-    .await?;
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to lock document template: {error}"))
+        })?;
+    let template =
+        load_global_template(&mut tx, selected_template_name, request.template_version_id).await?;
     let root_table_name = template.input_table_name.clone();
     if template.format != format {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-009b753047c5"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-009b753047c5",
+        ));
     }
     let contract = format.fields(&template.source_code)?;
     let approved = validate_admin_bundle(
@@ -67,7 +87,12 @@ pub async fn apply_invoice_template_table(
         .into_iter()
         .map(|table| {
             let definition = prepare_table_definition(table.definition, &modules)?;
-            Ok((table.collection_path, table.parent_collection_path, table.table_name, definition))
+            Ok((
+                table.collection_path,
+                table.parent_collection_path,
+                table.table_name,
+                definition,
+            ))
         })
         .collect::<Result<Vec<_>, Status>>()?;
     prepared.sort_by_key(|(scope, _, _, _)| scope_depth(scope));
@@ -104,13 +129,9 @@ pub async fn apply_invoice_template_table(
         .collect();
 
     if !child_table_names.is_empty()
-        && let Err(error) = link_children_to_root(
-            &mut tx,
-            &profile_name,
-            &root_table_name,
-            &child_table_names,
-        )
-        .await
+        && let Err(error) =
+            link_children_to_root(&mut tx, &profile_name, &root_table_name, &child_table_names)
+                .await
     {
         let _ = tx.rollback().await;
         return Err(error);
@@ -127,7 +148,9 @@ pub async fn apply_invoice_template_table(
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to resolve enabled template root table: {error}"))
+        crate::error::internal(format!(
+            "Failed to resolve enabled template root table: {error}"
+        ))
     })?;
     let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
         .bind(&profile_name)
@@ -145,13 +168,19 @@ pub async fn apply_invoice_template_table(
     )
     .await?;
     super::repo::ensure_enabled_template(
-        &mut tx, schema_id, template.template_id, template.version_id,
-        &template.template_name, &template.input_table_name, root_table_definition_id,
-    ).await?;
+        &mut tx,
+        schema_id,
+        template.template_id,
+        template.version_id,
+        &template.template_name,
+        &template.input_table_name,
+        root_table_definition_id,
+    )
+    .await?;
 
-    schema_change.commit(tx)
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to commit transaction: {error}")))?;
+    schema_change.commit(tx).await.map_err(|error| {
+        crate::error::internal(format!("Failed to commit transaction: {error}"))
+    })?;
     Ok(CreateInvoiceTemplateTableResponse {
         success: true,
         tables,
@@ -192,7 +221,10 @@ fn validate_admin_bundle(
     bindings: Vec<InvoiceTemplateFieldBinding>,
 ) -> Result<ApprovedBundle, Status> {
     if profile_name.is_empty() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-57318ff7ee1f"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-57318ff7ee1f",
+        ));
     }
     let scopes = group_fields_by_scope(contract.to_vec())?;
     let expected_scopes = scopes
@@ -208,59 +240,107 @@ fn validate_admin_bundle(
     for table in tables {
         let collection_path = normalize_collection_path(&table.collection_path)?;
         if !expected_scopes.contains(&collection_path) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-f975d462d6c3", &[("v0", format!("{}", table.collection_path))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-f975d462d6c3",
+                &[("v0", format!("{}", table.collection_path))],
+            ));
         }
         let definition = table.definition.ok_or_else(|| {
-            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-1343e8f1b537", &[("v0", format!("{}", table.collection_path))])
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-1343e8f1b537",
+                &[("v0", format!("{}", table.collection_path))],
+            )
         })?;
         if definition.profile_name != profile_name {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-3551ff39f090", &[("v0", format!("{}", definition.table_name)), ("v1", format!("{}", definition.profile_name)), ("v2", format!("{}", profile_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-3551ff39f090",
+                &[
+                    ("v0", format!("{}", definition.table_name)),
+                    ("v1", format!("{}", definition.profile_name)),
+                    ("v2", format!("{}", profile_name)),
+                ],
+            ));
         }
         if definition.global {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f4f37525d3da"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-f4f37525d3da",
+            ));
         }
         if collection_path.is_none()
             && canonical_table_name(&definition.table_name)
                 != canonical_table_name(input_table_name)
         {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-672e57049d75", &[("v0", format!("{}", input_table_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-672e57049d75",
+                &[("v0", format!("{}", input_table_name))],
+            ));
         }
         crate::capabilities::registry().validate_public_definition(&definition)?;
         if definitions_by_scope
             .insert(collection_path.clone(), definition.clone())
             .is_some()
         {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-65ae629c292f", &[("v0", format!("{}", table.collection_path))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-65ae629c292f",
+                &[("v0", format!("{}", table.collection_path))],
+            ));
         }
         approved_tables.push(ApprovedTable {
-            parent_collection_path: parent_by_scope
-                .get(&collection_path)
-                .cloned()
-                .flatten(),
+            parent_collection_path: parent_by_scope.get(&collection_path).cloned().flatten(),
             table_name: definition.table_name.clone(),
             collection_path,
             definition,
         });
     }
     if definitions_by_scope.keys().cloned().collect::<HashSet<_>>() != expected_scopes {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c490d938d980"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-c490d938d980",
+        ));
     }
     let mut table_names = HashSet::new();
     for table in &approved_tables {
         if !table_names.insert(canonical_table_name(&table.table_name)) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c8296470b292", &[("v0", format!("{}", table.table_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-c8296470b292",
+                &[("v0", format!("{}", table.table_name))],
+            ));
         }
         if table.collection_path.is_some() {
             let parent = definitions_by_scope
                 .get(&table.parent_collection_path)
                 .ok_or_else(|| {
-                    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d717bf4b4486", &[("v0", format!("{}", table.parent_collection_path.as_deref().unwrap_or("root")))])
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-d717bf4b4486",
+                        &[(
+                            "v0",
+                            format!(
+                                "{}",
+                                table.parent_collection_path.as_deref().unwrap_or("root")
+                            ),
+                        )],
+                    )
                 })?;
             let expected_link = format!("link({})", parent.table_name);
             if !table.definition.columns.iter().any(|column| {
                 column.field_type.eq_ignore_ascii_case(&expected_link) && column.required
             }) {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-a14840c4cbea", &[("v0", format!("{}", table.table_name)), ("v1", format!("{}", parent.table_name))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-a14840c4cbea",
+                    &[
+                        ("v0", format!("{}", table.table_name)),
+                        ("v1", format!("{}", parent.table_name)),
+                    ],
+                ));
             }
         }
     }
@@ -270,54 +350,123 @@ fn validate_admin_bundle(
     let mut approved_bindings = Vec::with_capacity(bindings.len());
     for (ordinal, binding) in bindings.into_iter().enumerate() {
         if !contract_set.contains(&binding.field_path) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-97a1f09c8489", &[("v0", format!("{}", binding.field_path))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-97a1f09c8489",
+                &[("v0", format!("{}", binding.field_path))],
+            ));
         }
         if !submitted_paths.insert(binding.field_path.clone()) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-2d11436e17cb", &[("v0", format!("{}", binding.field_path))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-2d11436e17cb",
+                &[("v0", format!("{}", binding.field_path))],
+            ));
         }
         let collection_path = normalize_collection_path(&binding.collection_path)?;
         let expected_scope = collection_paths(&binding.field_path)?.last().cloned();
         if collection_path != expected_scope {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-f4f921757d01", &[("v0", format!("{}", binding.field_path)), ("v1", format!("{}", expected_scope.as_deref().unwrap_or("root"))), ("v2", format!("{}", binding.collection_path))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-f4f921757d01",
+                &[
+                    ("v0", format!("{}", binding.field_path)),
+                    (
+                        "v1",
+                        format!("{}", expected_scope.as_deref().unwrap_or("root")),
+                    ),
+                    ("v2", format!("{}", binding.collection_path)),
+                ],
+            ));
         }
-        let definition = definitions_by_scope.get(&collection_path).expect("validated scope");
+        let definition = definitions_by_scope
+            .get(&collection_path)
+            .expect("validated scope");
         let module_role = ModuleColumnRole::from_proto(binding.module_role)?;
         let column_name = binding.column_name.trim();
         let source_table_name = binding.source_table_name.trim();
         let source_column_name = binding.source_column_name.trim();
         if source_table_name.is_empty() != source_column_name.is_empty() {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-5d8ae59dd8f1", &[("v0", format!("{}", binding.field_path))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-5d8ae59dd8f1",
+                &[("v0", format!("{}", binding.field_path))],
+            ));
         }
         match module_role {
             Some(role) => {
                 if !column_name.is_empty() {
-                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-31b27070314b", &[("v0", format!("{}", binding.field_path))]));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-31b27070314b",
+                        &[("v0", format!("{}", binding.field_path))],
+                    ));
                 }
                 if !source_table_name.is_empty() {
-                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-87d27901bbc4", &[("v0", format!("{}", binding.field_path))]));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-87d27901bbc4",
+                        &[("v0", format!("{}", binding.field_path))],
+                    ));
                 }
                 let role_definition = crate::capabilities::registry().column_role(role)?;
-                if !definition.columns.iter().any(|column| column.field_type.eq_ignore_ascii_case(role_definition.field_type)) {
-                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-bc882e7feb4e", &[("v0", format!("{}", definition.table_name)), ("v1", format!("{}", role_definition.field_type.to_ascii_uppercase()))]));
+                if !definition.columns.iter().any(|column| {
+                    column
+                        .field_type
+                        .eq_ignore_ascii_case(role_definition.field_type)
+                }) {
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-bc882e7feb4e",
+                        &[
+                            ("v0", format!("{}", definition.table_name)),
+                            (
+                                "v1",
+                                format!("{}", role_definition.field_type.to_ascii_uppercase()),
+                            ),
+                        ],
+                    ));
                 }
             }
             None => {
                 if column_name.is_empty() {
-                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-e5ce4b2ae798", &[("v0", format!("{}", binding.field_path))]));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-e5ce4b2ae798",
+                        &[("v0", format!("{}", binding.field_path))],
+                    ));
                 }
                 if !definition.columns.iter().any(|column| {
-                    !crate::column_types::registry::column_type_catalog().iter().any(|spec| spec.compound && spec.describes(&column.field_type))
+                    !crate::column_types::registry::column_type_catalog()
+                        .iter()
+                        .any(|spec| spec.compound && spec.describes(&column.field_type))
                         && canonical_alias(&column.name) == canonical_alias(column_name)
                 }) {
-                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-7a3d1b996270", &[("v0", format!("{}", column_name)), ("v1", format!("{}", definition.table_name))]));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-7a3d1b996270",
+                        &[
+                            ("v0", format!("{}", column_name)),
+                            ("v1", format!("{}", definition.table_name)),
+                        ],
+                    ));
                 }
                 if !source_table_name.is_empty() {
                     let expected_link = format!("link({source_table_name})");
                     let source_link = definition.columns.iter().find(|column| {
                         canonical_alias(&column.name) == canonical_alias(column_name)
                     });
-                    if !source_link.is_some_and(|column| column.field_type.eq_ignore_ascii_case(&expected_link)) {
-                        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-b46a209a2164", &[("v0", format!("{}", binding.field_path)), ("v1", format!("{}", source_table_name))]));
+                    if !source_link.is_some_and(|column| {
+                        column.field_type.eq_ignore_ascii_case(&expected_link)
+                    }) {
+                        return Err(crate::i18n::status_args(
+                            tonic::Code::InvalidArgument,
+                            "server-template-b46a209a2164",
+                            &[
+                                ("v0", format!("{}", binding.field_path)),
+                                ("v1", format!("{}", source_table_name)),
+                            ],
+                        ));
                     }
                 }
             }
@@ -327,10 +476,13 @@ fn validate_admin_bundle(
             collection_path,
             column_name: module_role.is_none().then(|| column_name.to_string()),
             module_role,
-            source_table_name: (!source_table_name.is_empty()).then(|| source_table_name.to_string()),
-            source_column_name: (!source_column_name.is_empty()).then(|| source_column_name.to_string()),
-            ordinal: i32::try_from(ordinal)
-                .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-defba8fc1a7d"))?,
+            source_table_name: (!source_table_name.is_empty())
+                .then(|| source_table_name.to_string()),
+            source_column_name: (!source_column_name.is_empty())
+                .then(|| source_column_name.to_string()),
+            ordinal: i32::try_from(ordinal).map_err(|_| {
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-defba8fc1a7d")
+            })?,
         });
     }
     if submitted_paths != contract_set {
@@ -339,7 +491,11 @@ fn validate_admin_bundle(
             .cloned()
             .collect::<Vec<_>>();
         missing.sort();
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c93f54fb6d7f", &[("v0", format!("{}", missing.join(", ")))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-c93f54fb6d7f",
+            &[("v0", format!("{}", missing.join(", ")))],
+        ));
     }
     Ok(ApprovedBundle {
         tables: approved_tables,
@@ -353,13 +509,19 @@ fn normalize_collection_path(path: &str) -> Result<Option<String>, Status> {
         return Ok(None);
     }
     if !path.ends_with("[]") || collection_paths(path)?.last().map(String::as_str) != Some(path) {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-1d292343eebd", &[("v0", format!("{}", path))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-1d292343eebd",
+            &[("v0", format!("{}", path))],
+        ));
     }
     Ok(Some(path.to_string()))
 }
 
 fn scope_depth(scope: &Option<String>) -> usize {
-    scope.as_deref().map_or(0, |scope| scope.matches("[]").count())
+    scope
+        .as_deref()
+        .map_or(0, |scope| scope.matches("[]").count())
 }
 
 async fn persist_approved_bindings(
@@ -392,7 +554,9 @@ async fn persist_approved_bindings(
             ))
         })?;
         let (column_definition_id, module_role) = if let Some(role) = binding.module_role {
-            let physical_name = crate::capabilities::registry().resolve_column_role(tx, table_definition_id, role).await?;
+            let physical_name = crate::capabilities::registry()
+                .resolve_column_role(tx, table_definition_id, role)
+                .await?;
             let column_id = sqlx::query_scalar::<_, i64>(
                 r#"SELECT id FROM table_definition_columns
                    WHERE table_definition_id = $1 AND physical_name = $2"#,
@@ -445,18 +609,46 @@ async fn persist_approved_bindings(
                 .bind(canonical_alias(source_column_name))
                 .fetch_optional(&mut **tx)
                 .await
-                .map_err(|error| crate::error::internal(format!("Failed to resolve source field '{}.{}': {error}", source_table_name, source_column_name)))?
-                .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-88cb172e1f43", &[("v0", format!("{}", source_table_name)), ("v1", format!("{}", source_column_name))]))?;
+                .map_err(|error| {
+                    crate::error::internal(format!(
+                        "Failed to resolve source field '{}.{}': {error}",
+                        source_table_name, source_column_name
+                    ))
+                })?
+                .ok_or_else(|| {
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-88cb172e1f43",
+                        &[
+                            ("v0", format!("{}", source_table_name)),
+                            ("v1", format!("{}", source_column_name)),
+                        ],
+                    )
+                })?;
                 (Some(source.0), Some(source.1))
             }
             (None, None) => (None, None),
-            _ => return Err(crate::error::internal("Validated source mapping is incomplete")),
+            _ => {
+                return Err(crate::error::internal(
+                    "Validated source mapping is incomplete",
+                ));
+            }
         };
-        super::repo::store_template_binding(tx, super::repo::ResolvedTemplateBinding {
-            schema_id, version_id: template_version_id, field_path: &binding.field_path,
-            ordinal: binding.ordinal, table_id: table_definition_id, column_id: column_definition_id,
-            source_table_id: source.0, source_column_id: source.1, module_role,
-        }).await?;
+        super::repo::store_template_binding(
+            tx,
+            super::repo::ResolvedTemplateBinding {
+                schema_id,
+                version_id: template_version_id,
+                field_path: &binding.field_path,
+                ordinal: binding.ordinal,
+                table_id: table_definition_id,
+                column_id: column_definition_id,
+                source_table_id: source.0,
+                source_column_id: source.1,
+                module_role,
+            },
+        )
+        .await?;
     }
     Ok(())
 }
@@ -498,7 +690,14 @@ async fn load_global_template(
         format: row.5,
     })
     .ok_or_else(|| {
-        crate::i18n::status_args(tonic::Code::NotFound, "server-template-1cabc4c686d0", &[("v0", format!("{}", template_name)), ("v1", format!("{}", template_version_id))])
+        crate::i18n::status_args(
+            tonic::Code::NotFound,
+            "server-template-1cabc4c686d0",
+            &[
+                ("v0", format!("{}", template_name)),
+                ("v1", format!("{}", template_version_id)),
+            ],
+        )
     })
 }
 
@@ -554,13 +753,24 @@ fn group_fields_by_scope(fields: Vec<String>) -> Result<Vec<TableScope>, Status>
     let mut paths = HashSet::new();
     for path in fields {
         if path.trim().is_empty() {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-11a31deb07e6"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-11a31deb07e6",
+            ));
         }
         if !paths.insert(path.clone()) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-879cdca373b7", &[("v0", format!("{}", path))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-879cdca373b7",
+                &[("v0", format!("{}", path))],
+            ));
         }
         if path.ends_with("[]") {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-147750973a39", &[("v0", format!("{}", path))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-147750973a39",
+                &[("v0", format!("{}", path))],
+            ));
         }
         let collection_paths = collection_paths(&path)?;
         let mut parent_collection_path = None;
@@ -593,9 +803,8 @@ fn collection_paths(path: &str) -> Result<Vec<String>, Status> {
 mod tests {
     use super::{ModuleColumnRole, validate_admin_bundle};
     use common::proto::komp_ac::table_definition::{
-        ColumnDefinition, GeneratedColumnAlias,
-        InvoiceTemplateFieldBinding, InvoiceTemplateTableDefinition, MoneyRounding,
-        PostTableDefinitionRequest,
+        ColumnDefinition, GeneratedColumnAlias, InvoiceTemplateFieldBinding,
+        InvoiceTemplateTableDefinition, MoneyRounding, PostTableDefinitionRequest,
     };
     fn column(name: &str, field_type: &str) -> ColumnDefinition {
         ColumnDefinition {
@@ -656,15 +865,15 @@ mod tests {
         }
     }
 
-    fn accounting(
-        path: &str,
-        role: &str,
-    ) -> InvoiceTemplateFieldBinding {
+    fn accounting(path: &str, role: &str) -> InvoiceTemplateFieldBinding {
         InvoiceTemplateFieldBinding {
             field_path: path.to_string(),
             collection_path: String::new(),
             column_name: String::new(),
-            module_role: Some(common::proto::komp_ac::table_definition::ModuleColumnRole { module_id: "accounting".into(), name: role.into() }),
+            module_role: Some(common::proto::komp_ac::table_definition::ModuleColumnRole {
+                module_id: "accounting".into(),
+                name: role.into(),
+            }),
             source_table_name: String::new(),
             source_column_name: String::new(),
         }
@@ -687,39 +896,36 @@ mod tests {
             vec![table(
                 "",
                 "invoice",
-                vec![column("invoice_number", "bigint"), column("accounting", "accounting")],
+                vec![
+                    column("invoice_number", "bigint"),
+                    column("accounting", "accounting"),
+                ],
             )],
             vec![
-                accounting(
-                    "posting.account",
-                    "account",
-                ),
-                accounting(
-                    "footer.credit",
-                    "credit",
-                ),
+                accounting("posting.account", "account"),
+                accounting("footer.credit", "credit"),
                 regular("header.number", "", "invoice_number"),
-                accounting(
-                    "summary.debit",
-                    "debit",
-                ),
-                accounting(
-                    "description",
-                    "name",
-                ),
-                accounting(
-                    "dates.tax_point",
-                    "tax_point_date",
-                ),
+                accounting("summary.debit", "debit"),
+                accounting("description", "name"),
+                accounting("dates.tax_point", "tax_point_date"),
             ],
         )
         .unwrap();
 
         assert_eq!(result.bindings.len(), contract.len());
         assert_eq!(result.tables[0].definition.columns[0].field_type, "bigint");
-        assert_eq!(result.bindings[0].module_role, Some(ModuleColumnRole::new("accounting", "account").unwrap()));
-        assert_eq!(result.bindings[1].module_role, Some(ModuleColumnRole::new("accounting", "credit").unwrap()));
-        assert_eq!(result.bindings[2].column_name.as_deref(), Some("invoice_number"));
+        assert_eq!(
+            result.bindings[0].module_role,
+            Some(ModuleColumnRole::new("accounting", "account").unwrap())
+        );
+        assert_eq!(
+            result.bindings[1].module_role,
+            Some(ModuleColumnRole::new("accounting", "credit").unwrap())
+        );
+        assert_eq!(
+            result.bindings[2].column_name.as_deref(),
+            Some("invoice_number")
+        );
     }
 
     #[test]
@@ -739,13 +945,22 @@ mod tests {
     #[test]
     fn module_roles_require_accounting_definitions_and_exclusive_bindings() {
         for role in ["name", "tax_point_date", "account", "debit", "credit"] {
-            let validate = |columns, binding| validate_admin_bundle(
-                "sales", "invoice", &["value".to_string()],
-                vec![table("", "invoice", columns)], vec![binding],
-            );
+            let validate = |columns, binding| {
+                validate_admin_bundle(
+                    "sales",
+                    "invoice",
+                    &["value".to_string()],
+                    vec![table("", "invoice", columns)],
+                    vec![binding],
+                )
+            };
             let binding = accounting("value", role);
-            let approved = validate(vec![column("accounting", "accounting")], binding.clone()).unwrap();
-            assert_eq!(approved.bindings[0].module_role, Some(ModuleColumnRole::new("accounting", role).unwrap()));
+            let approved =
+                validate(vec![column("accounting", "accounting")], binding.clone()).unwrap();
+            assert_eq!(
+                approved.bindings[0].module_role,
+                Some(ModuleColumnRole::new("accounting", role).unwrap())
+            );
             assert!(approved.bindings[0].column_name.is_none());
 
             for columns in [
@@ -753,15 +968,28 @@ mod tests {
                 vec![column("accounting", "text")],
                 vec![column("account", "account")],
             ] {
-                assert_eq!(validate(columns, binding.clone()).unwrap_err().code(), tonic::Code::InvalidArgument);
+                assert_eq!(
+                    validate(columns, binding.clone()).unwrap_err().code(),
+                    tonic::Code::InvalidArgument
+                );
             }
             let mut direct = binding.clone();
             direct.column_name = role.into();
-            assert_eq!(validate(vec![column("accounting", "accounting")], direct).unwrap_err().code(), tonic::Code::InvalidArgument);
+            assert_eq!(
+                validate(vec![column("accounting", "accounting")], direct)
+                    .unwrap_err()
+                    .code(),
+                tonic::Code::InvalidArgument
+            );
             let mut linked = binding;
             linked.source_table_name = "customers".into();
             linked.source_column_name = "name".into();
-            assert_eq!(validate(vec![column("accounting", "accounting")], linked).unwrap_err().code(), tonic::Code::InvalidArgument);
+            assert_eq!(
+                validate(vec![column("accounting", "accounting")], linked)
+                    .unwrap_err()
+                    .code(),
+                tonic::Code::InvalidArgument
+            );
         }
     }
 
@@ -774,14 +1002,24 @@ mod tests {
             "sales",
             "invoice",
             &["customer.name".to_string()],
-            vec![table("", "invoice", vec![column("customer", "link(customers)")])],
+            vec![table(
+                "",
+                "invoice",
+                vec![column("customer", "link(customers)")],
+            )],
             vec![binding],
         )
         .unwrap();
 
         assert_eq!(result.bindings[0].column_name.as_deref(), Some("customer"));
-        assert_eq!(result.bindings[0].source_table_name.as_deref(), Some("customers"));
-        assert_eq!(result.bindings[0].source_column_name.as_deref(), Some("name"));
+        assert_eq!(
+            result.bindings[0].source_table_name.as_deref(),
+            Some("customers")
+        );
+        assert_eq!(
+            result.bindings[0].source_column_name.as_deref(),
+            Some("name")
+        );
     }
 
     #[test]
@@ -801,7 +1039,10 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(error.message().contains("required link to parent table 'invoice'"));
+        assert!(
+            error
+                .message()
+                .contains("required link to parent table 'invoice'")
+        );
     }
-
 }

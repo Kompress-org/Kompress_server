@@ -22,7 +22,9 @@ fn encode_row(row: &common::proto::komp_ac::tables_data::TableDataImportRow) -> 
     payload
 }
 
-fn decode_row(payload: &[u8]) -> Result<common::proto::komp_ac::tables_data::TableDataImportRow, tonic::Status> {
+fn decode_row(
+    payload: &[u8],
+) -> Result<common::proto::komp_ac::tables_data::TableDataImportRow, tonic::Status> {
     use prost::Message;
     let payload = payload.strip_prefix(PHYSICAL_ROW_FORMAT).ok_or_else(|| {
         crate::i18n::status(tonic::Code::FailedPrecondition, "server-3029fcc6a724")
@@ -45,7 +47,10 @@ mod tests {
                 reference_match: mode as i32,
                 ..Default::default()
             };
-            assert_eq!(decode_row(&encode_row(&row)).unwrap().reference_match, mode as i32);
+            assert_eq!(
+                decode_row(&encode_row(&row)).unwrap().reference_match,
+                mode as i32
+            );
         }
         assert!(ImportReferenceMatch::try_from(99).is_err());
     }
@@ -53,12 +58,19 @@ mod tests {
     #[test]
     fn stored_import_rows_require_the_physical_name_format() {
         let row = common::proto::komp_ac::tables_data::TableDataImportRow {
-            data: std::collections::HashMap::from([("1".to_string(), prost_types::Value {
-                kind: Some(prost_types::value::Kind::StringValue("value".to_string())),
-            })]),
-            reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32, link_display_columns: Vec::new(),
+            data: std::collections::HashMap::from([(
+                "1".to_string(),
+                prost_types::Value {
+                    kind: Some(prost_types::value::Kind::StringValue("value".to_string())),
+                },
+            )]),
+            reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+            link_display_columns: Vec::new(),
         };
         assert_eq!(decode_row(&encode_row(&row)).unwrap(), row);
-        assert_eq!(decode_row(&row.encode_to_vec()).unwrap_err().code(), tonic::Code::FailedPrecondition);
+        assert_eq!(
+            decode_row(&row.encode_to_vec()).unwrap_err().code(),
+            tonic::Code::FailedPrecondition
+        );
     }
 }

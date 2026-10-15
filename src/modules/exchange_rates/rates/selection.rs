@@ -50,17 +50,24 @@ pub fn resolve_exchange_rate_selection(
     };
     let date_rule = ExchangeRateDateRule::try_from(selection.date_rule)
         .map_err(|_| invalid(crate::i18n::text("server-extra-e027ca293d94").as_str()))?;
-    let source_kind =
-        ExchangeRateSource::try_from(selection.source).map_err(|_| invalid(crate::i18n::text("server-extra-ad1d9bd7f5ef").as_str()))?;
+    let source_kind = ExchangeRateSource::try_from(selection.source)
+        .map_err(|_| invalid(crate::i18n::text("server-extra-ad1d9bd7f5ef").as_str()))?;
     if date_rule == ExchangeRateDateRule::Unspecified {
-        return Err(invalid(crate::i18n::text("server-extra-6bd1b42d4912").as_str()));
+        return Err(invalid(
+            crate::i18n::text("server-extra-6bd1b42d4912").as_str(),
+        ));
     }
     if source_kind == ExchangeRateSource::Unspecified {
-        return Err(invalid(crate::i18n::text("server-extra-a0c008b65cdf").as_str()));
+        return Err(invalid(
+            crate::i18n::text("server-extra-a0c008b65cdf").as_str(),
+        ));
     }
     let reason = selection.reason.trim().to_string();
     if reason.chars().count() > MAX_SELECTION_REASON_LENGTH {
-        return Err(invalid(&crate::i18n::text_args("server-detail-64bf2b3d6464", &[("v0", format!("{}", MAX_SELECTION_REASON_LENGTH))])));
+        return Err(invalid(&crate::i18n::text_args(
+            "server-detail-64bf2b3d6464",
+            &[("v0", format!("{}", MAX_SELECTION_REASON_LENGTH))],
+        )));
     }
     let specific = selection
         .specific_rate_date
@@ -102,8 +109,9 @@ pub fn resolve_exchange_rate_selection(
             require_reason(&reason, "specific publication date")?;
             DirectConversionContext::SpecificPublicationDate {
                 basis_date,
-                publication_date: specific
-                    .ok_or_else(|| invalid(crate::i18n::text("server-extra-5761f26aee56").as_str()))?,
+                publication_date: specific.ok_or_else(|| {
+                    invalid(crate::i18n::text("server-extra-5761f26aee56").as_str())
+                })?,
             }
         }
         ExchangeRateDateRule::Unspecified => unreachable!(),
@@ -116,7 +124,9 @@ pub fn resolve_exchange_rate_selection(
                 ..
             } = context
             else {
-                return Err(invalid(crate::i18n::text("server-extra-e0c37899d445").as_str()));
+                return Err(invalid(
+                    crate::i18n::text("server-extra-e0c37899d445").as_str(),
+                ));
             };
             context = DirectConversionContext::ManualRate {
                 basis_date,
@@ -129,7 +139,9 @@ pub fn resolve_exchange_rate_selection(
             let value = parse_decimal_exact(value)
                 .map_err(|_| invalid(crate::i18n::text("server-extra-9f18b4f5bfb9").as_str()))?;
             if value <= Decimal::ZERO {
-                return Err(invalid(crate::i18n::text("server-extra-7a44e30f34d9").as_str()));
+                return Err(invalid(
+                    crate::i18n::text("server-extra-7a44e30f34d9").as_str(),
+                ));
             }
             Some(value)
         }
@@ -162,7 +174,8 @@ fn parse_date(value: &str) -> Result<Date, ExchangeRateError> {
             crate::i18n::text("server-extra-39a84bb8c8a9").as_str(),
         ));
     }
-    crate::column_types::temporal::parse_civil_date(value, "Date").map_err(|_| invalid(crate::i18n::text("server-5f50cd5b06fb").as_str()))
+    crate::column_types::temporal::parse_civil_date(value, "Date")
+        .map_err(|_| invalid(crate::i18n::text("server-5f50cd5b06fb").as_str()))
 }
 fn reject_date(value: Option<Date>) -> Result<(), ExchangeRateError> {
     if value.is_some() {
@@ -175,7 +188,10 @@ fn reject_date(value: Option<Date>) -> Result<(), ExchangeRateError> {
 }
 fn require_reason(reason: &str, description: &str) -> Result<(), ExchangeRateError> {
     if reason.is_empty() {
-        Err(invalid(&crate::i18n::text_args("server-detail-0b38461f63cb", &[("label0", format!("{}", description))])))
+        Err(invalid(&crate::i18n::text_args(
+            "server-detail-0b38461f63cb",
+            &[("label0", format!("{}", description))],
+        )))
     } else {
         Ok(())
     }

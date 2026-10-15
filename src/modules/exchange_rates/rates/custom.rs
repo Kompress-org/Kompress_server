@@ -1,7 +1,7 @@
-use jiff_sqlx::ToSqlx;
-use sqlx::Row;
 use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use sqlx::PgConnection;
+use sqlx::Row;
 
 use super::{
     ConversionRate, CurrencyCode, DirectConversion, DirectConversionContext, DirectQuote,
@@ -31,7 +31,10 @@ pub(crate) async fn convert_with_custom_rate_on_connection(
 ) -> Result<DirectConversion, ExchangeRateError> {
     let foreign_currency = CurrencyCode::from_iso(original_money.currency());
     let provider = source(source_id).ok_or_else(|| {
-        ExchangeRateError::InvalidRateSelection(crate::i18n::text_args("server-final-e5c35f56fff1", &[("v0", format!("{}", source_id))]))
+        ExchangeRateError::InvalidRateSelection(crate::i18n::text_args(
+            "server-final-e5c35f56fff1",
+            &[("v0", format!("{}", source_id))],
+        ))
     })?;
     let rate_date = provider.required_rate_date(context)?;
     let custom = custom_rate_on_connection(
@@ -67,7 +70,8 @@ async fn custom_rate_on_connection(
 ) -> Result<Option<CustomRateObservation>, ExchangeRateError> {
     let definition_id = definition_id(connection, profile_name).await?;
     let source = crate::catalog::shared::table_source::load(&mut *connection, definition_id)
-        .await.map_err(ExchangeRateError::Internal)?;
+        .await
+        .map_err(ExchangeRateError::Internal)?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT id, row_revision, accounting_units, foreign_units, COALESCE(note, '') AS note
            FROM {} rates WHERE rate_date = $1 AND accounting_currency = $2

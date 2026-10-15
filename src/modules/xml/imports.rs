@@ -1,0 +1,198 @@
+//! Imported documents, kept as they came with how well they fitted their
+//! mapping, so nothing a document holds is lost when the tables cannot take
+//! all of it.
+
+use common::proto::komp_ac::xml as api;
+use sqlx::{PgConnection, Row};
+use tonic::Status;
+use uuid::Uuid;
+
+use super::read::{Misfit, MisfitKind, Misfits};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub(crate) enum Outcome {
+    /// Every value has its place.
+    Exact,
+    /// What fits is imported; the rest needs revision.
+    Partial,
+    /// Nothing is imported.
+    Rejected,
+}
+
+impl Outcome {
+    pub(crate) fn of(misfits: &Misfits) -> Self {
+        if misfits.is_empty() {
+            Self::Exact
+        } else {
+            Self::Partial
+        }
+    }
+
+    fn to_proto(self) -> api::XmlImportOutcome {
+        match self {
+            Self::Exact => api::XmlImportOutcome::Exact,
+            Self::Partial => api::XmlImportOutcome::Partial,
+            Self::Rejected => api::XmlImportOutcome::Rejected,
+        }
+    }
+}
+
+/// One document to keep.
+pub(crate) struct Kept<'a> {
+    pub schema_id: i64,
+    pub table_id: i64,
+    pub mapping_name: &'a str,
+    pub outcome: Outcome,
+    pub record_id: Option<i64>,
+    pub misfits: &'a Misfits,
+    pub error: &'a str,
+    pub xml: &'a str,
+    pub imported_by: Uuid,
+}
+
+pub(crate) async fn keep(connection: &mut PgConnection, kept: Kept<'_>) -> Result<i64, Status> {
+    sqlx::query_scalar(
+        "INSERT INTO xml_imports
+             (schema_id, table_id, mapping_name, outcome, record_id, problems, problem_count, error, xml, imported_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         RETURNING id",
+    )
+    .bind(kept.schema_id)
+    .bind(kept.table_id)
+    .bind(kept.mapping_name)
+    .bind(kept.outcome)
+    .bind(kept.record_id)
+    .bind(sqlx::types::Json(&kept.misfits.listed))
+    .bind(i32::try_from(kept.misfits.total).unwrap_or(i32::MAX))
+    .bind(kept.error)
+    .bind(kept.xml)
+    .bind(kept.imported_by)
+    .fetch_one(connection)
+    .await
+    .map_err(crate::error::internal)
+}
+
+const COLUMNS: &str = "kept.id, kept.mapping_name, definition.table_name, kept.outcome,
+     kept.record_id, kept.problems, kept.problem_count, kept.error, kept.imported_at, kept.revised_at";
+
+fn to_proto(row: &sqlx::postgres::PgRow) -> Result<api::XmlImport, Status> {
+    let outcome: Outcome = row.try_get("outcome").map_err(crate::error::internal)?;
+    let problems: sqlx::types::Json<Vec<Misfit>> =
+        row.try_get("problems").map_err(crate::error::internal)?;
+    let problem_count: i32 = row.try_get("problem_count").map_err(crate::error::internal)?;
+    let imported_at: jiff_sqlx::Timestamp =
+        row.try_get("imported_at").map_err(crate::error::internal)?;
+    let revised_at: Option<jiff_sqlx::Timestamp> =
+        row.try_get("revised_at").map_err(crate::error::internal)?;
+    Ok(api::XmlImport {
+        id: row.try_get("id").map_err(crate::error::internal)?,
+        mapping_name: row.try_get("mapping_name").map_err(crate::error::internal)?,
+        table_name: row.try_get("table_name").map_err(crate::error::internal)?,
+        outcome: outcome.to_proto() as i32,
+        record_id: row.try_get("record_id").map_err(crate::error::internal)?,
+        problems: problems
+            .0
+            .into_iter()
+            .map(|misfit| {
+                let (kind, expected) = match misfit.kind {
+                    MisfitKind::Unmapped => (api::XmlImportProblemKind::Unmapped, String::new()),
+                    MisfitKind::Differs { expected } => {
+                        (api::XmlImportProblemKind::Differs, expected)
+                    }
+                };
+                api::XmlImportProblem {
+                    path: misfit.path,
+                    value: misfit.value,
+                    kind: kind as i32,
+                    expected,
+                }
+            })
+            .collect(),
+        problem_count: u32::try_from(problem_count).unwrap_or_default(),
+        error: row.try_get("error").map_err(crate::error::internal)?,
+        needs_revision: outcome != Outcome::Exact && revised_at.is_none(),
+        imported_at: imported_at.to_jiff().to_string(),
+        revised_at: revised_at
+            .map(|at| at.to_jiff().to_string())
+            .unwrap_or_default(),
+    })
+}
+
+pub(crate) async fn get(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    id: i64,
+) -> Result<api::XmlImport, Status> {
+    // Only the COLUMNS constant is interpolated.
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM xml_imports kept
+         JOIN table_definitions definition ON definition.id = kept.table_id
+         WHERE kept.schema_id = $1 AND kept.id = $2"
+    )))
+    .bind(schema_id)
+    .bind(id)
+    .fetch_optional(connection)
+    .await
+    .map_err(crate::error::internal)?
+    .ok_or_else(not_found)?;
+    to_proto(&row)
+}
+
+pub(crate) async fn xml(connection: &mut PgConnection, id: i64) -> Result<String, Status> {
+    sqlx::query_scalar("SELECT xml FROM xml_imports WHERE id = $1")
+        .bind(id)
+        .fetch_one(connection)
+        .await
+        .map_err(crate::error::internal)
+}
+
+/// Imports into a table, newest first, older than `before`.
+pub(crate) async fn page(
+    connection: &mut PgConnection,
+    table_id: i64,
+    needs_revision: bool,
+    before: Option<i64>,
+    limit: i64,
+) -> Result<Vec<api::XmlImport>, Status> {
+    // Only the COLUMNS constant is interpolated.
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM xml_imports kept
+         JOIN table_definitions definition ON definition.id = kept.table_id
+         WHERE kept.table_id = $1
+           AND ($2 = FALSE OR (kept.outcome <> $3 AND kept.revised_at IS NULL))
+           AND ($4::BIGINT IS NULL OR kept.id < $4)
+         ORDER BY kept.id DESC
+         LIMIT $5"
+    )))
+    .bind(table_id)
+    .bind(needs_revision)
+    .bind(Outcome::Exact)
+    .bind(before)
+    .bind(limit)
+    .fetch_all(connection)
+    .await
+    .map_err(crate::error::internal)?;
+    rows.iter().map(to_proto).collect()
+}
+
+pub(crate) async fn revise(
+    connection: &mut PgConnection,
+    id: i64,
+    revised_by: Uuid,
+) -> Result<(), Status> {
+    sqlx::query(
+        "UPDATE xml_imports SET revised_by = $2, revised_at = CURRENT_TIMESTAMP
+         WHERE id = $1 AND revised_at IS NULL",
+    )
+    .bind(id)
+    .bind(revised_by)
+    .execute(connection)
+    .await
+    .map_err(crate::error::internal)?;
+    Ok(())
+}
+
+pub(crate) fn not_found() -> Status {
+    crate::i18n::status(tonic::Code::NotFound, "server-6b3f8e2a9c47")
+}

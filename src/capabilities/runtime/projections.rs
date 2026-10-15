@@ -4,16 +4,19 @@ use tonic::Status;
 use super::*;
 
 use crate::modules::accounting::capability::AccountingCapability;
-use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
-use crate::modules::documents_typst::TypstCapability;
-use crate::modules::documents_text::TextCapability;
-use crate::modules::financial_reports_basic::ReportsCapability;
-use crate::modules::posting_templates::PostingTemplatesCapability;
 use crate::modules::bank_reconciliation::BankReconciliationCapability;
-use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
 use crate::modules::companies::CompaniesCapability;
+use crate::modules::documents_text::TextCapability;
+use crate::modules::documents_typst::TypstCapability;
+use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
+use crate::modules::financial_reports_basic::ReportsCapability;
 use crate::modules::inventory_valuation::InventoryValuationCapability;
+use crate::modules::posting_templates::PostingTemplatesCapability;
+use crate::modules::legal_archive::LegalArchiveCapability;
+use crate::modules::xml::XmlCapability;
+use crate::modules::einvoicing::EinvoicingCapability;
 use crate::modules::pricing::PricingCapability;
+use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
 
 pub(crate) enum ModuleIndexProjection {
     Accounting(<AccountingCapability as Capability>::IndexProjection),
@@ -22,6 +25,9 @@ pub(crate) enum ModuleIndexProjection {
     DocumentsText(<TextCapability as Capability>::IndexProjection),
     FinancialReports(<ReportsCapability as Capability>::IndexProjection),
     PostingTemplates(<PostingTemplatesCapability as Capability>::IndexProjection),
+    LegalArchive(<LegalArchiveCapability as Capability>::IndexProjection),
+    Xml(<XmlCapability as Capability>::IndexProjection),
+    Einvoicing(<EinvoicingCapability as Capability>::IndexProjection),
     BankReconciliation(<BankReconciliationCapability as Capability>::IndexProjection),
     SingleEntryAccounting(<SingleEntryAccountingCapability as Capability>::IndexProjection),
     Companies(<CompaniesCapability as Capability>::IndexProjection),
@@ -42,6 +48,9 @@ impl IndexProjection for ModuleIndexProjection {
             Self::DocumentsText(module) => IndexProjection::apply(module, row_id, row),
             Self::FinancialReports(module) => IndexProjection::apply(module, row_id, row),
             Self::PostingTemplates(module) => IndexProjection::apply(module, row_id, row),
+            Self::LegalArchive(module) => IndexProjection::apply(module, row_id, row),
+            Self::Xml(module) => IndexProjection::apply(module, row_id, row),
+            Self::Einvoicing(module) => IndexProjection::apply(module, row_id, row),
             Self::BankReconciliation(module) => IndexProjection::apply(module, row_id, row),
             Self::SingleEntryAccounting(module) => IndexProjection::apply(module, row_id, row),
             Self::Companies(module) => IndexProjection::apply(module, row_id, row),
@@ -58,6 +67,9 @@ pub(crate) enum ModulePublicProjection {
     DocumentsText(<TextCapability as Capability>::PublicProjection),
     FinancialReports(<ReportsCapability as Capability>::PublicProjection),
     PostingTemplates(<PostingTemplatesCapability as Capability>::PublicProjection),
+    LegalArchive(<LegalArchiveCapability as Capability>::PublicProjection),
+    Xml(<XmlCapability as Capability>::PublicProjection),
+    Einvoicing(<EinvoicingCapability as Capability>::PublicProjection),
     BankReconciliation(<BankReconciliationCapability as Capability>::PublicProjection),
     SingleEntryAccounting(<SingleEntryAccountingCapability as Capability>::PublicProjection),
     Companies(<CompaniesCapability as Capability>::PublicProjection),
@@ -74,6 +86,9 @@ impl PublicProjection for ModulePublicProjection {
             Self::DocumentsText(module) => PublicProjection::apply(module, row_id, output),
             Self::FinancialReports(module) => PublicProjection::apply(module, row_id, output),
             Self::PostingTemplates(module) => PublicProjection::apply(module, row_id, output),
+            Self::LegalArchive(module) => PublicProjection::apply(module, row_id, output),
+            Self::Xml(module) => PublicProjection::apply(module, row_id, output),
+            Self::Einvoicing(module) => PublicProjection::apply(module, row_id, output),
             Self::BankReconciliation(module) => PublicProjection::apply(module, row_id, output),
             Self::SingleEntryAccounting(module) => PublicProjection::apply(module, row_id, output),
             Self::Companies(module) => PublicProjection::apply(module, row_id, output),
@@ -89,6 +104,9 @@ impl PublicProjection for ModulePublicProjection {
             Self::DocumentsText(module) => module.row_display_columns(columns),
             Self::FinancialReports(module) => module.row_display_columns(columns),
             Self::PostingTemplates(module) => module.row_display_columns(columns),
+            Self::LegalArchive(module) => module.row_display_columns(columns),
+            Self::Xml(module) => module.row_display_columns(columns),
+            Self::Einvoicing(module) => module.row_display_columns(columns),
             Self::BankReconciliation(module) => module.row_display_columns(columns),
             Self::SingleEntryAccounting(module) => module.row_display_columns(columns),
             Self::Companies(module) => module.row_display_columns(columns),
@@ -99,14 +117,20 @@ impl PublicProjection for ModulePublicProjection {
 }
 
 impl CapabilityRegistry {
-    pub(crate) fn search_text_column(&self, table_name: &str) -> Result<Option<&'static str>, Status> {
+    pub(crate) fn search_text_column(
+        &self,
+        table_name: &str,
+    ) -> Result<Option<&'static str>, Status> {
         self.validate()?;
         let canonical = common::alias::canonical_table_name(table_name);
         let mut column = None;
         for entry in &self.entries {
             if let Some(next) = entry.search_text_column(&canonical) {
                 if column.is_some_and(|current| current != next) {
-                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-22ebe5246752"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::FailedPrecondition,
+                        "server-22ebe5246752",
+                    ));
                 }
                 column = Some(next);
             }
@@ -126,7 +150,9 @@ impl CapabilityRegistry {
         let canonical = common::alias::canonical_table_name(table_name);
         let mut authorized = false;
         for entry in &selected.entries {
-            authorized |= entry.authorize_structured_search(pool, role, profile_name, &canonical).await?;
+            authorized |= entry
+                .authorize_structured_search(pool, role, profile_name, &canonical)
+                .await?;
         }
         Ok(authorized)
     }
@@ -155,7 +181,11 @@ impl CapabilityRegistry {
         selected.validate()?;
         let mut values = Vec::new();
         for entry in &selected.entries {
-            values.extend(entry.index_projections(connection, profile_name, table_definition_id).await?);
+            values.extend(
+                entry
+                    .index_projections(connection, profile_name, table_definition_id)
+                    .await?,
+            );
         }
         Ok(super::IndexProjections::new(values))
     }

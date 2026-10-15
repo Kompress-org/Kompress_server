@@ -1,29 +1,57 @@
 use jiff_sqlx::ToSqlx;
 use super::sessions;
 use crate::auth::{jwt, sessions as account_sessions};
-use sqlx::{PgPool, postgres::{PgConnectOptions, PgPoolOptions}};
+use sqlx::{
+    PgPool,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
 use uuid::Uuid;
 
 // This fixture connects only to the active configured database. All relations
 // are temporary and the search path excludes application schemas. No database
 // is created, no migrations are applied, and closing the pool drops the fixture.
 async fn fixture() -> (PgPool, Uuid) {
-    let config = crate::db::DatabaseConfig::from_env().expect("Load the active .env before running session tests");
-    let options = PgConnectOptions::new().host(&config.host).port(config.port)
-        .username(&config.username).password(&config.password).database(&config.database_name);
-    let pool = PgPoolOptions::new().max_connections(1).max_lifetime(None).idle_timeout(None)
-        .after_connect(|connection, _| Box::pin(async move {
-            sqlx::query("SET search_path = pg_temp").execute(connection).await?;
-            Ok(())
-        })).connect_with(options).await.unwrap();
+    let config = crate::db::DatabaseConfig::from_env()
+        .expect("Load the active .env before running session tests");
+    let options = PgConnectOptions::new()
+        .host(&config.host)
+        .port(config.port)
+        .username(&config.username)
+        .password(&config.password)
+        .database(&config.database_name);
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .max_lifetime(None)
+        .idle_timeout(None)
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::query("SET search_path = pg_temp")
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with(options)
+        .await
+        .unwrap();
     sqlx::raw_sql("CREATE TEMP TABLE users (id UUID PRIMARY KEY, token_epoch INTEGER NOT NULL DEFAULT 0, password_hash TEXT, role TEXT NOT NULL DEFAULT 'accountant');
         CREATE TEMP TABLE server_identity (singleton BOOLEAN, instance_id UUID);")
         .execute(&pool).await.unwrap();
-    let schema = include_str!("../../migrations/20260923120000_create_connection_sessions.sql").replace("CREATE TABLE", "CREATE TEMP TABLE");
-    sqlx::raw_sql(sqlx::AssertSqlSafe(schema)).execute(&pool).await.unwrap();
-    for migration in [include_str!("../../migrations/20260924010000_create_ssh_auth.sql"), include_str!("../../migrations/20260924020000_create_totp.sql")] {
+    let schema = include_str!("../../migrations/20260923120000_create_connection_sessions.sql")
+        .replace("CREATE TABLE", "CREATE TEMP TABLE");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(schema))
+        .execute(&pool)
+        .await
+        .unwrap();
+    for migration in [
+        include_str!("../../migrations/20260924010000_create_ssh_auth.sql"),
+        include_str!("../../migrations/20260924020000_create_totp.sql"),
+    ] {
         let schema = migration.replace("CREATE TABLE", "CREATE TEMP TABLE");
-        sqlx::raw_sql(sqlx::AssertSqlSafe(schema)).execute(&pool).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(schema))
+            .execute(&pool)
+            .await
+            .unwrap();
     }
     let policy = include_str!("../../migrations/20260924040000_create_security_policy.sql").replace("CREATE TABLE", "CREATE TEMP TABLE");
     sqlx::raw_sql(sqlx::AssertSqlSafe(policy)).execute(&pool).await.unwrap();
@@ -32,7 +60,11 @@ async fn fixture() -> (PgPool, Uuid) {
     sqlx::query("INSERT INTO server_identity VALUES (true, $1)").bind(Uuid::new_v4()).execute(&pool).await.unwrap();
     sqlx::raw_sql(include_str!("../../migrations/20261012100000_auth_timestamps.sql")).execute(&pool).await.unwrap();
     let user = Uuid::new_v4();
-    sqlx::query("INSERT INTO users (id) VALUES ($1)").bind(user).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO users (id) VALUES ($1)")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
     let _ = jwt::init_jwt();
     (pool, user)
 }
@@ -44,14 +76,41 @@ async fn rotation_detects_replay_and_does_not_revoke_another_device() {
     let other = sessions::issue(&pool, user, 0, None).await.unwrap();
     let id = Uuid::parse_str(&first.session_id).unwrap();
     let server = Uuid::parse_str(&first.server_id).unwrap();
-    let next = sessions::refresh(&pool, id, server, &first.refresh_token).await.unwrap();
+    let next = sessions::refresh(&pool, id, server, &first.refresh_token)
+        .await
+        .unwrap();
     assert_ne!(next.refresh_token, first.refresh_token);
     assert!(next.session_expires_at_unix_seconds >= first.session_expires_at_unix_seconds);
-    assert!(sessions::refresh(&pool, id, server, &first.refresh_token).await.is_err());
-    assert!(sessions::refresh(&pool, id, server, &next.refresh_token).await.is_err());
-    assert!(sessions::ensure_live(&pool, &jwt::validate_session_token(&next.access_token).unwrap()).await.is_err());
-    sessions::ensure_live(&pool, &jwt::validate_session_token(&other.access_token).unwrap()).await.unwrap();
-    let audits: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_events WHERE event = 'session_refresh_rejected'").fetch_one(&pool).await.unwrap();
+    assert!(
+        sessions::refresh(&pool, id, server, &first.refresh_token)
+            .await
+            .is_err()
+    );
+    assert!(
+        sessions::refresh(&pool, id, server, &next.refresh_token)
+            .await
+            .is_err()
+    );
+    assert!(
+        sessions::ensure_live(
+            &pool,
+            &jwt::validate_session_token(&next.access_token).unwrap()
+        )
+        .await
+        .is_err()
+    );
+    sessions::ensure_live(
+        &pool,
+        &jwt::validate_session_token(&other.access_token).unwrap(),
+    )
+    .await
+    .unwrap();
+    let audits: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM auth_events WHERE event = 'session_refresh_rejected'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(audits, 1);
     pool.close().await;
 }
@@ -62,30 +121,65 @@ async fn invalid_random_credentials_do_not_revoke_a_valid_session() {
     let issued = sessions::issue(&pool, user, 0, None).await.unwrap();
     let id = Uuid::parse_str(&issued.session_id).unwrap();
     let server = Uuid::parse_str(&issued.server_id).unwrap();
-    assert!(sessions::refresh(&pool, id, server, &"a".repeat(64)).await.is_err());
-    sessions::refresh(&pool, id, server, &issued.refresh_token).await.unwrap();
+    assert!(
+        sessions::refresh(&pool, id, server, &"a".repeat(64))
+            .await
+            .is_err()
+    );
+    sessions::refresh(&pool, id, server, &issued.refresh_token)
+        .await
+        .unwrap();
     pool.close().await;
 }
 
 #[tokio::test]
 async fn identity_epoch_and_idle_expiry_apply_to_access_and_refresh() {
     let (pool, user) = fixture().await;
-    sqlx::query("UPDATE auth_security_policy SET idle_seconds = 1800").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE auth_security_policy SET idle_seconds = 1800")
+        .execute(&pool)
+        .await
+        .unwrap();
     let issued = sessions::issue(&pool, user, 0, None).await.unwrap();
     let id = Uuid::parse_str(&issued.session_id).unwrap();
     let server = Uuid::parse_str(&issued.server_id).unwrap();
     let mut claims = jwt::validate_session_token(&issued.access_token).unwrap();
     claims.aud = Uuid::new_v4();
     assert!(sessions::ensure_live(&pool, &claims).await.is_err());
-    assert!(sessions::refresh(&pool, id, claims.aud, &issued.refresh_token).await.is_err());
+    assert!(
+        sessions::refresh(&pool, id, claims.aud, &issued.refresh_token)
+            .await
+            .is_err()
+    );
     claims.aud = server;
     sqlx::query("UPDATE connection_sessions SET last_activity_at = TIMESTAMPTZ '1970-01-01 00:00:00+00' WHERE id = $1").bind(id).execute(&pool).await.unwrap();
     assert!(sessions::ensure_live(&pool, &claims).await.is_err());
-    assert!(sessions::refresh(&pool, id, server, &issued.refresh_token).await.is_err());
+    assert!(
+        sessions::refresh(&pool, id, server, &issued.refresh_token)
+            .await
+            .is_err()
+    );
     let issued = sessions::issue(&pool, user, 0, None).await.unwrap();
     account_sessions::revoke_all(&pool, user).await.unwrap();
-    assert!(account_sessions::ensure_current(&pool, &jwt::validate_session_token(&issued.access_token).unwrap().claims).await.is_err());
-    assert!(sessions::refresh(&pool, Uuid::parse_str(&issued.session_id).unwrap(), server, &issued.refresh_token).await.is_err());
+    assert!(
+        account_sessions::ensure_current(
+            &pool,
+            &jwt::validate_session_token(&issued.access_token)
+                .unwrap()
+                .claims
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        sessions::refresh(
+            &pool,
+            Uuid::parse_str(&issued.session_id).unwrap(),
+            server,
+            &issued.refresh_token
+        )
+        .await
+        .is_err()
+    );
     pool.close().await;
 }
 
@@ -94,22 +188,40 @@ async fn explicit_clone_identity_reset_invalidates_copied_sessions() {
     let (pool, user) = fixture().await;
     let issued = sessions::issue(&pool, user, 0, None).await.unwrap();
     let old = Uuid::parse_str(&issued.server_id).unwrap();
-    assert!(super::maintenance::reset_identity(&pool, Uuid::new_v4()).await.is_err());
+    assert!(
+        super::maintenance::reset_identity(&pool, Uuid::new_v4())
+            .await
+            .is_err()
+    );
     assert_eq!(sessions::server_id(&pool).await.unwrap(), old);
-    let next = super::maintenance::reset_identity(&pool, old).await.unwrap();
+    let next = super::maintenance::reset_identity(&pool, old)
+        .await
+        .unwrap();
     assert_ne!(next, old);
-    assert!(sessions::ensure_live(&pool, &jwt::validate_session_token(&issued.access_token).unwrap()).await.is_err());
+    assert!(
+        sessions::ensure_live(
+            &pool,
+            &jwt::validate_session_token(&issued.access_token).unwrap()
+        )
+        .await
+        .is_err()
+    );
     pool.close().await;
 }
 
 #[tokio::test]
 async fn refresh_slides_unused_expiry_without_resetting_user_idle_time() {
     let (pool, user) = fixture().await;
-    sqlx::query("UPDATE auth_security_policy SET idle_seconds = 1800").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE auth_security_policy SET idle_seconds = 1800")
+        .execute(&pool)
+        .await
+        .unwrap();
     let device = common::proto::komp_ac::connection_management::ClientInfo {
-        installation_id: Uuid::new_v4().to_string(), device_label: "Remembered terminal".into(),
+        installation_id: Uuid::new_v4().to_string(),
+        device_label: "Remembered terminal".into(),
         kind: common::proto::komp_ac::connection_management::ClientKind::Tui as i32,
-        remember: true, ..Default::default()
+        remember: true,
+        ..Default::default()
     };
     let issued = sessions::issue(&pool, user, 0, Some(device)).await.unwrap();
     assert!(issued.session_expires_at_unix_seconds <= sessions::after(2592000).unwrap().as_second());

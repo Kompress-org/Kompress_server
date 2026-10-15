@@ -5,8 +5,11 @@ use sqlx::PgPool;
 use tonic::Status;
 use uuid::Uuid;
 
-use crate::auth::{audit::{self, AuthEvent, AuthEventRecord}, jwt};
-use super::policy::{Policy, ACCESS_SECONDS};
+use super::policy::{ACCESS_SECONDS, Policy};
+use crate::auth::{
+    audit::{self, AuthEvent, AuthEventRecord},
+    jwt,
+};
 
 pub fn now() -> jiff::Timestamp { jiff::Timestamp::now() }
 
@@ -17,12 +20,17 @@ fn internal(error: impl std::fmt::Display) -> Status { crate::error::internal(er
 
 pub async fn server_id(pool: &PgPool) -> Result<Uuid, Status> {
     sqlx::query_scalar("SELECT instance_id FROM server_identity WHERE singleton")
-        .fetch_one(pool).await.map_err(internal)
+        .fetch_one(pool)
+        .await
+        .map_err(internal)
 }
 
 pub fn token_hash(token: &str) -> Result<Vec<u8>, Status> {
     if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(crate::i18n::status(tonic::Code::Unauthenticated, "server-ce411ebb5607"));
+        return Err(crate::i18n::status(
+            tonic::Code::Unauthenticated,
+            "server-ce411ebb5607",
+        ));
     }
     Ok(Sha256::digest(token.as_bytes()).to_vec())
 }
@@ -34,37 +42,74 @@ fn secret() -> String {
 pub fn validate_client(client: &ClientInfo) -> Result<Uuid, Status> {
     let installation = Uuid::parse_str(&client.installation_id)
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-d6ed3801d592"))?;
-    if installation.is_nil() || client.device_label.trim().is_empty() || client.device_label.len() > 120
-        || client.device_label.chars().any(char::is_control) || client.version.len() > 64
-        || !matches!(ClientKind::try_from(client.kind), Ok(ClientKind::Desktop | ClientKind::Tui | ClientKind::Web)) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1532012fdcf8"));
+    if installation.is_nil()
+        || client.device_label.trim().is_empty()
+        || client.device_label.len() > 120
+        || client.device_label.chars().any(char::is_control)
+        || client.version.len() > 64
+        || !matches!(
+            ClientKind::try_from(client.kind),
+            Ok(ClientKind::Desktop | ClientKind::Tui | ClientKind::Web)
+        )
+    {
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-1532012fdcf8",
+        ));
     }
     Ok(installation)
 }
 
-pub async fn issue(pool: &PgPool, user: Uuid, epoch: i32, client: Option<ClientInfo>) -> Result<SessionCredentials, Status> {
+pub async fn issue(
+    pool: &PgPool,
+    user: Uuid,
+    epoch: i32,
+    client: Option<ClientInfo>,
+) -> Result<SessionCredentials, Status> {
     let mut connection = pool.acquire().await.map_err(internal)?;
     issue_on(&mut connection, user, epoch, client).await
 }
 
-pub(crate) async fn issue_on(connection: &mut sqlx::PgConnection, user: Uuid, epoch: i32, client: Option<ClientInfo>) -> Result<SessionCredentials, Status> {
+pub(crate) async fn issue_on(
+    connection: &mut sqlx::PgConnection,
+    user: Uuid,
+    epoch: i32,
+    client: Option<ClientInfo>,
+) -> Result<SessionCredentials, Status> {
     let policy = Policy::load_for(connection, user).await?;
     let client = client.unwrap_or(ClientInfo {
-        installation_id: Uuid::new_v4().to_string(), device_label: "Web session".into(),
-        kind: ClientKind::Web as i32, version: String::new(), remember: false,
+        installation_id: Uuid::new_v4().to_string(),
+        device_label: "Web session".into(),
+        kind: ClientKind::Web as i32,
+        version: String::new(),
+        remember: false,
     });
     let installation = validate_client(&client)?;
     if client.remember && !policy.allow_persistent {
-        return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-55ee5bb3e766"));
+        return Err(crate::i18n::status(
+            tonic::Code::PermissionDenied,
+            "server-55ee5bb3e766",
+        ));
     }
-    let server: Uuid = sqlx::query_scalar("SELECT instance_id FROM server_identity WHERE singleton")
-        .fetch_one(&mut *connection).await.map_err(internal)?;
+    let server: Uuid =
+        sqlx::query_scalar("SELECT instance_id FROM server_identity WHERE singleton")
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(internal)?;
     let id = Uuid::new_v4();
     let refresh = secret();
     let created = now();
     let expires = policy.deadline(created, created)?;
     let idle = policy.idle.map(i64::from);
-    let mut credentials = credentials(user, epoch, id, server, refresh.clone(), expires, ACCESS_SECONDS)?;
+    let mut credentials = credentials(
+        user,
+        epoch,
+        id,
+        server,
+        refresh.clone(),
+        expires,
+        ACCESS_SECONDS,
+    )?;
     credentials.idle_timeout_seconds = policy.idle;
     credentials.idle_expires_at_unix_seconds = policy.idle_deadline(created)?.map(|time| time.as_second());
     credentials.persistent = client.remember;
@@ -78,7 +123,12 @@ pub(crate) async fn issue_on(connection: &mut sqlx::PgConnection, user: Uuid, ep
         .bind(id).bind(user).bind(server).bind(epoch).bind(installation).bind(client.device_label.trim())
         .bind(client.kind).bind(&client.version).bind(token_hash(&refresh)?).bind(created.to_sqlx()).bind(expires.to_sqlx())
         .bind(idle).bind(client.remember).execute(connection).await.map_err(internal)?;
-    if inserted.rows_affected() != 1 { return Err(crate::i18n::status(tonic::Code::Unauthenticated, "server-47aac78f78ca")); }
+    if inserted.rows_affected() != 1 {
+        return Err(crate::i18n::status(
+            tonic::Code::Unauthenticated,
+            "server-47aac78f78ca",
+        ));
+    }
     Ok(credentials)
 }
 
@@ -115,13 +165,32 @@ impl Session {
     }
 }
 
-pub async fn requires_security_setup(connection: &mut sqlx::PgConnection, user: Uuid, session: Uuid, epoch: i32) -> Result<bool, Status> {
-    let settings = crate::auth::security_policy::settings_on(connection, Some(crate::ssh_auth::flows::Binding { user, session, epoch }), false).await?;
+pub async fn requires_security_setup(
+    connection: &mut sqlx::PgConnection,
+    user: Uuid,
+    session: Uuid,
+    epoch: i32,
+) -> Result<bool, Status> {
+    let settings = crate::auth::security_policy::settings_on(
+        connection,
+        Some(crate::ssh_auth::flows::Binding {
+            user,
+            session,
+            epoch,
+        }),
+        false,
+    )
+    .await?;
     Ok(!settings.login_satisfied)
 }
 
-pub(crate) async fn authenticated_on(connection: &mut sqlx::PgConnection, user: Uuid, epoch: i32,
-    credentials: &mut SessionCredentials, ssh_key: Option<Uuid>) -> Result<(), Status> {
+pub(crate) async fn authenticated_on(
+    connection: &mut sqlx::PgConnection,
+    user: Uuid,
+    epoch: i32,
+    credentials: &mut SessionCredentials,
+    ssh_key: Option<Uuid>,
+) -> Result<(), Status> {
     let id = Uuid::parse_str(&credentials.session_id).map_err(internal)?;
     sqlx::query("UPDATE connection_sessions SET password_verified_at = CASE WHEN $2::uuid IS NULL AND EXISTS (SELECT 1 FROM users WHERE id = $4 AND password_hash IS NOT NULL) THEN $3 ELSE NULL END,
         ssh_verified_at = CASE WHEN $2::uuid IS NOT NULL THEN $3 ELSE NULL END, verified_ssh_key_id = $2 WHERE id = $1")
@@ -146,16 +215,30 @@ pub async fn ensure_live(pool: &PgPool, claims: &jwt::SessionClaims) -> Result<(
     Ok(())
 }
 
-pub async fn refresh(pool: &PgPool, id: Uuid, server: Uuid, token: &str) -> Result<SessionCredentials, Status> {
+pub async fn refresh(
+    pool: &PgPool,
+    id: Uuid,
+    server: Uuid,
+    token: &str,
+) -> Result<SessionCredentials, Status> {
     let hash = token_hash(token)?;
-    if server != server_id(pool).await? { return Err(crate::i18n::status(tonic::Code::Unauthenticated, "server-4c7b713ed02c")); }
+    if server != server_id(pool).await? {
+        return Err(crate::i18n::status(
+            tonic::Code::Unauthenticated,
+            "server-4c7b713ed02c",
+        ));
+    }
     let mut tx = pool.begin().await.map_err(internal)?;
     let row: Session = sqlx::query_as(
         "SELECT user_id, epoch, refresh_hash, created_at, last_refresh_at, last_activity_at,
              expires_at, revoked_at, server_id, persistent
-         FROM connection_sessions WHERE id = $1 FOR UPDATE")
-        .bind(id).fetch_optional(&mut *tx).await.map_err(internal)?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-51db2eb9009e"))?;
+         FROM connection_sessions WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?
+    .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-51db2eb9009e"))?;
     let (user, epoch) = (row.user_id, row.epoch);
     let policy = Policy::load_for(&mut tx, user).await?;
     if row.refresh_hash != hash {
@@ -165,10 +248,20 @@ pub async fn refresh(pool: &PgPool, id: Uuid, server: Uuid, token: &str) -> Resu
             sqlx::query("UPDATE connection_sessions SET revoked_at = $2 WHERE id = $1")
                 .bind(id).bind(now().to_sqlx()).execute(&mut *tx).await.map_err(internal)?;
             tx.commit().await.map_err(internal)?;
-            audit::record(pool, AuthEvent::SessionRefreshRejected, false,
-                AuthEventRecord::new().subject_user(user, "").detail("Consumed refresh credential reused; session revoked")).await;
+            audit::record(
+                pool,
+                AuthEvent::SessionRefreshRejected,
+                false,
+                AuthEventRecord::new()
+                    .subject_user(user, "")
+                    .detail("Consumed refresh credential reused; session revoked"),
+            )
+            .await;
         }
-        return Err(crate::i18n::status(tonic::Code::Unauthenticated, "server-cc65f1434cd5"));
+        return Err(crate::i18n::status(
+            tonic::Code::Unauthenticated,
+            "server-cc65f1434cd5",
+        ));
     }
     let current_epoch: Option<i32> = sqlx::query_scalar("SELECT token_epoch FROM users WHERE id = $1")
         .bind(user).fetch_optional(&mut *tx).await.map_err(internal)?;
@@ -184,7 +277,11 @@ pub async fn refresh(pool: &PgPool, id: Uuid, server: Uuid, token: &str) -> Resu
     response.persistent = row.persistent;
     response.requires_security_setup = requires_security_setup(&mut tx, user, id, epoch).await?;
     sqlx::query("INSERT INTO connection_refresh_history (token_hash, session_id) VALUES ($1, $2)")
-        .bind(hash).bind(id).execute(&mut *tx).await.map_err(internal)?;
+        .bind(hash)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
     sqlx::query("UPDATE connection_sessions SET refresh_hash = $2, last_refresh_at = $3, expires_at = $4, idle_seconds = $5 WHERE id = $1")
         .bind(id).bind(token_hash(&next)?).bind(refreshed.to_sqlx()).bind(expires.to_sqlx()).bind(policy.idle.map(i64::from)).execute(&mut *tx).await.map_err(internal)?;
     tx.commit().await.map_err(internal)?;
@@ -212,7 +309,14 @@ mod tests {
     }
     #[test]
     fn session_device_metadata_is_validated_at_the_boundary() {
-        let mut client = ClientInfo { installation_id: Uuid::new_v4().to_string(), device_label: "Laptop".into(), kind: ClientKind::Desktop as i32, version: "1".into(), remember: true, ..Default::default() };
+        let mut client = ClientInfo {
+            installation_id: Uuid::new_v4().to_string(),
+            device_label: "Laptop".into(),
+            kind: ClientKind::Desktop as i32,
+            version: "1".into(),
+            remember: true,
+            ..Default::default()
+        };
         assert!(validate_client(&client).is_ok());
         client.kind = 99;
         assert!(validate_client(&client).is_err());

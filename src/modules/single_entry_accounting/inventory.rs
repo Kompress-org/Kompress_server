@@ -38,17 +38,16 @@ async fn count(
     schema: i64,
     id: i64,
 ) -> Result<api::InventoryCount, Status> {
-    let row = sqlx::query(
-        "SELECT * FROM single_entry_inventory_counts WHERE schema_id = $1 AND id = $2",
-    )
-    .bind(schema)
-    .bind(id)
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(crate::error::internal)?
-    .ok_or_else(|| Status::not_found("Inventory count not found"))?;
+    let row =
+        sqlx::query("SELECT * FROM single_entry_inventory_counts WHERE schema_id = $1 AND id = $2")
+            .bind(schema)
+            .bind(id)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(crate::error::internal)?
+            .ok_or_else(|| Status::not_found("Inventory count not found"))?;
     let lines = sqlx::query(
-        "SELECT item_id, book_quantity, book_value_eur, counted_quantity, counted_value_eur
+        "SELECT item_id, book_quantity, book_value_accounting, counted_quantity, counted_value_accounting
          FROM single_entry_inventory_count_lines WHERE schema_id = $1 AND count_id = $2 ORDER BY id",
     )
     .bind(schema)
@@ -62,9 +61,9 @@ async fn count(
         Ok(api::InventoryCountLine {
             item_id: storage::field::<i64>(line, "item_id")?.to_string(),
             book_quantity: number("book_quantity")?,
-            book_value_eur: number("book_value_eur")?,
+            book_value_accounting: number("book_value_accounting")?,
             counted_quantity: number("counted_quantity")?,
-            counted_value_eur: number("counted_value_eur")?,
+            counted_value_accounting: number("counted_value_accounting")?,
         })
     })
     .collect::<Result<Vec<_>, Status>>()?;
@@ -120,6 +119,7 @@ pub(super) async fn save(
             "An inventory count needs at least one counted item",
         ));
     }
+    let accounting = storage::accounting_currency(connection, schema).await?;
     let mut items = BTreeSet::new();
     let mut lines = Vec::with_capacity(input.lines.len());
     for line in &input.lines {
@@ -129,10 +129,13 @@ pub(super) async fn save(
                 "A register item may appear only once per count",
             ));
         }
-        let item = storage::register_item(connection, schema, item_id, Some(period.ends_on)).await?;
+        let item =
+            storage::register_item(connection, schema, item_id, Some(period.ends_on)).await?;
         let counted_quantity = model::decimal(&line.counted_quantity, "counted quantity")?;
-        let counted_value = model::eur(&line.counted_value_eur)?;
-        if counted_quantity.is_sign_negative() || model::money(counted_value, "EUR")?.is_negative() {
+        let counted_value = model::currency_amount(&line.counted_value_accounting, &accounting)?;
+        if counted_quantity.is_sign_negative()
+            || model::money(counted_value, &accounting)?.is_negative()
+        {
             return Err(Status::invalid_argument(
                 "A counted quantity or value cannot be negative",
             ));
@@ -145,7 +148,7 @@ pub(super) async fn save(
         lines.push((
             item_id,
             model::decimal(&item.quantity, "book quantity")?,
-            model::eur(&item.value_eur)?,
+            model::currency_amount(&item.value_accounting, &accounting)?,
             counted_quantity,
             counted_value,
         ));
@@ -167,7 +170,7 @@ pub(super) async fn save(
     for (item, book_quantity, book_value, counted_quantity, counted_value) in lines {
         sqlx::query(
             "INSERT INTO single_entry_inventory_count_lines
-                 (schema_id, count_id, item_id, book_quantity, book_value_eur, counted_quantity, counted_value_eur)
+                 (schema_id, count_id, item_id, book_quantity, book_value_accounting, counted_quantity, counted_value_accounting)
              VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(schema)

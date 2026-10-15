@@ -12,6 +12,5 @@ pub use dependencies::{
 };
 pub use operations::{hydrate_script_dependencies, post_table_script};
 pub use repo::{
-    ScriptDependencyRecord, TableScriptRecord, get_dependencies_for_script,
-    get_scripts_for_table,
+    ScriptDependencyRecord, TableScriptRecord, get_dependencies_for_script, get_scripts_for_table,
 };

@@ -10,8 +10,8 @@
 //! actually declares, and the resolution is stored so nothing downstream has to
 //! repeat it.
 
-use sqlx::{Postgres, Row, Transaction};
 use common::alias::canonical_alias;
+use sqlx::{Postgres, Row, Transaction};
 use std::collections::HashMap;
 
 /// What a name written in a script turned out to mean.
@@ -57,12 +57,28 @@ impl From<LinkResolutionError> for tonic::Status {
             LinkResolutionError::NotLinked {
                 name_in_script,
                 source_table,
-            } => crate::i18n::status_args(tonic::Code::InvalidArgument, "server-final-66a7e14a7775", &[("v0", format!("{}", name_in_script)), ("v1", format!("{}", source_table)), ("v2", format!("{}", source_table))]),
+            } => crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-final-66a7e14a7775",
+                &[
+                    ("v0", format!("{}", name_in_script)),
+                    ("v1", format!("{}", source_table)),
+                    ("v2", format!("{}", source_table)),
+                ],
+            ),
             LinkResolutionError::TableNamedInsteadOfLink {
                 name_in_script,
                 source_table,
                 aliases,
-            } => crate::i18n::status_args(tonic::Code::InvalidArgument, "server-final-2c50abd9fcad", &[("v0", format!("{}", name_in_script)), ("v1", format!("{}", source_table)), ("v2", format!("{}", aliases.join(", ")))]),
+            } => crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-final-2c50abd9fcad",
+                &[
+                    ("v0", format!("{}", name_in_script)),
+                    ("v1", format!("{}", source_table)),
+                    ("v2", format!("{}", aliases.join(", "))),
+                ],
+            ),
             LinkResolutionError::Database(error) => {
                 crate::error::internal(format!("Failed to resolve script links: {error}"))
             }
@@ -224,7 +240,8 @@ impl LinkResolver {
     /// The table a name refers to, for validations that check columns and types
     /// against the far end of the link.
     pub fn resolve_table(&self, name_in_script: &str) -> Result<String, LinkResolutionError> {
-        self.resolve(name_in_script).map(|resolved| resolved.target_table)
+        self.resolve(name_in_script)
+            .map(|resolved| resolved.target_table)
     }
 
     /// A resolver over links given directly, for tests that have no database.
@@ -262,13 +279,18 @@ impl LinkResolver {
 
     /// Every alias this table declares, paired with the table it reaches.
     pub(crate) fn physical_links(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.by_physical.iter().map(|(physical, link)| (physical.as_str(), link.target_table.as_str()))
+        self.by_physical
+            .iter()
+            .map(|(physical, link)| (physical.as_str(), link.target_table.as_str()))
     }
 
     pub fn aliases(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.by_alias
-            .values()
-            .map(|link| (link.column.display_name.as_str(), link.target_table.as_str()))
+        self.by_alias.values().map(|link| {
+            (
+                link.column.display_name.as_str(),
+                link.target_table.as_str(),
+            )
+        })
     }
 }
 
@@ -317,7 +339,9 @@ mod tests {
     fn the_scripts_own_table_travels_no_link() {
         let resolver = LinkResolver::from_links("faktura", &[("odberatel", "adresar", 2)]);
 
-        let resolved = resolver.resolve("faktura").expect("self-reference resolves");
+        let resolved = resolver
+            .resolve("faktura")
+            .expect("self-reference resolves");
 
         assert!(
             resolved.link.is_none(),

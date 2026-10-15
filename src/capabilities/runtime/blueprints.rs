@@ -8,20 +8,25 @@ use crate::capabilities::contracts::{BlueprintOperation, BlueprintStep};
 use serde::Serialize;
 
 use crate::modules::accounting::capability::AccountingCapability;
+use crate::modules::documents_text::TextCapability;
+use crate::modules::documents_typst::TypstCapability;
 use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
 use crate::modules::pricing::PricingCapability;
+use crate::modules::xml::XmlCapability;
+use crate::modules::einvoicing::EinvoicingCapability;
 use crate::modules::sales::SalesCapability;
-use crate::modules::documents_typst::TypstCapability;
-use crate::modules::documents_text::TextCapability;
-
+use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
 
 pub(crate) enum ModuleBlueprint {
     Accounting(<AccountingCapability as Capability>::ProfileBlueprint),
     ExchangeRates(<ExchangeRatesCapability as Capability>::ProfileBlueprint),
     Pricing(<PricingCapability as Capability>::ProfileBlueprint),
+    Xml(<XmlCapability as Capability>::ProfileBlueprint),
+    Einvoicing(<EinvoicingCapability as Capability>::ProfileBlueprint),
     Sales(<SalesCapability as Capability>::ProfileBlueprint),
     DocumentsTypst(<TypstCapability as Capability>::ProfileBlueprint),
     DocumentsText(<TextCapability as Capability>::ProfileBlueprint),
+    SingleEntryAccounting(<SingleEntryAccountingCapability as Capability>::ProfileBlueprint),
 }
 
 #[derive(Serialize)]
@@ -29,9 +34,12 @@ pub(crate) enum ModuleImportPlan {
     Accounting(Vec<BlueprintStep<<<AccountingCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
     ExchangeRates(Vec<BlueprintStep<<<ExchangeRatesCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
     Pricing(Vec<BlueprintStep<<<PricingCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
+    Xml(Vec<BlueprintStep<<<XmlCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
+    Einvoicing(Vec<BlueprintStep<<<EinvoicingCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
     Sales(Vec<BlueprintStep<<<SalesCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
     DocumentsTypst(Vec<BlueprintStep<<<TypstCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
     DocumentsText(Vec<BlueprintStep<<<TextCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
+    SingleEntryAccounting(Vec<BlueprintStep<<<SingleEntryAccountingCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
 }
 
 impl ModuleImportPlan {
@@ -40,13 +48,28 @@ impl ModuleImportPlan {
             Self::Accounting(steps) => steps.iter().map(BlueprintStep::action).collect(),
             Self::ExchangeRates(steps) => steps.iter().map(BlueprintStep::action).collect(),
             Self::Pricing(steps) => steps.iter().map(BlueprintStep::action).collect(),
+            Self::Xml(steps) => steps.iter().map(BlueprintStep::action).collect(),
+            Self::Einvoicing(steps) => steps.iter().map(BlueprintStep::action).collect(),
             Self::Sales(steps) => steps.iter().map(BlueprintStep::action).collect(),
-            Self::DocumentsTypst(steps) | Self::DocumentsText(steps) => steps.iter().map(BlueprintStep::action).collect(),
+            Self::DocumentsTypst(steps) | Self::DocumentsText(steps) => {
+                steps.iter().map(BlueprintStep::action).collect()
+            }
+            Self::SingleEntryAccounting(steps) => steps.iter().map(BlueprintStep::action).collect(),
         }
     }
 
-    async fn execute(&self, tx: &mut Transaction<'_, Postgres>, phase: BlueprintImportPhase, context: &BlueprintImportContext<'_>) -> Result<BlueprintApplyResult, Status> {
-        async fn execute_steps<T: BlueprintOperation>(steps: &[BlueprintStep<T>], tx: &mut Transaction<'_, Postgres>, phase: BlueprintImportPhase, context: &BlueprintImportContext<'_>) -> Result<BlueprintApplyResult, Status> {
+    async fn execute(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        phase: BlueprintImportPhase,
+        context: &BlueprintImportContext<'_>,
+    ) -> Result<BlueprintApplyResult, Status> {
+        async fn execute_steps<T: BlueprintOperation>(
+            steps: &[BlueprintStep<T>],
+            tx: &mut Transaction<'_, Postgres>,
+            phase: BlueprintImportPhase,
+            context: &BlueprintImportContext<'_>,
+        ) -> Result<BlueprintApplyResult, Status> {
             let mut result = BlueprintApplyResult::default();
             for step in steps {
                 let applied = step.execute(tx, phase, context).await?;
@@ -64,8 +87,13 @@ impl ModuleImportPlan {
             Self::Accounting(steps) => execute_steps(steps, tx, phase, context).await,
             Self::ExchangeRates(steps) => execute_steps(steps, tx, phase, context).await,
             Self::Pricing(steps) => execute_steps(steps, tx, phase, context).await,
+            Self::Xml(steps) => execute_steps(steps, tx, phase, context).await,
+            Self::Einvoicing(steps) => execute_steps(steps, tx, phase, context).await,
             Self::Sales(steps) => execute_steps(steps, tx, phase, context).await,
-            Self::DocumentsTypst(steps) | Self::DocumentsText(steps) => execute_steps(steps, tx, phase, context).await,
+            Self::DocumentsTypst(steps) | Self::DocumentsText(steps) => {
+                execute_steps(steps, tx, phase, context).await
+            }
+            Self::SingleEntryAccounting(steps) => execute_steps(steps, tx, phase, context).await,
         }
     }
 }
@@ -76,20 +104,40 @@ impl ModuleBlueprint {
             Self::Accounting(module) => ProfileBlueprint::template_count(module, settings),
             Self::ExchangeRates(module) => ProfileBlueprint::template_count(module, settings),
             Self::Pricing(module) => ProfileBlueprint::template_count(module, settings),
+            Self::Xml(module) => ProfileBlueprint::template_count(module, settings),
+            Self::Einvoicing(module) => ProfileBlueprint::template_count(module, settings),
             Self::Sales(module) => ProfileBlueprint::template_count(module, settings),
             Self::DocumentsTypst(module) => ProfileBlueprint::template_count(module, settings),
             Self::DocumentsText(module) => ProfileBlueprint::template_count(module, settings),
+            Self::SingleEntryAccounting(module) => {
+                ProfileBlueprint::template_count(module, settings)
+            }
         }
     }
 
-    pub(crate) fn validate_tables(&self, settings: &BlueprintSettings, tables: &[TableContract]) -> Result<(), Status> {
+    pub(crate) fn validate_tables(
+        &self,
+        settings: &BlueprintSettings,
+        tables: &[TableContract],
+    ) -> Result<(), Status> {
         match self {
             Self::Accounting(module) => ProfileBlueprint::validate_tables(module, settings, tables),
-            Self::ExchangeRates(module) => ProfileBlueprint::validate_tables(module, settings, tables),
+            Self::ExchangeRates(module) => {
+                ProfileBlueprint::validate_tables(module, settings, tables)
+            }
             Self::Pricing(module) => ProfileBlueprint::validate_tables(module, settings, tables),
+            Self::Xml(module) => ProfileBlueprint::validate_tables(module, settings, tables),
+            Self::Einvoicing(module) => ProfileBlueprint::validate_tables(module, settings, tables),
             Self::Sales(module) => ProfileBlueprint::validate_tables(module, settings, tables),
-            Self::DocumentsTypst(module) => ProfileBlueprint::validate_tables(module, settings, tables),
-            Self::DocumentsText(module) => ProfileBlueprint::validate_tables(module, settings, tables),
+            Self::DocumentsTypst(module) => {
+                ProfileBlueprint::validate_tables(module, settings, tables)
+            }
+            Self::DocumentsText(module) => {
+                ProfileBlueprint::validate_tables(module, settings, tables)
+            }
+            Self::SingleEntryAccounting(module) => {
+                ProfileBlueprint::validate_tables(module, settings, tables)
+            }
         }
     }
 
@@ -98,9 +146,12 @@ impl ModuleBlueprint {
             Self::Accounting(module) => ProfileBlueprint::fields(module),
             Self::ExchangeRates(module) => ProfileBlueprint::fields(module),
             Self::Pricing(module) => ProfileBlueprint::fields(module),
+            Self::Xml(module) => ProfileBlueprint::fields(module),
+            Self::Einvoicing(module) => ProfileBlueprint::fields(module),
             Self::Sales(module) => ProfileBlueprint::fields(module),
             Self::DocumentsTypst(module) => ProfileBlueprint::fields(module),
             Self::DocumentsText(module) => ProfileBlueprint::fields(module),
+            Self::SingleEntryAccounting(module) => ProfileBlueprint::fields(module),
         }
     }
 
@@ -109,9 +160,12 @@ impl ModuleBlueprint {
             Self::Accounting(module) => ProfileBlueprint::table_fields(module),
             Self::ExchangeRates(module) => ProfileBlueprint::table_fields(module),
             Self::Pricing(module) => ProfileBlueprint::table_fields(module),
+            Self::Xml(module) => ProfileBlueprint::table_fields(module),
+            Self::Einvoicing(module) => ProfileBlueprint::table_fields(module),
             Self::Sales(module) => ProfileBlueprint::table_fields(module),
             Self::DocumentsTypst(module) => ProfileBlueprint::table_fields(module),
             Self::DocumentsText(module) => ProfileBlueprint::table_fields(module),
+            Self::SingleEntryAccounting(module) => ProfileBlueprint::table_fields(module),
         }
     }
 
@@ -120,9 +174,33 @@ impl ModuleBlueprint {
             Self::Accounting(module) => ProfileBlueprint::provisioned_local_tables(module),
             Self::ExchangeRates(module) => ProfileBlueprint::provisioned_local_tables(module),
             Self::Pricing(module) => ProfileBlueprint::provisioned_local_tables(module),
+            Self::Xml(module) => ProfileBlueprint::provisioned_local_tables(module),
+            Self::Einvoicing(module) => ProfileBlueprint::provisioned_local_tables(module),
             Self::Sales(module) => ProfileBlueprint::provisioned_local_tables(module),
             Self::DocumentsTypst(module) => ProfileBlueprint::provisioned_local_tables(module),
             Self::DocumentsText(module) => ProfileBlueprint::provisioned_local_tables(module),
+            Self::SingleEntryAccounting(module) => {
+                ProfileBlueprint::provisioned_local_tables(module)
+            }
+        }
+    }
+
+    pub(crate) fn accounting_currency(
+        &self,
+        settings: &BlueprintSettings,
+    ) -> Result<Option<&'static rusty_money::iso::Currency>, Status> {
+        match self {
+            Self::Accounting(module) => ProfileBlueprint::accounting_currency(module, settings),
+            Self::ExchangeRates(module) => ProfileBlueprint::accounting_currency(module, settings),
+            Self::Pricing(module) => ProfileBlueprint::accounting_currency(module, settings),
+            Self::Xml(module) => ProfileBlueprint::accounting_currency(module, settings),
+            Self::Einvoicing(module) => ProfileBlueprint::accounting_currency(module, settings),
+            Self::Sales(module) => ProfileBlueprint::accounting_currency(module, settings),
+            Self::DocumentsTypst(module) => ProfileBlueprint::accounting_currency(module, settings),
+            Self::DocumentsText(module) => ProfileBlueprint::accounting_currency(module, settings),
+            Self::SingleEntryAccounting(module) => {
+                ProfileBlueprint::accounting_currency(module, settings)
+            }
         }
     }
 
@@ -136,16 +214,17 @@ impl ModuleBlueprint {
             Self::ExchangeRates(module) => {
                 ProfileBlueprint::validate_table(module, table, settings)
             }
-            Self::Pricing(module) => {
-                ProfileBlueprint::validate_table(module, table, settings)
-            }
-            Self::Sales(module) => {
-                ProfileBlueprint::validate_table(module, table, settings)
-            }
+            Self::Pricing(module) => ProfileBlueprint::validate_table(module, table, settings),
+            Self::Xml(module) => ProfileBlueprint::validate_table(module, table, settings),
+            Self::Einvoicing(module) => ProfileBlueprint::validate_table(module, table, settings),
+            Self::Sales(module) => ProfileBlueprint::validate_table(module, table, settings),
             Self::DocumentsTypst(module) => {
                 ProfileBlueprint::validate_table(module, table, settings)
             }
             Self::DocumentsText(module) => {
+                ProfileBlueprint::validate_table(module, table, settings)
+            }
+            Self::SingleEntryAccounting(module) => {
                 ProfileBlueprint::validate_table(module, table, settings)
             }
         }
@@ -158,19 +237,16 @@ impl ModuleBlueprint {
     ) -> Result<Option<String>, Status> {
         match self {
             Self::Accounting(module) => ProfileBlueprint::binding_column(module, settings, role),
-            Self::ExchangeRates(module) => {
-                ProfileBlueprint::binding_column(module, settings, role)
-            }
-            Self::Pricing(module) => {
-                ProfileBlueprint::binding_column(module, settings, role)
-            }
-            Self::Sales(module) => {
-                ProfileBlueprint::binding_column(module, settings, role)
-            }
+            Self::ExchangeRates(module) => ProfileBlueprint::binding_column(module, settings, role),
+            Self::Pricing(module) => ProfileBlueprint::binding_column(module, settings, role),
+            Self::Xml(module) => ProfileBlueprint::binding_column(module, settings, role),
+            Self::Einvoicing(module) => ProfileBlueprint::binding_column(module, settings, role),
+            Self::Sales(module) => ProfileBlueprint::binding_column(module, settings, role),
             Self::DocumentsTypst(module) => {
                 ProfileBlueprint::binding_column(module, settings, role)
             }
-            Self::DocumentsText(module) => {
+            Self::DocumentsText(module) => ProfileBlueprint::binding_column(module, settings, role),
+            Self::SingleEntryAccounting(module) => {
                 ProfileBlueprint::binding_column(module, settings, role)
             }
         }
@@ -181,9 +257,12 @@ impl ModuleBlueprint {
             Self::Accounting(module) => ProfileBlueprint::validate(module, settings),
             Self::ExchangeRates(module) => ProfileBlueprint::validate(module, settings),
             Self::Pricing(module) => ProfileBlueprint::validate(module, settings),
+            Self::Xml(module) => ProfileBlueprint::validate(module, settings),
+            Self::Einvoicing(module) => ProfileBlueprint::validate(module, settings),
             Self::Sales(module) => ProfileBlueprint::validate(module, settings),
             Self::DocumentsTypst(module) => ProfileBlueprint::validate(module, settings),
             Self::DocumentsText(module) => ProfileBlueprint::validate(module, settings),
+            Self::SingleEntryAccounting(module) => ProfileBlueprint::validate(module, settings),
         }
     }
 
@@ -195,9 +274,12 @@ impl ModuleBlueprint {
             Self::Accounting(module) => ProfileBlueprint::normalize(module, settings),
             Self::ExchangeRates(module) => ProfileBlueprint::normalize(module, settings),
             Self::Pricing(module) => ProfileBlueprint::normalize(module, settings),
+            Self::Xml(module) => ProfileBlueprint::normalize(module, settings),
+            Self::Einvoicing(module) => ProfileBlueprint::normalize(module, settings),
             Self::Sales(module) => ProfileBlueprint::normalize(module, settings),
             Self::DocumentsTypst(module) => ProfileBlueprint::normalize(module, settings),
             Self::DocumentsText(module) => ProfileBlueprint::normalize(module, settings),
+            Self::SingleEntryAccounting(module) => ProfileBlueprint::normalize(module, settings),
         }
     }
 
@@ -209,9 +291,14 @@ impl ModuleBlueprint {
             Self::Accounting(module) => ProfileBlueprint::normalize_table(module, settings),
             Self::ExchangeRates(module) => ProfileBlueprint::normalize_table(module, settings),
             Self::Pricing(module) => ProfileBlueprint::normalize_table(module, settings),
+            Self::Xml(module) => ProfileBlueprint::normalize_table(module, settings),
+            Self::Einvoicing(module) => ProfileBlueprint::normalize_table(module, settings),
             Self::Sales(module) => ProfileBlueprint::normalize_table(module, settings),
             Self::DocumentsTypst(module) => ProfileBlueprint::normalize_table(module, settings),
             Self::DocumentsText(module) => ProfileBlueprint::normalize_table(module, settings),
+            Self::SingleEntryAccounting(module) => {
+                ProfileBlueprint::normalize_table(module, settings)
+            }
         }
     }
 
@@ -222,12 +309,31 @@ impl ModuleBlueprint {
         table_ids: &[i64],
     ) -> Result<BlueprintSettings, Status> {
         match self {
-            Self::Accounting(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
-            Self::ExchangeRates(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
-            Self::Pricing(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
+            Self::Accounting(module) => {
+                ProfileBlueprint::export(module, tx, schema_id, table_ids).await
+            }
+            Self::ExchangeRates(module) => {
+                ProfileBlueprint::export(module, tx, schema_id, table_ids).await
+            }
+            Self::Pricing(module) => {
+                ProfileBlueprint::export(module, tx, schema_id, table_ids).await
+            }
+            Self::Xml(module) => {
+                ProfileBlueprint::export(module, tx, schema_id, table_ids).await
+            }
+            Self::Einvoicing(module) => {
+                ProfileBlueprint::export(module, tx, schema_id, table_ids).await
+            }
             Self::Sales(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
-            Self::DocumentsTypst(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
-            Self::DocumentsText(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
+            Self::DocumentsTypst(module) => {
+                ProfileBlueprint::export(module, tx, schema_id, table_ids).await
+            }
+            Self::DocumentsText(module) => {
+                ProfileBlueprint::export(module, tx, schema_id, table_ids).await
+            }
+            Self::SingleEntryAccounting(module) => {
+                ProfileBlueprint::export(module, tx, schema_id, table_ids).await
+            }
         }
     }
 
@@ -241,16 +347,17 @@ impl ModuleBlueprint {
             Self::ExchangeRates(module) => {
                 ProfileBlueprint::export_table(module, tx, table_id).await
             }
-            Self::Pricing(module) => {
-                ProfileBlueprint::export_table(module, tx, table_id).await
-            }
-            Self::Sales(module) => {
-                ProfileBlueprint::export_table(module, tx, table_id).await
-            }
+            Self::Pricing(module) => ProfileBlueprint::export_table(module, tx, table_id).await,
+            Self::Xml(module) => ProfileBlueprint::export_table(module, tx, table_id).await,
+            Self::Einvoicing(module) => ProfileBlueprint::export_table(module, tx, table_id).await,
+            Self::Sales(module) => ProfileBlueprint::export_table(module, tx, table_id).await,
             Self::DocumentsTypst(module) => {
                 ProfileBlueprint::export_table(module, tx, table_id).await
             }
             Self::DocumentsText(module) => {
+                ProfileBlueprint::export_table(module, tx, table_id).await
+            }
+            Self::SingleEntryAccounting(module) => {
                 ProfileBlueprint::export_table(module, tx, table_id).await
             }
         }
@@ -272,6 +379,12 @@ impl ModuleBlueprint {
             Self::Pricing(module) => {
                 ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
             }
+            Self::Xml(module) => {
+                ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
+            }
+            Self::Einvoicing(module) => {
+                ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
+            }
             Self::Sales(module) => {
                 ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
             }
@@ -279,6 +392,9 @@ impl ModuleBlueprint {
                 ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
             }
             Self::DocumentsText(module) => {
+                ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
+            }
+            Self::SingleEntryAccounting(module) => {
                 ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
             }
         }
@@ -291,21 +407,38 @@ impl ModuleBlueprint {
         settings: &BlueprintSettings,
     ) -> Result<ModuleImportPlan, Status> {
         Ok(match self {
-            Self::Accounting(module) => ModuleImportPlan::Accounting(module.plan(tx, context, settings).await?),
-            Self::ExchangeRates(module) => ModuleImportPlan::ExchangeRates(module.plan(tx, context, settings).await?),
-            Self::Pricing(module) => ModuleImportPlan::Pricing(module.plan(tx, context, settings).await?),
-            Self::Sales(module) => ModuleImportPlan::Sales(module.plan(tx, context, settings).await?),
-            Self::DocumentsTypst(module) => ModuleImportPlan::DocumentsTypst(module.plan(tx, context, settings).await?),
-            Self::DocumentsText(module) => ModuleImportPlan::DocumentsText(module.plan(tx, context, settings).await?),
+            Self::Accounting(module) => {
+                ModuleImportPlan::Accounting(module.plan(tx, context, settings).await?)
+            }
+            Self::ExchangeRates(module) => {
+                ModuleImportPlan::ExchangeRates(module.plan(tx, context, settings).await?)
+            }
+            Self::Pricing(module) => {
+                ModuleImportPlan::Pricing(module.plan(tx, context, settings).await?)
+            }
+            Self::Xml(module) => {
+                ModuleImportPlan::Xml(module.plan(tx, context, settings).await?)
+            }
+            Self::Einvoicing(module) => {
+                ModuleImportPlan::Einvoicing(module.plan(tx, context, settings).await?)
+            }
+            Self::Sales(module) => {
+                ModuleImportPlan::Sales(module.plan(tx, context, settings).await?)
+            }
+            Self::DocumentsTypst(module) => {
+                ModuleImportPlan::DocumentsTypst(module.plan(tx, context, settings).await?)
+            }
+            Self::DocumentsText(module) => {
+                ModuleImportPlan::DocumentsText(module.plan(tx, context, settings).await?)
+            }
+            Self::SingleEntryAccounting(module) => {
+                ModuleImportPlan::SingleEntryAccounting(module.plan(tx, context, settings).await?)
+            }
         })
     }
-
 }
 
-fn owned_settings(
-    provider: &ModuleBlueprint,
-    settings: &BlueprintSettings,
-) -> BlueprintSettings {
+fn owned_settings(provider: &ModuleBlueprint, settings: &BlueprintSettings) -> BlueprintSettings {
     settings
         .iter()
         .filter(|(key, _)| provider.fields().contains(&key.as_str()))
@@ -332,7 +465,9 @@ impl CapabilityRegistry {
         self.validate_profile_blueprint(settings)?;
         for provider in self.blueprints() {
             let owned = owned_settings(&provider, settings);
-            if owned.is_empty() { continue; }
+            if owned.is_empty() {
+                continue;
+            }
             let normalized = provider.normalize(owned)?;
             if normalized
                 .keys()
@@ -355,9 +490,10 @@ impl CapabilityRegistry {
         self.validate_table_blueprint(table)?;
         for provider in self.blueprints() {
             let owned = owned_table_settings(&provider, &table.settings);
-            if owned.is_empty() { continue; }
-            let normalized =
-                provider.normalize_table(owned)?;
+            if owned.is_empty() {
+                continue;
+            }
+            let normalized = provider.normalize_table(owned)?;
             if normalized
                 .keys()
                 .any(|key| !provider.table_fields().contains(&key.as_str()))
@@ -394,19 +530,28 @@ impl CapabilityRegistry {
         for provider in self.blueprints() {
             for field in provider.fields() {
                 if field.is_empty() || !fields.insert(*field) {
-                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-86d0afac549c"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::FailedPrecondition,
+                        "server-86d0afac549c",
+                    ));
                 }
             }
             for field in provider.table_fields() {
                 if field.is_empty() || !table_fields.insert(*field) {
-                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-56d111318974"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::FailedPrecondition,
+                        "server-56d111318974",
+                    ));
                 }
             }
             for name in provider.provisioned_local_tables() {
                 if name.is_empty()
                     || !system_tables.insert(common::alias::canonical_table_name(name))
                 {
-                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-a10812cbc2e3"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::FailedPrecondition,
+                        "server-a10812cbc2e3",
+                    ));
                 }
             }
         }
@@ -419,43 +564,70 @@ impl CapabilityRegistry {
     ) -> Result<(), Status> {
         self.validate()?;
         for key in settings.keys() {
-            if !self.blueprints().any(|provider| provider.fields().contains(&key.as_str()))
+            if !self
+                .blueprints()
+                .any(|provider| provider.fields().contains(&key.as_str()))
             {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-bab65f10f86f", &[("v0", format!("{}", key))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-bab65f10f86f",
+                    &[("v0", format!("{}", key))],
+                ));
             }
         }
         for provider in self.blueprints() {
             let owned = owned_settings(&provider, settings);
-            if !owned.is_empty() { provider.validate(&owned)?; }
+            if !owned.is_empty() {
+                provider.validate(&owned)?;
+            }
         }
         Ok(())
     }
 
-    pub(crate) fn validate_blueprint_tables(&self, settings: &BlueprintSettings, tables: &[super::TableContract]) -> Result<(), Status> {
+    pub(crate) fn validate_blueprint_tables(
+        &self,
+        settings: &BlueprintSettings,
+        tables: &[super::TableContract],
+    ) -> Result<(), Status> {
         for provider in self.blueprints() {
             let owned = owned_settings(&provider, settings);
-            if !owned.is_empty() { provider.validate_tables(&owned, tables)?; }
+            if !owned.is_empty() {
+                provider.validate_tables(&owned, tables)?;
+            }
         }
         Ok(())
     }
 
-    pub(crate) fn blueprint_template_count(&self, settings: &BlueprintSettings) -> Result<usize, Status> {
+    pub(crate) fn blueprint_template_count(
+        &self,
+        settings: &BlueprintSettings,
+    ) -> Result<usize, Status> {
         let mut count = 0;
         for provider in self.blueprints() {
             let owned = owned_settings(&provider, settings);
-            if !owned.is_empty() { count += provider.template_count(&owned)?; }
+            if !owned.is_empty() {
+                count += provider.template_count(&owned)?;
+            }
         }
         Ok(count)
     }
 
     pub(crate) fn is_provisioned_blueprint_table(&self, global: bool, name: &str) -> bool {
-        if global { return false; }
-        if self.entries.iter().any(|module| module.tables().iter().any(|table| {
-            common::alias::canonical_table_name(table.name()) == common::alias::canonical_table_name(name)
-        })) { return true; }
+        if global {
+            return false;
+        }
+        if self.entries.iter().any(|module| {
+            module.tables().iter().any(|table| {
+                common::alias::canonical_table_name(table.name())
+                    == common::alias::canonical_table_name(name)
+            })
+        }) {
+            return true;
+        }
         for provider in self.blueprints() {
             if provider.provisioned_local_tables().iter().any(|owned| {
-                common::alias::canonical_table_name(owned) == common::alias::canonical_table_name(name)
+                common::alias::canonical_table_name(owned)
+                    == common::alias::canonical_table_name(name)
             }) {
                 return true;
             }
@@ -469,9 +641,15 @@ impl CapabilityRegistry {
     ) -> Result<(), Status> {
         self.validate()?;
         for key in table.settings.keys() {
-            if !self.blueprints().any(|provider| provider.table_fields().contains(&key.as_str()))
+            if !self
+                .blueprints()
+                .any(|provider| provider.table_fields().contains(&key.as_str()))
             {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-499d61f91494", &[("v0", format!("{}", key))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-499d61f91494",
+                    &[("v0", format!("{}", key))],
+                ));
             }
         }
         for provider in self.blueprints() {
@@ -487,9 +665,14 @@ impl CapabilityRegistry {
     ) -> Result<Option<String>, Status> {
         self.validate_table_blueprint(table)?;
         self.column_role(role)?;
-        let provider = self.entries.iter().find(|entry| entry.id() == role.module_id())
+        let provider = self
+            .entries
+            .iter()
+            .find(|entry| entry.id() == role.module_id())
             .and_then(|entry| entry.profile_blueprint())
-            .ok_or_else(|| Status::invalid_argument("Module does not support blueprint column roles"))?;
+            .ok_or_else(|| {
+                Status::invalid_argument("Module does not support blueprint column roles")
+            })?;
         provider.binding_column(&owned_table_settings(&provider, &table.settings), role)
     }
 }
@@ -520,6 +703,40 @@ impl CapabilityRegistry {
         Ok(settings)
     }
 
+    /// The currency import planning sees: the destination profile's own, or
+    /// else the one the blueprint's accounting engine sets. Exclusive roles
+    /// leave at most one engine to report it.
+    pub(crate) async fn plan_accounting_currency(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        target_schema_id: Option<i64>,
+        settings: &BlueprintSettings,
+    ) -> Result<Option<&'static rusty_money::iso::Currency>, Status> {
+        if let Some(schema_id) = target_schema_id {
+            let stored: Option<String> =
+                sqlx::query_scalar("SELECT accounting_currency FROM schemas WHERE id = $1")
+                    .bind(schema_id)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(crate::error::internal)?;
+            if let Some(code) = stored {
+                return crate::column_types::money::require_iso_currency_code(&code)
+                    .map(Some)
+                    .map_err(crate::error::internal);
+            }
+        }
+        for provider in self.blueprints() {
+            let owned = owned_settings(&provider, settings);
+            if owned.is_empty() {
+                continue;
+            }
+            if let Some(currency) = provider.accounting_currency(&owned)? {
+                return Ok(Some(currency));
+            }
+        }
+        Ok(None)
+    }
+
     pub(crate) async fn plan_profile_blueprint(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -530,7 +747,9 @@ impl CapabilityRegistry {
         let mut plans = Vec::new();
         for provider in self.blueprints() {
             let owned = owned_settings(&provider, settings);
-            if !owned.is_empty() { plans.push(provider.plan(tx, context, &owned).await?); }
+            if !owned.is_empty() {
+                plans.push(provider.plan(tx, context, &owned).await?);
+            }
         }
         Ok(plans)
     }
@@ -549,11 +768,14 @@ impl CapabilityRegistry {
             result.templates_reused += applied.templates_reused;
             for ((global, name), id) in applied.table_ids {
                 let name = common::alias::canonical_table_name(&name);
-                if phase != BlueprintImportPhase::BeforeTables || global
+                if phase != BlueprintImportPhase::BeforeTables
+                    || global
                     || !self.is_provisioned_blueprint_table(global, &name)
                     || result.table_ids.insert((global, name), id).is_some()
                 {
-                    return Err(crate::error::internal("Capability returned an invalid provisioned blueprint table"));
+                    return Err(crate::error::internal(
+                        "Capability returned an invalid provisioned blueprint table",
+                    ));
                 }
             }
         }

@@ -8,13 +8,13 @@ use sqlx::{Acquire, PgConnection, PgPool, Postgres, QueryBuilder, Row, Transacti
 
 use super::{
     EcbImportOutcome, ExchangeRateError, ParsedEcbPayload, ecb_history_start,
-    latest_verifiable_date, parse_ecb_csv, sha256_hex,
+    latest_verifiable_date, parse_ecb_csv,
 };
 
 pub const ECB_DATA_ENDPOINT: &str = "https://data-api.ecb.europa.eu/service/data/EXR/D..EUR.SP00.A";
 
 const ECB_IMPORT_ADVISORY_LOCK: i64 = 4_543_422_023_071_999_001;
-const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 const INSERT_CHUNK_SIZE: usize = 5_000;
 const CORRECTION_OVERLAP_DAYS: i64 = 90;
 
@@ -126,7 +126,7 @@ impl EcbImporter {
                 return Err(error);
             }
         };
-        let payload_hash = sha256_hex(&payload);
+        let payload_hash = crate::digest::sha256_hex(&payload);
         let parsed = match parse_ecb_csv(&payload, from, through) {
             Ok(parsed) => parsed,
             Err(error) => {
@@ -145,7 +145,7 @@ impl EcbImporter {
     }
 
     async fn fetch_range(&self, from: Date, through: Date) -> Result<Vec<u8>, ExchangeRateError> {
-        let mut response = self
+        let response = self
             .client
             .get(ECB_DATA_ENDPOINT)
             .query(&[
@@ -159,28 +159,16 @@ impl EcbImporter {
             .map_err(|error| ExchangeRateError::Network(error.to_string()))?
             .error_for_status()
             .map_err(|error| ExchangeRateError::Network(error.to_string()))?;
-        if response
-            .content_length()
-            .is_some_and(|length| length > MAX_RESPONSE_BYTES)
-        {
-            return Err(ExchangeRateError::ProviderData(
-                crate::i18n::text("server-final-f62311ab8399").to_string(),
-            ));
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
+        common::http_body::read_capped(response, MAX_RESPONSE_BYTES)
             .await
-            .map_err(|error| ExchangeRateError::Network(error.to_string()))?
-        {
-            if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES as usize {
-                return Err(ExchangeRateError::ProviderData(
+            .map_err(|error| match error {
+                common::http_body::BodyError::TooLarge => ExchangeRateError::ProviderData(
                     crate::i18n::text("server-final-f62311ab8399").to_string(),
-                ));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(bytes)
+                ),
+                common::http_body::BodyError::Transport(error) => {
+                    ExchangeRateError::Network(error.to_string())
+                }
+            })
     }
 }
 
@@ -302,14 +290,10 @@ async fn persist_successful_batch_in_transaction(
         0
     };
     let observation_count = i32::try_from(payload.observations.len()).map_err(|_| {
-        ExchangeRateError::ProviderData(
-            crate::i18n::text("server-final-a8be288dbec3").to_string(),
-        )
+        ExchangeRateError::ProviderData(crate::i18n::text("server-final-a8be288dbec3").to_string())
     })?;
     let inserted_count = i32::try_from(inserted_observation_count).map_err(|_| {
-        ExchangeRateError::ProviderData(
-            crate::i18n::text("server-final-ffc2bf74c2e2").to_string(),
-        )
+        ExchangeRateError::ProviderData(crate::i18n::text("server-final-ffc2bf74c2e2").to_string())
     })?;
     let stored_inserted_count = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*)::BIGINT FROM official_direct_rate_observations WHERE import_batch_id = $1",
@@ -410,16 +394,40 @@ fn validate_import_payload(
     let mut observations = HashSet::new();
     for observation in &payload.observations {
         if observation.rate_date < from || observation.rate_date > through {
-            return Err(ExchangeRateError::ProviderData(crate::i18n::text_args("server-final-6e32c8991f55", &[("v0", format!("{}", observation.rate_date)), ("v1", format!("{}", observation.currency.code()))])));
+            return Err(ExchangeRateError::ProviderData(crate::i18n::text_args(
+                "server-final-6e32c8991f55",
+                &[
+                    ("v0", format!("{}", observation.rate_date)),
+                    ("v1", format!("{}", observation.currency.code())),
+                ],
+            )));
         }
         if observation.units_per_eur <= rust_decimal::Decimal::ZERO {
-            return Err(ExchangeRateError::ProviderData(crate::i18n::text_args("server-final-1eaebece3987", &[("v0", format!("{}", observation.rate_date)), ("v1", format!("{}", observation.currency.code()))])));
+            return Err(ExchangeRateError::ProviderData(crate::i18n::text_args(
+                "server-final-1eaebece3987",
+                &[
+                    ("v0", format!("{}", observation.rate_date)),
+                    ("v1", format!("{}", observation.currency.code())),
+                ],
+            )));
         }
         if !is_sha256_hex(&observation.observation_hash) {
-            return Err(ExchangeRateError::ProviderData(crate::i18n::text_args("server-final-d49b5d8b8beb", &[("v0", format!("{}", observation.rate_date)), ("v1", format!("{}", observation.currency.code()))])));
+            return Err(ExchangeRateError::ProviderData(crate::i18n::text_args(
+                "server-final-d49b5d8b8beb",
+                &[
+                    ("v0", format!("{}", observation.rate_date)),
+                    ("v1", format!("{}", observation.currency.code())),
+                ],
+            )));
         }
         if !observations.insert((observation.rate_date, observation.currency)) {
-            return Err(ExchangeRateError::ProviderData(crate::i18n::text_args("server-final-30aeb9a128ad", &[("v0", format!("{}", observation.currency.code())), ("v1", format!("{}", observation.rate_date))])));
+            return Err(ExchangeRateError::ProviderData(crate::i18n::text_args(
+                "server-final-30aeb9a128ad",
+                &[
+                    ("v0", format!("{}", observation.currency.code())),
+                    ("v1", format!("{}", observation.rate_date)),
+                ],
+            )));
         }
     }
     Ok(())

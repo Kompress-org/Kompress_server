@@ -11,8 +11,8 @@ use tonic::{Request, Response, Status};
 
 use crate::catalog::shared::features::CatalogFeatures;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
-use crate::table_definition::operations::post_table_definition::validate_profile_scope;
 use crate::table_definition::models::column_semantics;
+use crate::table_definition::operations::post_table_definition::validate_profile_scope;
 
 #[derive(sqlx::FromRow)]
 struct TableRecord {
@@ -49,8 +49,13 @@ pub async fn get_profile_details(
         .await
         .map_err(|e| crate::error::internal(format!("Failed to fetch profile: {}", e)))?;
 
-    let schema_id = schema
-        .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-e927b7623722", &[("v0", format!("{}", profile_name))]))?;
+    let schema_id = schema.ok_or_else(|| {
+        crate::i18n::status_args(
+            tonic::Code::NotFound,
+            "server-template-e927b7623722",
+            &[("v0", format!("{}", profile_name))],
+        )
+    })?;
 
     let table_records = sqlx::query_as::<_, TableRecord>(
         r#"
@@ -90,11 +95,21 @@ pub async fn get_profile_details(
     // profile would leave the caller guessing whether the tables are missing or
     // merely out of reach.
     if !sees_every_table && visible_records.is_empty() {
-        return Err(crate::i18n::status_args(tonic::Code::PermissionDenied, "server-template-e4c997cc7556", &[("v0", format!("{}", role)), ("v1", format!("{}", profile_name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::PermissionDenied,
+            "server-template-e4c997cc7556",
+            &[
+                ("v0", format!("{}", role)),
+                ("v1", format!("{}", profile_name)),
+            ],
+        ));
     }
 
     let table_records = visible_records;
-    let visible_table_ids = table_records.iter().map(|record| record.id).collect::<Vec<_>>();
+    let visible_table_ids = table_records
+        .iter()
+        .map(|record| record.id)
+        .collect::<Vec<_>>();
     let mut has_data_by_table = HashMap::with_capacity(table_records.len());
     for record in &table_records {
         let has_data = crate::catalog::shared::table_data_state::table_has_rows(
@@ -173,28 +188,41 @@ pub async fn get_profile_details(
     .map_err(|error| crate::error::internal(format!("Failed to load projection behavior: {error}")))?;
     let mut projections_by_table = HashMap::<i64, Vec<(String, String, String)>>::new();
     for projection in projection_rows {
-        let table_id: i64 = projection.try_get("table_definition_id")
-            .map_err(|error| crate::error::internal(format!("Invalid projection table: {error}")))?;
-        let output: String = projection.try_get("display_name")
-            .map_err(|error| crate::error::internal(format!("Invalid projection output: {error}")))?;
-        let link: String = projection.try_get("link_name")
+        let table_id: i64 = projection.try_get("table_definition_id").map_err(|error| {
+            crate::error::internal(format!("Invalid projection table: {error}"))
+        })?;
+        let output: String = projection.try_get("display_name").map_err(|error| {
+            crate::error::internal(format!("Invalid projection output: {error}"))
+        })?;
+        let link: String = projection
+            .try_get("link_name")
             .map_err(|error| crate::error::internal(format!("Invalid projection link: {error}")))?;
-        let source: String = projection.try_get("source_name")
-            .map_err(|error| crate::error::internal(format!("Invalid projection source: {error}")))?;
-        projections_by_table.entry(table_id).or_default().push((output, link, source));
+        let source: String = projection.try_get("source_name").map_err(|error| {
+            crate::error::internal(format!("Invalid projection source: {error}"))
+        })?;
+        projections_by_table
+            .entry(table_id)
+            .or_default()
+            .push((output, link, source));
     }
 
     let module_column_metadata = crate::capabilities::registry()
-        .column_metadata_for_tables(db_pool, &visible_table_ids).await?;
+        .column_metadata_for_tables(db_pool, &visible_table_ids)
+        .await?;
     // Which column was generated from which, as recorded when they were
     // created -- the only thing that still knows, now that a companion need not
     // be named after its parent.
     let generated_from_by_table =
-        crate::catalog::shared::column_mapping::load_generated_from_by_table(db_pool, &visible_table_ids)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!("Failed to load generated column provenance: {error}"))
-            })?;
+        crate::catalog::shared::column_mapping::load_generated_from_by_table(
+            db_pool,
+            &visible_table_ids,
+        )
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!(
+                "Failed to load generated column provenance: {error}"
+            ))
+        })?;
     let column_id_rows = sqlx::query(
         r#"SELECT table_definition_id, id, physical_name, display_name, field_type, hidden_from_forms
            FROM table_definition_columns
@@ -207,35 +235,50 @@ pub async fn get_profile_details(
     let mut column_behaviors_by_table = HashMap::<i64, HashMap<String, (i64, bool)>>::new();
     let mut column_public_names = HashMap::new();
     let selected_modules = crate::capabilities::for_profile(db_pool, &profile_name).await?;
-    let mut column_visibility_by_table = HashMap::<i64, crate::capabilities::ColumnVisibility>::new();
-    let table_names_by_id = table_records.iter().map(|table| (table.id, table.table_name.as_str()))
+    let mut column_visibility_by_table =
+        HashMap::<i64, crate::capabilities::ColumnVisibility>::new();
+    let table_names_by_id = table_records
+        .iter()
+        .map(|table| (table.id, table.table_name.as_str()))
         .collect::<HashMap<_, _>>();
     for row in column_id_rows {
-        let table_id: i64 = row.try_get("table_definition_id")
+        let table_id: i64 = row
+            .try_get("table_definition_id")
             .map_err(|error| crate::error::internal(format!("Invalid column table: {error}")))?;
-        let column_id: i64 = row.try_get("id")
+        let column_id: i64 = row
+            .try_get("id")
             .map_err(|error| crate::error::internal(format!("Invalid column id: {error}")))?;
-        let display_name: String = row.try_get("display_name")
+        let display_name: String = row
+            .try_get("display_name")
             .map_err(|error| crate::error::internal(format!("Invalid column alias: {error}")))?;
-        let hidden_from_forms: bool = row.try_get("hidden_from_forms")
-            .map_err(|error| crate::error::internal(format!("Invalid column visibility: {error}")))?;
-        let physical_name: String = row.try_get("physical_name")
-            .map_err(|error| crate::error::internal(format!("Invalid physical column name: {error}")))?;
-        let field_type: String = row.try_get("field_type")
+        let hidden_from_forms: bool = row.try_get("hidden_from_forms").map_err(|error| {
+            crate::error::internal(format!("Invalid column visibility: {error}"))
+        })?;
+        let physical_name: String = row.try_get("physical_name").map_err(|error| {
+            crate::error::internal(format!("Invalid physical column name: {error}"))
+        })?;
+        let field_type: String = row
+            .try_get("field_type")
             .map_err(|error| crate::error::internal(format!("Invalid column type: {error}")))?;
-        let table_name = table_names_by_id.get(&table_id)
+        let table_name = table_names_by_id
+            .get(&table_id)
             .ok_or_else(|| crate::error::internal("Column owner table is missing"))?;
         if !selected_modules.column_visible(&crate::capabilities::ColumnPresentationContext {
-            table_name, physical_name: &physical_name, public_name: &display_name,
+            table_name,
+            physical_name: &physical_name,
+            public_name: &display_name,
             logical_type: Some(&field_type),
         })? {
-            column_visibility_by_table.entry(table_id).or_default().hide(&display_name);
+            column_visibility_by_table
+                .entry(table_id)
+                .or_default()
+                .hide(&display_name);
         }
         column_public_names.insert((table_id, physical_name), display_name.clone());
-        column_behaviors_by_table.entry(table_id).or_default().insert(
-            display_name,
-            (column_id, hidden_from_forms),
-        );
+        column_behaviors_by_table
+            .entry(table_id)
+            .or_default()
+            .insert(display_name, (column_id, hidden_from_forms));
     }
     let option_vocabulary_rows = sqlx::query(
         r#"SELECT column_definition.id AS column_id, column_definition.field_type,
@@ -249,21 +292,23 @@ pub async fn get_profile_details(
     .bind(&visible_table_ids)
     .fetch_all(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load option vocabularies: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to load option vocabularies: {error}"))
+    })?;
     let mut option_values_by_column = HashMap::<i64, Vec<String>>::new();
     for row in option_vocabulary_rows {
         let column_id: i64 = row
             .try_get("column_id")
             .map_err(|error| crate::error::internal(format!("Invalid option column: {error}")))?;
-        let field_type: String = row
-            .try_get("field_type")
-            .map_err(|error| crate::error::internal(format!("Invalid option field type: {error}")))?;
+        let field_type: String = row.try_get("field_type").map_err(|error| {
+            crate::error::internal(format!("Invalid option field type: {error}"))
+        })?;
         let physical_name: String = row
             .try_get("physical_name")
             .map_err(|error| crate::error::internal(format!("Invalid option data key: {error}")))?;
-        let config: Option<serde_json::Value> = row
-            .try_get("config")
-            .map_err(|error| crate::error::internal(format!("Invalid option validation: {error}")))?;
+        let config: Option<serde_json::Value> = row.try_get("config").map_err(|error| {
+            crate::error::internal(format!("Invalid option validation: {error}"))
+        })?;
         if let Some(vocabulary) = crate::catalog::shared::option_aliases::option_vocabulary(
             &field_type,
             &physical_name,
@@ -285,24 +330,28 @@ pub async fn get_profile_details(
     .map_err(|error| crate::error::internal(format!("Failed to load option aliases: {error}")))?;
     let mut option_alias_overrides_by_column = HashMap::<i64, HashMap<String, String>>::new();
     for row in option_alias_rows {
-        let column_id: i64 = row
-            .try_get("column_id")
-            .map_err(|error| crate::error::internal(format!("Invalid option alias column: {error}")))?;
-        let value: String = row
-            .try_get("canonical_value")
-            .map_err(|error| crate::error::internal(format!("Invalid option alias value: {error}")))?;
-        let alias: String = row
-            .try_get("display_alias")
-            .map_err(|error| crate::error::internal(format!("Invalid option alias label: {error}")))?;
+        let column_id: i64 = row.try_get("column_id").map_err(|error| {
+            crate::error::internal(format!("Invalid option alias column: {error}"))
+        })?;
+        let value: String = row.try_get("canonical_value").map_err(|error| {
+            crate::error::internal(format!("Invalid option alias value: {error}"))
+        })?;
+        let alias: String = row.try_get("display_alias").map_err(|error| {
+            crate::error::internal(format!("Invalid option alias label: {error}"))
+        })?;
         option_alias_overrides_by_column
             .entry(column_id)
             .or_default()
             .insert(value, alias);
     }
-    let mut module_semantics_by_table = HashMap::<i64, HashMap<String, crate::table_definition::models::ColumnSemantics>>::new();
+    let mut module_semantics_by_table =
+        HashMap::<i64, HashMap<String, crate::table_definition::models::ColumnSemantics>>::new();
     for (identity, semantics) in module_column_metadata {
         if let Some(public_name) = column_public_names.get(&identity) {
-            module_semantics_by_table.entry(identity.0).or_default().insert(public_name.clone(), semantics);
+            module_semantics_by_table
+                .entry(identity.0)
+                .or_default()
+                .insert(public_name.clone(), semantics);
         }
     }
 
@@ -328,13 +377,13 @@ pub async fn get_profile_details(
                             .and_then(|parents| parents.get(&column.name))
                             .map(String::as_str),
                     );
-                    (
-                        column.name.clone(),
-                        semantics,
-                    )
+                    (column.name.clone(), semantics)
                 })
                 .collect::<HashMap<_, _>>();
-            for (column_name, metadata) in module_semantics_by_table.remove(&rec.id).unwrap_or_default() {
+            for (column_name, metadata) in module_semantics_by_table
+                .remove(&rec.id)
+                .unwrap_or_default()
+            {
                 if let Some(semantics) = column_semantics_by_name.get_mut(&column_name) {
                     *semantics = metadata;
                 }
@@ -357,10 +406,19 @@ pub async fn get_profile_details(
             }
             // A user-maintained system table is filled in by the profile itself, so its
             // columns stay writable even though its structure is backend-owned.
-            let storage = rec.storage.map(serde_json::from_value::<crate::catalog::module_tables::table_spec::StorageSpec>)
-                .transpose().map_err(crate::error::internal)?;
+            let storage =
+                rec.storage
+                    .map(
+                        serde_json::from_value::<
+                            crate::catalog::module_tables::table_spec::StorageSpec,
+                        >,
+                    )
+                    .transpose()
+                    .map_err(crate::error::internal)?;
             let features = CatalogFeatures::new(rec.table_kind, &table_name, storage.as_ref());
-            if !features.supports(common::proto::komp_ac::table_definition::CatalogFeature::WriteRows) {
+            if !features
+                .supports(common::proto::komp_ac::table_definition::CatalogFeature::WriteRows)
+            {
                 for semantics in column_semantics_by_name.values_mut() {
                     semantics.read_only = true;
                 }
@@ -405,17 +463,23 @@ pub async fn get_profile_details(
                 .collect::<Result<HashMap<_, _>, Status>>()?;
 
             let mut scripts = scripts_by_table.remove(&rec.id).unwrap_or_default();
-            let mut indexes: Vec<String> = serde_json::from_value(rec.indexes).map_err(|error| {
-                crate::error::internal(format!("Failed to parse table indexes: {error}"))
-            })?;
+            let mut indexes: Vec<String> =
+                serde_json::from_value(rec.indexes).map_err(|error| {
+                    crate::error::internal(format!("Failed to parse table indexes: {error}"))
+                })?;
 
-            let visibility = column_visibility_by_table.remove(&rec.id).unwrap_or_default();
+            let visibility = column_visibility_by_table
+                .remove(&rec.id)
+                .unwrap_or_default();
             columns.retain(|column| visibility.is_visible(&column.name));
             column_behaviors.retain(|name, _| visibility.is_visible(name));
             scripts.retain(|script| visibility.is_visible(&script.target_column));
             indexes.retain(|name| visibility.is_visible(name));
-            let row_display_columns = rec.row_display_columns.into_iter()
-                .filter(|name| visibility.is_visible(name)).collect();
+            let row_display_columns = rec
+                .row_display_columns
+                .into_iter()
+                .filter(|name| visibility.is_visible(name))
+                .collect();
             Ok(TableDetail {
                 name: table_name,
                 id: rec.id,
@@ -424,7 +488,10 @@ pub async fn get_profile_details(
                 scripts,
                 row_display_columns,
                 column_behaviors,
-                table_kind: common::proto::komp_ac::table_definition::ManagedTableKind::from(rec.table_kind).into(),
+                table_kind: common::proto::komp_ac::table_definition::ManagedTableKind::from(
+                    rec.table_kind,
+                )
+                .into(),
                 global: rec.is_global,
                 catalog_features: features.public_features(),
                 profile_name: rec.owner_profile,

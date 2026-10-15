@@ -1,11 +1,10 @@
-use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::db::DatabaseContext;
+use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 // src/table_definition/operations/delete_table.rs
 use crate::catalog::shared::table_data_state::{reject_if_table_has_rows, table_has_rows_in_tx};
 use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::operations::post_table_definition::{
-    is_reserved_schema, validate_profile_scope,
-    validate_table_identifier,
+    is_reserved_schema, validate_profile_scope, validate_table_identifier,
 };
 use common::proto::komp_ac::table_definition::{DeleteTableRequest, DeleteTableResponse};
 use sqlx::Row;
@@ -18,9 +17,13 @@ pub async fn delete_table(
 ) -> Result<DeleteTableResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d00d91ff597c"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-d00d91ff597c",
+        ));
     }
-    let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
+    let table_name =
+        validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
 
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut transaction = db_pool
@@ -53,13 +56,26 @@ pub async fn delete_table(
             let table_kind: ManagedTableKind = t
                 .try_get("table_kind")
                 .map_err(|e| crate::error::internal(format!("Failed to read table kind: {}", e)))?;
-            let source = crate::catalog::shared::table_source::load(&mut *transaction, resolved.table_definition_id).await?;
-            crate::catalog::shared::features::CatalogFeatures::new(table_kind, &source.relation, source.storage.as_ref())
-                .require(common::proto::komp_ac::table_definition::CatalogFeature::DeleteTable)?;
+            let source = crate::catalog::shared::table_source::load(
+                &mut *transaction,
+                resolved.table_definition_id,
+            )
+            .await?;
+            crate::catalog::shared::features::CatalogFeatures::new(
+                table_kind,
+                &source.relation,
+                source.storage.as_ref(),
+            )
+            .require(common::proto::komp_ac::table_definition::CatalogFeature::DeleteTable)?;
             t.try_get("id")
                 .map_err(|e| crate::error::internal(format!("Failed to read table id: {}", e)))?
         }
-        None => return Err(crate::i18n::status(tonic::Code::NotFound, "server-845b95976944")),
+        None => {
+            return Err(crate::i18n::status(
+                tonic::Code::NotFound,
+                "server-845b95976944",
+            ));
+        }
     };
 
     let lock_table_sql = format!(
@@ -78,20 +94,22 @@ pub async fn delete_table(
         &table_name,
     )?;
 
-    crate::capabilities::registry().definition(
-        &mut transaction,
-        crate::capabilities::DefinitionPhase::BeforeDelete,
-        crate::capabilities::DefinitionContext {
-            schema_id,
-            profile_name: &schema_name,
-            table_definition_id: Some(table_def_id),
-            table_name: &table_name,
-            global: resolved.is_global,
-            profile_is_new: false,
-        },
-        &[],
-        None,
-    ).await?;
+    crate::capabilities::registry()
+        .definition(
+            &mut transaction,
+            crate::capabilities::DefinitionPhase::BeforeDelete,
+            crate::capabilities::DefinitionContext {
+                schema_id,
+                profile_name: &schema_name,
+                table_definition_id: Some(table_def_id),
+                table_name: &table_name,
+                global: resolved.is_global,
+                profile_is_new: false,
+            },
+            &[],
+            None,
+        )
+        .await?;
 
     // Drop the actual PostgreSQL table with CASCADE (schema-qualified)
     // SQL INJECTION safe, this has sanitized both schema name and table name, no need for further checking
@@ -133,12 +151,16 @@ pub async fn delete_table(
             .map_err(|e| crate::error::internal(format!("Schema cleanup failed: {}", e)))?;
     }
 
-    schema_change.commit(transaction)
+    schema_change
+        .commit(transaction)
         .await
         .map_err(|e| crate::error::internal(format!("Transaction commit failed: {}", e)))?;
 
     Ok(DeleteTableResponse {
         success: true,
-        message: crate::i18n::text_args("server-final-f705641f5a88", &[("v0", format!("{}", table_name))]),
+        message: crate::i18n::text_args(
+            "server-final-f705641f5a88",
+            &[("v0", format!("{}", table_name))],
+        ),
     })
 }

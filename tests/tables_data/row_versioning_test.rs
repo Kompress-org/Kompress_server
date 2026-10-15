@@ -350,7 +350,8 @@ async fn tantivy_constraints_cover_accounting_and_link_columns() {
     let (indexer_tx, _indexer_rx) = mpsc::channel(32);
 
     provision_accounting(&pool, &profile).await;
-    crate::common::configure_accounting_dates_fixture(&pool, &profile, "2026-01-01", "2026-12-31").await;
+    crate::common::configure_accounting_dates_fixture(&pool, &profile, "2026-01-01", "2026-12-31")
+        .await;
 
     post_table_definition(
         &pool,
@@ -488,7 +489,8 @@ async fn account_links_resolve_by_internal_id_after_exposing_the_account_path() 
     let (indexer_tx, _indexer_rx) = mpsc::channel(32);
 
     provision_accounting(&pool, &profile).await;
-    crate::common::configure_accounting_dates_fixture(&pool, &profile, "2026-01-01", "2026-12-31").await;
+    crate::common::configure_accounting_dates_fixture(&pool, &profile, "2026-01-01", "2026-12-31")
+        .await;
 
     post_table_definition(
         &pool,
@@ -1141,7 +1143,9 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
             row_display_columns: vec!["ico".to_string()],
             expected_row_version: table_revision,
         },
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
     let refreshed_document = get_table_data(
         &pool,
         GetTableDataRequest {
@@ -1149,9 +1153,14 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
             table_name: documents.clone(),
             id: document.inserted_id,
         },
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
     for link_name in ["customer", "supplier"] {
-        let saved = refreshed_document.resolved_links[link_name].saved.as_ref().unwrap();
+        let saved = refreshed_document.resolved_links[link_name]
+            .saved
+            .as_ref()
+            .unwrap();
         assert_eq!(saved.row_display_columns, ["ico"]);
         assert_eq!(saved.row_display_values, ["12345678"]);
         assert_eq!(saved.data["name"], "Old name");
@@ -1231,7 +1240,8 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
             record_id: company.inserted_id,
             expected_revision: archived_current.row_revision,
         },
-        &indexer_tx, None
+        &indexer_tx,
+        None,
     )
     .await
     .unwrap();

@@ -28,11 +28,17 @@ impl DocumentFormat {
 
     pub fn validate_renderer(self, renderer_version: &str) -> Result<(), Status> {
         match self {
-            Self::Typst if renderer_version.trim().is_empty() => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-bcc6fd609577")),
+            Self::Typst if renderer_version.trim().is_empty() => Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-bcc6fd609577",
+            )),
             Self::PlainText
                 if renderer_version != crate::modules::documents_text::template::VERSION =>
             {
-                Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a6eef9044f47"))
+                Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-a6eef9044f47",
+                ))
             }
             _ => Ok(()),
         }
@@ -60,7 +66,10 @@ impl TryFrom<i32> for DocumentFormat {
         match ProtoFormat::try_from(value) {
             Ok(ProtoFormat::Typst) => Ok(Self::Typst),
             Ok(ProtoFormat::PlainText) => Ok(Self::PlainText),
-            _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-cdb02b9c06ee")),
+            _ => Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-cdb02b9c06ee",
+            )),
         }
     }
 }

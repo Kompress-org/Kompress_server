@@ -1,3 +1,4 @@
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::steel::{ScriptValue, aggregate_dependency_value};
 use crate::table_script::dependencies::{
@@ -12,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
 use crate::column_types::money::money_from_decimal;
-use crate::column_types::temporal::{TemporalType, read_temporal_text};
+use crate::column_types::temporal::{InstantText, TemporalType, read_temporal_text};
 
 struct RequestedAggregate {
     operation: AggregateOperation,
@@ -57,17 +58,28 @@ pub async fn hydrate_script_dependencies(
     .await?;
     let schema_id = resolved.schema_id;
     let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
-        &mut *transaction, resolved.table_definition_id, &[],
-    ).await.map_err(|error| crate::error::internal(format!("Failed to load column names: {error}")))?;
+        &mut *transaction,
+        resolved.table_definition_id,
+        &[],
+    )
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load column names: {error}")))?;
     let mut column_names = crate::catalog::shared::row_data::ColumnNames::from_mappings(&mappings)?;
-    crate::capabilities::registry().value_bindings(&mut *transaction, resolved.table_definition_id).await?
+    crate::capabilities::registry()
+        .value_bindings(&mut *transaction, resolved.table_definition_id)
+        .await?
         .add_input_names(&mut column_names)?;
     let row_data = PhysicalRow::from_public(
-        std::mem::take(&mut request.row_data), &column_names, &["id", "deleted", "row_revision", "created_at"],
+        std::mem::take(&mut request.row_data),
+        &column_names,
+        &["id", "deleted", "row_revision", "created_at"],
     )?;
     let naming = crate::script_support::naming::ScriptNaming::load(
-        &mut transaction, schema_id, resolved.table_definition_id,
-    ).await?;
+        &mut transaction,
+        schema_id,
+        resolved.table_definition_id,
+    )
+    .await?;
     request.profile_name = resolved.schema_name;
     request.table_name = resolved.table_name;
 
@@ -100,50 +112,78 @@ pub async fn hydrate_script_dependencies(
     let mut seen_columns = HashSet::new();
     let mut seen_aggregates = HashSet::new();
     for row in dependency_rows {
-        let target_table: String = row
-            .try_get("target_table")
-            .map_err(|error| crate::error::internal(format!("Invalid dependency row: {}", error)))?;
-        let context: serde_json::Value = row
-            .try_get("context_info")
-            .map_err(|error| crate::error::internal(format!("Invalid dependency context: {}", error)))?;
-        let dependency_type: DependencyKind = row
-            .try_get("dependency_type")
-            .map_err(|error| crate::error::internal(format!("Invalid dependency type: {}", error)))?;
-        let physical_name: Option<String> = row
-            .try_get("physical_name")
-            .map_err(|error| crate::error::internal(format!("Invalid dependency column: {}", error)))?;
+        let target_table: String = row.try_get("target_table").map_err(|error| {
+            crate::error::internal(format!("Invalid dependency row: {}", error))
+        })?;
+        let context: serde_json::Value = row.try_get("context_info").map_err(|error| {
+            crate::error::internal(format!("Invalid dependency context: {}", error))
+        })?;
+        let dependency_type: DependencyKind = row.try_get("dependency_type").map_err(|error| {
+            crate::error::internal(format!("Invalid dependency type: {}", error))
+        })?;
+        let physical_name: Option<String> = row.try_get("physical_name").map_err(|error| {
+            crate::error::internal(format!("Invalid dependency column: {}", error))
+        })?;
         let field_type: Option<String> = row.try_get("field_type").map_err(|error| {
             crate::error::internal(format!("Invalid aggregate field type: {}", error))
         })?;
-        let currency: Option<String> = row
-            .try_get("currency")
-            .map_err(|error| crate::error::internal(format!("Invalid aggregate currency: {}", error)))?;
-        let physical_column: Option<String> = row
-            .try_get("physical_column")
-            .map_err(|error| crate::error::internal(format!("Invalid dependency column: {}", error)))?;
-        let link_column: Option<String> = row
-            .try_get("link_column")
-            .map_err(|error| crate::error::internal(format!("Invalid dependency link: {}", error)))?;
-        let context: ScriptDependencyContext = serde_json::from_value(context)
-            .map_err(|error| crate::error::internal(format!("Invalid dependency context: {}", error)))?;
+        let currency: Option<String> = row.try_get("currency").map_err(|error| {
+            crate::error::internal(format!("Invalid aggregate currency: {}", error))
+        })?;
+        let physical_column: Option<String> = row.try_get("physical_column").map_err(|error| {
+            crate::error::internal(format!("Invalid dependency column: {}", error))
+        })?;
+        let link_column: Option<String> = row.try_get("link_column").map_err(|error| {
+            crate::error::internal(format!("Invalid dependency link: {}", error))
+        })?;
+        let context: ScriptDependencyContext =
+            serde_json::from_value(context).map_err(|error| {
+                crate::error::internal(format!("Invalid dependency context: {}", error))
+            })?;
         match (dependency_type, context) {
-            (DependencyKind::ColumnAccess, ScriptDependencyContext::ColumnAccess { column: _, .. })
-                if target_table != request.table_name =>
-            {
+            (
+                DependencyKind::ColumnAccess,
+                ScriptDependencyContext::ColumnAccess { column: _, .. },
+            ) if target_table != request.table_name => {
                 let column = physical_column.clone().ok_or_else(|| {
-                    crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-8b6f9d4177b9", &[("v0", format!("{}", target_table))])
+                    crate::i18n::status_args(
+                        tonic::Code::FailedPrecondition,
+                        "server-template-8b6f9d4177b9",
+                        &[("v0", format!("{}", target_table))],
+                    )
                 })?;
                 // Two links to one table read the same column through
                 // different rows, so the link is part of the identity.
                 let link_column = link_column.ok_or_else(|| {
-                    crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-b81de7f579aa", &[("v0", format!("{}", target_table)), ("v1", format!("{}", column))])
+                    crate::i18n::status_args(
+                        tonic::Code::FailedPrecondition,
+                        "server-template-b81de7f579aa",
+                        &[
+                            ("v0", format!("{}", target_table)),
+                            ("v1", format!("{}", column)),
+                        ],
+                    )
                 })?;
                 if seen_columns.insert((link_column.clone(), column.clone())) {
                     let physical_name = physical_name.ok_or_else(|| {
-                        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-cdcdd9a658d7", &[("v0", format!("{}", target_table)), ("v1", format!("{}", column))])
+                        crate::i18n::status_args(
+                            tonic::Code::FailedPrecondition,
+                            "server-template-cdcdd9a658d7",
+                            &[
+                                ("v0", format!("{}", target_table)),
+                                ("v1", format!("{}", column)),
+                            ],
+                        )
                     })?;
                     let field_type = field_type.ok_or_else(|| {
-                        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-68cae9cc5cd7", &[("v0", format!("{}", target_table)), ("v1", format!("{}", column))])
+                        crate::i18n::status_args(
+                            tonic::Code::FailedPrecondition,
+                            "server-template-68cae9cc5cd7",
+                            &[
+                                ("v0", format!("{}", target_table)),
+                                ("v1", format!("{}", column)),
+                            ],
+                        )
                     })?;
                     requested_columns.push(RequestedColumnDependency {
                         target_table,
@@ -166,7 +206,11 @@ pub async fn hydrate_script_dependencies(
             ) => {
                 let column = match column {
                     Some(_) => Some(physical_column.clone().ok_or_else(|| {
-                        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-056f531ca69d", &[("v0", format!("{}", target_table))])
+                        crate::i18n::status_args(
+                            tonic::Code::FailedPrecondition,
+                            "server-template-056f531ca69d",
+                            &[("v0", format!("{}", target_table))],
+                        )
                     })?),
                     None => None,
                 };
@@ -192,7 +236,8 @@ pub async fn hydrate_script_dependencies(
         }
     }
 
-    let mut columns = hydrate_column_values(&mut transaction, &request, &row_data, requested_columns).await?;
+    let mut columns =
+        hydrate_column_values(&mut transaction, &request, &row_data, requested_columns).await?;
     for column in &mut columns {
         column.column = naming.column_to_alias(&column.target_table, &column.column)?;
     }
@@ -217,10 +262,16 @@ pub async fn hydrate_script_dependencies(
             ScriptValue::Boolean(value) => value.to_string(),
             ScriptValue::Money(value) => value.amount().to_string(),
         };
-        let column = aggregate.column.as_deref()
-            .map(|column| naming.column_to_alias(&aggregate.target_table, column)).transpose()?;
+        let column = aggregate
+            .column
+            .as_deref()
+            .map(|column| naming.column_to_alias(&aggregate.target_table, column))
+            .transpose()?;
         aggregates.push(HydratedAggregateValue {
-            operation: common::proto::komp_ac::table_script::AggregateOperation::from(aggregate.operation).into(),
+            operation: common::proto::komp_ac::table_script::AggregateOperation::from(
+                aggregate.operation,
+            )
+            .into(),
             target_table: aggregate.target_table,
             column: column.unwrap_or_default(),
             via_table: aggregate.via_table,
@@ -229,10 +280,9 @@ pub async fn hydrate_script_dependencies(
             currency: aggregate.currency.unwrap_or_default(),
         });
     }
-    transaction
-        .commit()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to finish hydration: {}", error)))?;
+    transaction.commit().await.map_err(|error| {
+        crate::error::internal(format!("Failed to finish hydration: {}", error))
+    })?;
     Ok(HydrateScriptDependenciesResponse {
         columns,
         aggregates,
@@ -248,15 +298,16 @@ async fn hydrate_column_values(
     let mut grouped = HashMap::<(String, i64), Vec<RequestedColumnDependency>>::new();
     for column in requested {
         let foreign_key = column.link_column.clone();
-        let Some(raw_row_id) = row_data
-            .get(&foreign_key)
-            .filter(|value| !value.is_empty())
-        else {
+        let Some(raw_row_id) = row_data.get(&foreign_key).filter(|value| !value.is_empty()) else {
             continue;
         };
-        let row_id = raw_row_id
-            .parse::<i64>()
-            .map_err(|_| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-9dadf83d7e18", &[("v0", format!("{}", foreign_key))]))?;
+        let row_id = raw_row_id.parse::<i64>().map_err(|_| {
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-extra-9dadf83d7e18",
+                &[("v0", format!("{}", foreign_key))],
+            )
+        })?;
         grouped
             .entry((column.target_table.clone(), row_id))
             .or_default()
@@ -288,12 +339,14 @@ async fn hydrate_column_values(
             .collect::<Vec<_>>()
             .join(", ");
         let source = crate::catalog::shared::schema_qualifier::qualify_table_name_for_data(
-            &mut **transaction, &request.profile_name, &target_table,
-        ).await?;
+            &mut **transaction,
+            &request.profile_name,
+            &target_table,
+        )
+        .await?;
         let sql = format!(
             "SELECT {} FROM {} dependency WHERE id = $1 AND deleted = FALSE",
-            selections,
-            source,
+            selections, source,
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(row_id)
@@ -306,14 +359,28 @@ async fn hydrate_column_values(
                 ))
             })?
             .ok_or_else(|| {
-                crate::i18n::status_args(tonic::Code::NotFound, "server-template-38fd602aecef", &[("v0", format!("{}", target_table)), ("v1", format!("{}", row_id))])
+                crate::i18n::status_args(
+                    tonic::Code::NotFound,
+                    "server-template-38fd602aecef",
+                    &[
+                        ("v0", format!("{}", target_table)),
+                        ("v1", format!("{}", row_id)),
+                    ],
+                )
             })?;
 
         for (index, column) in columns.into_iter().enumerate() {
             let value_name = format!("value_{}", index);
             let value = if column.field_type.eq_ignore_ascii_case("money") {
                 let currency = column.currency.as_deref().ok_or_else(|| {
-                    crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-c2889b96fb8c", &[("v0", format!("{}", column.target_table)), ("v1", format!("{}", column.column))])
+                    crate::i18n::status_args(
+                        tonic::Code::FailedPrecondition,
+                        "server-template-c2889b96fb8c",
+                        &[
+                            ("v0", format!("{}", column.target_table)),
+                            ("v1", format!("{}", column.column)),
+                        ],
+                    )
                 })?;
                 crate::column_types::stored_decimal::read_optional(&row, value_name.as_str())
                     .map_err(|error| {
@@ -327,7 +394,7 @@ async fn hydrate_column_values(
                     .transpose()?
                     .unwrap_or_default()
             } else if let Ok(temporal_type) = TemporalType::parse(&column.field_type) {
-                read_temporal_text(&row, value_name.as_str(), temporal_type)?
+                read_temporal_text(&row, value_name.as_str(), temporal_type, InstantText::Canonical)?
             } else {
                 row.try_get::<String, _>(value_name.as_str())
                     .map_err(|error| {
@@ -345,8 +412,4 @@ async fn hydrate_column_values(
         }
     }
     Ok(hydrated)
-}
-
-fn quote_identifier(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
 }

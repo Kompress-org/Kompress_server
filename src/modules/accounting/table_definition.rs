@@ -62,10 +62,16 @@ pub(crate) fn prepare_definition(
     let accounting = has_accounting_column(&request.columns);
     let account = has_account_column(&request.columns);
     if global && (account || accounting) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ab481b7b76e9"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-ab481b7b76e9",
+        ));
     }
     if account && accounting {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5a751e384624"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-5a751e384624",
+        ));
     }
     let account_columns = request
         .columns
@@ -73,7 +79,10 @@ pub(crate) fn prepare_definition(
         .filter(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE))
         .collect::<Vec<_>>();
     if account_columns.len() > 1 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9cd36c338dbd"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-9cd36c338dbd",
+        ));
     }
     let account_column = account_columns.first().map(|column| column.name.clone());
     if accounting {
@@ -93,20 +102,31 @@ pub(crate) fn prepare_definition(
         .count()
         > 1
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f3a5da396249"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-f3a5da396249",
+        ));
     }
     let definition_name = ACCOUNTING_FIELD_TYPE;
     if request.indexes.iter().any(|index| index == definition_name)
         && request.columns.iter().any(|column| {
-            column.name == definition_name && column.field_type.eq_ignore_ascii_case(definition_name)
+            column.name == definition_name
+                && column.field_type.eq_ignore_ascii_case(definition_name)
         })
     {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-14d27d973b0c", &[("v0", format!("{}", definition_name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-14d27d973b0c",
+            &[("v0", format!("{}", definition_name))],
+        ));
     }
     if let Some(account_column) = &account_column
         && request.indexes.iter().any(|index| index == account_column)
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a6f83a8929e0"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-a6f83a8929e0",
+        ));
     }
     let accounting_currency = if request.accounting_currency.is_empty() {
         None
@@ -157,7 +177,10 @@ pub(crate) fn column_policy(
         .is_some_and(|target| canonical_table_name(&target) == LEDGER_ACCOUNTS_TABLE_NAME)
         && !is_account
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-267ca4ce4477"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-267ca4ce4477",
+        ));
     }
     Ok(ColumnPolicy {
         required: column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE)
@@ -211,13 +234,7 @@ pub(crate) async fn definition(
     }
     if phase == DefinitionPhase::BeforeCreate {
         if !context.global && definition.account_column.is_some() {
-            provision_journal_system_table(
-                tx,
-                schema_id,
-                &profile_name,
-                None,
-            )
-            .await?;
+            provision_journal_system_table(tx, schema_id, &profile_name, None).await?;
             provision_accounts_system_table(tx, schema_id, &profile_name).await?;
         }
         sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
@@ -249,7 +266,10 @@ pub(crate) async fn definition(
                 crate::error::internal(format!("Accounting definition lookup failed: {error}"))
             })?;
             if exists {
-                return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-188fd9e86a73"));
+                return Err(crate::i18n::status(
+                    tonic::Code::AlreadyExists,
+                    "server-188fd9e86a73",
+                ));
             }
         }
         return Ok(());
@@ -361,7 +381,11 @@ async fn before_delete(
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7d3746ceb15d", &[("v0", format!("{}", dependencies))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-7d3746ceb15d",
+                &[("v0", format!("{}", dependencies))],
+            ));
         }
     }
 

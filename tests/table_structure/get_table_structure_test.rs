@@ -1,22 +1,18 @@
-use server::db::DatabaseContext;
-use crate::common::{SingleColumnAliasChange, provision_accounting, set_single_column_alias, setup_isolated_db};
-use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, PostTableDefinitionRequest,
+use crate::common::{
+    SingleColumnAliasChange, provision_accounting, set_single_column_alias, setup_isolated_db,
 };
+use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::table_structure::{
     GetTableImportDescriptorRequest, GetTableStructureRequest, ImportValueKind,
 };
+use server::db::DatabaseContext;
+use server::modules::accounting::GENERAL_LEDGER_TABLE_NAME;
 use server::table_definition::post_table_definition;
 use server::table_structure::{get_table_import_descriptor, get_table_structure};
-use server::modules::accounting::GENERAL_LEDGER_TABLE_NAME;
 use tonic::Code;
 
 fn unique_profile_name(prefix: &str) -> String {
-    format!(
-        "{}_{}",
-        prefix,
-        jiff::Timestamp::now().as_nanosecond()
-    )
+    format!("{}_{}", prefix, jiff::Timestamp::now().as_nanosecond())
 }
 
 async fn create_table(
@@ -36,7 +32,9 @@ async fn create_table(
             accounting_currency: String::new(),
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
-            columns: vec![ColumnDefinition { linked_value: None, required: false,
+            columns: vec![ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -120,7 +118,10 @@ async fn import_descriptor_is_the_complete_public_write_contract() {
     .await
     .expect("import descriptor must be available");
     assert_eq!(descriptor.requested_profile_name, profile_name);
-    assert_eq!(descriptor.storage_profile_name, descriptor.requested_profile_name);
+    assert_eq!(
+        descriptor.storage_profile_name,
+        descriptor.requested_profile_name
+    );
     assert_eq!(descriptor.table_name, "orders");
     assert!(descriptor.table_id > 0);
     assert!(descriptor.table_revision > 0);
@@ -154,7 +155,10 @@ async fn import_descriptor_is_the_complete_public_write_contract() {
     assert!(number.required);
     assert!(!number.may_omit);
     assert!(!number.accepts_null);
-    assert_eq!(number.accepted_value_kinds, vec![ImportValueKind::String as i32]);
+    assert_eq!(
+        number.accepted_value_kinds,
+        vec![ImportValueKind::String as i32]
+    );
 
     let confirmed = field("confirmed");
     assert_eq!(confirmed.logical_type, "boolean");
@@ -182,7 +186,10 @@ async fn import_descriptor_is_the_complete_public_write_contract() {
             ImportValueKind::LinkDisplay as i32,
         ]
     );
-    let link = customer.link.as_ref().expect("link metadata must be included");
+    let link = customer
+        .link
+        .as_ref()
+        .expect("link metadata must be included");
     assert_eq!(link.target_profile_name, descriptor.storage_profile_name);
     assert_eq!(link.target_table_name, "customers");
     assert_eq!(link.target_row_display_columns, vec!["name"]);
@@ -512,6 +519,10 @@ async fn get_table_structure_hides_internal_accounting_columns() {
 
     let columns = &response.table_structures[GENERAL_LEDGER_TABLE_NAME].columns;
     assert!(columns.iter().any(|column| column.name == "closed"));
-    assert!(!columns.iter().any(|column| column.name == "closed_by_user_id"));
+    assert!(
+        !columns
+            .iter()
+            .any(|column| column.name == "closed_by_user_id")
+    );
     assert!(!columns.iter().any(|column| column.name == "version"));
 }

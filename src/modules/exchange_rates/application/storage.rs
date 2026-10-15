@@ -2,8 +2,10 @@ use jiff_sqlx::ToSqlx;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use crate::currency_conversion::{ConversionContext, ConversionRequest, ConversionResult, ConversionRecord};
 use crate::catalog::shared::table_source::{self, TableSource};
+use crate::currency_conversion::{
+    ConversionContext, ConversionRecord, ConversionRequest, ConversionResult,
+};
 
 pub(crate) const CONVERSIONS: &str = "currency_conversions";
 pub(crate) const METADATA: &str = "currency_conversion_metadata";
@@ -32,8 +34,13 @@ pub(crate) async fn register(
 ) -> Result<(), Status> {
     for table in super::tables::declarations() {
         crate::catalog::module_tables::registration::register_exposed(
-            tx, "exchange_rates", schema_id, profile, &table,
-        ).await?;
+            tx,
+            "exchange_rates",
+            schema_id,
+            profile,
+            &table,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -52,8 +59,10 @@ pub(crate) async fn source(
            AND binding.owner_module = 'exchange_rates'",
     ).bind(profile).bind(table).fetch_optional(executor).await.map_err(db)?;
     row.map(|(id, schema_id, profile, table, storage)| {
-        table_source::from_metadata(schema_id, profile, table, Some(storage)).map(|source| (id, source))
-    }).transpose()
+        table_source::from_metadata(schema_id, profile, table, Some(storage))
+            .map(|source| (id, source))
+    })
+    .transpose()
 }
 
 pub(super) async fn insert(
@@ -64,11 +73,20 @@ pub(super) async fn insert(
     result: &ConversionResult,
 ) -> Result<ConversionRecord, Status> {
     let (table_definition_id, conversions) = source(&mut **tx, &request.profile_name, CONVERSIONS)
-        .await?.ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-72018ff7d239"))?;
+        .await?
+        .ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-72018ff7d239")
+        })?;
     let (_, metadata) = source(&mut **tx, &request.profile_name, METADATA)
-        .await?.ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-073f1d742542"))?;
+        .await?
+        .ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-073f1d742542")
+        })?;
     if conversions.schema_id != schema_id || metadata.schema_id != schema_id {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-646446b89250"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-646446b89250",
+        ));
     }
     let details = &result.details;
     let usage = serde_json::to_value(&context.target).map_err(json_error)?;
@@ -121,7 +139,10 @@ pub(super) async fn insert(
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
-    Ok(ConversionRecord { table_definition_id, record_id: id })
+    Ok(ConversionRecord {
+        table_definition_id,
+        record_id: id,
+    })
 }
 
 fn db(error: sqlx::Error) -> Status {

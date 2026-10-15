@@ -1,7 +1,5 @@
 use common::proto::komp_ac::tables_data::CommitTableDataImportResponse;
-use common::proto::komp_ac::tables_data::{
-    PostTableDataResponse, TableDataImportRow,
-};
+use common::proto::komp_ac::tables_data::{PostTableDataResponse, TableDataImportRow};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc;
@@ -12,8 +10,8 @@ use crate::search::{
     BulkIndexCommandData, IndexCommand, SearchIndexPriority, notify_indexer,
     with_search_index_priority,
 };
-use crate::tables_data::operations::link_display::LinkDisplayCache;
 use crate::tables_data::operations::computed_value::ComputedValues;
+use crate::tables_data::operations::link_display::LinkDisplayCache;
 use crate::tables_data::operations::post_table_data::{
     IncomingRow, TransactionalInsert, insert_row_in_transaction,
 };
@@ -73,22 +71,27 @@ async fn commit_attempt(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to isolate import: {error}")))?;
 
-    let (profile_name, status, inserted_rows) = sqlx::query_as::<_, (String, super::ImportStatus, Option<i64>)>(
-        r#"SELECT profile_name, status, inserted_rows FROM table_data_imports
+    let (profile_name, status, inserted_rows) =
+        sqlx::query_as::<_, (String, super::ImportStatus, Option<i64>)>(
+            r#"SELECT profile_name, status, inserted_rows FROM table_data_imports
            WHERE id = $1 AND actor_id = $2 FOR UPDATE"#,
-    )
-    .bind(import_id)
-    .bind(actor_id)
-    .fetch_optional(&mut *transaction)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to lock import session: {error}")))?
-    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-8336a818d8a7"))?;
+        )
+        .bind(import_id)
+        .bind(actor_id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to lock import session: {error}")))?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-8336a818d8a7"))?;
     if status == super::ImportStatus::Committed {
         transaction.commit().await.map_err(|error| {
             crate::error::internal(format!("Failed to finish committed import lookup: {error}"))
         })?;
-        return Ok(CommitTableDataImportResponse { success: true,
-            inserted_rows: inserted_rows.ok_or_else(|| crate::error::internal("Committed import is missing its inserted row count"))? });
+        return Ok(CommitTableDataImportResponse {
+            success: true,
+            inserted_rows: inserted_rows.ok_or_else(|| {
+                crate::error::internal("Committed import is missing its inserted row count")
+            })?,
+        });
     }
 
     let staged_definitions = sqlx::query(
@@ -99,25 +102,36 @@ async fn commit_attempt(
     .bind(import_id)
     .fetch_all(&mut *transaction)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load staged table definitions: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to load staged table definitions: {error}"))
+    })?;
     let mut staged_table_names = HashSet::with_capacity(staged_definitions.len());
     for staged_definition in staged_definitions {
-        let table_name: String = staged_definition
-            .try_get("table_name")
-            .map_err(|error| crate::error::internal(format!("Invalid staged table definition: {error}")))?;
+        let table_name: String = staged_definition.try_get("table_name").map_err(|error| {
+            crate::error::internal(format!("Invalid staged table definition: {error}"))
+        })?;
         let expected_table_id: i64 = staged_definition
             .try_get("table_definition_id")
             .map_err(|error| crate::error::internal(format!("Invalid staged table id: {error}")))?;
-        let expected_revision: i64 = staged_definition
-            .try_get("import_revision")
-            .map_err(|error| crate::error::internal(format!("Invalid staged table revision: {error}")))?;
+        let expected_revision: i64 =
+            staged_definition
+                .try_get("import_revision")
+                .map_err(|error| {
+                    crate::error::internal(format!("Invalid staged table revision: {error}"))
+                })?;
         let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
             &mut *transaction,
             &profile_name,
             &table_name,
         )
         .await
-        .map_err(|_| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-e1c8b2142798", &[("v0", format!("{}", table_name))]))?;
+        .map_err(|_| {
+            crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-e1c8b2142798",
+                &[("v0", format!("{}", table_name))],
+            )
+        })?;
         let current_revision = sqlx::query_scalar::<_, i64>(
             "SELECT import_revision FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR SHARE",
         )
@@ -126,7 +140,9 @@ async fn commit_attempt(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to lock import table definition: {error}")))?
         .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-e1c8b2142798", &[("v0", format!("{}", table_name))]))?;
-        if resolved.table_definition_id != expected_table_id || current_revision != expected_revision {
+        if resolved.table_definition_id != expected_table_id
+            || current_revision != expected_revision
+        {
             return Err(super::staging::revision_changed(
                 &table_name,
                 expected_revision,
@@ -146,7 +162,10 @@ async fn commit_attempt(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load staged rows: {error}")))?;
     if staged.is_empty() {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2a721fbefb6f"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-2a721fbefb6f",
+        ));
     }
 
     let authorized_tables = authorized_tables
@@ -164,10 +183,16 @@ async fn commit_attempt(
         // Authorization happened before the long-running transaction. This exact-set check
         // prevents a concurrently staged table from crossing that boundary.
         if !authorized_tables.contains(table_name.as_str()) {
-            return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-101e60aa27f4"));
+            return Err(crate::i18n::status(
+                tonic::Code::PermissionDenied,
+                "server-101e60aa27f4",
+            ));
         }
         if !staged_table_names.contains(&table_name) {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-597bf11b82ea"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-597bf11b82ea",
+            ));
         }
         let decoded = super::decode_row(&payload)?;
         rows.push((table_name, decoded));
@@ -199,7 +224,9 @@ async fn commit_attempt(
         .bind(import_id)
         .execute(&mut *transaction)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to clear staged table definitions: {error}")))?;
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to clear staged table definitions: {error}"))
+        })?;
     sqlx::query(
         r#"UPDATE table_data_imports
            SET status = 'committed', inserted_rows = $2, updated_at = CURRENT_TIMESTAMP
@@ -215,7 +242,10 @@ async fn commit_attempt(
         crate::error::internal(format!("Failed to commit complete import: {error}"))
     })?;
     notify_committed_rows(indexer_tx, &profile_name, &responses).await;
-    Ok(CommitTableDataImportResponse { success: true, inserted_rows })
+    Ok(CommitTableDataImportResponse {
+        success: true,
+        inserted_rows,
+    })
 }
 
 async fn apply_rows_in_transaction(
@@ -232,8 +262,15 @@ async fn apply_rows_in_transaction(
     let mut link_display_cache = LinkDisplayCache::new();
 
     for (row_index, (table_name, row)) in rows.iter().enumerate() {
-        let reference_match = common::proto::komp_ac::tables_data::ImportReferenceMatch::try_from(row.reference_match)
-            .map_err(|_| import_row_failure(crate::i18n::status(tonic::Code::InvalidArgument, "server-09801fb056e5"), row_index))?;
+        let reference_match = common::proto::komp_ac::tables_data::ImportReferenceMatch::try_from(
+            row.reference_match,
+        )
+        .map_err(|_| {
+            import_row_failure(
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-09801fb056e5"),
+                row_index,
+            )
+        })?;
         let data = crate::catalog::shared::row_data::PhysicalRow::from_storage(row.data.clone());
         let insert = TransactionalInsert {
             profile_name: profile_name.to_string(),

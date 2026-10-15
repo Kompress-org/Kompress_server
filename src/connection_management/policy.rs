@@ -18,7 +18,10 @@ impl Policy {
             || settings.reauthenticate_after_seconds == Some(0)
             || settings.refresh_unused_seconds == 0
         {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4459065a4a19"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-4459065a4a19",
+            ));
         }
         Ok(Self {
             allow_persistent: settings.allow_persistent_sign_in,
@@ -38,7 +41,8 @@ impl Policy {
             idle_timeout_seconds: idle.map(duration).transpose()?,
             reauthenticate_after_seconds: reauthenticate.map(duration).transpose()?,
             refresh_unused_seconds: duration(unused)?,
-            can_edit: false, ..Default::default()
+            can_edit: false,
+            ..Default::default()
         })
     }
 
@@ -47,13 +51,21 @@ impl Policy {
         let selected: Option<(bool, Option<i64>, Option<i64>, i64)> = sqlx::query_as(
             "SELECT allow_persistent_sign_in, idle_seconds, reauthenticate_seconds, refresh_unused_seconds FROM auth_user_policy WHERE user_id = $1")
             .bind(user).fetch_optional(connection).await.map_err(crate::error::internal)?;
-        let Some((allow, idle, reauthenticate, unused)) = selected else { return Ok(minimum); };
+        let Some((allow, idle, reauthenticate, unused)) = selected else {
+            return Ok(minimum);
+        };
         let duration = |value: i64| u32::try_from(value).map_err(crate::error::internal);
-        let stricter = |a: Option<u32>, b: Option<u32>| match (a, b) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) };
+        let stricter = |a: Option<u32>, b: Option<u32>| match (a, b) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         Ok(Self {
             allow_persistent: minimum.allow_persistent && allow,
             idle: stricter(minimum.idle, idle.map(duration).transpose()?),
-            reauthenticate: stricter(minimum.reauthenticate, reauthenticate.map(duration).transpose()?),
+            reauthenticate: stricter(
+                minimum.reauthenticate,
+                reauthenticate.map(duration).transpose()?,
+            ),
             refresh_unused: minimum.refresh_unused.min(duration(unused)?),
         })
     }
@@ -64,7 +76,8 @@ impl Policy {
             idle_timeout_seconds: self.idle,
             reauthenticate_after_seconds: self.reauthenticate,
             refresh_unused_seconds: self.refresh_unused,
-            can_edit, ..Default::default()
+            can_edit,
+            ..Default::default()
         }
     }
 
@@ -86,8 +99,12 @@ mod tests {
     use super::*;
 
     fn policy() -> Policy {
-        Policy::parse(&SecuritySettings { allow_persistent_sign_in: true,
-            refresh_unused_seconds: 2592000, ..Default::default() }).unwrap()
+        Policy::parse(&SecuritySettings {
+            allow_persistent_sign_in: true,
+            refresh_unused_seconds: 2592000,
+            ..Default::default()
+        })
+        .unwrap()
     }
 
     #[test]

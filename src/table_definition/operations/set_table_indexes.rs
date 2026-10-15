@@ -1,16 +1,14 @@
-use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::db::DatabaseContext;
+use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use std::collections::{HashMap, HashSet};
 
 use crate::catalog::shared::object_naming::column_index_name;
 use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::operations::post_table_definition::{
-    is_reserved_schema, validate_column_alias, validate_profile_scope,
-    validate_table_identifier,
+    is_reserved_schema, validate_column_alias, validate_profile_scope, validate_table_identifier,
 };
-use common::proto::komp_ac::table_definition::{
-    SetTableIndexesRequest, SetTableIndexesResponse,
-};
+use common::proto::komp_ac::table_definition::{SetTableIndexesRequest, SetTableIndexesResponse};
 use sqlx::FromRow;
 use tonic::Status;
 
@@ -36,11 +34,18 @@ pub async fn set_table_indexes(
 ) -> Result<SetTableIndexesResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d00d91ff597c"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-d00d91ff597c",
+        ));
     }
-    let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
+    let table_name =
+        validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
     if request.expected_row_version < 1 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4329f0cb8921"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-4329f0cb8921",
+        ));
     }
 
     let mut seen = HashSet::new();
@@ -48,7 +53,11 @@ pub async fn set_table_indexes(
     for index in request.indexes {
         let index = validate_column_alias(&index)?;
         if !seen.insert(index.clone()) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c051a5e1c9b5", &[("v0", format!("{}", index))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-c051a5e1c9b5",
+                &[("v0", format!("{}", index))],
+            ));
         }
         requested_indexes.push(index);
     }
@@ -77,10 +86,21 @@ pub async fn set_table_indexes(
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
 
     let source = crate::catalog::shared::table_source::load(&mut *tx, table.id).await?;
-    crate::catalog::shared::features::CatalogFeatures::new(table.table_kind, &source.relation, source.storage.as_ref())
-        .require(common::proto::komp_ac::table_definition::CatalogFeature::Indexes)?;
+    crate::catalog::shared::features::CatalogFeatures::new(
+        table.table_kind,
+        &source.relation,
+        source.storage.as_ref(),
+    )
+    .require(common::proto::komp_ac::table_definition::CatalogFeature::Indexes)?;
     if table.row_revision != request.expected_row_version {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7354ec7031c8", &[("v0", format!("{}", request.expected_row_version)), ("v1", format!("{}", table.row_revision))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-7354ec7031c8",
+            &[
+                ("v0", format!("{}", request.expected_row_version)),
+                ("v1", format!("{}", table.row_revision)),
+            ],
+        ));
     }
 
     let stored_indexes = serde_json::from_value::<Vec<String>>(table.indexes).map_err(|error| {
@@ -102,20 +122,33 @@ pub async fn set_table_indexes(
     .fetch_all(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?;
-    let restrictions = crate::capabilities::registry().column_restrictions(&mut *tx, table.id).await?;
+    let restrictions = crate::capabilities::registry()
+        .column_restrictions(&mut *tx, table.id)
+        .await?;
     let columns_by_name = columns
         .iter()
         .map(|column| (column.display_name.as_str(), column))
         .collect::<HashMap<_, _>>();
     for index in &requested_indexes {
         let column = columns_by_name.get(index.as_str()).ok_or_else(|| {
-            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-25d8b0f138ea", &[("v0", format!("{}", index))])
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-25d8b0f138ea",
+                &[("v0", format!("{}", index))],
+            )
         })?;
-        let manual_index = restrictions.get(&column.id).map(|restriction| restriction.manual_index).unwrap_or_default();
+        let manual_index = restrictions
+            .get(&column.id)
+            .map(|restriction| restriction.manual_index)
+            .unwrap_or_default();
         let automatically_indexed = column.is_link
             || !manual_index.allows(stored_indexes.iter().any(|stored| stored == index));
         if automatically_indexed {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4352cf3889ba", &[("v0", format!("{}", index))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-4352cf3889ba",
+                &[("v0", format!("{}", index))],
+            ));
         }
     }
 
@@ -136,7 +169,10 @@ pub async fn set_table_indexes(
         let column = columns_by_name[display_name.as_str()];
         let sql = format!(
             "CREATE INDEX {} ON {}.{} ({})",
-            quote_identifier(&column_index_name(&resolved.table_name, &column.physical_name)),
+            quote_identifier(&column_index_name(
+                &resolved.table_name,
+                &column.physical_name
+            )),
             quote_identifier(&resolved.schema_name),
             quote_identifier(&resolved.table_name),
             quote_identifier(&column.physical_name),
@@ -145,7 +181,9 @@ pub async fn set_table_indexes(
             .execute(&mut *tx)
             .await
             .map_err(|error| {
-                crate::error::internal(format!("Failed to create index for '{display_name}': {error}"))
+                crate::error::internal(format!(
+                    "Failed to create index for '{display_name}': {error}"
+                ))
             })?;
     }
     for display_name in stored.difference(&requested) {
@@ -157,13 +195,18 @@ pub async fn set_table_indexes(
         let sql = format!(
             "DROP INDEX {}.{}",
             quote_identifier(&resolved.schema_name),
-            quote_identifier(&column_index_name(&resolved.table_name, &column.physical_name)),
+            quote_identifier(&column_index_name(
+                &resolved.table_name,
+                &column.physical_name
+            )),
         );
         sqlx::query(sqlx::AssertSqlSafe(sql))
             .execute(&mut *tx)
             .await
             .map_err(|error| {
-                crate::error::internal(format!("Failed to drop index for '{display_name}': {error}"))
+                crate::error::internal(format!(
+                    "Failed to drop index for '{display_name}': {error}"
+                ))
             })?;
     }
 
@@ -191,8 +234,4 @@ pub async fn set_table_indexes(
         indexes: requested_indexes,
         row_version,
     })
-}
-
-fn quote_identifier(identifier: &str) -> String {
-    format!(r#""{}""#, identifier.replace('"', "\"\""))
 }

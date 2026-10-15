@@ -111,7 +111,10 @@ impl ReportingService for ReportingServiceImpl {
         #[cfg(not(feature = "datafusion"))]
         {
             let _ = actor;
-            Err(crate::i18n::status(tonic::Code::Unimplemented, "server-dadcbf636b02"))
+            Err(crate::i18n::status(
+                tonic::Code::Unimplemented,
+                "server-dadcbf636b02",
+            ))
         }
     }
 

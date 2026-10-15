@@ -1,6 +1,6 @@
-use common::money::MoneyRounding;
 use crate::analytics::error::AnalyticsError;
 use crate::table_definition::operations::post_table_definition::validate_exact_identifier;
+use common::money::MoneyRounding;
 use sqlx::PgPool;
 use std::collections::HashMap;
 
@@ -77,7 +77,12 @@ pub async fn load_profile_catalog(
         .fetch_optional(db_pool)
         .await
         .map_err(|error| AnalyticsError::Internal(format!("Profile lookup failed: {}", error)))?
-        .ok_or_else(|| AnalyticsError::NotFound(crate::i18n::text_args("server-template-e927b7623722", &[("v0", format!("{}", profile_name))])))?;
+        .ok_or_else(|| {
+            AnalyticsError::NotFound(crate::i18n::text_args(
+                "server-template-e927b7623722",
+                &[("v0", format!("{}", profile_name))],
+            ))
+        })?;
 
     let table_rows = sqlx::query_as::<_, TableRow>(
         r#"
@@ -187,7 +192,8 @@ pub async fn load_profile_catalog(
 
     let mut tables = Vec::with_capacity(table_rows.len());
     for row in table_rows {
-        let source = crate::catalog::shared::table_source::load(db_pool, row.id).await
+        let source = crate::catalog::shared::table_source::load(db_pool, row.id)
+            .await
             .map_err(|error| AnalyticsError::Internal(error.to_string()))?;
         tables.push(AnalyticsTableMetadata {
             id: row.id,

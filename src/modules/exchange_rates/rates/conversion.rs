@@ -26,7 +26,10 @@ pub(crate) async fn convert_official_on_connection(
         });
     }
     let provider = source(source_id).ok_or_else(|| {
-        ExchangeRateError::InvalidRateSelection(crate::i18n::text_args("server-final-e5c35f56fff1", &[("v0", format!("{}", source_id))]))
+        ExchangeRateError::InvalidRateSelection(crate::i18n::text_args(
+            "server-final-e5c35f56fff1",
+            &[("v0", format!("{}", source_id))],
+        ))
     })?;
     let request = DirectRateRequest {
         foreign_currency,

@@ -8,7 +8,8 @@ pub async fn get_table_data_count(
     db_pool: &PgPool,
     request: GetTableDataCountRequest,
 ) -> Result<CountResponse, Status> {
-    crate::catalog::shared::table_resolution::require_data_scope(db_pool, &request.profile_name).await?;
+    crate::catalog::shared::table_resolution::require_data_scope(db_pool, &request.profile_name)
+        .await?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         db_pool,
         &request.profile_name,
@@ -23,12 +24,15 @@ pub(crate) async fn get_table_data_count_with_resolved(
     db_pool: &PgPool,
     resolved: &crate::catalog::shared::table_resolution::ResolvedTable,
 ) -> Result<CountResponse, Status> {
-    let source = crate::catalog::shared::table_source::load(db_pool, resolved.table_definition_id).await?;
+    let source =
+        crate::catalog::shared::table_source::load(db_pool, resolved.table_definition_id).await?;
     let physical_table_exists = sqlx::query_scalar::<_, bool>("SELECT to_regclass($1) IS NOT NULL")
-    .bind(source.physical_relation())
-    .fetch_one(db_pool)
-    .await
-    .map_err(|error| crate::error::internal(format!("Physical table lookup failed: {error}")))?;
+        .bind(source.physical_relation())
+        .fetch_one(db_pool)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Physical table lookup failed: {error}"))
+        })?;
     if !physical_table_exists {
         return Err(crate::error::internal(format!(
             "Physical table '{}.{}' is missing",
@@ -36,11 +40,9 @@ pub(crate) async fn get_table_data_count_with_resolved(
         )));
     }
 
-    let count = crate::tables_data::navigation_index::visible_total(
-        db_pool,
-        resolved.table_definition_id,
-    )
-    .await?;
+    let count =
+        crate::tables_data::navigation_index::visible_total(db_pool, resolved.table_definition_id)
+            .await?;
     Ok(CountResponse {
         count: i64::try_from(count)
             .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-3b2b87a472ee"))?,

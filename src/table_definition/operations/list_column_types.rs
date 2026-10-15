@@ -10,7 +10,7 @@ use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
 use crate::{
-    column_types::registry::{column_type_catalog, ColumnTypeSpec, TypeSpelling},
+    column_types::registry::{ColumnTypeSpec, TypeSpelling, column_type_catalog},
     table_definition::models::{GeneratedAliases, expand_generated_columns},
 };
 
@@ -206,13 +206,12 @@ mod tests {
     #[tokio::test]
     async fn generated_companions_are_listed_but_not_declarable() {
         let types = column_types().await;
-        for name in [
-            "phone_extension",
-            "phone_country",
-            "iban_bban",
-        ] {
+        for name in ["phone_extension", "phone_country", "iban_bban"] {
             let entry = find(&types, name);
-            assert!(!entry.declarable, "`{name}` must not be offered to a client");
+            assert!(
+                !entry.declarable,
+                "`{name}` must not be offered to a client"
+            );
             assert!(
                 !entry.sql_type.is_empty(),
                 "`{name}` still needs its SQL mapping, for describing existing columns"

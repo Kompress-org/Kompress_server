@@ -1,14 +1,15 @@
+use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use std::collections::BTreeSet;
 
+use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use common::proto::komp_ac::tables_data::{
-    ArchiveTableDataRequest, ArchiveTableDataResponse,
-    TableUpdateImpactRequest, TableUpdateImpactResponse,
+    ArchiveTableDataRequest, ArchiveTableDataResponse, TableUpdateImpactRequest,
+    TableUpdateImpactResponse,
 };
 use serde_json::Value;
 use sqlx::{Arguments, PgPool, Postgres, Row, Transaction, postgres::PgArguments};
 use tonic::Status;
 use uuid::Uuid;
-use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 
 use crate::catalog::shared::table_resolution::{
     GLOBAL_SCHEMA_NAME, ResolvedTable, require_data_scope, resolve_visible_table,
@@ -18,9 +19,13 @@ pub async fn table_update_impact(
     db_pool: &PgPool,
     request: TableUpdateImpactRequest,
 ) -> Result<TableUpdateImpactResponse, Status> {
-    let mut tx = db_pool.begin().await.map_err(internal("start impact transaction"))?;
+    let mut tx = db_pool
+        .begin()
+        .await
+        .map_err(internal("start impact transaction"))?;
     require_data_scope(&mut *tx, &request.profile_name).await?;
-    let target = resolve_visible_table(&mut *tx, &request.profile_name, &request.table_name).await?;
+    let target =
+        resolve_visible_table(&mut *tx, &request.profile_name, &request.table_name).await?;
     let version = current_version(&mut tx, &target, request.id).await?;
     let profiles = profiles_using_version(&mut tx, &target, request.id, version).await?;
     Ok(TableUpdateImpactResponse {
@@ -34,18 +39,30 @@ pub async fn archive_table_data(
     actor_id: Uuid,
 ) -> Result<ArchiveTableDataResponse, Status> {
     if request.expected_revision < 1 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a5be743ab7ed"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-a5be743ab7ed",
+        ));
     }
-    let mut tx = db_pool.begin().await.map_err(internal("start archive transaction"))?;
+    let mut tx = db_pool
+        .begin()
+        .await
+        .map_err(internal("start archive transaction"))?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
         .execute(&mut *tx)
         .await
         .map_err(internal("isolate archive transaction"))?;
     require_data_scope(&mut *tx, &request.profile_name).await?;
-    let target = resolve_visible_table(&mut *tx, &request.profile_name, &request.table_name).await?;
-    let source = crate::catalog::shared::table_source::load(&mut *tx, target.table_definition_id).await?;
-    crate::catalog::shared::features::require(&mut *tx, target.table_definition_id,
-        common::proto::komp_ac::table_definition::CatalogFeature::ArchiveRows).await?;
+    let target =
+        resolve_visible_table(&mut *tx, &request.profile_name, &request.table_name).await?;
+    let source =
+        crate::catalog::shared::table_source::load(&mut *tx, target.table_definition_id).await?;
+    crate::catalog::shared::features::require(
+        &mut *tx,
+        target.table_definition_id,
+        common::proto::komp_ac::table_definition::CatalogFeature::ArchiveRows,
+    )
+    .await?;
     let qualified_table = source.physical_relation();
     let scope = source.scope_predicate();
     let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut *tx, target.table_definition_id, &[])
@@ -77,7 +94,14 @@ pub async fn archive_table_data(
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-43bf7c34cc60"))?;
     let revision = row.try_get::<String, _>("row_revision").map_err(row_error)?.parse::<i64>().map_err(crate::error::internal)?;
     if revision != request.expected_revision {
-        return Err(super::row_stale_status(crate::i18n::text_args("server-detail-1cd51e15d842", &[("v0", format!("{}", request.id)), ("v1", format!("{}", request.expected_revision)), ("v2", format!("{}", revision))])));
+        return Err(super::row_stale_status(crate::i18n::text_args(
+            "server-detail-1cd51e15d842",
+            &[
+                ("v0", format!("{}", request.id)),
+                ("v1", format!("{}", request.expected_revision)),
+                ("v2", format!("{}", revision)),
+            ],
+        )));
     }
     let version = row.try_get::<String, _>("version").map_err(row_error)?.parse::<i64>().map_err(crate::error::internal)?;
     let mut snapshot: Value = row.try_get("snapshot").map_err(row_error)?;
@@ -92,11 +116,21 @@ pub async fn archive_table_data(
     }
     values.insert("created_at".into(), Value::String(typed.get("created_at").cloned().unwrap_or_default()));
     if let Some(storage) = &source.storage {
-        let values = snapshot.as_object_mut().ok_or_else(|| crate::error::internal("Archive snapshot is not a row"))?;
+        let values = snapshot
+            .as_object_mut()
+            .ok_or_else(|| crate::error::internal("Archive snapshot is not a row"))?;
         values.retain(|physical, _| {
-            matches!(physical.as_str(), "id" | "deleted" | "row_revision" | "version" | "created_at")
-                || storage.columns.iter().any(|column| column.physical_name == *physical)
-                || storage.links.iter().any(|link| link.version_column == *physical)
+            matches!(
+                physical.as_str(),
+                "id" | "deleted" | "row_revision" | "version" | "created_at"
+            ) || storage
+                .columns
+                .iter()
+                .any(|column| column.physical_name == *physical)
+                || storage
+                    .links
+                    .iter()
+                    .any(|link| link.version_column == *physical)
         });
     }
     let archive = sqlx::query(
@@ -173,7 +207,9 @@ pub async fn row_version_has_references(
     row_id: i64,
     version: i64,
 ) -> Result<bool, Status> {
-    Ok(!profiles_using_version(tx, target, row_id, version).await?.is_empty())
+    Ok(!profiles_using_version(tx, target, row_id, version)
+        .await?
+        .is_empty())
 }
 
 async fn profiles_using_version(
@@ -225,7 +261,10 @@ pub(crate) async fn require_archive_for_linked_table(
             .await
             .map_err(internal("check stored linked values"))?
         {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-a8f87ed39a56"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-a8f87ed39a56",
+            ));
         }
     }
     Ok(())
@@ -251,19 +290,24 @@ async fn load_incoming_links(
     .fetch_all(&mut **tx)
     .await
     .map_err(internal("load incoming links"))?;
-    rows.into_iter().map(|row| Ok(IncomingLink {
-        schema: row.try_get("schema_name").map_err(row_error)?,
-        read_source: crate::catalog::shared::table_source::from_metadata(
-            row.try_get("schema_id").map_err(row_error)?,
-            row.try_get("schema_name").map_err(row_error)?,
-            row.try_get("table_name").map_err(row_error)?,
-            row.try_get("storage").map_err(row_error)?,
-        )?.read_sql(),
-        source_is_global: row.try_get("is_global").map_err(row_error)?,
-        link_column: row.try_get("physical_name").map_err(row_error)?,
-        version_column: row.try_get("version_column_name").map_err(row_error)?,
-        has_linked_values: row.try_get("has_linked_values").map_err(row_error)?,
-    })).collect()
+    rows.into_iter()
+        .map(|row| {
+            Ok(IncomingLink {
+                schema: row.try_get("schema_name").map_err(row_error)?,
+                read_source: crate::catalog::shared::table_source::from_metadata(
+                    row.try_get("schema_id").map_err(row_error)?,
+                    row.try_get("schema_name").map_err(row_error)?,
+                    row.try_get("table_name").map_err(row_error)?,
+                    row.try_get("storage").map_err(row_error)?,
+                )?
+                .read_sql(),
+                source_is_global: row.try_get("is_global").map_err(row_error)?,
+                link_column: row.try_get("physical_name").map_err(row_error)?,
+                version_column: row.try_get("version_column_name").map_err(row_error)?,
+                has_linked_values: row.try_get("has_linked_values").map_err(row_error)?,
+            })
+        })
+        .collect()
 }
 
 async fn profiles_using_incoming_links(
@@ -327,7 +371,8 @@ async fn current_version(
     target: &ResolvedTable,
     row_id: i64,
 ) -> Result<i64, Status> {
-    let source = crate::catalog::shared::table_source::load(&mut **tx, target.table_definition_id).await?;
+    let source =
+        crate::catalog::shared::table_source::load(&mut **tx, target.table_definition_id).await?;
     let sql = format!(
         "SELECT version FROM {} current_source WHERE id = $1 AND deleted = FALSE FOR KEY SHARE",
         source.read_sql(),
@@ -338,10 +383,6 @@ async fn current_version(
         .await
         .map_err(internal("load row version"))?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-43bf7c34cc60"))
-}
-
-fn quote(identifier: &str) -> String {
-    format!(r#""{}""#, identifier.replace('"', "\"\""))
 }
 
 fn internal(context: &'static str) -> impl FnOnce(sqlx::Error) -> Status {

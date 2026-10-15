@@ -1,84 +1,225 @@
-use jiff_sqlx::ToSqlx;
-use std::sync::{Arc, Mutex};
+use super::flows::{Binding, Flow, Flows, Intent, rejected};
+use crate::{
+    auth::{
+        audit::{self, AuthEvent, AuthEventRecord},
+        rbac,
+    },
+    connection_management::{SessionId, sessions},
+};
 use common::{proto::komp_ac::ssh_auth::*, ssh_auth};
-use sqlx::{PgPool, PgConnection};
+use jiff_sqlx::ToSqlx;
+use sqlx::{PgConnection, PgPool};
+use std::sync::{Arc, Mutex};
 use tonic::{Request, Status};
 use uuid::Uuid;
-use crate::{auth::{audit::{self, AuthEvent, AuthEventRecord}, rbac}, connection_management::{sessions, SessionId}};
-use super::flows::{Binding, Flow, Flows, Intent, rejected};
 
-pub struct SshAuth { pub pool: PgPool, flows: Mutex<Flows> }
+pub struct SshAuth {
+    pub pool: PgPool,
+    flows: Mutex<Flows>,
+}
 impl SshAuth {
-    pub fn new(pool: PgPool) -> Arc<Self> { Arc::new(Self { pool, flows: Mutex::new(Flows::default()) }) }
+    pub fn new(pool: PgPool) -> Arc<Self> {
+        Arc::new(Self {
+            pool,
+            flows: Mutex::new(Flows::default()),
+        })
+    }
     fn insert(&self, flow: Flow) -> Result<Challenge, Status> {
-        self.flows.lock().map_err(crate::error::internal)?.insert(flow)
+        self.flows
+            .lock()
+            .map_err(crate::error::internal)?
+            .insert(flow)
     }
     pub fn cancel(&self, id: &str, binding: Option<Binding>) -> Result<(), Status> {
-        self.flows.lock().map_err(crate::error::internal)?.take(id, binding)?;
+        self.flows
+            .lock()
+            .map_err(crate::error::internal)?
+            .take(id, binding)?;
         Ok(())
     }
     pub async fn begin_login(&self, request: BeginLoginRequest) -> Result<Challenge, Status> {
-        if request.identifier.is_empty() || request.identifier.len() > 320 || request.fingerprint.len() != 50 { return Err(rejected()); }
-        let client = request.client.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-e74b536387cd"))?;
+        if request.identifier.is_empty()
+            || request.identifier.len() > 320
+            || request.fingerprint.len() != 50
+        {
+            return Err(rejected());
+        }
+        let client = request.client.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-e74b536387cd")
+        })?;
         sessions::validate_client(&client)?;
-        let users: Vec<(Uuid, i32)> = sqlx::query_as("SELECT id, token_epoch FROM users WHERE username = $1 OR email = $1")
-            .bind(request.identifier).fetch_all(&self.pool).await.map_err(crate::error::internal)?;
-        if users.len() != 1 { return Err(rejected()); }
+        let users: Vec<(Uuid, i32)> =
+            sqlx::query_as("SELECT id, token_epoch FROM users WHERE username = $1 OR email = $1")
+                .bind(request.identifier)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(crate::error::internal)?;
+        if users.len() != 1 {
+            return Err(rejected());
+        }
         let (user, epoch) = users[0];
-        let (key_id, text): (Uuid, String) = sqlx::query_as("SELECT id, public_key FROM auth_ssh_keys WHERE user_id = $1 AND fingerprint = $2")
-            .bind(user).bind(&request.fingerprint).fetch_optional(&self.pool).await.map_err(crate::error::internal)?.ok_or_else(rejected)?;
+        let (key_id, text): (Uuid, String) = sqlx::query_as(
+            "SELECT id, public_key FROM auth_ssh_keys WHERE user_id = $1 AND fingerprint = $2",
+        )
+        .bind(user)
+        .bind(&request.fingerprint)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(crate::error::internal)?
+        .ok_or_else(rejected)?;
         let key = ssh_auth::public_key(&text).map_err(crate::error::internal)?;
-        if ssh_auth::fingerprint(&key) != request.fingerprint { return Err(rejected()); }
-        self.insert(Flow::new(sessions::server_id(&self.pool).await?, user, epoch, key, Intent::Login { key_id, client }))
+        if ssh_auth::fingerprint(&key) != request.fingerprint {
+            return Err(rejected());
+        }
+        self.insert(Flow::new(
+            sessions::server_id(&self.pool).await?,
+            user,
+            epoch,
+            key,
+            Intent::Login { key_id, client },
+        ))
     }
-    pub async fn begin_registration(&self, request: Request<BeginRegistrationRequest>) -> Result<Challenge, Status> {
+    pub async fn begin_registration(
+        &self,
+        request: Request<BeginRegistrationRequest>,
+    ) -> Result<Challenge, Status> {
         let binding = binding(&request)?;
-        crate::auth::security_policy::authorize(&self.pool, &request, &request.get_ref().current_password, true).await?;
+        crate::auth::security_policy::authorize(
+            &self.pool,
+            &request,
+            &request.get_ref().current_password,
+            true,
+        )
+        .await?;
         let body = request.into_inner();
         let label = body.label.trim();
-        if label.is_empty() || label.len() > 120 || label.chars().any(char::is_control) { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3f4d38582cb5")); }
+        if label.is_empty() || label.len() > 120 || label.chars().any(char::is_control) {
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-3f4d38582cb5",
+            ));
+        }
         let key = ssh_auth::public_key(&body.public_key).map_err(Status::invalid_argument)?;
         let epoch: i32 = sqlx::query_scalar("SELECT token_epoch FROM users WHERE id = $1")
-            .bind(binding.user).fetch_one(&self.pool).await.map_err(crate::error::internal)?;
-        if epoch != binding.epoch { return Err(rejected()); }
-        self.insert(Flow::new(sessions::server_id(&self.pool).await?, binding.user, epoch, key,
-            Intent::Register { label: label.into(), binding }))
+            .bind(binding.user)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(crate::error::internal)?;
+        if epoch != binding.epoch {
+            return Err(rejected());
+        }
+        self.insert(Flow::new(
+            sessions::server_id(&self.pool).await?,
+            binding.user,
+            epoch,
+            key,
+            Intent::Register {
+                label: label.into(),
+                binding,
+            },
+        ))
     }
-    pub async fn begin_verification(&self, request: Request<BeginLoginRequest>) -> Result<Challenge, Status> {
+    pub async fn begin_verification(
+        &self,
+        request: Request<BeginLoginRequest>,
+    ) -> Result<Challenge, Status> {
         let actor = binding(&request)?;
-        let (key_id, text): (Uuid, String) = sqlx::query_as("SELECT id, public_key FROM auth_ssh_keys WHERE user_id = $1 AND fingerprint = $2")
-            .bind(actor.user).bind(&request.get_ref().fingerprint).fetch_optional(&self.pool).await.map_err(crate::error::internal)?.ok_or_else(rejected)?;
+        let (key_id, text): (Uuid, String) = sqlx::query_as(
+            "SELECT id, public_key FROM auth_ssh_keys WHERE user_id = $1 AND fingerprint = $2",
+        )
+        .bind(actor.user)
+        .bind(&request.get_ref().fingerprint)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(crate::error::internal)?
+        .ok_or_else(rejected)?;
         let key = ssh_auth::public_key(&text).map_err(crate::error::internal)?;
-        self.insert(Flow::new(sessions::server_id(&self.pool).await?, actor.user, actor.epoch, key, Intent::Verify { key_id, binding: actor }))
+        self.insert(Flow::new(
+            sessions::server_id(&self.pool).await?,
+            actor.user,
+            actor.epoch,
+            key,
+            Intent::Verify {
+                key_id,
+                binding: actor,
+            },
+        ))
     }
-    pub async fn finish(&self, request: FinishRequest, binding: Option<Binding>) -> Result<FinishResponse, Status> {
+    pub async fn finish(
+        &self,
+        request: FinishRequest,
+        binding: Option<Binding>,
+    ) -> Result<FinishResponse, Status> {
         // Even a malformed or rejected signature consumes this challenge.
-        let flow = self.flows.lock().map_err(crate::error::internal)?.take(&request.id, binding)?;
+        let flow = self
+            .flows
+            .lock()
+            .map_err(crate::error::internal)?
+            .take(&request.id, binding)?;
         let user = flow.user;
-        let event = match &flow.intent { Intent::Login { .. } => AuthEvent::SshKeyLogin, Intent::Register { .. } => AuthEvent::SshKeyRegistered, Intent::Verify { .. } => AuthEvent::SensitiveActionVerified };
+        let event = match &flow.intent {
+            Intent::Login { .. } => AuthEvent::SshKeyLogin,
+            Intent::Register { .. } => AuthEvent::SshKeyRegistered,
+            Intent::Verify { .. } => AuthEvent::SensitiveActionVerified,
+        };
         let result = self.finish_flow(flow, &request.signature).await;
-        let event = if result.as_ref().is_ok_and(|response| response.second_factor.is_some()) { AuthEvent::SshPrimaryVerified } else { event };
-        audit::record(&self.pool, event, result.is_ok(), AuthEventRecord::new().subject_user(user, "")).await;
+        let event = if result
+            .as_ref()
+            .is_ok_and(|response| response.second_factor.is_some())
+        {
+            AuthEvent::SshPrimaryVerified
+        } else {
+            event
+        };
+        audit::record(
+            &self.pool,
+            event,
+            result.is_ok(),
+            AuthEventRecord::new().subject_user(user, ""),
+        )
+        .await;
         result
     }
     async fn finish_flow(&self, flow: Flow, signature: &str) -> Result<FinishResponse, Status> {
         ssh_auth::verify(&flow.key, &flow.challenge, signature).map_err(|_| rejected())?;
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
-        let server: Uuid = sqlx::query_scalar("SELECT instance_id FROM server_identity WHERE singleton FOR SHARE")
-            .fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
-        if server.to_string() != flow.challenge.server_id { return Err(rejected()); }
+        let server: Uuid =
+            sqlx::query_scalar("SELECT instance_id FROM server_identity WHERE singleton FOR SHARE")
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(crate::error::internal)?;
+        if server.to_string() != flow.challenge.server_id {
+            return Err(rejected());
+        }
         let account: (i32, String, String, String, String) = sqlx::query_as(
             "SELECT token_epoch, username, role, timezone, phone_country FROM users WHERE id = $1 FOR UPDATE")
             .bind(flow.user).fetch_optional(&mut *tx).await.map_err(crate::error::internal)?.ok_or_else(rejected)?;
-        if account.0 != flow.epoch { return Err(rejected()); }
+        if account.0 != flow.epoch {
+            return Err(rejected());
+        }
         let mut response = FinishResponse::default();
         match flow.intent {
             Intent::Register { label, binding } => {
                 ensure_live(&mut tx, binding, server).await?;
-                crate::auth::security_policy::require_on(&mut tx, binding, crate::auth::security_policy::Access::Sensitive, true).await?;
-                let count: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_ssh_keys WHERE user_id = $1")
-                    .bind(flow.user).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
-                if count >= 20 { return Err(crate::i18n::status(tonic::Code::ResourceExhausted, "server-535ebbf33b11")); }
+                crate::auth::security_policy::require_on(
+                    &mut tx,
+                    binding,
+                    crate::auth::security_policy::Access::Sensitive,
+                    true,
+                )
+                .await?;
+                let count: i64 =
+                    sqlx::query_scalar("SELECT count(*) FROM auth_ssh_keys WHERE user_id = $1")
+                        .bind(flow.user)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .map_err(crate::error::internal)?;
+                if count >= 20 {
+                    return Err(crate::i18n::status(
+                        tonic::Code::ResourceExhausted,
+                        "server-535ebbf33b11",
+                    ));
+                }
                 let inserted = sqlx::query("INSERT INTO auth_ssh_keys (id, user_id, public_key, fingerprint, label, created_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (user_id, fingerprint) DO NOTHING")
                     .bind(Uuid::new_v4()).bind(flow.user).bind(flow.key.to_openssh().map_err(crate::error::internal)?)
                     .bind(flow.challenge.fingerprint).bind(label).bind(sessions::now().to_sqlx()).execute(&mut *tx).await.map_err(crate::error::internal)?;
@@ -89,7 +230,9 @@ impl SshAuth {
                 let current: Option<String> = sqlx::query_scalar("SELECT public_key FROM auth_ssh_keys WHERE id = $1 AND user_id = $2 FOR UPDATE")
                     .bind(key_id).bind(flow.user).fetch_optional(&mut *tx).await.map_err(crate::error::internal)?;
                 let expected = flow.key.to_openssh().map_err(crate::error::internal)?;
-                if current.as_deref() != Some(expected.as_str()) { return Err(rejected()); }
+                if current.as_deref() != Some(expected.as_str()) {
+                    return Err(rejected());
+                }
                 sqlx::query("UPDATE connection_sessions SET ssh_verified_at = $2, verified_ssh_key_id = $3 WHERE id = $1")
                     .bind(binding.session).bind(sessions::now().to_sqlx()).bind(key_id).execute(&mut *tx).await.map_err(crate::error::internal)?;
             }
@@ -97,15 +240,35 @@ impl SshAuth {
                 let text: String = sqlx::query_scalar("SELECT public_key FROM auth_ssh_keys WHERE id = $1 AND user_id = $2 FOR UPDATE")
                     .bind(key_id).bind(flow.user).fetch_optional(&mut *tx).await.map_err(crate::error::internal)?.ok_or_else(rejected)?;
                 let current = ssh_auth::public_key(&text).map_err(crate::error::internal)?;
-                if current.key_data() != flow.key.key_data() { return Err(rejected()); }
-                if let Some(second_factor) = crate::auth::totp::begin_login_on(&mut tx, flow.user, flow.epoch, Some(client.clone()), Some(key_id)).await? {
-                    tx.commit().await.map_err(crate::error::internal)?;
-                    return Ok(FinishResponse { user_id: flow.user.to_string(), second_factor: Some(second_factor), ..Default::default() });
+                if current.key_data() != flow.key.key_data() {
+                    return Err(rejected());
                 }
-                let mut session = sessions::issue_on(&mut tx, flow.user, flow.epoch, Some(client)).await?;
-                sqlx::query("INSERT INTO auth_ssh_key_sessions (session_id, key_id) VALUES ($1, $2)")
-                    .bind(Uuid::parse_str(&session.session_id).map_err(crate::error::internal)?).bind(key_id)
-                    .execute(&mut *tx).await.map_err(crate::error::internal)?;
+                if let Some(second_factor) = crate::auth::totp::begin_login_on(
+                    &mut tx,
+                    flow.user,
+                    flow.epoch,
+                    Some(client.clone()),
+                    Some(key_id),
+                )
+                .await?
+                {
+                    tx.commit().await.map_err(crate::error::internal)?;
+                    return Ok(FinishResponse {
+                        user_id: flow.user.to_string(),
+                        second_factor: Some(second_factor),
+                        ..Default::default()
+                    });
+                }
+                let mut session =
+                    sessions::issue_on(&mut tx, flow.user, flow.epoch, Some(client)).await?;
+                sqlx::query(
+                    "INSERT INTO auth_ssh_key_sessions (session_id, key_id) VALUES ($1, $2)",
+                )
+                .bind(Uuid::parse_str(&session.session_id).map_err(crate::error::internal)?)
+                .bind(key_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(crate::error::internal)?;
                 sqlx::query("UPDATE auth_ssh_keys SET last_used_at = $2 WHERE id = $1")
                     .bind(key_id).bind(sessions::now().to_sqlx()).execute(&mut *tx).await.map_err(crate::error::internal)?;
                 sessions::authenticated_on(&mut tx, flow.user, flow.epoch, &mut session, Some(key_id)).await?;
@@ -116,16 +279,35 @@ impl SshAuth {
         tx.commit().await.map_err(crate::error::internal)?;
         Ok(response)
     }
-    async fn target<T>(&self, request: &Request<T>, requested: &str) -> Result<(Uuid, String, String), Status> {
+    async fn target<T>(
+        &self,
+        request: &Request<T>,
+        requested: &str,
+    ) -> Result<(Uuid, String, String), Status> {
         let actor = binding(request)?.user;
-        let target = if requested.is_empty() { actor } else { Uuid::parse_str(requested).map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-d443b8d06e43"))? };
+        let target = if requested.is_empty() {
+            actor
+        } else {
+            Uuid::parse_str(requested).map_err(|_| {
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-d443b8d06e43")
+            })?
+        };
         let actor_role = rbac::role_of(&self.pool, request).await?;
         let target_role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
-            .bind(target).fetch_optional(&self.pool).await.map_err(crate::error::internal)?.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-4a1793e9900c"))?;
+            .bind(target)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(crate::error::internal)?
+            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-4a1793e9900c"))?;
         if target != actor {
             crate::auth::security_policy::require(&self.pool, request).await?;
             rbac::authorize_area(&self.pool, request, rbac::area::USER).await?;
-            if !rbac::outranks(&actor_role, &target_role) { return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-9fafc5181cef")); }
+            if !rbac::outranks(&actor_role, &target_role) {
+                return Err(crate::i18n::status(
+                    tonic::Code::PermissionDenied,
+                    "server-9fafc5181cef",
+                ));
+            }
         }
         Ok((target, actor_role, target_role))
     }
@@ -136,46 +318,115 @@ impl SshAuth {
         Ok(KeyList { keys: rows.into_iter().map(|(id, label, fingerprint, created_at_unix_seconds, last_used_at_unix_seconds)| KeyInfo {
             id: id.to_string(), label, fingerprint, created_at_unix_seconds: created_at_unix_seconds.to_jiff().as_second(), last_used_at_unix_seconds: last_used_at_unix_seconds.map(|time| time.to_jiff().as_second()) }).collect() })
     }
-    pub async fn remove(&self, request: Request<RemoveKeyRequest>) -> Result<RemoveKeyResponse, Status> {
+    pub async fn remove(
+        &self,
+        request: Request<RemoveKeyRequest>,
+    ) -> Result<RemoveKeyResponse, Status> {
         let actor = binding(&request)?;
-        let (target, actor_role, target_role) = self.target(&request, &request.get_ref().user_id).await?;
-        crate::auth::security_policy::authorize(&self.pool, &request, &request.get_ref().current_password, false).await?;
-        let id = Uuid::parse_str(&request.get_ref().id).map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-7f1deb105690"))?;
+        let (target, actor_role, target_role) =
+            self.target(&request, &request.get_ref().user_id).await?;
+        crate::auth::security_policy::authorize(
+            &self.pool,
+            &request,
+            &request.get_ref().current_password,
+            false,
+        )
+        .await?;
+        let id = Uuid::parse_str(&request.get_ref().id).map_err(|_| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-7f1deb105690")
+        })?;
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
-        let server: Uuid = sqlx::query_scalar("SELECT instance_id FROM server_identity WHERE singleton FOR SHARE")
-            .fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
+        let server: Uuid =
+            sqlx::query_scalar("SELECT instance_id FROM server_identity WHERE singleton FOR SHARE")
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(crate::error::internal)?;
         let users: Vec<(Uuid, i32, String)> = sqlx::query_as("SELECT id, token_epoch, role FROM users WHERE id = $1 OR id = $2 ORDER BY id FOR UPDATE")
             .bind(actor.user).bind(target).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
-        if !users.iter().any(|(id, epoch, role)| *id == actor.user && *epoch == actor.epoch && role == &actor_role)
-            || !users.iter().any(|(id, _, role)| *id == target && role == &target_role) { return Err(rejected()); }
+        if !users.iter().any(|(id, epoch, role)| {
+            *id == actor.user && *epoch == actor.epoch && role == &actor_role
+        }) || !users
+            .iter()
+            .any(|(id, _, role)| *id == target && role == &target_role)
+        {
+            return Err(rejected());
+        }
         ensure_live(&mut tx, actor, server).await?;
-        crate::auth::security_policy::require_on(&mut tx, actor, crate::auth::security_policy::Access::Sensitive, false).await?;
+        crate::auth::security_policy::require_on(
+            &mut tx,
+            actor,
+            crate::auth::security_policy::Access::Sensitive,
+            false,
+        )
+        .await?;
         if target == actor.user {
-            let other_keys: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM auth_ssh_keys WHERE user_id = $1 AND id <> $2)")
-                .bind(target).bind(id).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
-            if !other_keys { crate::auth::security_policy::ensure_removal(&mut tx, target, common::proto::komp_ac::auth::AuthenticationMethod::Ssh).await?; }
+            let other_keys: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM auth_ssh_keys WHERE user_id = $1 AND id <> $2)",
+            )
+            .bind(target)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(crate::error::internal)?;
+            if !other_keys {
+                crate::auth::security_policy::ensure_removal(
+                    &mut tx,
+                    target,
+                    common::proto::komp_ac::auth::AuthenticationMethod::Ssh,
+                )
+                .await?;
+            }
         }
         let current_session_revoked: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM auth_ssh_key_sessions WHERE session_id = $1 AND key_id = $2) OR EXISTS (SELECT 1 FROM connection_sessions WHERE id = $1 AND verified_ssh_key_id = $2)")
             .bind(actor.session).bind(id).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
         sqlx::query("UPDATE connection_sessions SET revoked_at = COALESCE(revoked_at, $3) WHERE user_id = $2 AND (id IN (SELECT session_id FROM auth_ssh_key_sessions WHERE key_id = $1) OR verified_ssh_key_id = $1)")
             .bind(id).bind(target).bind(sessions::now().to_sqlx()).execute(&mut *tx).await.map_err(crate::error::internal)?;
         let deleted = sqlx::query("DELETE FROM auth_ssh_keys WHERE id = $1 AND user_id = $2")
-            .bind(id).bind(target).execute(&mut *tx).await.map_err(crate::error::internal)?;
-        if deleted.rows_affected() != 1 { return Err(crate::i18n::status(tonic::Code::NotFound, "server-fc8fee6d1fa0")); }
+            .bind(id)
+            .bind(target)
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::error::internal)?;
+        if deleted.rows_affected() != 1 {
+            return Err(crate::i18n::status(
+                tonic::Code::NotFound,
+                "server-fc8fee6d1fa0",
+            ));
+        }
         tx.commit().await.map_err(crate::error::internal)?;
-        audit::succeeded(&self.pool, AuthEvent::SshKeyRemoved, AuthEventRecord::new().actor(actor.user, actor_role).subject_user(target, "").detail(id.to_string())).await;
-        Ok(RemoveKeyResponse { current_session_revoked })
+        audit::succeeded(
+            &self.pool,
+            AuthEvent::SshKeyRemoved,
+            AuthEventRecord::new()
+                .actor(actor.user, actor_role)
+                .subject_user(target, "")
+                .detail(id.to_string()),
+        )
+        .await;
+        Ok(RemoveKeyResponse {
+            current_session_revoked,
+        })
     }
 }
 pub fn binding<T>(request: &Request<T>) -> Result<Binding, Status> {
     let claims = rbac::claims(request)?;
-    let session = request.extensions().get::<SessionId>().ok_or_else(rejected)?.0;
-    Ok(Binding { user: claims.sub, epoch: claims.epoch, session })
+    let session = request
+        .extensions()
+        .get::<SessionId>()
+        .ok_or_else(rejected)?
+        .0;
+    Ok(Binding {
+        user: claims.sub,
+        epoch: claims.epoch,
+        session,
+    })
 }
 async fn ensure_live(connection: &mut PgConnection, binding: Binding, server: Uuid) -> Result<(), Status> {
     let live: Option<Uuid> = sqlx::query_scalar("SELECT id FROM connection_sessions WHERE id = $1 AND user_id = $2 AND epoch = $3 AND server_id = $4 AND revoked_at IS NULL AND expires_at > $5 AND (idle_seconds IS NULL OR last_activity_at + make_interval(secs => idle_seconds::DOUBLE PRECISION) > $5) FOR SHARE")
         .bind(binding.session).bind(binding.user).bind(binding.epoch).bind(server).bind(sessions::now().to_sqlx())
         .fetch_optional(connection).await.map_err(crate::error::internal)?;
-    if live.is_none() { return Err(rejected()); }
+    if live.is_none() {
+        return Err(rejected());
+    }
     Ok(())
 }

@@ -31,9 +31,18 @@ pub(super) async fn setup(pool: &PgPool) -> (OperationContext<'static>, wire::Cr
     save(pool, actor, settings_request("inventory_first", "EUR"))
         .await
         .unwrap();
-    let schema: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'inventory_first'").fetch_one(pool).await.unwrap();
+    let schema: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'inventory_first'")
+        .fetch_one(pool)
+        .await
+        .unwrap();
     let mut tx = pool.begin().await.unwrap();
-    crate::quantity_ledger::provision_quantity_ledger_system_table(&mut tx, schema, "inventory_first").await.unwrap();
+    crate::quantity_ledger::provision_quantity_ledger_system_table(
+        &mut tx,
+        schema,
+        "inventory_first",
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     sqlx::query("CREATE SCHEMA IF NOT EXISTS inventory_first")
         .execute(pool)
@@ -44,13 +53,19 @@ pub(super) async fn setup(pool: &PgPool) -> (OperationContext<'static>, wire::Cr
         td::PostTableDefinitionRequest {
             profile_name: "inventory_first".into(),
             table_name: "items".into(),
-            columns: vec![td::ColumnDefinition {
-                name: "Label".into(),
-                field_type: "text".into(),
-                ..Default::default()
-            }, td::ColumnDefinition {
-                name: "stock".into(), field_type: "numeric".into(), quantity_ledger: true, ..Default::default()
-            }],
+            columns: vec![
+                td::ColumnDefinition {
+                    name: "Label".into(),
+                    field_type: "text".into(),
+                    ..Default::default()
+                },
+                td::ColumnDefinition {
+                    name: "stock".into(),
+                    field_type: "numeric".into(),
+                    quantity_ledger: true,
+                    ..Default::default()
+                },
+            ],
             row_display_columns: vec!["Label".into()],
             ..Default::default()
         },
@@ -166,7 +181,8 @@ async fn public_stock_flow_creates_previews_posts_and_explains_corrected_and_rec
             request_key: Uuid::new_v4().to_string(),
             kind: wire::OperationKind::Movements as i32,
             reason: "Receive and deliver".into(),
-            pools: vec![wire::PoolChange { corrections: vec![],
+            pools: vec![wire::PoolChange {
+                corrections: vec![],
                 pool_id: stock.id.clone(),
                 entries: vec![
                     entry("2026-01-01", "10", Some("50")),
@@ -196,7 +212,8 @@ async fn public_stock_flow_creates_previews_posts_and_explains_corrected_and_rec
             request_key: Uuid::new_v4().to_string(),
             kind: wire::OperationKind::AcceptCosts as i32,
             reason: "Final freight cost".into(),
-            pools: vec![wire::PoolChange { corrections: vec![],
+            pools: vec![wire::PoolChange {
+                corrections: vec![],
                 pool_id: stock.id.clone(),
                 entries: vec![],
                 costs: vec![wire::CostCorrection {
@@ -281,7 +298,13 @@ async fn public_opening_adoption_attaches_existing_quantity_without_reposting_it
     let (actor, mut creation) = setup(&pool).await;
     let mut missing_source = creation.clone();
     missing_source.ledger_name.clear();
-    assert_eq!(api::create_pool(&pool, &actor, missing_source).await.unwrap_err().code(), tonic::Code::InvalidArgument);
+    assert_eq!(
+        api::create_pool(&pool, &actor, missing_source)
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::InvalidArgument
+    );
     let mut tx = pool.begin().await.unwrap();
     crate::quantity_ledger::ledger::post_quantity_entry_in_transaction(
         &mut tx,
@@ -324,7 +347,8 @@ async fn public_opening_adoption_attaches_existing_quantity_without_reposting_it
             request_key: Uuid::new_v4().to_string(),
             kind: wire::OperationKind::Opening as i32,
             reason: "Existing quantities with opening cost".into(),
-            pools: vec![wire::PoolChange { corrections: vec![],
+            pools: vec![wire::PoolChange {
+                corrections: vec![],
                 pool_id: stock.id,
                 entries: vec![opening],
                 costs: vec![],

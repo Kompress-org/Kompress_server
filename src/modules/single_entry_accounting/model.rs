@@ -3,8 +3,8 @@ use jiff::civil::Date;
 use rust_decimal::Decimal;
 use tonic::Status;
 
-use crate::column_types::money::{parse_decimal_exact, require_iso_currency_code};
 use crate::column_types::money::{IsoMoney, MoneyCalculation, money_from_decimal, round_money};
+use crate::column_types::money::{parse_decimal_exact, require_iso_currency_code};
 use crate::column_types::money_calculation::exact_add;
 
 pub(super) trait StoredChoice: Sized + Copy {
@@ -35,6 +35,8 @@ stored_choice!(ObligationKind { Receivable => "receivable", Payable => "payable"
 stored_choice!(ClassBook { Register => "register", Receivable => "receivable", Payable => "payable" });
 stored_choice!(RevaluationMode { Manual => "manual", Automatic => "automatic", NotApplicable => "not_applicable" });
 stored_choice!(RatePolicy { Published => "published", Saved => "saved" });
+stored_choice!(Statement { IncomeAndExpenses => "income_and_expenses", AssetsAndLiabilities => "assets_and_liabilities" });
+stored_choice!(LineSection { Income => "income", Expense => "expense", Asset => "asset", Liability => "liability" });
 
 pub(super) fn choice<T: TryFrom<i32>>(value: i32, label: &str) -> Result<T, Status> {
     if value == 0 {
@@ -97,91 +99,68 @@ pub(super) fn currency_amount(value: &str, currency: &str) -> Result<Decimal, St
     Ok(amount)
 }
 
-pub(super) fn eur(value: &str) -> Result<Decimal, Status> {
-    currency_amount(value, "EUR")
-}
-
 pub(super) fn money(value: Decimal, currency: &str) -> Result<IsoMoney, Status> {
     money_from_decimal(value, currency).map_err(Status::invalid_argument)
 }
 
-pub(super) fn add(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
-    Ok(*money(left, "EUR")?.add(money(right, "EUR")?).map_err(Status::out_of_range)?.amount())
+pub(super) fn add(left: Decimal, right: Decimal, currency: &str) -> Result<Decimal, Status> {
+    Ok(*money(left, currency)?
+        .add(money(right, currency)?)
+        .map_err(Status::out_of_range)?
+        .amount())
 }
 
-pub(super) fn subtract(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
-    Ok(*money(left, "EUR")?.sub(money(right, "EUR")?).map_err(Status::out_of_range)?.amount())
+pub(super) fn subtract(left: Decimal, right: Decimal, currency: &str) -> Result<Decimal, Status> {
+    Ok(*money(left, currency)?
+        .sub(money(right, currency)?)
+        .map_err(Status::out_of_range)?
+        .amount())
+}
+
+/// Whether two values in a currency are equal at its precision.
+pub(super) fn same(left: Decimal, right: Decimal, currency: &str) -> Result<bool, Status> {
+    money(left, currency)?
+        .eq(&money(right, currency)?)
+        .map_err(Status::out_of_range)
 }
 
 pub(super) fn add_quantity(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
-    exact_add(left, right).ok_or_else(|| Status::out_of_range("Single-entry quantity exceeds supported precision"))
+    exact_add(left, right)
+        .ok_or_else(|| Status::out_of_range("Single-entry quantity exceeds supported precision"))
 }
 
-pub(super) fn converted(amount: Decimal, currency: &str, rate: Decimal) -> Result<Decimal, Status> {
+/// The value of an amount in the accounting currency at a rate in
+/// accounting currency per unit of the amount's currency.
+pub(super) fn converted(
+    amount: Decimal,
+    currency: &str,
+    accounting: &str,
+    rate: Decimal,
+) -> Result<Decimal, Status> {
     if rate <= Decimal::ZERO {
         return Err(Status::invalid_argument(
-            "The EUR exchange rate must be positive",
+            "The exchange rate must be positive",
         ));
     }
     let source = money(amount, currency)?;
-    let converted = if currency == "EUR" {
-        if rate != Decimal::ONE { return Err(Status::invalid_argument("The exchange rate for EUR must be one")); }
+    let converted = if currency == accounting {
+        if rate != Decimal::ONE {
+            return Err(Status::invalid_argument(
+                "The exchange rate of the accounting currency is one",
+            ));
+        }
         source
     } else {
-        MoneyCalculation::convert(source, source.currency(), rusty_money::iso::EUR, rate, Decimal::ONE)
-            .and_then(|value| value.finish(common::money::MoneyRounding::HalfUp)).map_err(Status::out_of_range)?
+        let target = require_iso_currency_code(accounting).map_err(Status::invalid_argument)?;
+        MoneyCalculation::convert(source, source.currency(), target, rate, Decimal::ONE)
+            .and_then(|value| value.finish(common::money::MoneyRounding::HalfUp))
+            .map_err(Status::out_of_range)?
     };
-    Ok(*round_money(converted, common::proto::komp_ac::table_definition::MoneyRounding::HalfUp).amount())
-}
-
-/// The statement line an income or expense category feeds, or `None` when it
-/// stays outside the tax base.
-pub(super) fn category_statement_item(kind: api::CategoryKind, value: i32) -> Result<Option<api::StatementItem>, Status> {
-    use api::StatementItem as Item;
-    if value == Item::Unspecified as i32 {
-        return Ok(None);
-    }
-    let item: Item = choice(value, "statement item")?;
-    let valid = match kind {
-        api::CategoryKind::Income => matches!(item, Item::GoodsSales | Item::ProductsAndServices | Item::OtherIncome),
-        api::CategoryKind::Expense => matches!(
-            item,
-            Item::StockPurchases | Item::Services | Item::Wages | Item::InsuranceAndContributions
-                | Item::SocialFundExpense | Item::OtherExpense
-        ),
-        api::CategoryKind::Unspecified => false,
-    };
-    if !valid {
-        return Err(Status::invalid_argument(
-            "An income category feeds an income line and an expense category an expense line of the statement",
-        ));
-    }
-    Ok(Some(item))
-}
-
-/// The statement line the items of a class feed. Register items may be
-/// assets or liabilities; receivables and payables stay on their own side.
-pub(super) fn class_statement_item(book: api::ClassBook, value: i32) -> Result<api::StatementItem, Status> {
-    use api::StatementItem as Item;
-    let item: Item = choice(value, "statement item")?;
-    let valid = match book {
-        api::ClassBook::Register => matches!(
-            item,
-            Item::TangibleAssets | Item::IntangibleAssets | Item::FinancialAssets | Item::InventoryMaterials
-                | Item::InventoryGoods | Item::InventoryOther | Item::Cash | Item::OtherShortTermFinancialAssets
-                | Item::Receivables | Item::Payables | Item::ActiveValuationAdjustment
-                | Item::PassiveValuationAdjustment | Item::Provisions
-        ),
-        api::ClassBook::Receivable => matches!(item, Item::Receivables | Item::FinancialAssets | Item::OtherShortTermFinancialAssets),
-        api::ClassBook::Payable => matches!(item, Item::Payables | Item::Loans),
-        api::ClassBook::Unspecified => false,
-    };
-    if !valid {
-        return Err(Status::invalid_argument(
-            "The statement line must suit the class's register, receivables or payables",
-        ));
-    }
-    Ok(item)
+    Ok(*round_money(
+        converted,
+        common::proto::komp_ac::table_definition::MoneyRounding::HalfUp,
+    )
+    .amount())
 }
 
 #[cfg(test)]
@@ -192,47 +171,58 @@ mod tests {
     fn boundaries_reject_unknown_choices_and_fractional_cents() {
         assert!(choice::<api::CategoryKind>(999, "category kind").is_err());
         assert!(choice::<api::CategoryKind>(0, "category kind").is_err());
-        assert!(eur("0.001").is_err());
+        assert!(currency_amount("0.001", "EUR").is_err());
         assert!(currency_amount("0.5", "JPY").is_err());
         assert!(id("9007199254740993", "record").is_ok());
         assert!(id("9223372036854775808", "record").is_err());
-        assert!(converted(Decimal::MAX, "USD", Decimal::from(2)).is_err());
+        assert!(converted(Decimal::MAX, "USD", "EUR", Decimal::from(2)).is_err());
     }
 
     #[test]
-    fn native_exchange_values_signed_foreign_amounts_in_eur() {
+    fn native_exchange_values_signed_foreign_amounts_in_accounting_currency() {
         use rust_decimal_macros::dec;
-        assert_eq!(converted(dec!(100), "USD", dec!(0.85)).unwrap(), dec!(85));
-        assert_eq!(converted(dec!(-100), "USD", dec!(0.85)).unwrap(), dec!(-85));
-        assert_eq!(converted(dec!(100), "JPY", dec!(0.0065)).unwrap(), dec!(0.65));
-        assert_eq!(converted(dec!(1.001), "KWD", dec!(0.1)).unwrap(), dec!(0.10));
-        assert_eq!(converted(dec!(10), "EUR", Decimal::ONE).unwrap(), dec!(10));
-        assert!(converted(dec!(10), "EUR", dec!(2)).is_err());
-        assert!(converted(dec!(10), "USD", Decimal::ZERO).is_err());
-        assert!(converted(dec!(10), "AAA", Decimal::ONE).is_err());
+        assert_eq!(
+            converted(dec!(100), "USD", "EUR", dec!(0.85)).unwrap(),
+            dec!(85)
+        );
+        assert_eq!(
+            converted(dec!(-100), "USD", "EUR", dec!(0.85)).unwrap(),
+            dec!(-85)
+        );
+        assert_eq!(
+            converted(dec!(100), "JPY", "EUR", dec!(0.0065)).unwrap(),
+            dec!(0.65)
+        );
+        assert_eq!(
+            converted(dec!(1.001), "KWD", "EUR", dec!(0.1)).unwrap(),
+            dec!(0.10)
+        );
+        assert_eq!(
+            converted(dec!(10), "EUR", "EUR", Decimal::ONE).unwrap(),
+            dec!(10)
+        );
+        assert!(converted(dec!(10), "EUR", "EUR", dec!(2)).is_err());
+        assert!(converted(dec!(10), "USD", "EUR", Decimal::ZERO).is_err());
+        assert!(converted(dec!(10), "AAA", "EUR", Decimal::ONE).is_err());
     }
 
     #[test]
-    fn categories_feed_only_statement_lines_of_their_own_side() {
-        use api::{CategoryKind as Kind, StatementItem as Item};
-        assert_eq!(category_statement_item(Kind::Income, 0).unwrap(), None);
-        assert_eq!(category_statement_item(Kind::Expense, Item::Services as i32).unwrap(), Some(Item::Services));
-        assert_eq!(category_statement_item(Kind::Income, Item::OtherIncome as i32).unwrap(), Some(Item::OtherIncome));
-        assert!(category_statement_item(Kind::Income, Item::Services as i32).is_err());
-        assert!(category_statement_item(Kind::Expense, Item::TotalExpense as i32).is_err());
-        assert!(category_statement_item(Kind::Expense, Item::Cash as i32).is_err());
-        assert!(category_statement_item(Kind::Income, 999).is_err());
-    }
-
-    #[test]
-    fn classes_feed_only_statement_lines_of_their_book() {
-        use api::{ClassBook as Book, StatementItem as Item};
-        assert_eq!(class_statement_item(Book::Register, Item::Provisions as i32).unwrap(), Item::Provisions);
-        assert_eq!(class_statement_item(Book::Register, Item::Payables as i32).unwrap(), Item::Payables);
-        assert_eq!(class_statement_item(Book::Payable, Item::Loans as i32).unwrap(), Item::Loans);
-        assert!(class_statement_item(Book::Receivable, Item::Loans as i32).is_err());
-        assert!(class_statement_item(Book::Payable, Item::Receivables as i32).is_err());
-        assert!(class_statement_item(Book::Register, Item::Services as i32).is_err());
-        assert!(class_statement_item(Book::Register, 0).is_err(), "a class always names its statement line");
+    fn values_follow_the_accounting_currency() {
+        use rust_decimal_macros::dec;
+        assert_eq!(
+            converted(dec!(10), "EUR", "CZK", dec!(25.123)).unwrap(),
+            dec!(251.23)
+        );
+        assert_eq!(
+            converted(dec!(3), "USD", "JPY", dec!(150.4)).unwrap(),
+            dec!(451)
+        );
+        assert_eq!(
+            converted(dec!(10), "CZK", "CZK", Decimal::ONE).unwrap(),
+            dec!(10)
+        );
+        assert!(add(dec!(1.5), dec!(1), "JPY").is_err());
+        assert_eq!(add(dec!(1.5), dec!(1), "EUR").unwrap(), dec!(2.5));
+        assert!(same(dec!(2.50), dec!(2.5), "EUR").unwrap());
     }
 }

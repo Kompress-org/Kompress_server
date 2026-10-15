@@ -1,7 +1,6 @@
 use jiff_sqlx::ToSqlx;
 mod diagnostics;
 
-use server::db::DatabaseContext;
 use common::proto::komp_ac::auth::{
     ChangePasswordRequest, LoginRequest, LogoutRequest, RegisterRequest, ResetUserPasswordRequest,
     RevokeUserSessionsRequest,
@@ -13,6 +12,7 @@ use server::auth::handlers::register::register;
 use server::auth::handlers::sessions::{logout as logout_handler, revoke_user_sessions};
 use server::auth::{jwt::Claims, rbac, sessions};
 use server::connection_management::{SessionId, sessions as device_sessions};
+use server::db::DatabaseContext;
 use tonic::{Code, Request};
 use uuid::Uuid;
 
@@ -171,11 +171,13 @@ async fn a_login_with_the_wrong_password_names_the_account() {
 async fn a_passwordless_builtin_user_can_set_a_password() {
     let pool = setup_isolated_db().await;
     ensure_jwt();
-    let user_id = sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE username = 'superadmin'")
-        .fetch_one(&pool)
+    let user_id =
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE username = 'superadmin'")
+            .fetch_one(&pool)
+            .await
+            .expect("seeded superadmin must exist");
+    let session = device_sessions::issue(&pool, user_id, 0, None)
         .await
-        .expect("seeded superadmin must exist");
-    let session = device_sessions::issue(&pool, user_id, 0, None).await
         .expect("the user must have a device session");
     let mut request = authenticated_request(
         user_id,
@@ -185,19 +187,20 @@ async fn a_passwordless_builtin_user_can_set_a_password() {
             new_password_confirmation: "new superadmin password".to_string(),
         },
     );
-    request.extensions_mut().insert(SessionId(Uuid::parse_str(&session.session_id).unwrap()));
+    request
+        .extensions_mut()
+        .insert(SessionId(Uuid::parse_str(&session.session_id).unwrap()));
 
     change_password(&pool, request)
-    .await
-    .expect("the passwordless superadmin must be able to set a password");
+        .await
+        .expect("the passwordless superadmin must be able to set a password");
 
-    let password_hash = sqlx::query_scalar::<_, String>(
-        "SELECT password_hash FROM users WHERE id = $1",
-    )
-    .bind(user_id)
-    .fetch_one(&pool)
-    .await
-    .expect("the new password hash must be stored");
+    let password_hash =
+        sqlx::query_scalar::<_, String>("SELECT password_hash FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_one(&pool)
+            .await
+            .expect("the new password hash must be stored");
     assert!(
         server::auth::identity::verify_password("new superadmin password", &password_hash)
             .await
@@ -277,13 +280,12 @@ async fn an_admin_can_reset_a_lower_ranked_users_password() {
     .await
     .expect("admin must be able to reset a guest password");
 
-    let password_hash = sqlx::query_scalar::<_, String>(
-        "SELECT password_hash FROM users WHERE id = $1",
-    )
-    .bind(target_id)
-    .fetch_one(&pool)
-    .await
-    .expect("the reset password hash must be stored");
+    let password_hash =
+        sqlx::query_scalar::<_, String>("SELECT password_hash FROM users WHERE id = $1")
+            .bind(target_id)
+            .fetch_one(&pool)
+            .await
+            .expect("the reset password hash must be stored");
     assert!(
         server::auth::identity::verify_password("reset password", &password_hash)
             .await
@@ -359,8 +361,11 @@ async fn an_identifier_matching_two_accounts_is_rejected() {
 #[tokio::test]
 async fn registration_rejects_cross_namespace_identity_collisions() {
     let pool = setup_isolated_db().await;
-    let suffix = Uuid::new_v4();
-    let username = format!("existing-{suffix}");
+    // Short enough that `existing-{suffix}@example.test` fits the username limit.
+    let mut suffix = Uuid::new_v4().simple().to_string();
+    suffix.truncate(8);
+    // Email-shaped, so reusing it as a new email passes format validation.
+    let username = format!("existing-{suffix}@other.test");
     let email = format!("existing-{suffix}@example.test");
 
     sqlx::query(
@@ -474,25 +479,27 @@ async fn changing_a_password_keeps_the_current_session_and_revokes_other_devices
     // The seeded superadmin starts without a password, so the current-password
     // check passes on an empty string and the test spends no bcrypt capacity
     // setting a fixture up.
-    let user_id = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM users WHERE username = 'superadmin'",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("seeded superadmin must exist");
+    let user_id =
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE username = 'superadmin'")
+            .fetch_one(&pool)
+            .await
+            .expect("seeded superadmin must exist");
 
     let epoch = epoch_of(&pool, user_id).await;
-    let current = device_sessions::issue(&pool, user_id, epoch, None).await.unwrap();
-    let other = device_sessions::issue(&pool, user_id, epoch, None).await.unwrap();
+    let current = device_sessions::issue(&pool, user_id, epoch, None)
+        .await
+        .unwrap();
+    let other = device_sessions::issue(&pool, user_id, epoch, None)
+        .await
+        .unwrap();
     let current_id = Uuid::parse_str(&current.session_id).unwrap();
     let other_id = Uuid::parse_str(&other.session_id).unwrap();
     let server_id = Uuid::parse_str(&current.server_id).unwrap();
-    let unaffected_user = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM users WHERE username = 'admin'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let unaffected_user =
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE username = 'admin'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     for (token_hash, pending_user) in [
         (vec![1_u8; 32], user_id),
         (vec![2_u8; 32], user_id),
@@ -521,24 +528,33 @@ async fn changing_a_password_keeps_the_current_session_and_revokes_other_devices
     request.extensions_mut().insert(SessionId(current_id));
 
     change_password(&pool, request)
-    .await
-    .expect("the current password must be accepted");
+        .await
+        .expect("the current password must be accepted");
 
     assert_eq!(epoch_of(&pool, user_id).await, epoch);
-    let remaining_challenges = sqlx::query_scalar::<_, Uuid>(
-        "SELECT user_id FROM auth_totp_challenges",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
+    let remaining_challenges =
+        sqlx::query_scalar::<_, Uuid>("SELECT user_id FROM auth_totp_challenges")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
     assert_eq!(remaining_challenges, vec![unaffected_user]);
     let current_claims = server::auth::jwt::validate_session_token(&current.access_token).unwrap();
     let other_claims = server::auth::jwt::validate_session_token(&other.access_token).unwrap();
-    device_sessions::ensure_live(&pool, &current_claims).await.unwrap();
-    let error = device_sessions::ensure_live(&pool, &other_claims).await.unwrap_err();
+    device_sessions::ensure_live(&pool, &current_claims)
+        .await
+        .unwrap();
+    let error = device_sessions::ensure_live(&pool, &other_claims)
+        .await
+        .unwrap_err();
     assert_eq!(error.code(), Code::Unauthenticated);
-    device_sessions::refresh(&pool, current_id, server_id, &current.refresh_token).await.unwrap();
-    assert!(device_sessions::refresh(&pool, other_id, server_id, &other.refresh_token).await.is_err());
+    device_sessions::refresh(&pool, current_id, server_id, &current.refresh_token)
+        .await
+        .unwrap();
+    assert!(
+        device_sessions::refresh(&pool, other_id, server_id, &other.refresh_token)
+            .await
+            .is_err()
+    );
 }
 
 /// An administrator resetting a password is locking someone out, so the sessions
@@ -606,16 +622,32 @@ async fn logging_out_ends_only_the_current_device_and_is_recorded() {
 
     ensure_jwt();
     let epoch = epoch_of(&pool, user_id).await;
-    let phone = server::connection_management::sessions::issue(&pool, user_id, epoch, None).await.unwrap();
-    let laptop = server::connection_management::sessions::issue(&pool, user_id, epoch, None).await.unwrap();
+    let phone = server::connection_management::sessions::issue(&pool, user_id, epoch, None)
+        .await
+        .unwrap();
+    let laptop = server::connection_management::sessions::issue(&pool, user_id, epoch, None)
+        .await
+        .unwrap();
     let phone_claims = server::auth::jwt::validate_session_token(&phone.access_token).unwrap();
     let laptop_claims = server::auth::jwt::validate_session_token(&laptop.access_token).unwrap();
     let mut request = authenticated_request(user_id, LogoutRequest {});
-    request.extensions_mut().insert(server::connection_management::SessionId(phone_claims.sid));
+    request
+        .extensions_mut()
+        .insert(server::connection_management::SessionId(phone_claims.sid));
     logout_handler(&pool, request).await.unwrap();
-    assert_eq!(server::connection_management::sessions::ensure_live(&pool, &phone_claims).await.unwrap_err().code(), Code::Unauthenticated);
-    server::connection_management::sessions::ensure_live(&pool, &laptop_claims).await.unwrap();
-    sessions::ensure_current(&pool, &laptop_claims.claims).await.unwrap();
+    assert_eq!(
+        server::connection_management::sessions::ensure_live(&pool, &phone_claims)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Unauthenticated
+    );
+    server::connection_management::sessions::ensure_live(&pool, &laptop_claims)
+        .await
+        .unwrap();
+    sessions::ensure_current(&pool, &laptop_claims.claims)
+        .await
+        .unwrap();
 
     let events = auth_events(&pool).await;
     assert_eq!(events.len(), 1);
@@ -690,12 +722,11 @@ async fn a_token_minted_after_a_revocation_is_accepted() {
     ensure_jwt();
     // The passwordless seeded superadmin logs in without bcrypt work, which is
     // beside the point of this test.
-    let user_id = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM users WHERE username = 'superadmin'",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("seeded superadmin must exist");
+    let user_id =
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE username = 'superadmin'")
+            .fetch_one(&pool)
+            .await
+            .expect("seeded superadmin must exist");
     let _ = rbac::init_rbac(&pool).await;
 
     sessions::revoke_all(&pool, user_id)

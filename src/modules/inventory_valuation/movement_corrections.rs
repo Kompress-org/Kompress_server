@@ -30,9 +30,7 @@ pub(super) async fn source(
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?
-    .ok_or_else(|| {
-        crate::i18n::status(tonic::Code::NotFound, "server-1ce735c32f83")
-    })?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-1ce735c32f83"))?;
     let evidence: Option<SourceEvidence> = serde_json::from_value(
         snapshot
             .get("source")
@@ -45,9 +43,18 @@ pub(super) async fn source(
             rbac::authorize_catalogue_read_on(&mut **tx, role, record.source.table_id).await?;
             let source = table_source::load(&mut **tx, record.source.table_id).await?;
             if source.schema_id != schema {
-                return Err(crate::i18n::status(tonic::Code::DataLoss, "server-ea75624aafff"));
+                return Err(crate::i18n::status(
+                    tonic::Code::DataLoss,
+                    "server-ea75624aafff",
+                ));
             }
-            crate::tables_data::read_source_record(&mut **tx, record.source.table_id, record.source.row_id, &[]).await?;
+            crate::tables_data::read_source_record(
+                &mut **tx,
+                record.source.table_id,
+                record.source.row_id,
+                &[],
+            )
+            .await?;
         }
     }
     let date = serde_json::from_value(
@@ -70,13 +77,23 @@ pub(super) fn revise(
     let mut result = Vec::new();
     for correction in corrections {
         if correction.event.0 <= 0 || !seen.insert(correction.event) {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-de21fa6fa84e"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-de21fa6fa84e",
+            ));
         }
         if active != Some(correction.expected_calculation) {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-42ee21039a44"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-42ee21039a44",
+            ));
         }
-        let index = events.iter().position(|event| event.id == correction.event)
-            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-7532ebe70a82"))?;
+        let index = events
+            .iter()
+            .position(|event| event.id == correction.event)
+            .ok_or_else(|| {
+                crate::i18n::status(tonic::Code::FailedPrecondition, "server-7532ebe70a82")
+            })?;
         let mut before = events[index].clone();
         if let Some(cost) = costs
             .iter()
@@ -88,29 +105,48 @@ pub(super) fn revise(
                     *portions = cost.portions.clone()
                 }
                 _ => {
-                    return Err(crate::i18n::status(tonic::Code::DataLoss, "server-b9ed90704e9a"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::DataLoss,
+                        "server-b9ed90704e9a",
+                    ));
                 }
             }
         }
         let after = match &correction.change {
             MovementChange::Void => None,
-            MovementChange::AmendReceiptDetails { effective, location, .. } => {
+            MovementChange::AmendReceiptDetails {
+                effective,
+                location,
+                ..
+            } => {
                 let mut after = before.clone();
-                let Movement::Receipt { location: current, .. } = &mut after.movement else {
-                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1e4b8b63ee17"));
+                let Movement::Receipt {
+                    location: current, ..
+                } = &mut after.movement
+                else {
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-1e4b8b63ee17",
+                    ));
                 };
                 *current = *location;
                 after.order.time = *effective;
                 Some(after)
-            },
+            }
             MovementChange::Replace { replacement } => {
                 if replacement.replaces.is_some() || replacement.external_identity.is_some() {
-                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a73a5a01a48f"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-a73a5a01a48f",
+                    ));
                 }
                 if std::mem::discriminant(&before.movement)
                     != std::mem::discriminant(&replacement.movement)
                 {
-                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-8f7ed616422b"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-8f7ed616422b",
+                    ));
                 }
                 let mut movement = replacement.movement.clone();
                 if let Movement::Opening {

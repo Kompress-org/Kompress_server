@@ -61,10 +61,12 @@ pub(crate) async fn provision_currency(
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-        let tracking = crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
-            &mut **tx, profile,
-        ).await?;
-        let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+        let tracking =
+            crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
+                &mut **tx, profile,
+            )
+            .await?;
+        let quote = crate::catalog::shared::schema_qualifier::quote_identifier;
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE {profile}.{table} account_catalogue
                SET {currency_column} = ledger.denomination_currency

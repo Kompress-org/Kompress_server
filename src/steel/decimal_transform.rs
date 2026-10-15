@@ -3,33 +3,33 @@ use steel::parser::ast::{Atom, ExprKind, List, Quote};
 use steel::parser::parser::Parser;
 use steel::parser::tokens::TokenType;
 
+use crate::script_support::source_edit::{SourceEdit, apply_edits};
+
 /// Rewrite executable syntax by source span, preserving literal text and comments.
 pub(crate) fn transform(script: &str) -> Result<String, String> {
     let expressions = Parser::parse(script).map_err(|error| error.to_string())?;
-    let mut collector = Rewriter { source: script, edits: Vec::new() };
+    let mut collector = Rewriter {
+        source: script,
+        edits: Vec::new(),
+    };
     for expression in &expressions {
         collector.visit(expression);
     }
-    collector.edits.sort_by_key(|(start, _, _)| *start);
-    let mut output = String::with_capacity(script.len());
-    let mut cursor = 0;
-    for (start, end, replacement) in collector.edits {
-        output.push_str(&script[cursor..start]);
-        output.push_str(&replacement);
-        cursor = end;
-    }
-    output.push_str(&script[cursor..]);
-    Ok(output)
+    apply_edits(script, collector.edits).map_err(|error| error.to_string())
 }
 
 struct Rewriter<'a> {
     source: &'a str,
-    edits: Vec<(usize, usize, String)>,
+    edits: Vec<SourceEdit>,
 }
 
 impl Rewriter<'_> {
     fn replace(&mut self, atom: &Atom, replacement: String) {
-        self.edits.push((atom.syn.span.start as usize, atom.syn.span.end as usize, replacement));
+        self.edits.push(SourceEdit {
+            start: atom.syn.span.start as usize,
+            end: atom.syn.span.end as usize,
+            replacement,
+        });
     }
 }
 
@@ -38,17 +38,27 @@ impl<'a> VisitorMutUnitRef<'a> for Rewriter<'_> {
         if let Some(ExprKind::Atom(head)) = list.args.first() {
             if let Some(name) = head.ident() {
                 let replacement = match name.resolve() {
-                    "+" => Some("decimal-add"), "-" => Some("decimal-sub"),
-                    "*" => Some("decimal-mul"), "/" => Some("decimal-div"),
+                    "+" => Some("decimal-add"),
+                    "-" => Some("decimal-sub"),
+                    "*" => Some("decimal-mul"),
+                    "/" => Some("decimal-div"),
                     "^" | "**" | "pow" => Some("decimal-pow"),
-                    "sqrt" => Some("decimal-sqrt"), "ln" | "log" => Some("decimal-ln"),
-                    "log10" => Some("decimal-log10"), "exp" => Some("decimal-exp"),
-                    "sin" => Some("decimal-sin"), "cos" => Some("decimal-cos"),
-                    "tan" => Some("decimal-tan"), ">" => Some("decimal-gt"),
-                    "<" => Some("decimal-lt"), "=" => Some("decimal-eq"),
-                    ">=" => Some("decimal-gte"), "<=" => Some("decimal-lte"),
-                    "abs" => Some("decimal-abs"), "min" => Some("decimal-min"),
-                    "max" => Some("decimal-max"), "round" => Some("decimal-round"),
+                    "sqrt" => Some("decimal-sqrt"),
+                    "ln" | "log" => Some("decimal-ln"),
+                    "log10" => Some("decimal-log10"),
+                    "exp" => Some("decimal-exp"),
+                    "sin" => Some("decimal-sin"),
+                    "cos" => Some("decimal-cos"),
+                    "tan" => Some("decimal-tan"),
+                    ">" => Some("decimal-gt"),
+                    "<" => Some("decimal-lt"),
+                    "=" => Some("decimal-eq"),
+                    ">=" => Some("decimal-gte"),
+                    "<=" => Some("decimal-lte"),
+                    "abs" => Some("decimal-abs"),
+                    "min" => Some("decimal-min"),
+                    "max" => Some("decimal-max"),
+                    "round" => Some("decimal-round"),
                     _ => None,
                 };
                 if let Some(replacement) = replacement {
@@ -68,12 +78,19 @@ impl<'a> VisitorMutUnitRef<'a> for Rewriter<'_> {
     fn visit_atom(&mut self, atom: &'a Atom) {
         match &atom.syn.ty {
             TokenType::Number(_) => {
-                let literal = &self.source[atom.syn.span.start as usize..atom.syn.span.end as usize];
+                let literal =
+                    &self.source[atom.syn.span.start as usize..atom.syn.span.end as usize];
                 self.replace(atom, format!("\"{literal}\""));
             }
             TokenType::Identifier(name) => {
                 if let Some(variable) = name.resolve().strip_prefix('$') {
-                    self.replace(atom, format!("(get-var {})", serde_json::to_string(variable).expect("string serialization")));
+                    self.replace(
+                        atom,
+                        format!(
+                            "(get-var {})",
+                            serde_json::to_string(variable).expect("string serialization")
+                        ),
+                    );
                 }
             }
             _ => {}
@@ -91,8 +108,11 @@ mod tests {
     fn rewrites_arithmetic_without_changing_literal_text_or_comments() {
         let script = r#"; (+ 9 8) $ignored
 (if (> 2 1) (string-append "(+ 1 2)" " $amount \" (* 3 4)") (+ 0.1 0.2))"#;
-        assert_eq!(transform(script).unwrap(), r#"; (+ 9 8) $ignored
-(if (decimal-gt "2" "1") (string-append "(+ 1 2)" " $amount \" (* 3 4)") (decimal-add "0.1" "0.2"))"#);
+        assert_eq!(
+            transform(script).unwrap(),
+            r#"; (+ 9 8) $ignored
+(if (decimal-gt "2" "1") (string-append "(+ 1 2)" " $amount \" (* 3 4)") (decimal-add "0.1" "0.2"))"#
+        );
     }
 
     #[test]
@@ -111,8 +131,10 @@ mod tests {
     fn preserves_quoted_data_and_exact_numeric_spelling() {
         assert_eq!(transform("'(+ 1 2)").unwrap(), "'(+ 1 2)");
         assert_eq!(transform("(quote (+ 1 2))").unwrap(), "(quote (+ 1 2))");
-        assert_eq!(transform("(+ 12345678901234567890.12345678 -1.2e-3)").unwrap(),
-            "(decimal-add \"12345678901234567890.12345678\" \"-1.2e-3\")");
+        assert_eq!(
+            transform("(+ 12345678901234567890.12345678 -1.2e-3)").unwrap(),
+            "(decimal-add \"12345678901234567890.12345678\" \"-1.2e-3\")"
+        );
         assert!(transform("(+ 1").is_err());
     }
 }

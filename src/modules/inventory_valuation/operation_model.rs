@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::model::{
-    CorrectionMode, CostPortion, EffectiveTime, Event, EventId, Location, Movement, ReceiptCostRevision,
+    CorrectionMode, CostPortion, EffectiveTime, Event, EventId, Location, Movement,
+    ReceiptCostRevision,
 };
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -42,7 +43,10 @@ impl OperationState {
             "ready" => Ok(Self::Ready),
             "applied" => Ok(Self::Applied),
             "cancelled" => Ok(Self::Cancelled),
-            _ => Err(crate::i18n::status(tonic::Code::DataLoss, "server-35d4ffc6503b")),
+            _ => Err(crate::i18n::status(
+                tonic::Code::DataLoss,
+                "server-35d4ffc6503b",
+            )),
         }
     }
 }
@@ -86,7 +90,9 @@ pub(super) enum MovementChange {
         location: Location,
         accounting_date: Option<super::accounting::BusinessDate>,
     },
-    Replace { replacement: EventDraft },
+    Replace {
+        replacement: EventDraft,
+    },
     Void,
 }
 

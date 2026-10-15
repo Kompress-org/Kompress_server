@@ -170,7 +170,10 @@ pub(crate) fn allocate(total: IsoMoney, weights: &[MoneyRatio]) -> Result<Vec<Is
 }
 
 pub(crate) fn rational(value: Decimal) -> BigRational {
-    BigRational::new(BigInt::from(value.mantissa()), BigInt::from(10).pow(value.scale()))
+    BigRational::new(
+        BigInt::from(value.mantissa()),
+        BigInt::from(10).pow(value.scale()),
+    )
 }
 
 pub(crate) fn exact_decimal(value: &BigRational) -> Result<Decimal, String> {
@@ -210,8 +213,12 @@ pub(crate) trait ExactDecimalArithmetic {
 }
 
 impl ExactDecimalArithmetic for Decimal {
-    fn exact_add(self, other: Decimal) -> Option<Decimal> { exact_add(self, other) }
-    fn exact_sub(self, other: Decimal) -> Option<Decimal> { exact_sub(self, other) }
+    fn exact_add(self, other: Decimal) -> Option<Decimal> {
+        exact_add(self, other)
+    }
+    fn exact_sub(self, other: Decimal) -> Option<Decimal> {
+        exact_sub(self, other)
+    }
 }
 
 #[cfg(test)]

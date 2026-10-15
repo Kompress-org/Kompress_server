@@ -1,9 +1,10 @@
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::catalog::shared::row_data::PhysicalRow;
 use std::collections::HashMap;
 
+use crate::column_types::money_calculation::ExactDecimalArithmetic;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use rust_decimal::Decimal;
-use crate::column_types::money_calculation::ExactDecimalArithmetic;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
@@ -71,8 +72,9 @@ pub async fn reconcile_script_effects(
         .collect::<HashMap<_, _>>();
 
     for (effect_index, effect) in effects.iter().enumerate() {
-        let effect_index = i32::try_from(effect_index)
-            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-67633a03aa19"))?;
+        let effect_index = i32::try_from(effect_index).map_err(|_| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-67633a03aa19")
+        })?;
         let target = resolve_target(
             tx,
             profile_name,
@@ -83,12 +85,19 @@ pub async fn reconcile_script_effects(
         .await?;
         let signed_amount = match effect.operation {
             QuantityLedgerOperation::Add => effect.amount,
-            QuantityLedgerOperation::Subtract => negate(effect.amount, target.quantity_type, &target.unit)?,
+            QuantityLedgerOperation::Subtract => {
+                negate(effect.amount, target.quantity_type, &target.unit)?
+            }
         };
 
         if let Some(previous) = existing.remove(&effect_index) {
             if same_target(&previous, &target) {
-                let delta = subtract(signed_amount, previous.signed_amount, target.quantity_type, &target.unit)?;
+                let delta = subtract(
+                    signed_amount,
+                    previous.signed_amount,
+                    target.quantity_type,
+                    &target.unit,
+                )?;
                 apply_delta(tx, profile_name, &target, delta).await?;
             } else {
                 let previous_target = resolve_stored_target(
@@ -104,7 +113,11 @@ pub async fn reconcile_script_effects(
                     tx,
                     profile_name,
                     &previous_target,
-                    negate(previous.signed_amount, previous_target.quantity_type, &previous_target.unit)?,
+                    negate(
+                        previous.signed_amount,
+                        previous_target.quantity_type,
+                        &previous_target.unit,
+                    )?,
                 )
                 .await?;
                 apply_delta(tx, profile_name, &target, signed_amount).await?;
@@ -161,7 +174,11 @@ pub async fn reconcile_script_effects(
             tx,
             profile_name,
             &previous_target,
-            negate(previous.signed_amount, previous_target.quantity_type, &previous_target.unit)?,
+            negate(
+                previous.signed_amount,
+                previous_target.quantity_type,
+                &previous_target.unit,
+            )?,
         )
         .await?;
         sqlx::query(
@@ -225,7 +242,11 @@ pub async fn reverse_row_effects(
             tx,
             profile_name,
             &target,
-            negate(contribution.signed_amount, target.quantity_type, &target.unit)?,
+            negate(
+                contribution.signed_amount,
+                target.quantity_type,
+                &target.unit,
+            )?,
         )
         .await?;
     }
@@ -260,21 +281,37 @@ async fn resolve_target(
         .and_then(|resolver| resolver.resolve_stored(&effect.target_table))
         .map_err(tonic::Status::from)?;
     let link = resolved.link.ok_or_else(|| {
-        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-f60bdc4d19c7", &[("v0", format!("{}", effect.target_table))])
+        crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-f60bdc4d19c7",
+            &[("v0", format!("{}", effect.target_table))],
+        )
     })?;
 
     let foreign_key = link.display_name.clone();
     let row_id = row_data
         .get(&link.physical_name)
         .ok_or_else(|| {
-            crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-12f3e2794a7a", &[("v0", format!("{}", foreign_key))])
+            crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-12f3e2794a7a",
+                &[("v0", format!("{}", foreign_key))],
+            )
         })?
         .parse::<i64>()
         .map_err(|_| {
-            crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7c907eacb149", &[("v0", format!("{}", foreign_key))])
+            crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-7c907eacb149",
+                &[("v0", format!("{}", foreign_key))],
+            )
         })?;
     if row_id <= 0 {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-bd3a72c3c206", &[("v0", format!("{}", foreign_key))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-bd3a72c3c206",
+            &[("v0", format!("{}", foreign_key))],
+        ));
     }
 
     let row = sqlx::query(
@@ -298,7 +335,14 @@ async fn resolve_target(
         crate::error::internal(format!("Failed to resolve quantity ledger target: {error}"))
     })?
     .ok_or_else(|| {
-        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-eb378d83d787", &[("v0", format!("{}", resolved.target_table)), ("v1", format!("{}", effect.target_column))])
+        crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-eb378d83d787",
+            &[
+                ("v0", format!("{}", resolved.target_table)),
+                ("v1", format!("{}", effect.target_column)),
+            ],
+        )
     })?;
 
     let table_definition_id: i64 = row.try_get("id").map_err(internal_row_error)?;
@@ -318,10 +362,24 @@ async fn resolve_target(
         .iter()
         .find(|column| column.name == column_alias)
         .ok_or_else(|| {
-            crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-eb378d83d787", &[("v0", format!("{}", resolved.target_table)), ("v1", format!("{}", column_alias))])
+            crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-eb378d83d787",
+                &[
+                    ("v0", format!("{}", resolved.target_table)),
+                    ("v1", format!("{}", column_alias)),
+                ],
+            )
         })?;
     if !column.quantity_ledger {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-360d355cfa99", &[("v0", format!("{}", resolved.target_table)), ("v1", format!("{}", column_alias))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-360d355cfa99",
+            &[
+                ("v0", format!("{}", resolved.target_table)),
+                ("v1", format!("{}", column_alias)),
+            ],
+        ));
     }
     let (quantity_type, unit) = quantity_metadata(
         column,
@@ -375,26 +433,45 @@ fn quantity_metadata(
     let field_type = column.field_type.to_ascii_lowercase();
     if matches!(field_type.as_str(), "int" | "bigint") {
         if effect_currency.is_some() {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-d38fc7bae3cc"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-d38fc7bae3cc",
+            ));
         }
         return Ok((QuantityType::Integer, "unit".to_string()));
     }
     if field_type == "numeric" {
         if effect_currency.is_some() {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-88550ac7f859"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-88550ac7f859",
+            ));
         }
         return Ok((QuantityType::Decimal, "unit".to_string()));
     }
     if field_type == "money" {
-        let currency = column_currency
-            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-1fe38155b1a7"))?;
-        crate::column_types::money::require_iso_currency_code(currency).map_err(Status::failed_precondition)?;
+        let currency = column_currency.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-1fe38155b1a7")
+        })?;
+        crate::column_types::money::require_iso_currency_code(currency)
+            .map_err(Status::failed_precondition)?;
         if effect_currency != Some(currency) {
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-3be1318feacb", &[("v0", format!("{}", currency))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-3be1318feacb",
+                &[("v0", format!("{}", currency))],
+            ));
         }
         return Ok((QuantityType::Money, currency.to_string()));
     }
-    Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-586fb112ebc2", &[("v0", format!("{}", column.name)), ("v1", format!("{}", column.field_type))]))
+    Err(crate::i18n::status_args(
+        tonic::Code::FailedPrecondition,
+        "server-template-586fb112ebc2",
+        &[
+            ("v0", format!("{}", column.name)),
+            ("v1", format!("{}", column.field_type)),
+        ],
+    ))
 }
 
 async fn lock_target_row(
@@ -417,14 +494,32 @@ async fn lock_target_row(
             ))
         })?
         .ok_or_else(|| {
-            crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-b819f795e35f", &[("v0", format!("{}", target.table_name)), ("v1", format!("{}", target.row_id))])
+            crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-b819f795e35f",
+                &[
+                    ("v0", format!("{}", target.table_name)),
+                    ("v1", format!("{}", target.row_id)),
+                ],
+            )
         })?;
     if deleted {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-6447830af64f", &[("v0", format!("{}", target.table_name)), ("v1", format!("{}", target.row_id))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-6447830af64f",
+            &[
+                ("v0", format!("{}", target.table_name)),
+                ("v1", format!("{}", target.row_id)),
+            ],
+        ));
     }
     crate::tables_data::operations::row_versioning::require_archive_for_linked_table(
-        tx, target.table_definition_id, target.row_id, version,
-    ).await
+        tx,
+        target.table_definition_id,
+        target.row_id,
+        version,
+    )
+    .await
 }
 
 async fn apply_delta(
@@ -438,23 +533,27 @@ async fn apply_delta(
     }
     lock_target_row(tx, profile_name, target).await?;
     let positive = if target.quantity_type == QuantityType::Money {
-        crate::column_types::money::money_from_decimal(delta, &target.unit).map_err(Status::invalid_argument)?.is_positive()
-    } else { delta.is_sign_positive() };
+        crate::column_types::money::money_from_decimal(delta, &target.unit)
+            .map_err(Status::invalid_argument)?
+            .is_positive()
+    } else {
+        delta.is_sign_positive()
+    };
     let change = if positive {
         QuantityChange::Add(delta)
     } else {
         QuantityChange::Subtract(negate(delta, target.quantity_type, &target.unit)?)
     };
     let request = PostQuantityEntry {
-            profile_name: profile_name.to_string(),
-            name: format!(
-                "column:{}:{}:{}",
-                target.table_definition_id, target.row_id, target.physical_column
-            ),
-            quantity_type: target.quantity_type,
-            unit: target.unit.clone(),
-            change,
-        };
+        profile_name: profile_name.to_string(),
+        name: format!(
+            "column:{}:{}:{}",
+            target.table_definition_id, target.row_id, target.physical_column
+        ),
+        quantity_type: target.quantity_type,
+        unit: target.unit.clone(),
+        change,
+    };
     let entry = post_quantity_entry_in_transaction(tx, request).await?;
     let sql = format!(
         "UPDATE {}.{} SET {} = $1 WHERE id = $2",
@@ -496,26 +595,39 @@ fn same_target(previous: &StoredContribution, target: &ResolvedTarget) -> bool {
         && previous.unit == target.unit
 }
 
-fn subtract(left: Decimal, right: Decimal, quantity_type: QuantityType, unit: &str) -> Result<Decimal, Status> {
+fn subtract(
+    left: Decimal,
+    right: Decimal,
+    quantity_type: QuantityType,
+    unit: &str,
+) -> Result<Decimal, Status> {
     if quantity_type == QuantityType::Money {
-        let left = crate::column_types::money::money_from_decimal(left, unit).map_err(Status::invalid_argument)?;
-        let right = crate::column_types::money::money_from_decimal(right, unit).map_err(Status::invalid_argument)?;
+        let left = crate::column_types::money::money_from_decimal(left, unit)
+            .map_err(Status::invalid_argument)?;
+        let right = crate::column_types::money::money_from_decimal(right, unit)
+            .map_err(Status::invalid_argument)?;
         return Ok(*left.sub(right).map_err(Status::out_of_range)?.amount());
     }
-    left.exact_sub(right).ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-809bfc37da46"))
+    left.exact_sub(right)
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-809bfc37da46"))
 }
 
 fn negate(value: Decimal, quantity_type: QuantityType, unit: &str) -> Result<Decimal, Status> {
     if quantity_type == QuantityType::Money {
-        return Ok(*crate::column_types::money::money_from_decimal(value, unit).map_err(Status::invalid_argument)?.negated().amount());
+        return Ok(*crate::column_types::money::money_from_decimal(value, unit)
+            .map_err(Status::invalid_argument)?
+            .negated()
+            .amount());
     }
     subtract(Decimal::ZERO, value, quantity_type, unit)
 }
 
 fn stored_contribution_from_row(row: sqlx::postgres::PgRow) -> Result<StoredContribution, Status> {
-    let quantity_type = QuantityType::from_code(row.try_get("quantity_type").map_err(internal_row_error)?)?;
+    let quantity_type =
+        QuantityType::from_code(row.try_get("quantity_type").map_err(internal_row_error)?)?;
     let unit: String = row.try_get("unit").map_err(internal_row_error)?;
-    let signed_amount = super::ledger::read_quantity_amount(&row, "signed_amount", quantity_type, &unit)?;
+    let signed_amount =
+        super::ledger::read_quantity_amount(&row, "signed_amount", quantity_type, &unit)?;
     Ok(StoredContribution {
         effect_index: row.try_get("effect_index").map_err(internal_row_error)?,
         target_table_definition_id: row
@@ -535,8 +647,4 @@ fn internal_row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!(
         "Failed to read quantity ledger contribution: {error}"
     ))
-}
-
-fn quote_identifier(identifier: &str) -> String {
-    format!(r#""{}""#, identifier.replace('"', "\"\""))
 }

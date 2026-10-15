@@ -43,8 +43,15 @@ impl Dependencies {
         self.bindings.sort_by_key(|binding| binding.binding_id);
         self.quantity_target_ids.sort_unstable();
         if self.quantity_target_ids.iter().any(|id| *id <= 0)
-            || self.quantity_target_ids.windows(2).any(|ids| ids[0] == ids[1]) {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-28c2ca30d80d"));
+            || self
+                .quantity_target_ids
+                .windows(2)
+                .any(|ids| ids[0] == ids[1])
+        {
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-28c2ca30d80d",
+            ));
         }
         let mut sources = BTreeSet::new();
         let mut bindings = BTreeSet::new();
@@ -54,7 +61,10 @@ impl Dependencies {
                 || source.revision <= 0
                 || !sources.insert(source.source)
             {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1df0037da382"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-1df0037da382",
+                ));
             }
         }
         for binding in &self.bindings {
@@ -63,13 +73,21 @@ impl Dependencies {
                 || binding.fingerprint.is_empty()
                 || !bindings.insert(binding.binding_id)
             {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a671441a7fb5"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-a671441a7fb5",
+                ));
             }
         }
         Ok(())
     }
 
-    async fn check(&self, connection: &mut PgConnection, schema_id: i64, pool_id: i64) -> Result<(), Status> {
+    async fn check(
+        &self,
+        connection: &mut PgConnection,
+        schema_id: i64,
+        pool_id: i64,
+    ) -> Result<(), Status> {
         let quantity_target_ids: Vec<i64> = sqlx::query_scalar(
             "SELECT id FROM inventory_quantity_targets WHERE schema_id = $1 AND pool_id = $2 ORDER BY id",
         ).bind(schema_id).bind(pool_id).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
@@ -79,10 +97,20 @@ impl Dependencies {
         for dependency in &self.sources {
             let source = table_source::load(&mut *connection, dependency.source.table_id).await?;
             if source.schema_id != schema_id {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c8f673d6191b"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-c8f673d6191b",
+                ));
             }
-            let revision = crate::tables_data::read_source_record(&mut *connection, dependency.source.table_id, dependency.source.row_id, &[]).await
-                .map(|row| (row.revision, row.deleted)).ok();
+            let revision = crate::tables_data::read_source_record(
+                &mut *connection,
+                dependency.source.table_id,
+                dependency.source.row_id,
+                &[],
+            )
+            .await
+            .map(|row| (row.revision, row.deleted))
+            .ok();
             if revision != Some((dependency.revision, dependency.deleted)) {
                 return Err(stale("A source row changed or was deleted"));
             }
@@ -131,7 +159,11 @@ struct PoolVersion {
 }
 
 fn stale(detail: &str) -> Status {
-    crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-dd816e6cb377", &[("detail0", format!("{}", detail))])
+    crate::i18n::status_args(
+        tonic::Code::FailedPrecondition,
+        "server-template-dd816e6cb377",
+        &[("detail0", format!("{}", detail))],
+    )
 }
 
 fn state(value: &str) -> Result<CalculationState, Status> {
@@ -141,7 +173,10 @@ fn state(value: &str) -> Result<CalculationState, Status> {
         "active" => Ok(CalculationState::Active),
         "superseded" => Ok(CalculationState::Superseded),
         "failed" => Ok(CalculationState::Failed),
-        _ => Err(crate::i18n::status(tonic::Code::DataLoss, "server-c7d358e9b563")),
+        _ => Err(crate::i18n::status(
+            tonic::Code::DataLoss,
+            "server-c7d358e9b563",
+        )),
     }
 }
 
@@ -169,14 +204,20 @@ async fn pool_version(
     let unit: String = row.try_get("base_unit").map_err(crate::error::internal)?;
     let currency: String = row.try_get("currency").map_err(crate::error::internal)?;
     if item != pool.item || unit != pool.unit || currency != pool.currency.iso_alpha_code {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-abb8930cbe13"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-abb8930cbe13",
+        ));
     }
     let generation: i64 = row.try_get("generation").map_err(crate::error::internal)?;
     let active_id: Option<i64> = row
         .try_get("active_calculation_id")
         .map_err(crate::error::internal)?;
     if generation < 0 || (generation == 0) != active_id.is_none() {
-        return Err(crate::i18n::status(tonic::Code::DataLoss, "server-507ba1da7f92"));
+        return Err(crate::i18n::status(
+            tonic::Code::DataLoss,
+            "server-507ba1da7f92",
+        ));
     }
     Ok(PoolVersion {
         generation,
@@ -195,7 +236,10 @@ async fn policy_revision(connection: &mut PgConnection, pool: &Pool) -> Result<i
         .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-2e278f636a79"))?;
     let snapshot: Value = row.try_get("snapshot").map_err(crate::error::internal)?;
     if snapshot != settings.snapshot() {
-        return Err(crate::i18n::status(tonic::Code::DataLoss, "server-e57b27617d53"));
+        return Err(crate::i18n::status(
+            tonic::Code::DataLoss,
+            "server-e57b27617d53",
+        ));
     }
     row.try_get("id").map_err(crate::error::internal)
 }
@@ -222,7 +266,10 @@ pub(super) async fn stage(
 ) -> Result<Calculation, Status> {
     let setup = snapshot.inputs().pool();
     if operation.schema_id != setup.profile_id {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a94136ed7a2d"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-a94136ed7a2d",
+        ));
     }
     let after = snapshot.verify()?;
     dependencies.canonicalize()?;
@@ -231,7 +278,10 @@ pub(super) async fn stage(
         "SELECT EXISTS (SELECT 1 FROM inventory_operations WHERE schema_id = $1 AND id = $2 AND actor_id = $3)",
     ).bind(operation.schema_id).bind(operation.id).bind(operation.actor_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if !owned_operation {
-        return Err(crate::i18n::status(tonic::Code::NotFound, "server-49d99f8234fb"));
+        return Err(crate::i18n::status(
+            tonic::Code::NotFound,
+            "server-49d99f8234fb",
+        ));
     }
     let existing: Option<i64> = sqlx::query_scalar(
         "SELECT id FROM inventory_calculations WHERE schema_id = $1 AND pool_id = $2 AND operation_id = $3 ORDER BY id LIMIT 1",
@@ -241,29 +291,47 @@ pub(super) async fn stage(
         if existing.snapshot.input_fingerprint() != snapshot.input_fingerprint()
             || existing.dependencies != dependencies
         {
-            return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-f3060d2f4565"));
+            return Err(crate::i18n::status(
+                tonic::Code::AlreadyExists,
+                "server-f3060d2f4565",
+            ));
         }
         return Ok(existing);
     }
     let version = pool_version(&mut **tx, pool_id, setup).await?;
     let policy = policy_revision(&mut **tx, setup).await?;
-    dependencies.check(&mut **tx, operation.schema_id, pool_id).await?;
+    dependencies
+        .check(&mut **tx, operation.schema_id, pool_id)
+        .await?;
     let (before_events, before) = match version.active_id {
         Some(id) => {
             let previous = load(&mut **tx, operation.schema_id, pool_id, id).await?;
             if previous.state != CalculationState::Active
                 || previous.expected_generation.checked_add(1) != Some(version.generation)
             {
-                return Err(crate::i18n::status(tonic::Code::DataLoss, "server-bd2653c8d5d7"));
+                return Err(crate::i18n::status(
+                    tonic::Code::DataLoss,
+                    "server-bd2653c8d5d7",
+                ));
             }
-            (previous.snapshot.inputs().events().to_vec(), previous.snapshot.verify()?)
+            (
+                previous.snapshot.inputs().events().to_vec(),
+                previous.snapshot.verify()?,
+            )
         }
-        None => (vec![], Inputs::new(setup.clone(), vec![], vec![]).evaluate()?),
+        None => (
+            vec![],
+            Inputs::new(setup.clone(), vec![], vec![]).evaluate()?,
+        ),
     };
     let mut impact = impact_projection(&super::impact::compare(&before, &after)?);
     impact["accounting_effects"] = serde_json::to_value(super::accounting_effects::changes(
-        &before_events, &before, snapshot.inputs().events(), &after,
-    )?).map_err(crate::error::internal)?;
+        &before_events,
+        &before,
+        snapshot.inputs().events(),
+        &after,
+    )?)
+    .map_err(crate::error::internal)?;
     let dependency_fingerprint =
         dependency_fingerprint(&snapshot, &version, policy, &dependencies)?;
     let (inputs, result) = snapshot.encode()?;
@@ -321,7 +389,10 @@ fn decode(row: &PgRow, schema_id: i64) -> Result<Calculation, Status> {
     if snapshot.inputs().pool().profile_id != schema_id
         || i64::from(snapshot.inputs().policy_version()) != policy_version
     {
-        return Err(crate::i18n::status(tonic::Code::DataLoss, "server-39dc008d42aa"));
+        return Err(crate::i18n::status(
+            tonic::Code::DataLoss,
+            "server-39dc008d42aa",
+        ));
     }
     let mut dependencies: Dependencies = serde_json::from_value(
         row.try_get("dependencies")
@@ -360,9 +431,7 @@ fn decode(row: &PgRow, schema_id: i64) -> Result<Calculation, Status> {
         impact: row
             .try_get::<Option<Value>, _>("impact")
             .map_err(crate::error::internal)?
-            .ok_or_else(|| {
-                crate::i18n::status(tonic::Code::DataLoss, "server-684f64bb92cc")
-            })?,
+            .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-684f64bb92cc"))?,
     };
     let expected = dependency_fingerprint(
         &result.snapshot,
@@ -374,7 +443,10 @@ fn decode(row: &PgRow, schema_id: i64) -> Result<Calculation, Status> {
         &result.dependencies,
     )?;
     if expected != result.dependency_fingerprint {
-        return Err(crate::i18n::status(tonic::Code::DataLoss, "server-eae78d4de90f"));
+        return Err(crate::i18n::status(
+            tonic::Code::DataLoss,
+            "server-eae78d4de90f",
+        ));
     }
     Ok(result)
 }
@@ -442,16 +514,17 @@ pub(super) async fn historical(
         .await
         .map_err(crate::error::internal)?
         .flatten()
-        .ok_or_else(|| {
-            crate::i18n::status(tonic::Code::NotFound, "server-8cd1716c1939")
-        })?,
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-8cd1716c1939"))?,
     };
     let calculation = load(connection, schema_id, pool_id, id).await?;
     if !matches!(
         calculation.state,
         CalculationState::Active | CalculationState::Superseded
     ) {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b2359adec97e"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-b2359adec97e",
+        ));
     }
     calculation.snapshot.verify()?;
     Ok((id, calculation.snapshot.inputs().at(cutoff)?))

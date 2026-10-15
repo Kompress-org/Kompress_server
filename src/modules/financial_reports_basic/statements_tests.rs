@@ -157,10 +157,28 @@ fn selected_closing_journals_restore_profit_without_double_counting_transferred_
     before
         .closing_activity
         .insert(vec!["capital".into()], (money(0), money(120)));
-    let report = calculate(before, &ActivitySelection::BeforeClosing(vec![closing(9, TechnicalClosingKind::IncomeTransfer, "capital")])).unwrap();
+    let report = calculate(
+        before,
+        &ActivitySelection::BeforeClosing(vec![closing(
+            9,
+            TechnicalClosingKind::IncomeTransfer,
+            "capital",
+        )]),
+    )
+    .unwrap();
     assert_eq!(report.profit_and_loss.as_ref().unwrap().result, "120");
     assert_eq!(report.balance_sheet.as_ref().unwrap().assets, "120");
-    assert_eq!(report.trial_balance.as_ref().unwrap().totals.as_ref().unwrap().period_debit, "280");
+    assert_eq!(
+        report
+            .trial_balance
+            .as_ref()
+            .unwrap()
+            .totals
+            .as_ref()
+            .unwrap()
+            .period_debit,
+        "280"
+    );
     let sheet = report.balance_sheet.as_ref().unwrap();
     assert_eq!(
         (
@@ -169,7 +187,10 @@ fn selected_closing_journals_restore_profit_without_double_counting_transferred_
         ),
         ("0", "120")
     );
-    assert_eq!(report.source.as_ref().unwrap().closing_journals[0].journal_id, 9);
+    assert_eq!(
+        report.source.as_ref().unwrap().closing_journals[0].journal_id,
+        9
+    );
     require_finalizable(&report).unwrap();
 }
 
@@ -281,7 +302,10 @@ fn unbalanced_or_open_reports_can_be_previewed_but_not_finalized() {
     source.snapshot.period.closed_at.clear();
     let report = calculate(source, &ActivitySelection::Posted).unwrap();
     assert_eq!(report.issues.len(), 1);
-    assert_eq!(report.issues[0].kind, i32::from(FinancialReportIssueKind::UnadjustedOpenPeriod));
+    assert_eq!(
+        report.issues[0].kind,
+        i32::from(FinancialReportIssueKind::UnadjustedOpenPeriod)
+    );
     assert!(require_finalizable(&report).is_err());
 }
 
@@ -314,18 +338,29 @@ fn closing_basis_is_explicit_and_rejects_unknown_or_contradictory_input() {
     assert!(ActivitySelection::parse(&request).is_err());
     request.basis = FinancialReportBasis::Posted.into();
     assert!(ActivitySelection::parse(&request).is_ok());
-    request.closing_journals = vec![closing(2, TechnicalClosingKind::IncomeTransfer, "capital").to_proto()];
+    request.closing_journals =
+        vec![closing(2, TechnicalClosingKind::IncomeTransfer, "capital").to_proto()];
     assert!(ActivitySelection::parse(&request).is_err());
     request.basis = FinancialReportBasis::BeforeTechnicalClosing.into();
-    assert_eq!(ActivitySelection::parse(&request).unwrap().journals()[0].id, 2);
+    assert_eq!(
+        ActivitySelection::parse(&request).unwrap().journals()[0].id,
+        2
+    );
     for ids in [vec![], vec![0], vec![-1], vec![2, 2]] {
-        request.closing_journals = ids.into_iter().map(|id| closing(id, TechnicalClosingKind::IncomeTransfer, "capital").to_proto()).collect();
+        request.closing_journals = ids
+            .into_iter()
+            .map(|id| closing(id, TechnicalClosingKind::IncomeTransfer, "capital").to_proto())
+            .collect();
         assert!(ActivitySelection::parse(&request).is_err());
     }
 }
 
 fn closing(id: i64, kind: TechnicalClosingKind, account: &str) -> ClosingJournal {
-    ClosingJournal { id, kind, account: AccountPath::parse(account).unwrap().segments().to_vec() }
+    ClosingJournal {
+        id,
+        kind,
+        account: AccountPath::parse(account).unwrap().segments().to_vec(),
+    }
 }
 
 #[test]
@@ -335,49 +370,128 @@ fn complete_year_end_closing_restores_all_three_reports_and_keeps_currency_gain(
         ("fx_adjustment", StatementClass::Assets, 0, 50, 50),
         ("sales", StatementClass::Revenue, 0, 900, 900),
         ("fx_gain", StatementClass::Revenue, 0, 50, 50),
-        ("income_close", StatementClass::EquityAndLiabilities, 0, 950, 950),
-        ("balance_close", StatementClass::EquityAndLiabilities, 0, 950, 950),
+        (
+            "income_close",
+            StatementClass::EquityAndLiabilities,
+            0,
+            950,
+            950,
+        ),
+        (
+            "balance_close",
+            StatementClass::EquityAndLiabilities,
+            0,
+            950,
+            950,
+        ),
     ]);
     for control in ["income_close", "balance_close"] {
-        source.metadata.get_mut(&vec![control.into()]).unwrap().statement_class = None;
+        source
+            .metadata
+            .get_mut(&vec![control.into()])
+            .unwrap()
+            .statement_class = None;
     }
     for (account, debit, credit) in [
-        ("receivable", 0, 900), ("fx_adjustment", 0, 50),
-        ("sales", 900, 0), ("fx_gain", 50, 0),
-        ("income_close", 950, 950), ("balance_close", 950, 950),
+        ("receivable", 0, 900),
+        ("fx_adjustment", 0, 50),
+        ("sales", 900, 0),
+        ("fx_gain", 50, 0),
+        ("income_close", 950, 950),
+        ("balance_close", 950, 950),
     ] {
-        source.closing_activity.insert(vec![account.into()], (money(debit), money(credit)));
+        source
+            .closing_activity
+            .insert(vec![account.into()], (money(debit), money(credit)));
     }
-    let report = calculate(source, &ActivitySelection::BeforeClosing(vec![
-        closing(1, TechnicalClosingKind::IncomeTransfer, "income_close"),
-        closing(2, TechnicalClosingKind::BalanceTransfer, "balance_close"),
-    ])).unwrap();
+    let report = calculate(
+        source,
+        &ActivitySelection::BeforeClosing(vec![
+            closing(1, TechnicalClosingKind::IncomeTransfer, "income_close"),
+            closing(2, TechnicalClosingKind::BalanceTransfer, "balance_close"),
+        ]),
+    )
+    .unwrap();
     assert_eq!(report.balance_sheet.as_ref().unwrap().assets, "950");
-    assert_eq!(report.balance_sheet.as_ref().unwrap().untransferred_result, "950");
+    assert_eq!(
+        report.balance_sheet.as_ref().unwrap().untransferred_result,
+        "950"
+    );
     assert_eq!(report.balance_sheet.as_ref().unwrap().difference, "0");
     assert_eq!(report.profit_and_loss.as_ref().unwrap().result, "950");
-    assert!(report.profit_and_loss.as_ref().unwrap().rows.iter().any(|r| r.account == "fx_gain" && r.amount == "50"));
-    let totals = report.trial_balance.as_ref().unwrap().totals.as_ref().unwrap();
-    assert_eq!((&totals.period_debit, &totals.period_credit), (&"950".to_string(), &"950".to_string()));
+    assert!(
+        report
+            .profit_and_loss
+            .as_ref()
+            .unwrap()
+            .rows
+            .iter()
+            .any(|r| r.account == "fx_gain" && r.amount == "50")
+    );
+    let totals = report
+        .trial_balance
+        .as_ref()
+        .unwrap()
+        .totals
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        (&totals.period_debit, &totals.period_credit),
+        (&"950".to_string(), &"950".to_string())
+    );
     require_finalizable(&report).unwrap();
 }
 
 #[test]
 fn incomplete_or_excessive_closing_exclusions_are_rejected() {
-    let mut source = input(&[("cash", StatementClass::Assets, 0, 100, 0), ("sales", StatementClass::Revenue, 0, 50, 150)]);
-    source.closing_activity.insert(vec!["sales".into()], (money(50), money(0)));
-    assert!(calculate(source, &ActivitySelection::BeforeClosing(vec![closing(1, TechnicalClosingKind::IncomeTransfer, "capital")])).is_err());
+    let mut source = input(&[
+        ("cash", StatementClass::Assets, 0, 100, 0),
+        ("sales", StatementClass::Revenue, 0, 50, 150),
+    ]);
+    source
+        .closing_activity
+        .insert(vec!["sales".into()], (money(50), money(0)));
+    assert!(
+        calculate(
+            source,
+            &ActivitySelection::BeforeClosing(vec![closing(
+                1,
+                TechnicalClosingKind::IncomeTransfer,
+                "capital"
+            )])
+        )
+        .is_err()
+    );
     let mut source = input(&[("sales", StatementClass::Revenue, 0, 100, 100)]);
-    source.closing_activity.insert(vec!["sales".into()], (money(101), money(0)));
-    assert!(calculate(source, &ActivitySelection::BeforeClosing(vec![closing(1, TechnicalClosingKind::IncomeTransfer, "capital")])).is_err());
+    source
+        .closing_activity
+        .insert(vec!["sales".into()], (money(101), money(0)));
+    assert!(
+        calculate(
+            source,
+            &ActivitySelection::BeforeClosing(vec![closing(
+                1,
+                TechnicalClosingKind::IncomeTransfer,
+                "capital"
+            )])
+        )
+        .is_err()
+    );
 }
 
 #[test]
 fn closing_kinds_and_account_identities_are_validated_at_the_boundary() {
-    let mut request = FinancialReportRequest { profile_name: "test".into(), period_id: 1,
+    let mut request = FinancialReportRequest {
+        profile_name: "test".into(),
+        period_id: 1,
         basis: FinancialReportBasis::BeforeTechnicalClosing.into(),
-        closing_journals: vec![TechnicalClosingJournal { journal_id: 1, kind: 999, closing_account: "capital".into() }],
-        ..Default::default() };
+        closing_journals: vec![TechnicalClosingJournal {
+            journal_id: 1,
+            kind: 999,
+            closing_account: "capital".into(),
+        }],
+        ..Default::default()
+    };
     assert!(ActivitySelection::parse(&request).is_err());
     request.closing_journals[0].kind = TechnicalClosingKind::IncomeTransfer.into();
     request.closing_journals[0].closing_account.clear();
@@ -386,10 +500,18 @@ fn closing_kinds_and_account_identities_are_validated_at_the_boundary() {
 
 #[test]
 fn finalization_checks_every_period_and_open_previews_disclose_pending_adjustments() {
-    let mut source = input(&[("cash", StatementClass::Assets, 0, 100, 0), ("sales", StatementClass::Revenue, 0, 0, 100)]);
+    let mut source = input(&[
+        ("cash", StatementClass::Assets, 0, 100, 0),
+        ("sales", StatementClass::Revenue, 0, 0, 100),
+    ]);
     source.snapshot.period.status = AccountingPeriodStatus::Open.into();
     let report = calculate(source, &ActivitySelection::Posted).unwrap();
-    assert!(report.issues.iter().any(|issue| issue.kind == i32::from(FinancialReportIssueKind::UnadjustedOpenPeriod)));
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.kind == i32::from(FinancialReportIssueKind::UnadjustedOpenPeriod))
+    );
     assert!(require_finalizable(&report).is_err());
     let mut source = input(&[]);
     source.periods[0].status = AccountingPeriodStatus::Open.into();
@@ -400,22 +522,35 @@ fn finalization_checks_every_period_and_open_previews_disclose_pending_adjustmen
 #[test]
 fn open_journal_basis_is_explicit_preview_only_even_when_balanced_and_closed() {
     let mut request = FinancialReportRequest {
-        profile_name: "test".into(), period_id: 1,
+        profile_name: "test".into(),
+        period_id: 1,
         basis: FinancialReportBasis::IncludeOpenJournals.into(),
         ..Default::default()
     };
     let selection = ActivitySelection::parse(&request).unwrap();
-    assert_eq!(selection.journal_scope(), crate::modules::accounting::periods::JournalScope::IncludeOpen);
-    let report = calculate(input(&[
-        ("cash", StatementClass::Assets, 0, 125, 0),
-        ("sales", StatementClass::Revenue, 0, 0, 125),
-    ]), &selection).unwrap();
+    assert_eq!(
+        selection.journal_scope(),
+        crate::modules::accounting::periods::JournalScope::IncludeOpen
+    );
+    let report = calculate(
+        input(&[
+            ("cash", StatementClass::Assets, 0, 125, 0),
+            ("sales", StatementClass::Revenue, 0, 0, 125),
+        ]),
+        &selection,
+    )
+    .unwrap();
     assert_eq!(report.source.as_ref().unwrap().basis, request.basis);
     assert_eq!(report.balance_sheet.as_ref().unwrap().assets, "125");
     assert_eq!(report.profit_and_loss.as_ref().unwrap().result, "125");
-    assert_eq!(require_finalizable(&report).unwrap_err().code(), tonic::Code::FailedPrecondition);
+    assert_eq!(
+        require_finalizable(&report).unwrap_err().code(),
+        tonic::Code::FailedPrecondition
+    );
     request.closing_journals.push(TechnicalClosingJournal {
-        journal_id: 1, kind: TechnicalClosingKind::IncomeTransfer.into(), closing_account: "capital".into(),
+        journal_id: 1,
+        kind: TechnicalClosingKind::IncomeTransfer.into(),
+        closing_account: "capital".into(),
     });
     assert!(ActivitySelection::parse(&request).is_err());
 }
@@ -432,10 +567,17 @@ fn open_journal_preview_keeps_unbalanced_figures_and_reconciliation_issues() {
     let report = calculate(source, &ActivitySelection::IncludeOpen).unwrap();
     assert_eq!(report.balance_sheet.as_ref().unwrap().difference, "30");
     assert_eq!(report.profit_and_loss.as_ref().unwrap().result, "120");
-    let totals = report.trial_balance.as_ref().unwrap().totals.as_ref().unwrap();
+    let totals = report
+        .trial_balance
+        .as_ref()
+        .unwrap()
+        .totals
+        .as_ref()
+        .unwrap();
     assert_eq!(totals.period_debit, "150");
     assert_eq!(totals.period_credit, "120");
-    assert!(report.issues.iter().any(|issue| issue.kind == i32::from(FinancialReportIssueKind::UnadjustedOpenPeriod)
+    assert!(report.issues.iter().any(|issue| issue.kind
+        == i32::from(FinancialReportIssueKind::UnadjustedOpenPeriod)
         && issue.message.contains("includes open journals")));
     assert!(require_finalizable(&report).is_err());
 }
@@ -449,7 +591,10 @@ fn generated_transfers_and_reversals_preserve_reports_across_corrections() {
             ("revenue", StatementClass::Revenue, 0, 100, revenue + 100),
             ("result", StatementClass::EquityAndLiabilities, 0, 170, 170),
         ]);
-        source.generated_closing_journals = vec![closing(10, TechnicalClosingKind::IncomeTransfer, "result"), closing(11, TechnicalClosingKind::IncomeTransfer, "result")];
+        source.generated_closing_journals = vec![
+            closing(10, TechnicalClosingKind::IncomeTransfer, "result"),
+            closing(11, TechnicalClosingKind::IncomeTransfer, "result"),
+        ];
         source.generated_closing_activity = BTreeMap::from([
             (vec!["expense".into()], (money(70), money(70))),
             (vec!["revenue".into()], (money(100), money(100))),
@@ -461,7 +606,10 @@ fn generated_transfers_and_reversals_preserve_reports_across_corrections() {
         assert_eq!(profit.revenue, revenue.to_string());
         assert_eq!(profit.result, (revenue - expense).to_string());
         assert_eq!(report.source.as_ref().unwrap().closing_journals.len(), 2);
-        assert_eq!(report.source.as_ref().unwrap().basis, i32::from(FinancialReportBasis::IncludeOpenJournals));
+        assert_eq!(
+            report.source.as_ref().unwrap().basis,
+            i32::from(FinancialReportBasis::IncludeOpenJournals)
+        );
         assert!(require_finalizable(&report).is_err());
     }
 }
@@ -473,7 +621,8 @@ fn generated_transfer_exclusion_handles_negative_ordinary_debit_activity() {
         ("expense", StatementClass::Expenses, 0, 0, 0),
         ("result", StatementClass::EquityAndLiabilities, 0, 0, 20),
     ]);
-    source.generated_closing_journals = vec![closing(10, TechnicalClosingKind::IncomeTransfer, "result")];
+    source.generated_closing_journals =
+        vec![closing(10, TechnicalClosingKind::IncomeTransfer, "result")];
     source.generated_closing_activity = BTreeMap::from([
         (vec!["expense".into()], (money(20), money(0))),
         (vec!["result".into()], (money(0), money(20))),

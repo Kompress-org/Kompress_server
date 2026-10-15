@@ -5,7 +5,7 @@ mod profile_migrations;
 pub use context::DatabaseContext;
 pub use migrations::migrate_modules;
 pub(crate) use profile_migrations::migrate_profile_module;
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use std::path::PathBuf;
 use std::time::Duration;
 use tracing::info;
@@ -39,7 +39,10 @@ impl DatabaseMode {
                 }
             }
             Some("external") => Ok(Self::External),
-            Some(value) => Err(crate::i18n::text_args("server-template-54c64782f0d3", &[("v0", format!("{}", value))])),
+            Some(value) => Err(crate::i18n::text_args(
+                "server-template-54c64782f0d3",
+                &[("v0", format!("{}", value))],
+            )),
             None => {
                 #[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
                 {
@@ -109,11 +112,15 @@ impl DatabaseConfig {
         })
     }
 
-    pub fn connection_string(&self) -> String {
-        format!(
-            "postgres://{}:{}@{}:{}/{}",
-            self.username, self.password, self.host, self.port, self.database_name
-        )
+    /// Each field is set directly, so credentials containing URI syntax such
+    /// as `@` or `/` cannot be misread the way they could inside a URL.
+    pub fn connect_options(&self) -> PgConnectOptions {
+        PgConnectOptions::new_without_pgpass()
+            .host(&self.host)
+            .port(self.port)
+            .username(&self.username)
+            .password(&self.password)
+            .database(&self.database_name)
     }
 
     pub fn for_database(&self, database_name: String) -> Self {
@@ -217,16 +224,19 @@ pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
     MIGRATOR.run(pool).await?;
     migrations::migrate_available(pool).await?;
     let mut tx = pool.begin().await?;
-    crate::capabilities::registry().register_global_tables(&mut tx).await
+    crate::capabilities::registry()
+        .register_global_tables(&mut tx)
+        .await
         .map_err(|error| sqlx::migrate::MigrateError::Source(Box::new(error)))?;
-    crate::capabilities::registry().bootstrap(&mut tx).await
+    crate::capabilities::registry()
+        .bootstrap(&mut tx)
+        .await
         .map_err(|error| sqlx::migrate::MigrateError::Source(Box::new(error)))?;
     tx.commit().await?;
     Ok(())
 }
 
 pub async fn create_pool(config: &DatabaseConfig) -> Result<PgPool, sqlx::Error> {
-    let conn_str = config.connection_string();
     info!(
         "Connecting to database {} at {}:{} as {}",
         config.database_name, config.host, config.port, config.username
@@ -234,7 +244,7 @@ pub async fn create_pool(config: &DatabaseConfig) -> Result<PgPool, sqlx::Error>
     PgPoolOptions::new()
         .max_connections(config.max_connections)
         .acquire_timeout(Duration::from_secs(3))
-        .connect(&conn_str)
+        .connect_with(config.connect_options())
         .await
 }
 
@@ -255,16 +265,20 @@ where
         Ok(value) => value
             .parse()
             .map_err(|_| format!("{name} must contain a valid value")),
-        Err(std::env::VarError::NotPresent) => {
-            default.ok_or_else(|| format!("{name} must be set"))
-        }
-        Err(error) => Err(crate::i18n::text_args("server-template-f330554a2b46", &[("v0", format!("{}", name)), ("detail1", format!("{}", error))])),
+        Err(std::env::VarError::NotPresent) => default.ok_or_else(|| format!("{name} must be set")),
+        Err(error) => Err(crate::i18n::text_args(
+            "server-template-f330554a2b46",
+            &[
+                ("v0", format!("{}", name)),
+                ("detail1", format!("{}", error)),
+            ],
+        )),
     }
 }
 
 #[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
-fn embedded_settings(
-) -> Result<(postgresql_embedded::Settings, String, u32), Box<dyn std::error::Error>> {
+fn embedded_settings()
+-> Result<(postgresql_embedded::Settings, String, u32), Box<dyn std::error::Error>> {
     let root = embedded_root()?;
     std::fs::create_dir_all(&root)?;
 
@@ -277,8 +291,7 @@ fn embedded_settings(
 
     let host = std::env::var("RUST_DB_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
     let port = parse_env("RUST_DB_PORT", Some(5433))?;
-    let database_name =
-        std::env::var("RUST_DB_NAME").unwrap_or_else(|_| "komp_ac".to_string());
+    let database_name = std::env::var("RUST_DB_NAME").unwrap_or_else(|_| "komp_ac".to_string());
     let settings = SettingsBuilder::new();
     #[cfg(feature = "portable-postgres")]
     let settings = settings
@@ -323,7 +336,11 @@ fn embedded_password(path: &Path) -> Result<String, Box<dyn std::error::Error>> 
         let password = std::fs::read_to_string(path)?;
         let password = password.trim().to_string();
         if password.is_empty() {
-            return Err(crate::i18n::text_args("server-template-9a9af0151398", &[("v0", format!("{}", path.display()))]).into());
+            return Err(crate::i18n::text_args(
+                "server-template-9a9af0151398",
+                &[("v0", format!("{}", path.display()))],
+            )
+            .into());
         }
         return Ok(password);
     }

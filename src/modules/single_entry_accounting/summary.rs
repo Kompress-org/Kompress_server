@@ -25,10 +25,17 @@ struct Flow {
 impl Flow {
     fn add_money(&mut self, change: Decimal, opening: bool, currency: &str) -> Result<(), Status> {
         let change = model::money(change, currency)?;
-        let (total, change) = if opening { (&mut self.opening, change) }
-            else if change.is_positive() { (&mut self.increases, change) }
-            else { (&mut self.decreases, change.negated()) };
-        *total = *model::money(*total, currency)?.add(change).map_err(Status::out_of_range)?.amount();
+        let (total, change) = if opening {
+            (&mut self.opening, change)
+        } else if change.is_positive() {
+            (&mut self.increases, change)
+        } else {
+            (&mut self.decreases, change.negated())
+        };
+        *total = *model::money(*total, currency)?
+            .add(change)
+            .map_err(Status::out_of_range)?
+            .amount();
         Ok(())
     }
 
@@ -36,7 +43,11 @@ impl Flow {
         let opening = model::money(self.opening, currency)?;
         let increases = model::money(self.increases, currency)?;
         let decreases = model::money(self.decreases, currency)?;
-        Ok(*opening.add(increases).and_then(|value| value.sub(decreases)).map_err(Status::out_of_range)?.amount())
+        Ok(*opening
+            .add(increases)
+            .and_then(|value| value.sub(decreases))
+            .map_err(Status::out_of_range)?
+            .amount())
     }
 
     fn add_quantity(&mut self, change: Decimal, opening: bool) -> Result<(), Status> {
@@ -51,7 +62,10 @@ impl Flow {
     }
 
     fn closing_quantity(self) -> Result<Decimal, Status> {
-        model::add_quantity(model::add_quantity(self.opening, self.increases)?, -self.decreases)
+        model::add_quantity(
+            model::add_quantity(self.opening, self.increases)?,
+            -self.decreases,
+        )
     }
 
     fn is_empty(self) -> bool {
@@ -62,7 +76,7 @@ impl Flow {
 #[derive(Default)]
 struct Item {
     amount: Flow,
-    eur: Flow,
+    accounting: Flow,
     quantity: Flow,
 }
 
@@ -70,18 +84,31 @@ fn text(value: Decimal) -> String {
     value.normalize().to_string()
 }
 
-fn line(base: api::BookLine, item: &Item, quantities: bool) -> Result<api::BookLine, Status> {
+fn line(
+    base: api::BookLine,
+    item: &Item,
+    quantities: bool,
+    accounting: &str,
+) -> Result<api::BookLine, Status> {
     Ok(api::BookLine {
         opening: text(item.amount.opening),
         increases: text(item.amount.increases),
         decreases: text(item.amount.decreases),
         closing: text(item.amount.closing_money(&base.currency)?),
-        opening_eur: text(item.eur.opening),
-        increases_eur: text(item.eur.increases),
-        decreases_eur: text(item.eur.decreases),
-        closing_eur: text(item.eur.closing_money("EUR")?),
-        opening_quantity: if quantities { text(item.quantity.opening) } else { String::new() },
-        closing_quantity: if quantities { text(item.quantity.closing_quantity()?) } else { String::new() },
+        opening_accounting: text(item.accounting.opening),
+        increases_accounting: text(item.accounting.increases),
+        decreases_accounting: text(item.accounting.decreases),
+        closing_accounting: text(item.accounting.closing_money(accounting)?),
+        opening_quantity: if quantities {
+            text(item.quantity.opening)
+        } else {
+            String::new()
+        },
+        closing_quantity: if quantities {
+            text(item.quantity.closing_quantity()?)
+        } else {
+            String::new()
+        },
         ..base
     })
 }
@@ -92,13 +119,14 @@ pub(super) async fn summary(
     period_id: i64,
 ) -> Result<api::BookSummary, Status> {
     let period = storage::period(connection, schema, period_id).await?;
+    let accounting = storage::accounting_currency(connection, schema).await?;
     let mut lines = Vec::new();
 
     // Opening balances, and reversals of them in the same period, belong to
     // the opening state; a later period's reversal is a movement of that period.
     let rows: Vec<(Option<i64>, Option<String>, Option<i64>, Option<i64>, String, StoredDecimal, StoredDecimal, StoredDecimal, bool)> = sqlx::query_as(
         "SELECT line.cash_account_id, line.transfer_reference, line.obligation_id, line.register_item_id,
-                COALESCE(account.currency, obligation.currency, 'EUR'), line.amount, line.amount_eur, COALESCE(line.quantity, 0),
+                COALESCE(account.currency, obligation.currency, $4), line.amount, line.amount_accounting, COALESCE(line.quantity, 0),
                 posting.booked_on < $2 OR posting.kind = 'opening'
                     OR (original.kind IS NOT DISTINCT FROM 'opening' AND original.period_id = posting.period_id)
          FROM single_entry_posting_lines line
@@ -107,64 +135,101 @@ pub(super) async fn summary(
          LEFT JOIN single_entry_obligations obligation ON obligation.schema_id = line.schema_id AND obligation.id = line.obligation_id
          LEFT JOIN single_entry_postings original ON original.schema_id = posting.schema_id AND original.id = posting.reverses_posting_id
          WHERE line.schema_id = $1 AND line.category_id IS NULL AND posting.booked_on <= $3",
-    ).bind(schema).bind(period.starts_on.to_sqlx()).bind(period.ends_on.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    ).bind(schema).bind(period.starts_on.to_sqlx()).bind(period.ends_on.to_sqlx()).bind(&accounting).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     let mut cash: BTreeMap<i64, Item> = BTreeMap::new();
     let mut transit: BTreeMap<String, Item> = BTreeMap::new();
     let mut obligations: BTreeMap<i64, Item> = BTreeMap::new();
     let mut registers: BTreeMap<i64, Item> = BTreeMap::new();
-    for (account, reference, obligation, register, currency, amount, amount_eur, quantity, opening) in rows {
+    for (
+        account,
+        reference,
+        obligation,
+        register,
+        currency,
+        amount,
+        amount_accounting,
+        quantity,
+        opening,
+    ) in rows
+    {
         let item = match (account, reference, obligation, register) {
             (Some(id), _, _, _) => cash.entry(id).or_default(),
             (_, Some(reference), _, _) => transit.entry(reference).or_default(),
             (_, _, Some(id), _) => obligations.entry(id).or_default(),
             (_, _, _, Some(id)) => registers.entry(id).or_default(),
-            _ => return Err(Status::data_loss("A single-entry posting line has no book item")),
+            _ => {
+                return Err(Status::data_loss(
+                    "A single-entry posting line has no book item",
+                ));
+            }
         };
         item.amount.add_money(amount.0, opening, &currency)?;
-        item.eur.add_money(amount_eur.0, opening, "EUR")?;
+        item.accounting
+            .add_money(amount_accounting.0, opening, &accounting)?;
         item.quantity.add_quantity(quantity.0, opening)?;
     }
 
-    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM single_entry_cash_accounts WHERE schema_id = $1 ORDER BY name, id")
-        .bind(schema).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM single_entry_cash_accounts WHERE schema_id = $1 ORDER BY name, id",
+    )
+    .bind(schema)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
     for id in ids {
         let account = storage::cash_account(connection, schema, id, Some(period.ends_on)).await?;
-        let kind: api::CashAccountKind = model::choice(account.kind, "cash account kind")?;
-        let statement_item = books::cash_statement_item(kind, account.statement_item)?;
         let base = api::BookLine {
             book: api::BookKind::CashAccount as i32,
             item_id: account.id,
             label: account.name,
             currency: account.currency,
-            statement_item: statement_item as i32,
+            line_id: account.line_id,
             ..Default::default()
         };
-        lines.push(line(base, cash.get(&id).unwrap_or(&Item::default()), false)?);
+        lines.push(line(
+            base,
+            cash.get(&id).unwrap_or(&Item::default()),
+            false,
+            &accounting,
+        )?);
     }
 
-    for (reference, item) in transit.into_iter().filter(|(_, item)| !item.eur.is_empty()) {
+    let transit_line = books::settings(connection, schema).await?.transit_line_id;
+    for (reference, item) in transit
+        .into_iter()
+        .filter(|(_, item)| !item.accounting.is_empty())
+    {
         let base = api::BookLine {
             book: api::BookKind::Transit as i32,
             item_id: reference.clone(),
             label: reference,
-            currency: "EUR".into(),
-            statement_item: api::StatementItem::TransfersInTransit as i32,
+            currency: accounting.clone(),
+            line_id: transit_line.clone(),
             ..Default::default()
         };
-        lines.push(line(base, &item, false)?);
+        lines.push(line(base, &item, false, &accounting)?);
     }
 
     // Items settled before the period carry nothing into it.
     let classes = storage::book_classes(connection, schema).await?;
-    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM single_entry_obligations WHERE schema_id = $1 ORDER BY issued_on, id")
-        .bind(schema).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM single_entry_obligations WHERE schema_id = $1 ORDER BY issued_on, id",
+    )
+    .bind(schema)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
     for id in ids {
-        let Some(item) = obligations.get(&id).filter(|item| !item.amount.is_empty() || !item.eur.is_empty()) else {
+        let Some(item) = obligations
+            .get(&id)
+            .filter(|item| !item.amount.is_empty() || !item.accounting.is_empty())
+        else {
             continue;
         };
         let obligation = storage::obligation(connection, schema, id, Some(period.ends_on)).await?;
         let kind: api::ObligationKind = model::choice(obligation.kind, "obligation kind")?;
         let class = statements::item_class(&classes, &obligation.class_id)?;
+        let line_id = super::obligations::line_id(&obligation, class).to_string();
         let base = api::BookLine {
             book: if kind == api::ObligationKind::Receivable {
                 api::BookKind::Receivable as i32
@@ -175,17 +240,20 @@ pub(super) async fn summary(
             label: obligation.document_number,
             currency: obligation.currency,
             counterparty: obligation.counterparty,
-            statement_item: super::obligations::statement_item(kind, class, obligation.statement_item)? as i32,
+            line_id,
             class_id: obligation.class_id,
             ..Default::default()
         };
-        lines.push(line(base, item, false)?);
+        lines.push(line(base, item, false, &accounting)?);
     }
 
     let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM single_entry_register_items WHERE schema_id = $1 ORDER BY class_id, reference, id")
         .bind(schema).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     for id in ids {
-        let Some(item) = registers.get(&id).filter(|item| !item.eur.is_empty() || !item.quantity.is_empty()) else {
+        let Some(item) = registers
+            .get(&id)
+            .filter(|item| !item.accounting.is_empty() || !item.quantity.is_empty())
+        else {
             continue;
         };
         let register = storage::register_item(connection, schema, id, Some(period.ends_on)).await?;
@@ -193,14 +261,16 @@ pub(super) async fn summary(
         let base = api::BookLine {
             book: api::BookKind::Register as i32,
             item_id: register.id,
-            label: format!("{} {}", register.reference, register.name).trim().to_string(),
-            currency: "EUR".into(),
+            label: format!("{} {}", register.reference, register.name)
+                .trim()
+                .to_string(),
+            currency: accounting.clone(),
             quantity_unit: register.quantity_unit,
-            statement_item: model::class_statement_item(api::ClassBook::Register, class.statement_item)? as i32,
+            line_id: class.line_id.clone(),
             class_id: register.class_id,
             ..Default::default()
         };
-        lines.push(line(base, item, true)?);
+        lines.push(line(base, item, true, &accounting)?);
     }
 
     let period = storage::periods(connection, schema)
@@ -208,7 +278,11 @@ pub(super) async fn summary(
         .into_iter()
         .find(|value| value.id == period_id.to_string())
         .ok_or_else(|| Status::not_found("Period not found"))?;
-    Ok(api::BookSummary { period: Some(period), lines })
+    Ok(api::BookSummary {
+        period: Some(period),
+        lines,
+        accounting_currency: accounting,
+    })
 }
 
 #[cfg(test)]
@@ -222,7 +296,14 @@ mod tests {
         flow.add_money(dec!(1000), true, "EUR").unwrap();
         flow.add_money(dec!(250), false, "EUR").unwrap();
         flow.add_money(dec!(-400), false, "EUR").unwrap();
-        assert_eq!(flow, Flow { opening: dec!(1000), increases: dec!(250), decreases: dec!(400) });
+        assert_eq!(
+            flow,
+            Flow {
+                opening: dec!(1000),
+                increases: dec!(250),
+                decreases: dec!(400)
+            }
+        );
         assert_eq!(flow.closing_money("EUR").unwrap(), dec!(850));
     }
 

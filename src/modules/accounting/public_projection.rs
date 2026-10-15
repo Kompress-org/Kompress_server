@@ -19,12 +19,22 @@ impl AccountPathProjection {
         table_name: &str,
         physical_to_display: &HashMap<String, String>,
     ) -> Result<Self, Status> {
-        let table = crate::catalog::shared::table_resolution::resolve_visible_table(pool, profile_name, table_name).await?;
-        let binding = super::value_binding::load_account_binding(pool, table.table_definition_id).await?;
-        let account_column = binding.map(|binding| {
-            physical_to_display.get(binding.physical_name()).cloned()
-                .ok_or_else(|| crate::error::internal("Account column has no public alias"))
-        }).transpose()?;
+        let table = crate::catalog::shared::table_resolution::resolve_visible_table(
+            pool,
+            profile_name,
+            table_name,
+        )
+        .await?;
+        let binding =
+            super::value_binding::load_account_binding(pool, table.table_definition_id).await?;
+        let account_column = binding
+            .map(|binding| {
+                physical_to_display
+                    .get(binding.physical_name())
+                    .cloned()
+                    .ok_or_else(|| crate::error::internal("Account column has no public alias"))
+            })
+            .transpose()?;
         let accounts_table = table_name == LEDGER_ACCOUNTS_TABLE_NAME;
         if account_column.is_none() && !accounts_table {
             return Ok(Self {
@@ -34,11 +44,18 @@ impl AccountPathProjection {
             });
         }
 
-        let accounts = crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
-            pool, profile_name,
-        ).await?;
-        let paths = crate::modules::accounting::accounts::tracking::load_account_full_paths(pool, &accounts)
-            .await?.into_iter().collect();
+        let accounts =
+            crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
+                pool,
+                profile_name,
+            )
+            .await?;
+        let paths = crate::modules::accounting::accounts::tracking::load_account_full_paths(
+            pool, &accounts,
+        )
+        .await?
+        .into_iter()
+        .collect();
 
         Ok(Self {
             paths,
@@ -104,10 +121,20 @@ mod tests {
         }]);
         let mut output = json!({"Renamed Account": 42, "account_id": 99});
         projections.apply(1, &mut output).unwrap();
-        assert_eq!(output, json!({"Renamed Account": "Assets/Bank", "account_id": 99}));
-        assert_eq!(projections.row_display_columns(&["Renamed Account".to_string()]), ["Renamed Account"]);
+        assert_eq!(
+            output,
+            json!({"Renamed Account": "Assets/Bank", "account_id": 99})
+        );
+        assert_eq!(
+            projections.row_display_columns(&["Renamed Account".to_string()]),
+            ["Renamed Account"]
+        );
         for value in [json!(99), json!(true), json!("Assets/Bank")] {
-            assert!(projections.apply(1, &mut json!({"Renamed Account": value})).is_err());
+            assert!(
+                projections
+                    .apply(1, &mut json!({"Renamed Account": value}))
+                    .is_err()
+            );
         }
     }
 
@@ -121,7 +148,10 @@ mod tests {
         let mut output = json!({"segment": "Bank"});
         projections.apply(42, &mut output).unwrap();
         assert_eq!(output, json!({"segment": "Bank", "account": "Assets/Bank"}));
-        assert_eq!(projections.row_display_columns(&["segment".to_string()]), ["account"]);
+        assert_eq!(
+            projections.row_display_columns(&["segment".to_string()]),
+            ["account"]
+        );
         assert!(projections.apply(99, &mut json!({})).is_err());
     }
 }

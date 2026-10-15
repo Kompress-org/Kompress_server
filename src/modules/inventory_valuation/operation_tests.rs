@@ -78,7 +78,9 @@ fn day(day: i8) -> EffectiveTime {
 }
 
 pub(super) fn receipt(day_number: i8, quantity: Decimal, cost: Decimal) -> EventDraft {
-    EventDraft { reserved_id: None, replaces: None,
+    EventDraft {
+        reserved_id: None,
+        replaces: None,
         effective: day(day_number),
         sequence: 1,
         movement: Movement::Receipt {
@@ -95,7 +97,9 @@ pub(super) fn receipt(day_number: i8, quantity: Decimal, cost: Decimal) -> Event
 }
 
 pub(super) fn issue(day_number: i8, quantity: Decimal) -> EventDraft {
-    EventDraft { reserved_id: None, replaces: None,
+    EventDraft {
+        reserved_id: None,
+        replaces: None,
         effective: day(day_number),
         sequence: 2,
         movement: Movement::Issue {
@@ -113,7 +117,8 @@ pub(super) fn movements(fixture: &Fixture, events: Vec<EventDraft>) -> ManualReq
         accounting: None,
         kind: OperationKind::PostMovements,
         reason: "Accepted manual stock operation".into(),
-        pools: vec![PoolChange { corrections: vec![],
+        pools: vec![PoolChange {
+            corrections: vec![],
             pool_id: fixture.pool_id,
             events,
             costs: vec![],
@@ -192,7 +197,11 @@ async fn preparation_retains_ids_and_apply_atomically_activates_once(pool: PgPoo
         "SELECT quantity_change, carrying_change FROM inventory_results WHERE schema_id = $1 ORDER BY id",
     ).bind(fixture.operation.schema_id).fetch_all(&pool).await.unwrap();
     assert_eq!(changes, vec![(dec!(10), dec!(50)), (dec!(-6), dec!(-30))]);
-    assert!(ledger::get_current_quantity(&pool, "inventory_first", "managed_stock").await.is_err());
+    assert!(
+        ledger::get_current_quantity(&pool, "inventory_first", "managed_stock")
+            .await
+            .is_err()
+    );
     let mut connection = pool.acquire().await.unwrap();
     let (_, current) = calculation::historical(
         &mut connection,
@@ -263,7 +272,11 @@ async fn backdated_receipt_activates_corrected_history_and_preserves_original(po
         *after.outgoing.values().next().unwrap().carrying.amount(),
         dec!(25)
     );
-    assert!(ledger::get_current_quantity(&pool, "inventory_first", "managed_stock").await.is_err());
+    assert!(
+        ledger::get_current_quantity(&pool, "inventory_first", "managed_stock")
+            .await
+            .is_err()
+    );
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT state FROM inventory_calculations WHERE id = $1")
             .bind(original.pools[0].calculation_id)
@@ -291,7 +304,8 @@ async fn accepting_cost_revision_persists_only_the_delta_without_reposting_quant
         accounting: None,
         kind: OperationKind::AcceptCosts,
         reason: "Accepted freight allocation".into(),
-        pools: vec![PoolChange { corrections: vec![],
+        pools: vec![PoolChange {
+            corrections: vec![],
             pool_id: fixture.pool_id,
             events: vec![],
             costs: vec![CostDraft {
@@ -381,7 +395,11 @@ async fn concurrent_issues_cannot_both_activate_against_the_same_eight_units(poo
         operations::apply(&pool, &context, second.operation_id, &second.fingerprint),
     );
     assert_ne!(left.is_ok(), right.is_ok());
-    assert!(ledger::get_current_quantity(&pool, "inventory_first", "managed_stock").await.is_err());
+    assert!(
+        ledger::get_current_quantity(&pool, "inventory_first", "managed_stock")
+            .await
+            .is_err()
+    );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM inventory_events WHERE kind = 'delivery'"
@@ -425,9 +443,14 @@ async fn failed_later_pool_rolls_back_all_events_quantities_and_activation(pool:
         PostTableDataRequest {
             profile_name: "inventory_first".into(),
             table_name: "items".into(),
-            data: std::collections::HashMap::from([("name".into(), prost_types::Value {
-                kind: Some(prost_types::value::Kind::StringValue("Second stock item".into())),
-            })]),
+            data: std::collections::HashMap::from([(
+                "name".into(),
+                prost_types::Value {
+                    kind: Some(prost_types::value::Kind::StringValue(
+                        "Second stock item".into(),
+                    )),
+                },
+            )]),
             ..Default::default()
         },
     )
@@ -446,7 +469,8 @@ async fn failed_later_pool_rolls_back_all_events_quantities_and_activation(pool:
     let mut request = movements(&fixture, vec![receipt(1, dec!(10), dec!(50))]);
     let mut second_receipt = receipt(1, dec!(10), dec!(50));
     second_receipt.sequence = 2;
-    request.pools.push(PoolChange { corrections: vec![],
+    request.pools.push(PoolChange {
+        corrections: vec![],
         pool_id: second,
         events: vec![second_receipt],
         costs: vec![],
@@ -458,10 +482,21 @@ async fn failed_later_pool_rolls_back_all_events_quantities_and_activation(pool:
     assert_eq!(preview.prepared.pools[1].pool_id, second);
     sqlx::query("ALTER TABLE inventory_events ADD CONSTRAINT reject_second_pool_test_event CHECK (effective_sequence <> 2)")
         .execute(&pool).await.unwrap();
-    let error = operations::apply(&pool, &context(&fixture), preview.operation_id, &preview.fingerprint)
-        .await.unwrap_err();
+    let error = operations::apply(
+        &pool,
+        &context(&fixture),
+        preview.operation_id,
+        &preview.fingerprint,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(error.code(), tonic::Code::Internal);
-    assert!(std::error::Error::source(&error).unwrap().to_string().contains("reject_second_pool_test_event"));
+    assert!(
+        std::error::Error::source(&error)
+            .unwrap()
+            .to_string()
+            .contains("reject_second_pool_test_event")
+    );
     for table in [
         "inventory_events",
         "quantity_ledger",
@@ -494,12 +529,25 @@ async fn failed_later_pool_rolls_back_all_events_quantities_and_activation(pool:
         OperationState::Ready
     );
     sqlx::query("ALTER TABLE inventory_events DROP CONSTRAINT reject_second_pool_test_event")
-        .execute(&pool).await.unwrap();
-    let applied = operations::apply(&pool, &context(&fixture), preview.operation_id, &preview.fingerprint)
-        .await.unwrap();
+        .execute(&pool)
+        .await
+        .unwrap();
+    let applied = operations::apply(
+        &pool,
+        &context(&fixture),
+        preview.operation_id,
+        &preview.fingerprint,
+    )
+    .await
+    .unwrap();
     assert_eq!(applied.pools.len(), 2);
-    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM inventory_events")
-        .fetch_one(&pool).await.unwrap(), 2);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM inventory_events")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        2
+    );
 }
 
 #[sqlx::test(migrations = false)]
@@ -594,7 +642,8 @@ async fn opening_adoption_activates_value_without_duplicating_existing_stock(poo
         accounting: None,
         kind: OperationKind::Opening,
         reason: "Opening stock already present in the quantity ledger".into(),
-        pools: vec![PoolChange { corrections: vec![],
+        pools: vec![PoolChange {
+            corrections: vec![],
             pool_id: fixture.pool_id,
             events: vec![opening],
             costs: vec![],
@@ -671,7 +720,8 @@ async fn finality_only_acceptance_preserves_provisional_history_without_monetary
         accounting: None,
         kind: OperationKind::AcceptCosts,
         reason: "Supplier invoice confirms the estimate".into(),
-        pools: vec![PoolChange { corrections: vec![],
+        pools: vec![PoolChange {
+            corrections: vec![],
             pool_id: fixture.pool_id,
             events: vec![],
             costs: vec![CostDraft {

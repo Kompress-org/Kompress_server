@@ -71,15 +71,13 @@ async fn a_read_only_role_can_get_and_hydrate_table_scripts() {
         .expect("the scripted table must be created");
 
     let table_object = rbac::table_object(&helper.schema_name, table_name);
-    sqlx::query(
-        "INSERT INTO role_permissions (role, object, action) VALUES ($1, $2, $3)",
-    )
-    .bind(rbac::GUEST)
-    .bind(&table_object)
-    .bind(rbac::action::READ)
-    .execute(&helper.pool)
-    .await
-    .expect("the test role must receive read access only");
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ($1, $2, $3)")
+        .bind(rbac::GUEST)
+        .bind(&table_object)
+        .bind(rbac::action::READ)
+        .execute(&helper.pool)
+        .await
+        .expect("the test role must receive read access only");
 
     let _ = rbac::init_rbac(&helper.pool).await;
     rbac::reload(&helper.pool)

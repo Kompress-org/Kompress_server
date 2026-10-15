@@ -24,6 +24,17 @@ use common::system_column::LONGEST_SYSTEM_COLUMN_NAME;
 /// not rejected.
 pub const MAX_IDENTIFIER_LENGTH: usize = 63;
 
+/// A name the server can use as a physical identifier without quoting
+/// surprises: non-empty, at most [`MAX_IDENTIFIER_LENGTH`] bytes, and only
+/// lowercase ASCII letters, digits and `_`.
+pub fn is_physical_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_IDENTIFIER_LENGTH
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
 /// How long a table name may be before some derived name would overflow.
 ///
 /// This is deliberately shorter than [`MAX_IDENTIFIER_LENGTH`]: a table name
@@ -32,11 +43,8 @@ pub const MAX_IDENTIFIER_LENGTH: usize = 63;
 /// name any constructor below produces -- [`foreign_key_index_name`]'s `idx_`,
 /// separator and `_fk` wrapped around a table name and the longest physical
 /// column name there can be.
-pub const MAX_TABLE_NAME_LENGTH: usize = MAX_IDENTIFIER_LENGTH
-    - "idx_".len()
-    - "_".len()
-    - "_fk".len()
-    - LONGEST_SYSTEM_COLUMN_NAME;
+pub const MAX_TABLE_NAME_LENGTH: usize =
+    MAX_IDENTIFIER_LENGTH - "idx_".len() - "_".len() - "_fk".len() - LONGEST_SYSTEM_COLUMN_NAME;
 
 /// The foreign key backing a link column.
 ///
@@ -72,6 +80,30 @@ pub fn column_index_name(table_name: &str, physical_name: &str) -> String {
 mod tests {
     use super::*;
     use common::system_column::{ACCOUNT_REFERENCE_COLUMN, system_column_names};
+
+    #[test]
+    fn physical_identifiers_are_short_lowercase_ascii() {
+        for valid in [
+            "a",
+            "1",
+            "_",
+            "customer_2",
+            &"a".repeat(MAX_IDENTIFIER_LENGTH),
+        ] {
+            assert!(is_physical_identifier(valid), "rejected {valid:?}");
+        }
+        for invalid in [
+            "",
+            "Customer",
+            "customer-name",
+            "customer name",
+            "zákazník",
+            "a\0",
+            &"a".repeat(MAX_IDENTIFIER_LENGTH + 1),
+        ] {
+            assert!(!is_physical_identifier(invalid), "accepted {invalid:?}");
+        }
+    }
 
     /// The budget is only honest if the longest real inputs still fit, so the
     /// physical names here are the actual system columns rather than a string

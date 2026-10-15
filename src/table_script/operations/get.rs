@@ -36,7 +36,9 @@ pub async fn get_table_scripts(
 
     let scripts = get_scripts_for_table(db_pool, schema_id, &resolved.table_name)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to fetch table scripts: {error}")))?;
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to fetch table scripts: {error}"))
+        })?;
 
     let mut stored_scripts = Vec::with_capacity(scripts.len());
     for script in scripts {
@@ -96,7 +98,10 @@ pub async fn get_table_scripts(
 
             response_dependencies.push(ScriptDependency {
                 target_table: dependency.target_table_name,
-                dependency_type: common::proto::komp_ac::table_script::ScriptDependencyKind::from(dependency.dependency_type).into(),
+                dependency_type: common::proto::komp_ac::table_script::ScriptDependencyKind::from(
+                    dependency.dependency_type,
+                )
+                .into(),
                 column,
                 operation,
                 via_table,

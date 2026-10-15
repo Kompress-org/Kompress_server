@@ -30,12 +30,14 @@ pub async fn get_table_data_by_position_for_timezone_with_link_access(
 ) -> Result<GetTableDataResponse, Status> {
     validate_position_request(&request)?;
     let read_plans = crate::catalog::shared::read_plan_cache::read(db_pool).await;
-    crate::catalog::shared::table_resolution::require_data_scope(db_pool, &request.profile_name).await?;
+    crate::catalog::shared::table_resolution::require_data_scope(db_pool, &request.profile_name)
+        .await?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         db_pool,
         &request.profile_name,
         &request.table_name,
-    ).await?;
+    )
+    .await?;
     get_table_data_by_position_with_resolved(
         db_pool,
         &read_plans,
@@ -43,7 +45,8 @@ pub async fn get_table_data_by_position_for_timezone_with_link_access(
         request,
         user_timezone,
         readable_link_targets,
-    ).await
+    )
+    .await
 }
 
 pub(crate) fn validate_position_request(
@@ -54,10 +57,16 @@ pub(crate) fn validate_position_request(
     let requested_position = request.position;
     let requested_id = request.record_id;
     if (requested_position > 0) == (requested_id > 0) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-76ac6fcfa0cc"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-76ac6fcfa0cc",
+        ));
     }
     if requested_position > 0 && navigation_mode != RowNavigationMode::Position {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f4f58e873a67"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-f4f58e873a67",
+        ));
     }
     Ok(navigation_mode)
 }
@@ -75,11 +84,15 @@ pub(crate) async fn get_table_data_by_position_with_resolved(
     let requested_id = request.record_id;
     let profile_name = request.profile_name;
 
-    let qualified_table = crate::catalog::shared::table_source::load(db_pool, resolved.table_definition_id).await?.read_sql();
+    let qualified_table =
+        crate::catalog::shared::table_source::load(db_pool, resolved.table_definition_id)
+            .await?
+            .read_sql();
 
     let (id, current, total) = if requested_position > 0 {
-        let position = u64::try_from(requested_position)
-            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-3519b9f4b88f"))?;
+        let position = u64::try_from(requested_position).map_err(|_| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-3519b9f4b88f")
+        })?;
         let (id, total) = crate::tables_data::navigation_index::id_at_position(
             db_pool,
             &qualified_table,
@@ -99,8 +112,9 @@ pub(crate) async fn get_table_data_by_position_with_resolved(
                 .await?;
                 let total = u64::try_from(last_id.unwrap_or(0))
                     .map_err(|_| crate::error::internal("Last visible id is negative"))?;
-                let current = u64::try_from(requested_id)
-                    .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-acc8e63d05d5"))?;
+                let current = u64::try_from(requested_id).map_err(|_| {
+                    crate::i18n::status(tonic::Code::InvalidArgument, "server-acc8e63d05d5")
+                })?;
                 (requested_id, current, total)
             }
             RowNavigationMode::Position => {

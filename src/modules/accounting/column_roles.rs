@@ -20,7 +20,11 @@ impl AccountingColumnRole {
             "account" => Ok(Self::Account),
             "debit" => Ok(Self::Debit),
             "credit" => Ok(Self::Credit),
-            _ => Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-a4703463f542", &[("v0", name.to_string())])),
+            _ => Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-a4703463f542",
+                &[("v0", name.to_string())],
+            )),
         }
     }
 

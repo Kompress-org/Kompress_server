@@ -30,12 +30,14 @@ use super::{
 };
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 use crate::catalog::shared::row_data::PhysicalRow;
-use crate::column_types::money::{IsoMoney, MoneyCalculation, add_money, money_from_decimal, round_money, subtract_money};
-use common::proto::komp_ac::table_definition::MoneyRounding;
+use crate::column_types::money::{
+    IsoMoney, MoneyCalculation, add_money, money_from_decimal, round_money, subtract_money,
+};
 use crate::column_types::money_calculation::MoneyRatio;
 use crate::column_types::{stored_decimal, stored_money};
 use crate::modules::accounting::account_values::StatementClass;
 use crate::modules::accounting::relations::resolve_accounting_relations_for_schema_id;
+use common::proto::komp_ac::table_definition::MoneyRounding;
 
 pub(crate) const TRANSFERS: &str = "accounting_carry_forward_transfers";
 pub(crate) const LINES: &str = "accounting_carry_forward_lines";
@@ -203,7 +205,10 @@ enum Target {
     /// The account with the same path.
     Same,
     /// The path with its old prefix replaced; only accounts under it are read.
-    Rewrite { from: Vec<String>, to: Vec<String> },
+    Rewrite {
+        from: Vec<String>,
+        to: Vec<String>,
+    },
 }
 
 /// Accounts a line reads and the account each lands on.
@@ -234,7 +239,12 @@ impl Query {
     fn matches(&self, record: &Record) -> bool {
         (0..4).all(|attribute| {
             let on = |condition: &&Condition| condition.test.attribute() == attribute;
-            let mut wanted = self.conditions.iter().filter(on).filter(|condition| condition.operator != Operator::Not).peekable();
+            let mut wanted = self
+                .conditions
+                .iter()
+                .filter(on)
+                .filter(|condition| condition.operator != Operator::Not)
+                .peekable();
             let wanted = wanted.peek().is_none() || wanted.any(|condition| condition.holds(record));
             wanted
                 && !self
@@ -265,11 +275,22 @@ impl Reader for Query {
             .filter(|(_, record)| self.matches(record))
             .filter_map(|(index, record)| self.target_of(record).map(|target| (index, target)));
         match self.group_by {
-            GroupBy::Account => matched.map(|(index, target)| Group { records: vec![index], target }).collect(),
+            GroupBy::Account => matched
+                .map(|(index, target)| Group {
+                    records: vec![index],
+                    target,
+                })
+                .collect(),
             GroupBy::Total => {
                 let mut group: Option<Group> = None;
                 for (index, target) in matched {
-                    group.get_or_insert_with(|| Group { records: Vec::new(), target }).records.push(index);
+                    group
+                        .get_or_insert_with(|| Group {
+                            records: Vec::new(),
+                            target,
+                        })
+                        .records
+                        .push(index);
                 }
                 group.into_iter().collect()
             }
@@ -317,8 +338,16 @@ impl Reader for LineReader {
 enum Body {
     /// Amount entered by the user, already in this profile's currency. The
     /// quantity belongs to a target kept in a foreign currency.
-    Typed { amount: Decimal, quantity: Option<Decimal>, target: Vec<String> },
-    Read { reader: LineReader, take: Take, when: When },
+    Typed {
+        amount: Decimal,
+        quantity: Option<Decimal>,
+        target: Vec<String>,
+    },
+    Read {
+        reader: LineReader,
+        take: Take,
+        when: When,
+    },
     /// Saved before its conditions; it reads nothing until they are added.
     Incomplete,
 }
@@ -354,16 +383,39 @@ struct Allocation {
 #[derive(Clone, Debug, PartialEq)]
 enum Issue {
     /// Part of an account no line takes, in this profile's currency.
-    LeftBehind { account: Vec<String>, amount: Decimal, quantity: Option<(String, Decimal)> },
+    LeftBehind {
+        account: Vec<String>,
+        amount: Decimal,
+        quantity: Option<(String, Decimal)>,
+    },
     /// Lines take more of an account than it holds; `amount` is the excess.
-    UsedTwice { account: Vec<String>, amount: Decimal, line_ids: Vec<i64> },
+    UsedTwice {
+        account: Vec<String>,
+        amount: Decimal,
+        line_ids: Vec<i64>,
+    },
     /// Rest lines that name an account equally precisely; none takes it.
-    RestConflict { account: Vec<String>, line_ids: Vec<i64> },
-    MissingTarget { line_id: i64, target: Vec<String> },
+    RestConflict {
+        account: Vec<String>,
+        line_ids: Vec<i64>,
+    },
+    MissingTarget {
+        line_id: i64,
+        target: Vec<String>,
+    },
     /// A foreign quantity that lands on an account kept in another currency.
-    QuantityNotCarried { line_id: i64, account: Vec<String>, currency: String, quantity: Decimal },
-    FixedFromZero { line_id: i64 },
-    MatchesNothing { line_id: i64 },
+    QuantityNotCarried {
+        line_id: i64,
+        account: Vec<String>,
+        currency: String,
+        quantity: Decimal,
+    },
+    FixedFromZero {
+        line_id: i64,
+    },
+    MatchesNothing {
+        line_id: i64,
+    },
 }
 
 /// Accounts of the predecessor with what the lines took of them.
@@ -386,7 +438,9 @@ struct Classes(BTreeMap<Vec<String>, StatementClass>);
 
 impl Classes {
     fn of(&self, path: &[String]) -> Option<StatementClass> {
-        (1..=path.len()).rev().find_map(|depth| self.0.get(&path[..depth]).copied())
+        (1..=path.len())
+            .rev()
+            .find_map(|depth| self.0.get(&path[..depth]).copied())
     }
 }
 
@@ -428,11 +482,14 @@ fn read_error(error: sqlx::Error) -> Status {
 }
 
 fn write_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Failed to store carry-forward allocations: {error}"))
+    crate::error::internal(format!(
+        "Failed to store carry-forward allocations: {error}"
+    ))
 }
 
 fn add(total: &mut IsoMoney, amount: IsoMoney) -> Result<(), Status> {
-    *total = crate::column_types::money::add_money(*total, amount).map_err(crate::error::internal)?;
+    *total =
+        crate::column_types::money::add_money(*total, amount).map_err(crate::error::internal)?;
     Ok(())
 }
 
@@ -440,11 +497,26 @@ fn present(text: Option<String>) -> Option<String> {
     text.filter(|value| !value.trim().is_empty())
 }
 
-fn parse_choice<T: Copy>(id: i64, column: &str, value: &str, choices: &[(&str, T)]) -> Result<T, Status> {
-    choices.iter().find(|(name, _)| *name == value).map(|(_, choice)| *choice).ok_or_else(|| {
-        let names = choices.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ");
-        invalid(format!("Carry-forward line {id}: unknown {column} '{value}'; use {names}"))
-    })
+fn parse_choice<T: Copy>(
+    id: i64,
+    column: &str,
+    value: &str,
+    choices: &[(&str, T)],
+) -> Result<T, Status> {
+    choices
+        .iter()
+        .find(|(name, _)| *name == value)
+        .map(|(_, choice)| *choice)
+        .ok_or_else(|| {
+            let names = choices
+                .iter()
+                .map(|(name, _)| *name)
+                .collect::<Vec<_>>()
+                .join(", ");
+            invalid(format!(
+                "Carry-forward line {id}: unknown {column} '{value}'; use {names}"
+            ))
+        })
 }
 
 fn parse_take(id: i64, take: &str, amount: Option<Decimal>) -> Result<Take, Status> {
@@ -454,27 +526,44 @@ fn parse_take(id: i64, take: &str, amount: Option<Decimal>) -> Result<Take, Stat
         ("rest", None) => Ok(Take::Rest),
         ("all" | "rest", Some(_)) => Err(refuse("this take has no amount")),
         ("fixed", Some(amount)) if amount > Decimal::ZERO => Ok(Take::Fixed(amount)),
-        ("percent", Some(percent)) if percent > Decimal::ZERO && percent <= Decimal::ONE_HUNDRED => {
+        ("percent", Some(percent))
+            if percent > Decimal::ZERO && percent <= Decimal::ONE_HUNDRED =>
+        {
             Ok(Take::Percent(percent))
         }
         ("fixed", _) => Err(refuse("a fixed take needs a positive amount")),
-        ("percent", _) => Err(refuse("a percent take needs a value above 0 and at most 100")),
-        (other, _) => Err(refuse(&format!("unknown take '{other}'; use all, percent, fixed or rest"))),
+        ("percent", _) => Err(refuse(
+            "a percent take needs a value above 0 and at most 100",
+        )),
+        (other, _) => Err(refuse(&format!(
+            "unknown take '{other}'; use all, percent, fixed or rest"
+        ))),
     }
 }
 
-fn parse_condition(id: i64, attribute: &str, operator: &str, value: &str) -> Result<Condition, Status> {
+fn parse_condition(
+    id: i64,
+    attribute: &str,
+    operator: &str,
+    value: &str,
+) -> Result<Condition, Status> {
     let refuse = |what: &str| invalid(format!("Carry-forward condition {id}: {what}"));
     let operator = match operator {
         "is" => Operator::Is,
         "under" => Operator::Under,
         "not" => Operator::Not,
-        other => return Err(refuse(&format!("unknown operator '{other}'; use is, under or not"))),
+        other => {
+            return Err(refuse(&format!(
+                "unknown operator '{other}'; use is, under or not"
+            )));
+        }
     };
     let value = value.trim();
     let test = match attribute {
         "account" => Test::Account(parsed_segments(value, "value")?),
-        "class" => Test::Class(StatementClass::parse(value).ok_or_else(|| refuse("a class is A, P, N or V"))?),
+        "class" => Test::Class(
+            StatementClass::parse(value).ok_or_else(|| refuse("a class is A, P, N or V"))?,
+        ),
         "side" => Test::Side(match value {
             "debit" => Side::Debit,
             "credit" => Side::Credit,
@@ -482,10 +571,15 @@ fn parse_condition(id: i64, attribute: &str, operator: &str, value: &str) -> Res
         }),
         "currency" => {
             let currency = value.to_ascii_uppercase();
-            crate::column_types::money::require_iso_currency_code(&currency).map_err(|error| refuse(&error))?;
+            crate::column_types::money::require_iso_currency_code(&currency)
+                .map_err(|error| refuse(&error))?;
             Test::Currency(currency)
         }
-        other => return Err(refuse(&format!("unknown attribute '{other}'; use account, class, side or currency"))),
+        other => {
+            return Err(refuse(&format!(
+                "unknown attribute '{other}'; use account, class, side or currency"
+            )));
+        }
     };
     if operator == Operator::Under && !matches!(test, Test::Account(_)) {
         return Err(refuse("only an account is matched with under"));
@@ -511,50 +605,112 @@ struct LineRow {
 fn parse_line(row: LineRow, conditions: Vec<Condition>) -> Result<Line, Status> {
     let id = row.id;
     let refuse = |what: &str| invalid(format!("Carry-forward line {id}: {what}"));
-    let kind = parse_choice(id, "kind", row.kind.trim(), &[("query", LineKind::Query), ("manual", LineKind::Manual)])?;
-    let group_by = parse_choice(id, "group_by", row.group_by.trim(), &[("total", GroupBy::Total), ("account", GroupBy::Account)])?;
-    let when = parse_choice(id, "when_sign", row.when.trim(), &[("any", When::Any), ("positive", When::Positive), ("negative", When::Negative)])?;
-    let target = match (row.target_mode.trim(), row.target_account, present(row.rewrite_from)) {
+    let kind = parse_choice(
+        id,
+        "kind",
+        row.kind.trim(),
+        &[("query", LineKind::Query), ("manual", LineKind::Manual)],
+    )?;
+    let group_by = parse_choice(
+        id,
+        "group_by",
+        row.group_by.trim(),
+        &[("total", GroupBy::Total), ("account", GroupBy::Account)],
+    )?;
+    let when = parse_choice(
+        id,
+        "when_sign",
+        row.when.trim(),
+        &[
+            ("any", When::Any),
+            ("positive", When::Positive),
+            ("negative", When::Negative),
+        ],
+    )?;
+    let target = match (
+        row.target_mode.trim(),
+        row.target_account,
+        present(row.rewrite_from),
+    ) {
         ("fixed", Some(path), None) => Target::Fixed(path),
         ("same", None, None) => Target::Same,
-        ("rewrite", Some(to), Some(from)) => Target::Rewrite { from: parsed_segments(&from, "rewrite_from")?, to },
+        ("rewrite", Some(to), Some(from)) => Target::Rewrite {
+            from: parsed_segments(&from, "rewrite_from")?,
+            to,
+        },
         ("fixed", None, _) => return Err(refuse("a fixed target needs a target account")),
         ("fixed", Some(_), Some(_)) => return Err(refuse("only a rewrite takes rewrite_from")),
-        ("same", ..) => return Err(refuse("the same account takes no target account and no rewrite_from")),
-        ("rewrite", ..) => {
-            return Err(refuse("a rewrite needs the old prefix in rewrite_from and the new prefix as target account"));
+        ("same", ..) => {
+            return Err(refuse(
+                "the same account takes no target account and no rewrite_from",
+            ));
         }
-        (other, ..) => return Err(refuse(&format!("unknown target_mode '{other}'; use fixed, same or rewrite"))),
+        ("rewrite", ..) => {
+            return Err(refuse(
+                "a rewrite needs the old prefix in rewrite_from and the new prefix as target account",
+            ));
+        }
+        (other, ..) => {
+            return Err(refuse(&format!(
+                "unknown target_mode '{other}'; use fixed, same or rewrite"
+            )));
+        }
     };
     if kind == LineKind::Manual {
         if !conditions.is_empty() {
             return Err(refuse("a manual line takes no source conditions"));
         }
         let Target::Fixed(target) = target else {
-            return Err(refuse("a manual line carries a typed amount to one fixed target account"));
+            return Err(refuse(
+                "a manual line carries a typed amount to one fixed target account",
+            ));
         };
         if row.take.trim() != "fixed" || group_by != GroupBy::Total || when != When::Any {
-            return Err(refuse("a manual line uses fixed take, total grouping and any sign"));
+            return Err(refuse(
+                "a manual line uses fixed take, total grouping and any sign",
+            ));
         }
         let amount = row
             .take_amount
             .filter(|amount| !amount.is_zero())
             .ok_or_else(|| refuse("a typed amount must not be empty or zero"))?;
-        return Ok(Line { id, label: present(row.label), body: Body::Typed { amount, quantity: row.take_quantity, target } });
+        return Ok(Line {
+            id,
+            label: present(row.label),
+            body: Body::Typed {
+                amount,
+                quantity: row.take_quantity,
+                target,
+            },
+        });
     }
     if row.take_quantity.is_some() {
         return Err(refuse("only a manual line takes a quantity"));
     }
     if group_by == GroupBy::Total && !matches!(target, Target::Fixed(_)) {
-        return Err(refuse("the same account and a rewrite need group_by account"));
+        return Err(refuse(
+            "the same account and a rewrite need group_by account",
+        ));
     }
     let take = parse_take(id, row.take.trim(), row.take_amount)?;
     let body = if conditions.is_empty() {
         Body::Incomplete
     } else {
-        Body::Read { reader: LineReader::Query(Query { conditions, group_by, target }), take, when }
+        Body::Read {
+            reader: LineReader::Query(Query {
+                conditions,
+                group_by,
+                target,
+            }),
+            take,
+            when,
+        }
     };
-    Ok(Line { id, label: present(row.label), body })
+    Ok(Line {
+        id,
+        label: present(row.label),
+        body,
+    })
 }
 
 /// Reads and shapes the carry-forward tables of one profile.
@@ -599,24 +755,34 @@ async fn load_transfers(
         let operator: String = row.try_get("operator").map_err(row_error)?;
         let value: String = row.try_get("value").map_err(row_error)?;
         let line_id: i64 = row.try_get("line_id").map_err(row_error)?;
-        conditions
-            .entry(line_id)
-            .or_default()
-            .push(parse_condition(id, attribute.trim(), operator.trim(), &value)?);
+        conditions.entry(line_id).or_default().push(parse_condition(
+            id,
+            attribute.trim(),
+            operator.trim(),
+            &value,
+        )?);
     }
 
-    let tracking = crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
-        &mut **tx,
-        profile_name,
-    )
-    .await?;
-    let paths = crate::modules::accounting::accounts::tracking::load_account_paths(&mut **tx, &tracking).await?;
+    let tracking =
+        crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
+            &mut **tx,
+            profile_name,
+        )
+        .await?;
+    let paths =
+        crate::modules::accounting::accounts::tracking::load_account_paths(&mut **tx, &tracking)
+            .await?;
     let mut lines = BTreeMap::<i64, Vec<Line>>::new();
     for row in &line_rows {
         let id: i64 = row.try_get("id").map_err(row_error)?;
-        let target_account = match row.try_get::<Option<i64>, _>("target_account").map_err(row_error)? {
+        let target_account = match row
+            .try_get::<Option<i64>, _>("target_account")
+            .map_err(row_error)?
+        {
             Some(account) => Some(paths.get(&account).cloned().ok_or_else(|| {
-                invalid(format!("The target account of carry-forward line {id} no longer exists"))
+                invalid(format!(
+                    "The target account of carry-forward line {id} no longer exists"
+                ))
             })?),
             None => None,
         };
@@ -680,7 +846,10 @@ async fn profile_year(
     match ids.as_slice() {
         [] => Ok(None),
         [id] => load_period_context(tx, *id).await.map(Some),
-        _ => Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-973e39821f8f")),
+        _ => Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-973e39821f8f",
+        )),
     }
 }
 
@@ -694,12 +863,18 @@ fn typed_quantity(
     denominations: &BTreeMap<Vec<String>, String>,
 ) -> Result<Option<(String, Decimal)>, Status> {
     let refuse = |what: String| invalid(format!("Carry-forward line {line_id}: {what}"));
-    let denomination = denominations.get(target).ok_or_else(|| missing_target(target))?;
+    let denomination = denominations
+        .get(target)
+        .ok_or_else(|| missing_target(target))?;
     match (quantity, denomination == currency) {
         (None, true) => Ok(None),
         (Some(quantity), false) => Ok(Some((denomination.clone(), quantity))),
-        (None, false) => Err(refuse(format!("its target is kept in {denomination}; enter the quantity"))),
-        (Some(_), true) => Err(refuse(format!("its target is kept in {currency}; a quantity does not apply"))),
+        (None, false) => Err(refuse(format!(
+            "its target is kept in {denomination}; enter the quantity"
+        ))),
+        (Some(_), true) => Err(refuse(format!(
+            "its target is kept in {currency}; a quantity does not apply"
+        ))),
     }
 }
 
@@ -713,33 +888,50 @@ async fn validate(
     let denominations = load_account_denomination_currencies(tx, year).await?;
     let mut sources = BTreeSet::new();
     for transfer in transfers {
-        let refuse = |what: &str| invalid(format!("Carry-forward transfer {}: {what}", transfer.id));
+        let refuse =
+            |what: &str| invalid(format!("Carry-forward transfer {}: {what}", transfer.id));
         for line in &transfer.lines {
-            if let Body::Typed { quantity, target, .. } = &line.body {
+            if let Body::Typed {
+                quantity, target, ..
+            } = &line.body
+            {
                 typed_quantity(line.id, *quantity, target, &year.currency, &denominations)?;
             }
         }
         let Some(source_id) = transfer.source_period_id else {
-            if transfer.lines.iter().any(|line| matches!(line.body, Body::Read { .. })) {
-                return Err(refuse("without a predecessor year it carries typed amounts only"));
+            if transfer
+                .lines
+                .iter()
+                .any(|line| matches!(line.body, Body::Read { .. }))
+            {
+                return Err(refuse(
+                    "without a predecessor year it carries typed amounts only",
+                ));
             }
             if transfer.rate.is_some() {
-                return Err(refuse("without a predecessor year it has nothing to convert"));
+                return Err(refuse(
+                    "without a predecessor year it has nothing to convert",
+                ));
             }
             continue;
         };
         if !sources.insert(source_id) {
-            return Err(refuse("another transfer already reads this predecessor year"));
+            return Err(refuse(
+                "another transfer already reads this predecessor year",
+            ));
         }
-        let annual: Option<bool> =
-            sqlx::query_scalar("SELECT financial_year_id IS NULL FROM accounting_periods WHERE id = $1")
-                .bind(source_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(read_error)?;
+        let annual: Option<bool> = sqlx::query_scalar(
+            "SELECT financial_year_id IS NULL FROM accounting_periods WHERE id = $1",
+        )
+        .bind(source_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(read_error)?;
         match annual {
             None => return Err(refuse("its predecessor year does not exist")),
-            Some(false) => return Err(refuse("it must read a whole year, not a period inside one")),
+            Some(false) => {
+                return Err(refuse("it must read a whole year, not a period inside one"));
+            }
             Some(true) => {}
         }
         let source = load_period_context(tx, source_id).await?;
@@ -747,11 +939,15 @@ async fn validate(
             return Err(refuse("it must read another profile's year"));
         }
         if source.end >= year.start {
-            return Err(refuse("it must read a year that ends before this one starts"));
+            return Err(refuse(
+                "it must read a year that ends before this one starts",
+            ));
         }
         match (source.currency == year.currency, transfer.rate) {
             (true, Some(_)) => {
-                return Err(refuse("both years use the same currency, so it takes no conversion rate"));
+                return Err(refuse(
+                    "both years use the same currency, so it takes no conversion rate",
+                ));
             }
             (false, None) => {
                 return Err(refuse(&format!(
@@ -777,19 +973,23 @@ async fn load_classes(
     source: &PeriodContext,
 ) -> Result<Classes, Status> {
     let catalogue = super::super::profit_loss::catalogue_accounts(tx, &source.profile_name).await?;
-    let tracking = crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
-        &mut **tx,
-        &source.profile_name,
-    )
-    .await?;
-    let paths = crate::modules::accounting::accounts::tracking::load_account_paths(&mut **tx, &tracking).await?;
+    let tracking =
+        crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
+            &mut **tx,
+            &source.profile_name,
+        )
+        .await?;
+    let paths =
+        crate::modules::accounting::accounts::tracking::load_account_paths(&mut **tx, &tracking)
+            .await?;
     let mut classes = BTreeMap::new();
     for (account, class) in catalogue {
         let Some(class) = class.filter(|class| !class.is_empty()) else {
             continue;
         };
-        let class = StatementClass::parse(&class)
-            .ok_or_else(|| Status::failed_precondition("An account has an invalid statement classification"))?;
+        let class = StatementClass::parse(&class).ok_or_else(|| {
+            Status::failed_precondition("An account has an invalid statement classification")
+        })?;
         if let Some(path) = paths.get(&account) {
             classes.insert(path.clone(), class);
         }
@@ -799,9 +999,13 @@ async fn load_classes(
 
 fn reads_classes(transfer: &Transfer) -> bool {
     transfer.lines.iter().any(|line| match &line.body {
-        Body::Read { reader: LineReader::Query(query), .. } => {
-            query.conditions.iter().any(|condition| matches!(condition.test, Test::Class(_)))
-        }
+        Body::Read {
+            reader: LineReader::Query(query),
+            ..
+        } => query
+            .conditions
+            .iter()
+            .any(|condition| matches!(condition.test, Test::Class(_))),
         Body::Typed { .. } | Body::Incomplete => false,
     })
 }
@@ -819,7 +1023,11 @@ async fn read_source(
     let mut aggregates = Box::pin(account_aggregate_balances(tx, source.clone())).await?;
     undo_income_transfer(tx, &source, &mut aggregates).await?;
     let quantities = Box::pin(account_denomination_balances(tx, source.clone())).await?;
-    let classes = if reads_classes(transfer) { load_classes(tx, &source).await? } else { Classes::default() };
+    let classes = if reads_classes(transfer) {
+        load_classes(tx, &source).await?
+    } else {
+        Classes::default()
+    };
     Ok(SourceData {
         currency: source.currency.clone(),
         direct: direct_account_balances(&aggregates)?,
@@ -839,12 +1047,15 @@ async fn undo_income_transfer(
     aggregates: &mut BTreeMap<Vec<String>, IsoMoney>,
 ) -> Result<(), Status> {
     let relations = resolve_accounting_relations_for_schema_id(tx, source.schema_id).await?;
-    let accounts = crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
-        &mut **tx,
-        &source.profile_name,
-    )
-    .await?;
-    let account_paths = crate::modules::accounting::accounts::tracking::load_account_paths(&mut **tx, &accounts).await?;
+    let accounts =
+        crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
+            &mut **tx,
+            &source.profile_name,
+        )
+        .await?;
+    let account_paths =
+        crate::modules::accounting::accounts::tracking::load_account_paths(&mut **tx, &accounts)
+            .await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.account_ref AS account_id,
                   COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0)
@@ -863,7 +1074,9 @@ async fn undo_income_transfer(
         let account_id: i64 = row.try_get("account_id").map_err(row_error)?;
         let moved = stored_money::read_money(&row, "balance", &source.currency)?;
         let segments = account_paths.get(&account_id).ok_or_else(|| {
-            crate::error::internal(format!("Account {account_id} of the income transfer is missing from the account hierarchy"))
+            crate::error::internal(format!(
+                "Account {account_id} of the income transfer is missing from the account hierarchy"
+            ))
         })?;
         // Aggregates are rolled up, so the account and each parent change.
         for depth in 1..=segments.len() {
@@ -878,35 +1091,71 @@ async fn undo_income_transfer(
 }
 
 /// The predecessor's accounts as records, converted into `currency`.
-fn records(source: &SourceData, rate: Option<Decimal>, currency: &str) -> Result<Vec<Record>, Status> {
+fn records(
+    source: &SourceData,
+    rate: Option<Decimal>,
+    currency: &str,
+) -> Result<Vec<Record>, Status> {
     let mut accounts = source.direct.keys().cloned().collect::<BTreeSet<_>>();
     accounts.extend(source.quantities.keys().map(|(path, _)| path.clone()));
     let mut records = Vec::new();
     let target_currency = zero_money(currency)?.currency();
     for account in accounts {
-        let amount = source.direct.get(&account).copied().unwrap_or(zero_money(&source.currency)?);
-        let denomination = source.denominations.get(&account).cloned().unwrap_or_else(|| source.currency.clone());
+        let amount = source
+            .direct
+            .get(&account)
+            .copied()
+            .unwrap_or(zero_money(&source.currency)?);
+        let denomination = source
+            .denominations
+            .get(&account)
+            .cloned()
+            .unwrap_or_else(|| source.currency.clone());
         let quantity = if denomination == source.currency {
             zero_money(&denomination)?
         } else {
-            source.quantities.get(&(account.clone(), denomination.clone())).copied().unwrap_or(zero_money(&denomination)?)
+            source
+                .quantities
+                .get(&(account.clone(), denomination.clone()))
+                .copied()
+                .unwrap_or(zero_money(&denomination)?)
         };
-        if amount.is_zero() && quantity.is_zero() { continue; }
+        if amount.is_zero() && quantity.is_zero() {
+            continue;
+        }
         let converted = match rate {
-            Some(rate) => MoneyCalculation::convert(amount, amount.currency(), target_currency, Decimal::ONE, rate)
-                .and_then(|value| value.finish(MoneyRounding::HalfUp)).map_err(Status::out_of_range)?,
+            Some(rate) => MoneyCalculation::convert(
+                amount,
+                amount.currency(),
+                target_currency,
+                Decimal::ONE,
+                rate,
+            )
+            .and_then(|value| value.finish(MoneyRounding::HalfUp))
+            .map_err(Status::out_of_range)?,
             None => amount,
         };
         records.push(Record {
-            class: source.classes.of(&account), account, amount,
-            converted: round_money(converted, MoneyRounding::HalfUp), denomination, quantity,
+            class: source.classes.of(&account),
+            account,
+            amount,
+            converted: round_money(converted, MoneyRounding::HalfUp),
+            denomination,
+            quantity,
         });
     }
     Ok(records)
 }
 
-fn sum_money(values: impl IntoIterator<Item = IsoMoney>, currency: &str) -> Result<IsoMoney, Status> {
-    values.into_iter().try_fold(zero_money(currency)?, |total, value| add_money(total, value).map_err(Status::out_of_range))
+fn sum_money(
+    values: impl IntoIterator<Item = IsoMoney>,
+    currency: &str,
+) -> Result<IsoMoney, Status> {
+    values
+        .into_iter()
+        .try_fold(zero_money(currency)?, |total, value| {
+            add_money(total, value).map_err(Status::out_of_range)
+        })
 }
 
 /// Apportions a fixed line across its debit and credit contributors using centralized exact allocation.
@@ -918,7 +1167,9 @@ fn apportion_fixed(group: &[usize], values: &[IsoMoney], share: MoneyRatio, want
         MoneyCalculation::from(sum_money(negative.iter().map(|&index| values[index].abs()), currency)?)
             .mul_ratio(&share).and_then(|value| value.finish(MoneyRounding::HalfUp)).map_err(Status::out_of_range)?
     };
-    let positive_wanted = if negative.is_empty() { wanted } else {
+    let positive_wanted = if negative.is_empty() {
+        wanted
+    } else {
         add_money(wanted, negative_wanted).map_err(Status::out_of_range)?
     };
     let mut assigned = BTreeMap::new();
@@ -930,7 +1181,15 @@ fn apportion_fixed(group: &[usize], values: &[IsoMoney], share: MoneyRatio, want
             assigned.insert(index, if credit { part.negated() } else { part });
         }
     }
-    group.iter().map(|index| Ok(assigned.get(index).copied().unwrap_or(zero_money(currency)?))).collect()
+    group
+        .iter()
+        .map(|index| {
+            Ok(assigned
+                .get(index)
+                .copied()
+                .unwrap_or(zero_money(currency)?))
+        })
+        .collect()
 }
 
 struct PendingAllocation {
@@ -941,19 +1200,36 @@ struct PendingAllocation {
     target: Vec<String>,
 }
 
-fn allocate_requests(original: IsoMoney, requests: &[IsoMoney], overdrawn: bool) -> Result<Vec<IsoMoney>, Status> {
+fn allocate_requests(
+    original: IsoMoney,
+    requests: &[IsoMoney],
+    overdrawn: bool,
+) -> Result<Vec<IsoMoney>, Status> {
     let currency = original.currency().iso_alpha_code;
     if original.is_zero() {
         return Ok(vec![original; requests.len() + 1]);
     }
     let demand = sum_money(requests.iter().map(|value| value.abs()), currency)?;
     let magnitude = original.abs();
-    let budget = if overdrawn { round_money(demand, MoneyRounding::HalfUp) } else { magnitude };
-    let remainder = if overdrawn { zero_money(currency)? } else {
-        let remaining = subtract_money(magnitude, demand).map_err(Status::out_of_range)?;
-        if remaining.is_negative() { zero_money(currency)? } else { remaining }
+    let budget = if overdrawn {
+        round_money(demand, MoneyRounding::HalfUp)
+    } else {
+        magnitude
     };
-    let mut weights = requests.iter().map(|value| *value.abs().amount()).collect::<Vec<_>>();
+    let remainder = if overdrawn {
+        zero_money(currency)?
+    } else {
+        let remaining = subtract_money(magnitude, demand).map_err(Status::out_of_range)?;
+        if remaining.is_negative() {
+            zero_money(currency)?
+        } else {
+            remaining
+        }
+    };
+    let mut weights = requests
+        .iter()
+        .map(|value| *value.abs().amount())
+        .collect::<Vec<_>>();
     weights.push(*remainder.amount());
     let budget = if original.is_negative() { budget.negated() } else { budget };
     budget.allocate_decimal(&weights).map_err(Status::out_of_range)
@@ -968,12 +1244,23 @@ fn planned_targets(lines: &[Line], records: &[Record], currency: &str, denominat
     let mut book = BTreeMap::<Vec<usize>, Vec<(i64, MoneyRatio, IsoMoney)>>::new();
     let mut quantities = BTreeMap::<(Vec<usize>, String), Vec<(i64, MoneyRatio, IsoMoney)>>::new();
     for line in lines {
-        let Body::Read { reader, take, when } = &line.body else { continue; };
-        if *take == Take::Rest { continue; }
+        let Body::Read { reader, take, when } = &line.body else {
+            continue;
+        };
+        if *take == Take::Rest {
+            continue;
+        }
         for group in reader.groups(records) {
-            if !denominations.contains_key(&group.target) { continue; }
-            let total = sum_money(group.records.iter().map(|&index| records[index].converted), currency)?;
-            if !when.accepts(total) { continue; }
+            if !denominations.contains_key(&group.target) {
+                continue;
+            }
+            let total = sum_money(
+                group.records.iter().map(|&index| records[index].converted),
+                currency,
+            )?;
+            if !when.accepts(total) {
+                continue;
+            }
             let share = match *take {
                 Take::All => MoneyRatio::one(),
                 Take::Percent(percent) => MoneyRatio::percent(percent),
@@ -984,14 +1271,21 @@ fn planned_targets(lines: &[Line], records: &[Record], currency: &str, denominat
             let wanted = match *take {
                 Take::Fixed(amount) => {
                     let wanted = money_from_decimal(amount, currency).map_err(invalid)?;
-                    if total.is_negative() { wanted.negated() } else { wanted }
+                    if total.is_negative() {
+                        wanted.negated()
+                    } else {
+                        wanted
+                    }
                 }
                 _ => MoneyCalculation::from(total).mul_ratio(&share).and_then(|value| value.finish(MoneyRounding::None)).map_err(Status::out_of_range)?,
             };
             book.entry(group.records.clone()).or_default().push((line.id, share.clone(), wanted));
             let mut by_currency = BTreeMap::<String, Vec<usize>>::new();
             for &index in &group.records {
-                by_currency.entry(records[index].denomination.clone()).or_default().push(index);
+                by_currency
+                    .entry(records[index].denomination.clone())
+                    .or_default()
+                    .push(index);
             }
             for (denomination, _) in by_currency {
                 quantities.entry((group.records.clone(), denomination)).or_default()
@@ -999,11 +1293,28 @@ fn planned_targets(lines: &[Line], records: &[Record], currency: &str, denominat
             }
         }
     }
-    let mut planned = PlannedTargets { book: BTreeMap::new(), quantities: BTreeMap::new() };
-    let fixed = lines.iter().filter(|line| matches!(&line.body, Body::Read { take: Take::Fixed(_) | Take::All, .. }))
-        .map(|line| line.id).collect::<BTreeSet<_>>();
+    let mut planned = PlannedTargets {
+        book: BTreeMap::new(),
+        quantities: BTreeMap::new(),
+    };
+    let fixed = lines
+        .iter()
+        .filter(|line| {
+            matches!(
+                &line.body,
+                Body::Read {
+                    take: Take::Fixed(_) | Take::All,
+                    ..
+                }
+            )
+        })
+        .map(|line| line.id)
+        .collect::<BTreeSet<_>>();
     for (indices, requests) in book {
-        let total = sum_money(indices.iter().map(|&index| records[index].converted), currency)?;
+        let total = sum_money(
+            indices.iter().map(|&index| records[index].converted),
+            currency,
+        )?;
         let mut reserved = zero_money(currency)?;
         let mut percentages = Vec::new();
         for (id, _, wanted) in requests {
@@ -1011,16 +1322,29 @@ fn planned_targets(lines: &[Line], records: &[Record], currency: &str, denominat
                 let wanted = wanted.allocate(vec![1]).map_err(Status::out_of_range)?[0];
                 reserved = reserved.add(wanted).map_err(Status::out_of_range)?;
                 planned.book.insert((id, indices.clone()), wanted);
-            } else { percentages.push((id, wanted)); }
+            } else {
+                percentages.push((id, wanted));
+            }
         }
-        if percentages.is_empty() { continue; }
+        if percentages.is_empty() {
+            continue;
+        }
         let remaining = total.sub(reserved).map_err(Status::out_of_range)?;
-        let requests = percentages.iter().map(|(_, wanted)| *wanted).collect::<Vec<_>>();
+        let requests = percentages
+            .iter()
+            .map(|(_, wanted)| *wanted)
+            .collect::<Vec<_>>();
         let demand = sum_money(requests.iter().map(|wanted| wanted.abs()), currency)?;
         let usable = !remaining.is_zero() && remaining.is_negative() == total.is_negative();
         let parts = if usable {
-            allocate_requests(remaining, &requests, demand.gt(&remaining.abs()).map_err(Status::out_of_range)?)?
-        } else { allocate_requests(total, &requests, true)? };
+            allocate_requests(
+                remaining,
+                &requests,
+                demand.gt(&remaining.abs()).map_err(Status::out_of_range)?,
+            )?
+        } else {
+            allocate_requests(total, &requests, true)?
+        };
         for ((id, _), part) in percentages.into_iter().zip(parts) {
             planned.book.insert((id, indices.clone()), part);
         }
@@ -1048,7 +1372,9 @@ fn planned_targets(lines: &[Line], records: &[Record], currency: &str, denominat
             budget.allocate_ratios(&weights).map_err(Status::out_of_range)?
         };
         for ((id, _, _), part) in requests.into_iter().zip(parts) {
-            planned.quantities.insert((id, indices.clone(), denomination.clone()), part);
+            planned
+                .quantities
+                .insert((id, indices.clone(), denomination.clone()), part);
         }
     }
     Ok(planned)
@@ -1057,9 +1383,17 @@ fn planned_targets(lines: &[Line], records: &[Record], currency: &str, denominat
 fn apportion_remaining(group: &[usize], original: &[IsoMoney], reserved: &[IsoMoney], share: MoneyRatio, wanted: IsoMoney) -> Result<Vec<IsoMoney>, Status> {
     let available = original.iter().zip(reserved).map(|(value, reserved)| value.sub(*reserved).map_err(Status::out_of_range))
         .collect::<Result<Vec<_>, _>>()?;
-    let total = sum_money(group.iter().map(|&index| available[index]), wanted.currency().iso_alpha_code)?;
-    let use_available = wanted.is_zero() || (!total.is_zero() && wanted.is_negative() == total.is_negative()
-        && wanted.abs().lte(&total.abs()).map_err(Status::out_of_range)?);
+    let total = sum_money(
+        group.iter().map(|&index| available[index]),
+        wanted.currency().iso_alpha_code,
+    )?;
+    let use_available = wanted.is_zero()
+        || (!total.is_zero()
+            && wanted.is_negative() == total.is_negative()
+            && wanted
+                .abs()
+                .lte(&total.abs())
+                .map_err(Status::out_of_range)?);
     let factor = if use_available && !total.is_zero() {
         MoneyRatio::between(wanted.abs(), total.abs()).map_err(Status::out_of_range)?
     } else if use_available && total.is_zero() {
@@ -1072,13 +1406,25 @@ fn apportion_remaining(group: &[usize], original: &[IsoMoney], reserved: &[IsoMo
         if negative_available.is_zero() { share } else {
             MoneyRatio::between(desired, negative_available).map_err(Status::out_of_range)?
         }
-    } else { share };
-    apportion_fixed(group, if use_available { &available } else { original }, factor, wanted)
+    } else {
+        share
+    };
+    apportion_fixed(
+        group,
+        if use_available { &available } else { original },
+        factor,
+        wanted,
+    )
 }
 
 /// Runs every line of a transfer over the predecessor's records: parts first,
 /// then the rest, then the checks.
-fn evaluate(lines: &[Line], records: Vec<Record>, currency: &str, denominations: &BTreeMap<Vec<String>, String>) -> Result<Evaluation, Status> {
+fn evaluate(
+    lines: &[Line],
+    records: Vec<Record>,
+    currency: &str,
+    denominations: &BTreeMap<Vec<String>, String>,
+) -> Result<Evaluation, Status> {
     let count = records.len();
     let mut evaluation = Evaluation {
         taken: vec![zero_money(currency)?; count],
@@ -1086,14 +1432,28 @@ fn evaluate(lines: &[Line], records: Vec<Record>, currency: &str, denominations:
         taken_share: vec![MoneyRatio::zero(); count], takers: vec![Vec::new(); count], ..Default::default()
     };
     for line in lines {
-        let Body::Typed { amount, quantity, target } = &line.body else { continue; };
+        let Body::Typed {
+            amount,
+            quantity,
+            target,
+        } = &line.body
+        else {
+            continue;
+        };
         if !denominations.contains_key(target) {
-            evaluation.issues.push(Issue::MissingTarget { line_id: line.id, target: target.clone() });
+            evaluation.issues.push(Issue::MissingTarget {
+                line_id: line.id,
+                target: target.clone(),
+            });
             continue;
         }
         evaluation.allocations.push(Allocation {
-            line_id: line.id, source: None, source_amount: None, share: None,
-            target: target.clone(), amount: *amount,
+            line_id: line.id,
+            source: None,
+            source_amount: None,
+            share: None,
+            target: target.clone(),
+            amount: *amount,
             quantity: typed_quantity(line.id, *quantity, target, currency, denominations)?,
         });
     }
@@ -1104,45 +1464,86 @@ fn evaluate(lines: &[Line], records: Vec<Record>, currency: &str, denominations:
         evaluation.taken_share[index] = evaluation.taken_share[index].add(&share).map_err(Status::out_of_range)?;
         evaluation.takers[index].push(line_id);
         let target_denomination = &denominations[target];
-        let quantity = if record.denomination == *target_denomination && *target_denomination != currency {
-            Some((target_denomination.clone(), *quantity.amount()))
-        } else {
-            if !quantity.is_zero() && record.denomination != currency {
-                evaluation.issues.push(Issue::QuantityNotCarried {
-                    line_id, account: target.to_vec(), currency: record.denomination.clone(), quantity: *quantity.amount(),
-                });
-            }
-            None
-        };
+        let quantity =
+            if record.denomination == *target_denomination && *target_denomination != currency {
+                Some((target_denomination.clone(), *quantity.amount()))
+            } else {
+                if !quantity.is_zero() && record.denomination != currency {
+                    evaluation.issues.push(Issue::QuantityNotCarried {
+                        line_id,
+                        account: target.to_vec(),
+                        currency: record.denomination.clone(),
+                        quantity: *quantity.amount(),
+                    });
+                }
+                None
+            };
         evaluation.allocations.push(Allocation {
-            line_id, source: Some(record.account.clone()), source_amount: Some(*record.amount.amount()),
-            share: Some(share), target: target.to_vec(), amount: *amount.amount(), quantity,
+            line_id,
+            source: Some(record.account.clone()),
+            source_amount: Some(*record.amount.amount()),
+            share: Some(share),
+            target: target.to_vec(),
+            amount: *amount.amount(),
+            quantity,
         });
         Ok(())
     };
-    let mut pending = (0..count).map(|_| Vec::<PendingAllocation>::new()).collect::<Vec<_>>();
-    let book_values = records.iter().map(|record| record.converted).collect::<Vec<_>>();
-    let quantity_values = records.iter().map(|record| record.quantity).collect::<Vec<_>>();
+    let mut pending = (0..count)
+        .map(|_| Vec::<PendingAllocation>::new())
+        .collect::<Vec<_>>();
+    let book_values = records
+        .iter()
+        .map(|record| record.converted)
+        .collect::<Vec<_>>();
+    let quantity_values = records
+        .iter()
+        .map(|record| record.quantity)
+        .collect::<Vec<_>>();
     let mut reserved_book = vec![zero_money(currency)?; count];
-    let mut reserved_quantity = quantity_values.iter().map(|value| IsoMoney::from_decimal(Decimal::ZERO, value.currency())).collect::<Vec<_>>();
+    let mut reserved_quantity = quantity_values
+        .iter()
+        .map(|value| IsoMoney::from_decimal(Decimal::ZERO, value.currency()))
+        .collect::<Vec<_>>();
     let planned = planned_targets(lines, &records, currency, denominations)?;
     let mut rest = Vec::new();
     for line in lines {
         let (reader, line_take, when) = match &line.body {
             Body::Read { reader, take, when } => (reader, take, when),
-            Body::Incomplete => { evaluation.issues.push(Issue::MatchesNothing { line_id: line.id }); continue; }
+            Body::Incomplete => {
+                evaluation
+                    .issues
+                    .push(Issue::MatchesNothing { line_id: line.id });
+                continue;
+            }
             Body::Typed { .. } => continue,
         };
         let groups = reader.groups(&records);
-        if groups.is_empty() { evaluation.issues.push(Issue::MatchesNothing { line_id: line.id }); continue; }
-        if *line_take == Take::Rest { rest.push((line, reader, *when, groups)); continue; }
+        if groups.is_empty() {
+            evaluation
+                .issues
+                .push(Issue::MatchesNothing { line_id: line.id });
+            continue;
+        }
+        if *line_take == Take::Rest {
+            rest.push((line, reader, *when, groups));
+            continue;
+        }
         for group in groups {
             if !denominations.contains_key(&group.target) {
-                evaluation.issues.push(Issue::MissingTarget { line_id: line.id, target: group.target });
+                evaluation.issues.push(Issue::MissingTarget {
+                    line_id: line.id,
+                    target: group.target,
+                });
                 continue;
             }
-            let total = sum_money(group.records.iter().map(|&index| records[index].converted), currency)?;
-            if !when.accepts(total) { continue; }
+            let total = sum_money(
+                group.records.iter().map(|&index| records[index].converted),
+                currency,
+            )?;
+            if !when.accepts(total) {
+                continue;
+            }
             let share = match *line_take {
                 Take::All => MoneyRatio::one(),
                 Take::Percent(percent) => MoneyRatio::percent(percent),
@@ -1154,7 +1555,10 @@ fn evaluate(lines: &[Line], records: Vec<Record>, currency: &str, denominations:
             let parts = apportion_remaining(&group.records, &book_values, &reserved_book, share.clone(), wanted)?;
             let mut by_currency = BTreeMap::<String, Vec<usize>>::new();
             for &index in &group.records {
-                by_currency.entry(records[index].denomination.clone()).or_default().push(index);
+                by_currency
+                    .entry(records[index].denomination.clone())
+                    .or_default()
+                    .push(index);
             }
             let mut assigned = BTreeMap::new();
             for (denomination, indices) in by_currency {
@@ -1163,10 +1567,18 @@ fn evaluate(lines: &[Line], records: Vec<Record>, currency: &str, denominations:
                     assigned.insert(index, value);
                 }
             }
-            let quantities = group.records.iter().map(|&index| assigned[&index]).collect::<Vec<_>>();
+            let quantities = group
+                .records
+                .iter()
+                .map(|&index| assigned[&index])
+                .collect::<Vec<_>>();
             for ((&index, amount), quantity) in group.records.iter().zip(&parts).zip(&quantities) {
-                reserved_book[index] = reserved_book[index].add(*amount).map_err(Status::out_of_range)?;
-                reserved_quantity[index] = reserved_quantity[index].add(*quantity).map_err(Status::out_of_range)?;
+                reserved_book[index] = reserved_book[index]
+                    .add(*amount)
+                    .map_err(Status::out_of_range)?;
+                reserved_quantity[index] = reserved_quantity[index]
+                    .add(*quantity)
+                    .map_err(Status::out_of_range)?;
             }
             for ((&index, amount), quantity) in group.records.iter().zip(parts).zip(quantities) {
                 pending[index].push(PendingAllocation { line_id: line.id, share: share.clone(), amount, quantity, target: group.target.clone() });
@@ -1174,7 +1586,9 @@ fn evaluate(lines: &[Line], records: Vec<Record>, currency: &str, denominations:
         }
     }
     for (index, requests) in pending.iter().enumerate() {
-        if requests.is_empty() { continue; }
+        if requests.is_empty() {
+            continue;
+        }
         let record = &records[index];
         let shares = MoneyRatio::sum(requests.iter().map(|request| &request.share)).map_err(Status::out_of_range)?;
         let amounts_requested = requests.iter().map(|request| request.amount).collect::<Vec<_>>();
@@ -1192,15 +1606,31 @@ fn evaluate(lines: &[Line], records: Vec<Record>, currency: &str, denominations:
     // Each account goes to the rest line that names it most precisely.
     let mut winners = vec![None; count];
     for (index, record) in records.iter().enumerate() {
-        let candidates = rest.iter().enumerate().flat_map(|(position, (_, reader, _, groups))| {
-            groups.iter().position(|group| group.records.contains(&index)).map(|group| (position, group, reader.precision(record)))
-        }).collect::<Vec<_>>();
-        let Some(best) = candidates.iter().map(|(_, _, precision)| *precision).max() else { continue; };
-        let best = candidates.iter().filter(|(_, _, precision)| *precision == best).collect::<Vec<_>>();
+        let candidates = rest
+            .iter()
+            .enumerate()
+            .flat_map(|(position, (_, reader, _, groups))| {
+                groups
+                    .iter()
+                    .position(|group| group.records.contains(&index))
+                    .map(|group| (position, group, reader.precision(record)))
+            })
+            .collect::<Vec<_>>();
+        let Some(best) = candidates.iter().map(|(_, _, precision)| *precision).max() else {
+            continue;
+        };
+        let best = candidates
+            .iter()
+            .filter(|(_, _, precision)| *precision == best)
+            .collect::<Vec<_>>();
         match best.as_slice() {
             [(position, group, _)] => winners[index] = Some((*position, *group)),
             tied => evaluation.issues.push(Issue::RestConflict {
-                account: record.account.clone(), line_ids: tied.iter().map(|(position, _, _)| rest[*position].0.id).collect(),
+                account: record.account.clone(),
+                line_ids: tied
+                    .iter()
+                    .map(|(position, _, _)| rest[*position].0.id)
+                    .collect(),
             }),
         }
     }
@@ -1210,12 +1640,24 @@ fn evaluate(lines: &[Line], records: Vec<Record>, currency: &str, denominations:
                 .filter(|&index| evaluation.taken_share[index] < MoneyRatio::one()).collect::<Vec<_>>();
             if won.is_empty() { continue; }
             if !denominations.contains_key(&group.target) {
-                evaluation.issues.push(Issue::MissingTarget { line_id: line.id, target: group.target.clone() });
+                evaluation.issues.push(Issue::MissingTarget {
+                    line_id: line.id,
+                    target: group.target.clone(),
+                });
                 continue;
             }
-            let total = sum_money(won.iter().map(|&index| subtract_money(records[index].converted, evaluation.taken[index]).map_err(Status::out_of_range))
-                .collect::<Result<Vec<_>, _>>()?, currency)?;
-            if !when.accepts(total) { continue; }
+            let total = sum_money(
+                won.iter()
+                    .map(|&index| {
+                        subtract_money(records[index].converted, evaluation.taken[index])
+                            .map_err(Status::out_of_range)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+                currency,
+            )?;
+            if !when.accepts(total) {
+                continue;
+            }
             for index in won {
                 let amount = subtract_money(records[index].converted, evaluation.taken[index]).map_err(Status::out_of_range)?;
                 let quantity = subtract_money(records[index].quantity, evaluation.taken_quantity[index]).map_err(Status::out_of_range)?;
@@ -1225,11 +1667,23 @@ fn evaluate(lines: &[Line], records: Vec<Record>, currency: &str, denominations:
             }
         }
     }
-    let order = lines.iter().enumerate().map(|(position, line)| {
-        let phase = match &line.body { Body::Typed { .. } => 0, Body::Read { take: Take::Rest, .. } => 2, _ => 1 };
-        (line.id, (phase, position))
-    }).collect::<BTreeMap<_, _>>();
-    evaluation.allocations.sort_by_key(|allocation| order[&allocation.line_id]);
+    let order = lines
+        .iter()
+        .enumerate()
+        .map(|(position, line)| {
+            let phase = match &line.body {
+                Body::Typed { .. } => 0,
+                Body::Read {
+                    take: Take::Rest, ..
+                } => 2,
+                _ => 1,
+            };
+            (line.id, (phase, position))
+        })
+        .collect::<BTreeMap<_, _>>();
+    evaluation
+        .allocations
+        .sort_by_key(|allocation| order[&allocation.line_id]);
     for (index, record) in records.iter().enumerate() {
         let amount = subtract_money(record.converted, evaluation.taken[index]).map_err(Status::out_of_range)?;
         let quantity = subtract_money(record.quantity, evaluation.taken_quantity[index]).map_err(Status::out_of_range)?;
@@ -1237,12 +1691,16 @@ fn evaluate(lines: &[Line], records: Vec<Record>, currency: &str, denominations:
             || evaluation.taken[index].abs().gt(&record.converted.abs()).map_err(Status::out_of_range)?
             || evaluation.taken_quantity[index].abs().gt(&record.quantity.abs()).map_err(Status::out_of_range)? {
             evaluation.issues.push(Issue::UsedTwice {
-                account: record.account.clone(), amount: *amount.negated().amount(), line_ids: evaluation.takers[index].clone(),
+                account: record.account.clone(),
+                amount: *amount.negated().amount(),
+                line_ids: evaluation.takers[index].clone(),
             });
         } else if !amount.is_zero() || !quantity.is_zero() {
             evaluation.issues.push(Issue::LeftBehind {
-                account: record.account.clone(), amount: *amount.amount(),
-                quantity: (!quantity.is_zero()).then(|| (record.denomination.clone(), *quantity.amount())),
+                account: record.account.clone(),
+                amount: *amount.amount(),
+                quantity: (!quantity.is_zero())
+                    .then(|| (record.denomination.clone(), *quantity.amount())),
             });
         }
     }
@@ -1258,7 +1716,12 @@ async fn evaluate_live(
     denominations: &BTreeMap<Vec<String>, String>,
 ) -> Result<Evaluation, Status> {
     let source = read_source(tx, transfer, year).await?;
-    evaluate(&transfer.lines, records(&source, transfer.rate, &year.currency)?, &year.currency, denominations)
+    evaluate(
+        &transfer.lines,
+        records(&source, transfer.rate, &year.currency)?,
+        &year.currency,
+        denominations,
+    )
 }
 
 /// Allocations stored when the transfer's predecessor closed, with the time
@@ -1325,7 +1788,11 @@ pub(super) async fn year_openings(
     for transfer in &transfers {
         let allocations = match stored_allocations(tx, transfer).await? {
             Some((allocations, _)) => allocations,
-            None => evaluate_live(tx, transfer, period, &denominations).await?.allocations,
+            None => {
+                evaluate_live(tx, transfer, period, &denominations)
+                    .await?
+                    .allocations
+            }
         };
         for allocation in allocations {
             // A target removed since the close is reported, not opened.
@@ -1336,15 +1803,25 @@ pub(super) async fn year_openings(
                 Some(book) => *book,
                 None => zero_money(&period.currency)?,
             };
-            add(&mut book, money_from_decimal(allocation.amount, &period.currency).map_err(crate::error::internal)?)?;
+            add(
+                &mut book,
+                money_from_decimal(allocation.amount, &period.currency)
+                    .map_err(crate::error::internal)?,
+            )?;
             openings.book.insert(allocation.target.clone(), book);
-            if let Some((currency, quantity)) = allocation.quantity.filter(|(_, quantity)| !quantity.is_zero()) {
+            if let Some((currency, quantity)) = allocation
+                .quantity
+                .filter(|(_, quantity)| !quantity.is_zero())
+            {
                 let key = (allocation.target, currency);
                 let mut total = match openings.quantities.get(&key) {
                     Some(total) => *total,
                     None => zero_money(&key.1)?,
                 };
-                add(&mut total, money_from_decimal(quantity, &key.1).map_err(crate::error::internal)?)?;
+                add(
+                    &mut total,
+                    money_from_decimal(quantity, &key.1).map_err(crate::error::internal)?,
+                )?;
                 openings.quantities.insert(key, total);
             }
         }
@@ -1376,7 +1853,9 @@ async fn store(
             .await
             .map_err(write_error)?;
         let closed = match transfer.source_period_id {
-            Some(source_id) => load_period_context(tx, source_id).await?.status == PeriodStatus::Closed,
+            Some(source_id) => {
+                load_period_context(tx, source_id).await?.status == PeriodStatus::Closed
+            }
             None => false,
         };
         if !closed {
@@ -1427,17 +1906,26 @@ pub(crate) async fn store_after_close(
         let Some(year) = profile_year(tx, schema_id).await? else {
             continue;
         };
-        sqlx::query("SAVEPOINT carry_forward_store").execute(&mut **tx).await.map_err(write_error)?;
+        sqlx::query("SAVEPOINT carry_forward_store")
+            .execute(&mut **tx)
+            .await
+            .map_err(write_error)?;
         let stored = match load_transfers(tx, schema_id, &year.profile_name).await {
             Ok(transfers) => store(tx, &year, &transfers).await,
             Err(error) => Err(error),
         };
         match stored {
             Ok(()) => {
-                sqlx::query("RELEASE SAVEPOINT carry_forward_store").execute(&mut **tx).await.map_err(write_error)?;
+                sqlx::query("RELEASE SAVEPOINT carry_forward_store")
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(write_error)?;
             }
             Err(error) => {
-                sqlx::query("ROLLBACK TO SAVEPOINT carry_forward_store").execute(&mut **tx).await.map_err(write_error)?;
+                sqlx::query("ROLLBACK TO SAVEPOINT carry_forward_store")
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(write_error)?;
                 tracing::warn!(
                     "Carry-forward of profile {} could not be stored: {}",
                     year.profile_name,
@@ -1472,7 +1960,9 @@ async fn guard_change(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Res
     super::super::lifecycle::lock_schema_periods_shared(tx, schema_id).await?;
     super::super::lifecycle::ensure_profile_unapproved(tx, schema_id, "changed").await?;
     let year = profile_year(tx, schema_id).await?.ok_or_else(|| {
-        Status::failed_precondition("Configure this profile's financial year before its carry-forward")
+        Status::failed_precondition(
+            "Configure this profile's financial year before its carry-forward",
+        )
     })?;
     lock_carry_forward_rules(tx, year.id).await?;
     super::super::closing::ensure_openings_mutable(tx, year.id).await?;
@@ -1496,7 +1986,10 @@ pub(crate) async fn row_input(
     mutation: RowMutation,
     data: &mut PhysicalRow<prost_types::Value>,
 ) -> Result<(), Status> {
-    if table_name == TRANSFERS && mutation == RowMutation::Insert && blank(data.get("source_period_id")) {
+    if table_name == TRANSFERS
+        && mutation == RowMutation::Insert
+        && blank(data.get("source_period_id"))
+    {
         let previous: Option<Option<i64>> = sqlx::query_scalar(
             "SELECT previous_period_id FROM accounting_periods WHERE schema_id = $1 AND financial_year_id IS NULL",
         )
@@ -1507,7 +2000,9 @@ pub(crate) async fn row_input(
         if let Some(Some(previous)) = previous {
             data.insert(
                 "source_period_id".into(),
-                prost_types::Value { kind: Some(prost_types::value::Kind::StringValue(previous.to_string())) },
+                prost_types::Value {
+                    kind: Some(prost_types::value::Kind::StringValue(previous.to_string())),
+                },
             );
         }
     }
@@ -1557,10 +2052,21 @@ fn report_allocation(
     })
 }
 
-fn report_issue(transfer_id: i64, issue: &Issue, currency: &str) -> Result<CarryForwardIssue, Status> {
-    let mut report = CarryForwardIssue { transfer_id, ..Default::default() };
+fn report_issue(
+    transfer_id: i64,
+    issue: &Issue,
+    currency: &str,
+) -> Result<CarryForwardIssue, Status> {
+    let mut report = CarryForwardIssue {
+        transfer_id,
+        ..Default::default()
+    };
     let (kind, account) = match issue {
-        Issue::LeftBehind { account, amount, quantity } => {
+        Issue::LeftBehind {
+            account,
+            amount,
+            quantity,
+        } => {
             report.amount = amount.normalize().to_string();
             report.currency = currency.to_string();
             if let Some((denomination, quantity)) = quantity {
@@ -1569,7 +2075,11 @@ fn report_issue(transfer_id: i64, issue: &Issue, currency: &str) -> Result<Carry
             }
             (CarryForwardIssueKind::LeftBehind, Some(account))
         }
-        Issue::UsedTwice { account, amount, line_ids } => {
+        Issue::UsedTwice {
+            account,
+            amount,
+            line_ids,
+        } => {
             report.amount = amount.normalize().to_string();
             report.currency = currency.to_string();
             report.line_ids = line_ids.clone();
@@ -1583,7 +2093,12 @@ fn report_issue(transfer_id: i64, issue: &Issue, currency: &str) -> Result<Carry
             report.line_ids = vec![*line_id];
             (CarryForwardIssueKind::MissingTarget, Some(target))
         }
-        Issue::QuantityNotCarried { line_id, account, currency, quantity } => {
+        Issue::QuantityNotCarried {
+            line_id,
+            account,
+            currency,
+            quantity,
+        } => {
             report.line_ids = vec![*line_id];
             report.denomination_currency = currency.clone();
             report.quantity = quantity.normalize().to_string();
@@ -1599,7 +2114,10 @@ fn report_issue(transfer_id: i64, issue: &Issue, currency: &str) -> Result<Carry
         }
     };
     report.kind = kind.into();
-    report.account = account.map(|path| path_text(path)).transpose()?.unwrap_or_default();
+    report.account = account
+        .map(|path| path_text(path))
+        .transpose()?
+        .unwrap_or_default();
     Ok(report)
 }
 
@@ -1615,10 +2133,21 @@ fn report_accounts(evaluation: &Evaluation) -> Result<Vec<CarryForwardSourceAcco
                 balance: record.amount.amount().normalize().to_string(),
                 converted: record.converted.amount().normalize().to_string(),
                 taken: evaluation.taken[index].amount().normalize().to_string(),
-                denomination_currency: if foreign { record.denomination.clone() } else { String::new() },
-                quantity: if foreign { record.quantity.amount().normalize().to_string() } else { String::new() },
+                denomination_currency: if foreign {
+                    record.denomination.clone()
+                } else {
+                    String::new()
+                },
+                quantity: if foreign {
+                    record.quantity.amount().normalize().to_string()
+                } else {
+                    String::new()
+                },
                 taken_quantity: if foreign {
-                    evaluation.taken_quantity[index].amount().normalize().to_string()
+                    evaluation.taken_quantity[index]
+                        .amount()
+                        .normalize()
+                        .to_string()
                 } else {
                     String::new()
                 },
@@ -1646,13 +2175,24 @@ async fn carry_forward_report(
         };
         let live = evaluate_live(tx, transfer, year, &denominations).await?;
         let stored = stored_allocations(tx, transfer).await?;
-        let allocations = stored.as_ref().map(|(allocations, _)| allocations).unwrap_or(&live.allocations);
+        let allocations = stored
+            .as_ref()
+            .map(|(allocations, _)| allocations)
+            .unwrap_or(&live.allocations);
         for allocation in allocations {
-            add(&mut total, money_from_decimal(allocation.amount, &year.currency).map_err(crate::error::internal)?)?;
-            response.allocations.push(report_allocation(transfer, allocation)?);
+            add(
+                &mut total,
+                money_from_decimal(allocation.amount, &year.currency)
+                    .map_err(crate::error::internal)?,
+            )?;
+            response
+                .allocations
+                .push(report_allocation(transfer, allocation)?);
         }
         for issue in &live.issues {
-            response.issues.push(report_issue(transfer.id, issue, &year.currency)?);
+            response
+                .issues
+                .push(report_issue(transfer.id, issue, &year.currency)?);
         }
         response.sources.push(CarryForwardSource {
             transfer_id: transfer.id,
@@ -1662,12 +2202,20 @@ async fn carry_forward_report(
                 .map(|period| period.profile_name.clone())
                 .unwrap_or_default(),
             status: match &source_period {
-                Some(period) if period.status != PeriodStatus::Closed => OpeningBalanceStatus::Provisional,
+                Some(period) if period.status != PeriodStatus::Closed => {
+                    OpeningBalanceStatus::Provisional
+                }
                 _ => OpeningBalanceStatus::Final,
             }
             .into(),
-            conversion_rate: transfer.rate.map(|rate| rate.normalize().to_string()).unwrap_or_default(),
-            stored_at: stored.as_ref().map(|(_, at)| at.to_string()).unwrap_or_default(),
+            conversion_rate: transfer
+                .rate
+                .map(|rate| rate.normalize().to_string())
+                .unwrap_or_default(),
+            stored_at: stored
+                .as_ref()
+                .map(|(_, at)| at.to_string())
+                .unwrap_or_default(),
             accounts: report_accounts(&live)?,
         });
     }
@@ -1682,13 +2230,21 @@ pub async fn list_carry_forward(
     validate_period_id(request.target_period_id)?;
     crate::modules::accounting::require_enabled_anywhere(db_pool).await?;
     let mut tx = db_pool.begin().await.map_err(internal_start)?;
-    let year_id = super::super::closing::opening_period_id(&mut tx, request.target_period_id).await?;
+    let year_id =
+        super::super::closing::opening_period_id(&mut tx, request.target_period_id).await?;
     let year = load_period_context(&mut tx, year_id).await?;
     // A period inside a year opens from the one before it, not from transfers.
-    let report = if profile_year(&mut tx, year.schema_id).await?.is_some_and(|annual| annual.id == year.id) {
+    let report = if profile_year(&mut tx, year.schema_id)
+        .await?
+        .is_some_and(|annual| annual.id == year.id)
+    {
         carry_forward_report(&mut tx, &year).await?
     } else {
-        ListCarryForwardResponse { target_period_id: year.id, currency: year.currency.clone(), ..Default::default() }
+        ListCarryForwardResponse {
+            target_period_id: year.id,
+            currency: year.currency.clone(),
+            ..Default::default()
+        }
     };
     tx.commit().await.map_err(internal_commit)?;
     Ok(report)
@@ -1699,7 +2255,10 @@ mod tests {
     use super::*;
 
     fn path(segments: &[&str]) -> Vec<String> {
-        segments.iter().map(|segment| (*segment).to_string()).collect()
+        segments
+            .iter()
+            .map(|segment| (*segment).to_string())
+            .collect()
     }
 
     fn d(value: i64) -> Decimal {
@@ -1722,42 +2281,90 @@ mod tests {
     }
 
     fn classed(account: &[&str], amount: i64, class: StatementClass) -> Record {
-        Record { class: Some(class), ..record(account, amount) }
+        Record {
+            class: Some(class),
+            ..record(account, amount)
+        }
     }
 
     fn under(account: &[&str]) -> Condition {
-        Condition { operator: Operator::Under, test: Test::Account(path(account)) }
+        Condition {
+            operator: Operator::Under,
+            test: Test::Account(path(account)),
+        }
     }
 
     fn class(class: StatementClass) -> Condition {
-        Condition { operator: Operator::Is, test: Test::Class(class) }
+        Condition {
+            operator: Operator::Is,
+            test: Test::Class(class),
+        }
     }
 
-    fn read(id: i64, conditions: Vec<Condition>, group_by: GroupBy, take: Take, when: When, target: Target) -> Line {
+    fn read(
+        id: i64,
+        conditions: Vec<Condition>,
+        group_by: GroupBy,
+        take: Take,
+        when: When,
+        target: Target,
+    ) -> Line {
         Line {
             id,
             label: None,
-            body: Body::Read { reader: LineReader::Query(Query { conditions, group_by, target }), take, when },
+            body: Body::Read {
+                reader: LineReader::Query(Query {
+                    conditions,
+                    group_by,
+                    target,
+                }),
+                take,
+                when,
+            },
         }
     }
 
     fn all_to(id: i64, account: &[&str], target: &[&str]) -> Line {
-        read(id, vec![under(account)], GroupBy::Total, Take::All, When::Any, Target::Fixed(path(target)))
+        read(
+            id,
+            vec![under(account)],
+            GroupBy::Total,
+            Take::All,
+            When::Any,
+            Target::Fixed(path(target)),
+        )
     }
 
     fn typed(id: i64, amount: i64, quantity: Option<i64>, target: &[&str]) -> Line {
-        Line { id, label: None, body: Body::Typed { amount: d(amount), quantity: quantity.map(d), target: path(target) } }
+        Line {
+            id,
+            label: None,
+            body: Body::Typed {
+                amount: d(amount),
+                quantity: quantity.map(d),
+                target: path(target),
+            },
+        }
     }
 
     fn eur(targets: &[&[&str]]) -> BTreeMap<Vec<String>, String> {
-        targets.iter().map(|target| (path(target), "EUR".to_string())).collect()
+        targets
+            .iter()
+            .map(|target| (path(target), "EUR".to_string()))
+            .collect()
     }
 
     fn landed(evaluation: &Evaluation) -> Vec<(i64, Vec<String>, Decimal)> {
         evaluation
             .allocations
             .iter()
-            .map(|allocation| (allocation.line_id, allocation.target.clone(), allocation.amount))
+            .map(|allocation| {
+                (
+                    allocation.line_id,
+                    allocation.target.clone(),
+                    allocation.amount,
+                )
+            })
             .collect()
     }
 
@@ -1767,8 +2374,14 @@ mod tests {
             conditions: vec![
                 under(&["311"]),
                 under(&["315"]),
-                Condition { operator: Operator::Not, test: Test::Account(path(&["311", "09"])) },
-                Condition { operator: Operator::Is, test: Test::Side(Side::Debit) },
+                Condition {
+                    operator: Operator::Not,
+                    test: Test::Account(path(&["311", "09"])),
+                },
+                Condition {
+                    operator: Operator::Is,
+                    test: Test::Side(Side::Debit),
+                },
             ],
             group_by: GroupBy::Account,
             target: Target::Same,
@@ -1780,42 +2393,94 @@ mod tests {
             record(&["311", "02"], -20),
             record(&["321"], 10),
         ];
-        let matched = records.iter().map(|record| query.matches(record)).collect::<Vec<_>>();
+        let matched = records
+            .iter()
+            .map(|record| query.matches(record))
+            .collect::<Vec<_>>();
         assert_eq!(matched, vec![true, true, false, false, false]);
     }
 
     #[test]
     fn a_split_takes_fixed_and_percent_parts_and_the_rest_takes_rounding() {
         let lines = [
-            read(1, vec![under(&["311"])], GroupBy::Total, Take::Fixed(d(600)), When::Any, Target::Fixed(path(&["311", "01"]))),
-            read(2, vec![under(&["311"])], GroupBy::Total, Take::Percent(d(33)), When::Any, Target::Fixed(path(&["311", "02"]))),
-            read(3, vec![under(&["311"])], GroupBy::Total, Take::Rest, When::Any, Target::Fixed(path(&["311", "03"]))),
+            read(
+                1,
+                vec![under(&["311"])],
+                GroupBy::Total,
+                Take::Fixed(d(600)),
+                When::Any,
+                Target::Fixed(path(&["311", "01"])),
+            ),
+            read(
+                2,
+                vec![under(&["311"])],
+                GroupBy::Total,
+                Take::Percent(d(33)),
+                When::Any,
+                Target::Fixed(path(&["311", "02"])),
+            ),
+            read(
+                3,
+                vec![under(&["311"])],
+                GroupBy::Total,
+                Take::Rest,
+                When::Any,
+                Target::Fixed(path(&["311", "03"])),
+            ),
         ];
         let targets = eur(&[&["311", "01"], &["311", "02"], &["311", "03"]]);
 
         let evaluation = evaluate(&lines, vec![record(&["311"], 1001)], "EUR", &targets).unwrap();
 
-        assert_eq!(landed(&evaluation), vec![
-            (1, path(&["311", "01"]), d(600)),
-            (2, path(&["311", "02"]), cents(33033)),
-            (3, path(&["311", "03"]), cents(7067)),
-        ]);
+        assert_eq!(
+            landed(&evaluation),
+            vec![
+                (1, path(&["311", "01"]), d(600)),
+                (2, path(&["311", "02"]), cents(33033)),
+                (3, path(&["311", "03"]), cents(7067)),
+            ]
+        );
         assert!(evaluation.issues.is_empty());
     }
 
     #[test]
     fn native_allocation_preserves_three_cents_across_two_half_lines() {
         let lines = [
-            read(1, vec![under(&["311"])], GroupBy::Total, Take::Percent(d(50)), When::Any, Target::Fixed(path(&["315"]))),
-            read(2, vec![under(&["311"])], GroupBy::Total, Take::Percent(d(50)), When::Any, Target::Fixed(path(&["316"]))),
+            read(
+                1,
+                vec![under(&["311"])],
+                GroupBy::Total,
+                Take::Percent(d(50)),
+                When::Any,
+                Target::Fixed(path(&["315"])),
+            ),
+            read(
+                2,
+                vec![under(&["311"])],
+                GroupBy::Total,
+                Take::Percent(d(50)),
+                When::Any,
+                Target::Fixed(path(&["316"])),
+            ),
         ];
         for sign in [Decimal::ONE, Decimal::NEGATIVE_ONE] {
             let money = money_from_decimal(cents(3) * sign, "EUR").unwrap();
-            let source = Record { amount: money, converted: money, ..record(&["311"], 0) };
-            let evaluation = evaluate(&lines, vec![source], "EUR", &eur(&[&["315"], &["316"]])).unwrap();
+            let source = Record {
+                amount: money,
+                converted: money,
+                ..record(&["311"], 0)
+            };
+            let evaluation =
+                evaluate(&lines, vec![source], "EUR", &eur(&[&["315"], &["316"]])).unwrap();
             let native = money.allocate(vec![1, 1]).unwrap();
-            assert_eq!(evaluation.allocations.iter().map(|allocation| allocation.amount).collect::<Vec<_>>(),
-                native.iter().map(|part| *part.amount()).collect::<Vec<_>>());
+            assert_eq!(
+                evaluation
+                    .allocations
+                    .iter()
+                    .map(|allocation| allocation.amount)
+                    .collect::<Vec<_>>(),
+                native.iter().map(|part| *part.amount()).collect::<Vec<_>>()
+            );
             assert!(evaluation.issues.is_empty());
         }
     }
@@ -1823,35 +2488,93 @@ mod tests {
     #[test]
     fn fixed_group_allocation_preserves_its_amount_and_source_totals() {
         let lines = [
-            read(1, vec![under(&["311"])], GroupBy::Total, Take::Fixed(cents(1)), When::Any, Target::Fixed(path(&["315"]))),
-            read(2, vec![under(&["311"])], GroupBy::Total, Take::Rest, When::Any, Target::Same),
+            read(
+                1,
+                vec![under(&["311"])],
+                GroupBy::Total,
+                Take::Fixed(cents(1)),
+                When::Any,
+                Target::Fixed(path(&["315"])),
+            ),
+            read(
+                2,
+                vec![under(&["311"])],
+                GroupBy::Total,
+                Take::Rest,
+                When::Any,
+                Target::Same,
+            ),
         ];
         let cent = money_from_decimal(cents(1), "EUR").unwrap();
-        let sources = ["01", "02"].into_iter().map(|leaf| Record {
-            amount: cent, converted: cent, ..record(&["311", leaf], 0)
-        }).collect();
-        let evaluation = evaluate(&lines, sources, "EUR", &eur(&[&["315"], &["311", "01"], &["311", "02"]])).unwrap();
-        assert_eq!(evaluation.allocations.iter().filter(|allocation| allocation.line_id == 1)
-            .map(|allocation| allocation.amount).sum::<Decimal>(), cents(1));
+        let sources = ["01", "02"]
+            .into_iter()
+            .map(|leaf| Record {
+                amount: cent,
+                converted: cent,
+                ..record(&["311", leaf], 0)
+            })
+            .collect();
+        let evaluation = evaluate(
+            &lines,
+            sources,
+            "EUR",
+            &eur(&[&["315"], &["311", "01"], &["311", "02"]]),
+        )
+        .unwrap();
+        assert_eq!(
+            evaluation
+                .allocations
+                .iter()
+                .filter(|allocation| allocation.line_id == 1)
+                .map(|allocation| allocation.amount)
+                .sum::<Decimal>(),
+            cents(1)
+        );
         assert!(evaluation.issues.is_empty());
     }
 
     #[test]
     fn native_group_percentages_preserve_source_and_line_totals() {
         let lines = [
-            read(1, vec![under(&["311"])], GroupBy::Total, Take::Percent(d(50)), When::Any, Target::Fixed(path(&["315"]))),
-            read(2, vec![under(&["311"])], GroupBy::Total, Take::Percent(d(50)), When::Any, Target::Fixed(path(&["316"]))),
+            read(
+                1,
+                vec![under(&["311"])],
+                GroupBy::Total,
+                Take::Percent(d(50)),
+                When::Any,
+                Target::Fixed(path(&["315"])),
+            ),
+            read(
+                2,
+                vec![under(&["311"])],
+                GroupBy::Total,
+                Take::Percent(d(50)),
+                When::Any,
+                Target::Fixed(path(&["316"])),
+            ),
         ];
         for sign in [Decimal::ONE, Decimal::NEGATIVE_ONE] {
             let cent = money_from_decimal(cents(1) * sign, "EUR").unwrap();
-            let sources = ["01", "02", "03"].into_iter().map(|leaf| Record {
-                amount: cent, converted: cent, ..record(&["311", leaf], 0)
-            }).collect();
+            let sources = ["01", "02", "03"]
+                .into_iter()
+                .map(|leaf| Record {
+                    amount: cent,
+                    converted: cent,
+                    ..record(&["311", leaf], 0)
+                })
+                .collect();
             let evaluation = evaluate(&lines, sources, "EUR", &eur(&[&["315"], &["316"]])).unwrap();
             let native = cent.mul(d(3)).unwrap().allocate(vec![1, 1]).unwrap();
             for (line_id, wanted) in [1, 2].into_iter().zip(native) {
-                assert_eq!(evaluation.allocations.iter().filter(|allocation| allocation.line_id == line_id)
-                    .map(|allocation| allocation.amount).sum::<Decimal>(), *wanted.amount());
+                assert_eq!(
+                    evaluation
+                        .allocations
+                        .iter()
+                        .filter(|allocation| allocation.line_id == line_id)
+                        .map(|allocation| allocation.amount)
+                        .sum::<Decimal>(),
+                    *wanted.amount()
+                );
             }
             assert!(evaluation.issues.is_empty());
         }
@@ -1860,20 +2583,59 @@ mod tests {
     #[test]
     fn native_fixed_lines_preserve_each_fixed_total_and_foreign_quantity() {
         let lines = [
-            read(1, vec![under(&["311"])], GroupBy::Total, Take::Fixed(cents(1)), When::Any, Target::Fixed(path(&["315"]))),
-            read(2, vec![under(&["311"])], GroupBy::Total, Take::Fixed(cents(1)), When::Any, Target::Fixed(path(&["316"]))),
+            read(
+                1,
+                vec![under(&["311"])],
+                GroupBy::Total,
+                Take::Fixed(cents(1)),
+                When::Any,
+                Target::Fixed(path(&["315"])),
+            ),
+            read(
+                2,
+                vec![under(&["311"])],
+                GroupBy::Total,
+                Take::Fixed(cents(1)),
+                When::Any,
+                Target::Fixed(path(&["316"])),
+            ),
         ];
         let cent = money_from_decimal(cents(1), "EUR").unwrap();
-        let sources = ["01", "02"].into_iter().map(|leaf| Record {
-            amount: cent, converted: cent, denomination: "CZK".into(),
-            quantity: money_from_decimal(d(100), "CZK").unwrap(), ..record(&["311", leaf], 0)
-        }).collect();
-        let denominations = BTreeMap::from([(path(&["315"]), "CZK".into()), (path(&["316"]), "CZK".into())]);
+        let sources = ["01", "02"]
+            .into_iter()
+            .map(|leaf| Record {
+                amount: cent,
+                converted: cent,
+                denomination: "CZK".into(),
+                quantity: money_from_decimal(d(100), "CZK").unwrap(),
+                ..record(&["311", leaf], 0)
+            })
+            .collect();
+        let denominations = BTreeMap::from([
+            (path(&["315"]), "CZK".into()),
+            (path(&["316"]), "CZK".into()),
+        ]);
         let evaluation = evaluate(&lines, sources, "EUR", &denominations).unwrap();
         for line_id in [1, 2] {
-            let allocations = evaluation.allocations.iter().filter(|allocation| allocation.line_id == line_id).collect::<Vec<_>>();
-            assert_eq!(allocations.iter().map(|allocation| allocation.amount).sum::<Decimal>(), cents(1));
-            assert_eq!(allocations.iter().map(|allocation| allocation.quantity.as_ref().unwrap().1).sum::<Decimal>(), d(100));
+            let allocations = evaluation
+                .allocations
+                .iter()
+                .filter(|allocation| allocation.line_id == line_id)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                allocations
+                    .iter()
+                    .map(|allocation| allocation.amount)
+                    .sum::<Decimal>(),
+                cents(1)
+            );
+            assert_eq!(
+                allocations
+                    .iter()
+                    .map(|allocation| allocation.quantity.as_ref().unwrap().1)
+                    .sum::<Decimal>(),
+                d(100)
+            );
         }
         assert!(evaluation.issues.is_empty());
     }
@@ -1881,40 +2643,128 @@ mod tests {
     #[test]
     fn native_percentage_rounding_does_not_change_a_fixed_amount() {
         let lines = [
-            read(1, vec![under(&["311"])], GroupBy::Total, Take::Fixed(cents(1)), When::Any, Target::Fixed(path(&["315"]))),
-            read(2, vec![under(&["311"])], GroupBy::Total, Take::Percent(d(25)), When::Any, Target::Fixed(path(&["316"]))),
-            read(3, vec![under(&["311"])], GroupBy::Total, Take::Rest, When::Any, Target::Fixed(path(&["317"]))),
+            read(
+                1,
+                vec![under(&["311"])],
+                GroupBy::Total,
+                Take::Fixed(cents(1)),
+                When::Any,
+                Target::Fixed(path(&["315"])),
+            ),
+            read(
+                2,
+                vec![under(&["311"])],
+                GroupBy::Total,
+                Take::Percent(d(25)),
+                When::Any,
+                Target::Fixed(path(&["316"])),
+            ),
+            read(
+                3,
+                vec![under(&["311"])],
+                GroupBy::Total,
+                Take::Rest,
+                When::Any,
+                Target::Fixed(path(&["317"])),
+            ),
         ];
         let money = money_from_decimal(cents(3), "EUR").unwrap();
-        let source = Record { amount: money, converted: money, ..record(&["311"], 0) };
-        let evaluation = evaluate(&lines, vec![source], "EUR", &eur(&[&["315"], &["316"], &["317"]])).unwrap();
-        assert_eq!(landed(&evaluation), vec![(1, path(&["315"]), cents(1)), (2, path(&["316"]), cents(1)), (3, path(&["317"]), cents(1))]);
+        let source = Record {
+            amount: money,
+            converted: money,
+            ..record(&["311"], 0)
+        };
+        let evaluation = evaluate(
+            &lines,
+            vec![source],
+            "EUR",
+            &eur(&[&["315"], &["316"], &["317"]]),
+        )
+        .unwrap();
+        assert_eq!(
+            landed(&evaluation),
+            vec![
+                (1, path(&["315"]), cents(1)),
+                (2, path(&["316"]), cents(1)),
+                (3, path(&["317"]), cents(1))
+            ]
+        );
         assert!(evaluation.issues.is_empty());
     }
 
     #[test]
     fn native_percentages_preserve_a_group_with_a_zero_net_balance() {
         let lines = [
-            read(1, vec![under(&["311"])], GroupBy::Total, Take::Percent(d(50)), When::Any, Target::Fixed(path(&["315"]))),
-            read(2, vec![under(&["311"])], GroupBy::Total, Take::Percent(d(50)), When::Any, Target::Fixed(path(&["316"]))),
+            read(
+                1,
+                vec![under(&["311"])],
+                GroupBy::Total,
+                Take::Percent(d(50)),
+                When::Any,
+                Target::Fixed(path(&["315"])),
+            ),
+            read(
+                2,
+                vec![under(&["311"])],
+                GroupBy::Total,
+                Take::Percent(d(50)),
+                When::Any,
+                Target::Fixed(path(&["316"])),
+            ),
         ];
-        let evaluation = evaluate(&lines, vec![record(&["311", "01"], 100), record(&["311", "02"], -100)],
-            "EUR", &eur(&[&["315"], &["316"]])).unwrap();
-        assert_eq!(evaluation.taken, vec![money_from_decimal(d(100), "EUR").unwrap(), money_from_decimal(d(-100), "EUR").unwrap()]);
+        let evaluation = evaluate(
+            &lines,
+            vec![record(&["311", "01"], 100), record(&["311", "02"], -100)],
+            "EUR",
+            &eur(&[&["315"], &["316"]]),
+        )
+        .unwrap();
+        assert_eq!(
+            evaluation.taken,
+            vec![
+                money_from_decimal(d(100), "EUR").unwrap(),
+                money_from_decimal(d(-100), "EUR").unwrap()
+            ]
+        );
         assert!(evaluation.issues.is_empty());
     }
 
     #[test]
     fn a_fixed_part_follows_the_sign_of_a_credit_value() {
         let lines = [
-            read(1, vec![under(&["321"])], GroupBy::Total, Take::Fixed(d(300)), When::Any, Target::Fixed(path(&["321", "01"]))),
-            read(2, vec![under(&["321"])], GroupBy::Total, Take::Rest, When::Any, Target::Fixed(path(&["321", "02"]))),
+            read(
+                1,
+                vec![under(&["321"])],
+                GroupBy::Total,
+                Take::Fixed(d(300)),
+                When::Any,
+                Target::Fixed(path(&["321", "01"])),
+            ),
+            read(
+                2,
+                vec![under(&["321"])],
+                GroupBy::Total,
+                Take::Rest,
+                When::Any,
+                Target::Fixed(path(&["321", "02"])),
+            ),
         ];
 
-        let evaluation =
-            evaluate(&lines, vec![record(&["321"], -1000)], "EUR", &eur(&[&["321", "01"], &["321", "02"]])).unwrap();
+        let evaluation = evaluate(
+            &lines,
+            vec![record(&["321"], -1000)],
+            "EUR",
+            &eur(&[&["321", "01"], &["321", "02"]]),
+        )
+        .unwrap();
 
-        assert_eq!(landed(&evaluation), vec![(1, path(&["321", "01"]), d(-300)), (2, path(&["321", "02"]), d(-700))]);
+        assert_eq!(
+            landed(&evaluation),
+            vec![
+                (1, path(&["321", "01"]), d(-300)),
+                (2, path(&["321", "02"]), d(-700))
+            ]
+        );
     }
 
     #[test]
@@ -1922,7 +2772,10 @@ mod tests {
         let lines = [
             read(
                 1,
-                vec![class(StatementClass::Assets), class(StatementClass::EquityAndLiabilities)],
+                vec![
+                    class(StatementClass::Assets),
+                    class(StatementClass::EquityAndLiabilities),
+                ],
                 GroupBy::Account,
                 Take::Rest,
                 When::Any,
@@ -1930,7 +2783,10 @@ mod tests {
             ),
             read(
                 2,
-                vec![class(StatementClass::Expenses), class(StatementClass::Revenue)],
+                vec![
+                    class(StatementClass::Expenses),
+                    class(StatementClass::Revenue),
+                ],
                 GroupBy::Total,
                 Take::All,
                 When::Any,
@@ -1944,14 +2800,23 @@ mod tests {
             classed(&["602"], -1400, StatementClass::Revenue),
         ];
 
-        let evaluation = evaluate(&lines, records, "EUR", &eur(&[&["211"], &["411"], &["431"]])).unwrap();
+        let evaluation = evaluate(
+            &lines,
+            records,
+            "EUR",
+            &eur(&[&["211"], &["411"], &["431"]]),
+        )
+        .unwrap();
 
-        assert_eq!(landed(&evaluation), vec![
-            (2, path(&["431"]), d(900)),
-            (2, path(&["431"]), d(-1400)),
-            (1, path(&["211"]), d(1000)),
-            (1, path(&["411"]), d(-500)),
-        ]);
+        assert_eq!(
+            landed(&evaluation),
+            vec![
+                (2, path(&["431"]), d(900)),
+                (2, path(&["431"]), d(-1400)),
+                (1, path(&["211"]), d(1000)),
+                (1, path(&["411"]), d(-500)),
+            ]
+        );
         assert!(evaluation.issues.is_empty());
     }
 
@@ -1960,24 +2825,39 @@ mod tests {
         let result = |id, when, target: &[&str]| {
             read(
                 id,
-                vec![class(StatementClass::Expenses), class(StatementClass::Revenue)],
+                vec![
+                    class(StatementClass::Expenses),
+                    class(StatementClass::Revenue),
+                ],
                 GroupBy::Total,
                 Take::All,
                 when,
                 Target::Fixed(path(target)),
             )
         };
-        let lines = [result(1, When::Negative, &["428"]), result(2, When::Positive, &["429"])];
+        let lines = [
+            result(1, When::Negative, &["428"]),
+            result(2, When::Positive, &["429"]),
+        ];
         let targets = eur(&[&["428"], &["429"]]);
         let year = |expenses, revenue| {
-            vec![classed(&["501"], expenses, StatementClass::Expenses), classed(&["602"], revenue, StatementClass::Revenue)]
+            vec![
+                classed(&["501"], expenses, StatementClass::Expenses),
+                classed(&["602"], revenue, StatementClass::Revenue),
+            ]
         };
 
         let profit = evaluate(&lines, year(800, -1000), "EUR", &targets).unwrap();
         let loss = evaluate(&lines, year(1300, -1000), "EUR", &targets).unwrap();
 
-        assert_eq!(landed(&profit), vec![(1, path(&["428"]), d(800)), (1, path(&["428"]), d(-1000))]);
-        assert_eq!(landed(&loss), vec![(2, path(&["429"]), d(1300)), (2, path(&["429"]), d(-1000))]);
+        assert_eq!(
+            landed(&profit),
+            vec![(1, path(&["428"]), d(800)), (1, path(&["428"]), d(-1000))]
+        );
+        assert_eq!(
+            landed(&loss),
+            vec![(2, path(&["429"]), d(1300)), (2, path(&["429"]), d(-1000))]
+        );
         assert!(profit.issues.is_empty() && loss.issues.is_empty());
     }
 
@@ -1986,13 +2866,26 @@ mod tests {
         let lines = [
             read(
                 1,
-                vec![under(&["221"]), Condition { operator: Operator::Is, test: Test::Side(Side::Credit) }],
+                vec![
+                    under(&["221"]),
+                    Condition {
+                        operator: Operator::Is,
+                        test: Test::Side(Side::Credit),
+                    },
+                ],
                 GroupBy::Account,
                 Take::All,
                 When::Any,
                 Target::Fixed(path(&["231"])),
             ),
-            read(2, vec![under(&["221"])], GroupBy::Account, Take::Rest, When::Any, Target::Same),
+            read(
+                2,
+                vec![under(&["221"])],
+                GroupBy::Account,
+                Take::Rest,
+                When::Any,
+                Target::Same,
+            ),
         ];
 
         let evaluation = evaluate(
@@ -2003,7 +2896,13 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(landed(&evaluation), vec![(1, path(&["231"]), d(-200)), (2, path(&["221", "01"]), d(500))]);
+        assert_eq!(
+            landed(&evaluation),
+            vec![
+                (1, path(&["231"]), d(-200)),
+                (2, path(&["221", "01"]), d(500))
+            ]
+        );
         assert!(evaluation.issues.is_empty());
     }
 
@@ -2015,7 +2914,10 @@ mod tests {
             GroupBy::Account,
             Take::All,
             When::Any,
-            Target::Rewrite { from: path(&["311"]), to: path(&["315"]) },
+            Target::Rewrite {
+                from: path(&["311"]),
+                to: path(&["315"]),
+            },
         )];
 
         let evaluation = evaluate(
@@ -2026,70 +2928,152 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(landed(&evaluation), vec![(1, path(&["315", "01"]), d(40)), (1, path(&["315", "02"]), d(60))]);
+        assert_eq!(
+            landed(&evaluation),
+            vec![
+                (1, path(&["315", "01"]), d(40)),
+                (1, path(&["315", "02"]), d(60))
+            ]
+        );
     }
 
     #[test]
     fn the_most_precise_rest_line_takes_an_account_and_equal_ones_conflict() {
         let rest = |id, account: &[&str], target: &[&str]| {
-            read(id, vec![under(account)], GroupBy::Total, Take::Rest, When::Any, Target::Fixed(path(target)))
+            read(
+                id,
+                vec![under(account)],
+                GroupBy::Total,
+                Take::Rest,
+                When::Any,
+                Target::Fixed(path(target)),
+            )
         };
         let targets = eur(&[&["311"], &["315"], &["399"]]);
         let records = || vec![record(&["311", "01"], 100), record(&["311", "02"], 50)];
 
-        let precise = evaluate(&[rest(1, &["311"], &["311"]), rest(2, &["311", "01"], &["315"])], records(), "EUR", &targets)
-            .unwrap();
-        let tied = evaluate(&[rest(1, &["311"], &["311"]), rest(2, &["311"], &["399"])], records(), "EUR", &targets).unwrap();
+        let precise = evaluate(
+            &[
+                rest(1, &["311"], &["311"]),
+                rest(2, &["311", "01"], &["315"]),
+            ],
+            records(),
+            "EUR",
+            &targets,
+        )
+        .unwrap();
+        let tied = evaluate(
+            &[rest(1, &["311"], &["311"]), rest(2, &["311"], &["399"])],
+            records(),
+            "EUR",
+            &targets,
+        )
+        .unwrap();
 
-        assert_eq!(landed(&precise), vec![(1, path(&["311"]), d(50)), (2, path(&["315"]), d(100))]);
+        assert_eq!(
+            landed(&precise),
+            vec![(1, path(&["311"]), d(50)), (2, path(&["315"]), d(100))]
+        );
         assert!(precise.issues.is_empty());
         assert!(tied.allocations.is_empty());
-        assert!(tied.issues.contains(&Issue::RestConflict { account: path(&["311", "01"]), line_ids: vec![1, 2] }));
-        assert!(tied.issues.contains(&Issue::LeftBehind { account: path(&["311", "01"]), amount: d(100), quantity: None }));
+        assert!(tied.issues.contains(&Issue::RestConflict {
+            account: path(&["311", "01"]),
+            line_ids: vec![1, 2]
+        }));
+        assert!(tied.issues.contains(&Issue::LeftBehind {
+            account: path(&["311", "01"]),
+            amount: d(100),
+            quantity: None
+        }));
     }
 
     #[test]
     fn accounts_without_a_line_are_left_behind_and_taken_twice_are_reported() {
-        let lines = [all_to(1, &["311"], &["311"]), all_to(2, &["311", "01"], &["315"])];
+        let lines = [
+            all_to(1, &["311"], &["311"]),
+            all_to(2, &["311", "01"], &["315"]),
+        ];
 
         let evaluation = evaluate(
             &lines,
-            vec![record(&["022"], 300), record(&["311"], 500), record(&["311", "01"], 200)],
+            vec![
+                record(&["022"], 300),
+                record(&["311"], 500),
+                record(&["311", "01"], 200),
+            ],
             "EUR",
             &eur(&[&["311"], &["315"]]),
         )
         .unwrap();
 
-        assert_eq!(evaluation.issues, vec![
-            Issue::LeftBehind { account: path(&["022"]), amount: d(300), quantity: None },
-            Issue::UsedTwice { account: path(&["311", "01"]), amount: d(200), line_ids: vec![1, 2] },
-        ]);
+        assert_eq!(
+            evaluation.issues,
+            vec![
+                Issue::LeftBehind {
+                    account: path(&["022"]),
+                    amount: d(300),
+                    quantity: None
+                },
+                Issue::UsedTwice {
+                    account: path(&["311", "01"]),
+                    amount: d(200),
+                    line_ids: vec![1, 2]
+                },
+            ]
+        );
     }
 
     #[test]
     fn a_missing_target_is_reported_and_its_account_is_left_behind() {
-        let evaluation =
-            evaluate(&[all_to(1, &["311"], &["311"])], vec![record(&["311"], 100)], "EUR", &eur(&[])).unwrap();
+        let evaluation = evaluate(
+            &[all_to(1, &["311"], &["311"])],
+            vec![record(&["311"], 100)],
+            "EUR",
+            &eur(&[]),
+        )
+        .unwrap();
 
         assert!(evaluation.allocations.is_empty());
-        assert_eq!(evaluation.issues, vec![
-            Issue::MissingTarget { line_id: 1, target: path(&["311"]) },
-            Issue::LeftBehind { account: path(&["311"]), amount: d(100), quantity: None },
-        ]);
+        assert_eq!(
+            evaluation.issues,
+            vec![
+                Issue::MissingTarget {
+                    line_id: 1,
+                    target: path(&["311"])
+                },
+                Issue::LeftBehind {
+                    account: path(&["311"]),
+                    amount: d(100),
+                    quantity: None
+                },
+            ]
+        );
     }
 
     #[test]
     fn a_line_that_reads_no_account_is_reported() {
-        let evaluation =
-            evaluate(&[all_to(1, &["999"], &["311"])], vec![record(&["311"], 100)], "EUR", &eur(&[&["311"]])).unwrap();
+        let evaluation = evaluate(
+            &[all_to(1, &["999"], &["311"])],
+            vec![record(&["311"], 100)],
+            "EUR",
+            &eur(&[&["311"]]),
+        )
+        .unwrap();
 
-        assert!(evaluation.issues.contains(&Issue::MatchesNothing { line_id: 1 }));
+        assert!(
+            evaluation
+                .issues
+                .contains(&Issue::MatchesNothing { line_id: 1 })
+        );
     }
 
     #[test]
     fn a_conversion_rate_converts_read_amounts_but_not_typed_ones() {
         let mut source = SourceData::empty("CZK");
-        source.direct.insert(path(&["211"]), money_from_decimal(d(251_000), "CZK").unwrap());
+        source.direct.insert(
+            path(&["211"]),
+            money_from_decimal(d(251_000), "CZK").unwrap(),
+        );
         let read_records = records(&source, Some(Decimal::new(251, 1)), "EUR").unwrap();
 
         let evaluation = evaluate(
@@ -2100,15 +3084,36 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(landed(&evaluation), vec![(2, path(&["411"]), d(5)), (1, path(&["211"]), d(10_000))]);
+        assert_eq!(
+            landed(&evaluation),
+            vec![(2, path(&["411"]), d(5)), (1, path(&["211"]), d(10_000))]
+        );
     }
 
     #[test]
     fn foreign_quantities_follow_the_share_and_land_only_on_their_currency() {
-        let foreign = Record { denomination: "CZK".into(), quantity: money_from_decimal(d(25_000), "CZK").unwrap(), ..record(&["221"], 1000) };
+        let foreign = Record {
+            denomination: "CZK".into(),
+            quantity: money_from_decimal(d(25_000), "CZK").unwrap(),
+            ..record(&["221"], 1000)
+        };
         let lines = [
-            read(1, vec![under(&["221"])], GroupBy::Total, Take::Percent(d(40)), When::Any, Target::Fixed(path(&["221", "01"]))),
-            read(2, vec![under(&["221"])], GroupBy::Total, Take::Rest, When::Any, Target::Fixed(path(&["221", "02"]))),
+            read(
+                1,
+                vec![under(&["221"])],
+                GroupBy::Total,
+                Take::Percent(d(40)),
+                When::Any,
+                Target::Fixed(path(&["221", "01"])),
+            ),
+            read(
+                2,
+                vec![under(&["221"])],
+                GroupBy::Total,
+                Take::Rest,
+                When::Any,
+                Target::Fixed(path(&["221", "02"])),
+            ),
         ];
         let denominations = BTreeMap::from([
             (path(&["221", "01"]), "CZK".to_string()),
@@ -2118,30 +3123,60 @@ mod tests {
         let evaluation = evaluate(&lines, vec![foreign], "EUR", &denominations).unwrap();
 
         assert_eq!(
-            evaluation.allocations.iter().map(|allocation| allocation.quantity.clone()).collect::<Vec<_>>(),
+            evaluation
+                .allocations
+                .iter()
+                .map(|allocation| allocation.quantity.clone())
+                .collect::<Vec<_>>(),
             vec![Some(("CZK".to_string(), d(10_000))), None]
         );
-        assert_eq!(evaluation.issues, vec![Issue::QuantityNotCarried {
-            line_id: 2,
-            account: path(&["221", "02"]),
-            currency: "CZK".into(),
-            quantity: d(15_000),
-        }]);
+        assert_eq!(
+            evaluation.issues,
+            vec![Issue::QuantityNotCarried {
+                line_id: 2,
+                account: path(&["221", "02"]),
+                currency: "CZK".into(),
+                quantity: d(15_000),
+            }]
+        );
     }
 
     #[test]
     fn a_typed_quantity_needs_a_target_kept_in_a_foreign_currency() {
-        let kept_in = BTreeMap::from([(path(&["211"]), "EUR".to_string()), (path(&["221", "01"]), "CZK".to_string())]);
-        let accepted = evaluate(&[typed(1, 1000, Some(25_000), &["221", "01"])], Vec::new(), "EUR", &kept_in).unwrap();
+        let kept_in = BTreeMap::from([
+            (path(&["211"]), "EUR".to_string()),
+            (path(&["221", "01"]), "CZK".to_string()),
+        ]);
+        let accepted = evaluate(
+            &[typed(1, 1000, Some(25_000), &["221", "01"])],
+            Vec::new(),
+            "EUR",
+            &kept_in,
+        )
+        .unwrap();
 
-        assert_eq!(accepted.allocations[0].quantity, Some(("CZK".to_string(), d(25_000))));
-        for refused in [typed(1, 1000, Some(500), &["211"]), typed(1, 1000, None, &["221", "01"])] {
-            let error = evaluate(&[refused], Vec::new(), "EUR", &kept_in).err().unwrap();
+        assert_eq!(
+            accepted.allocations[0].quantity,
+            Some(("CZK".to_string(), d(25_000)))
+        );
+        for refused in [
+            typed(1, 1000, Some(500), &["211"]),
+            typed(1, 1000, None, &["221", "01"]),
+        ] {
+            let error = evaluate(&[refused], Vec::new(), "EUR", &kept_in)
+                .err()
+                .unwrap();
             assert_eq!(error.code(), tonic::Code::InvalidArgument);
         }
     }
 
-    fn row(take: &str, amount: Option<Decimal>, target_mode: &str, target: Option<&[&str]>, rewrite: Option<&str>) -> LineRow {
+    fn row(
+        take: &str,
+        amount: Option<Decimal>,
+        target_mode: &str,
+        target: Option<&[&str]>,
+        rewrite: Option<&str>,
+    ) -> LineRow {
         LineRow {
             id: 1,
             label: None,
@@ -2167,7 +3202,8 @@ mod tests {
         let cleared = parse_line(query_row(), Vec::new()).unwrap();
         let targets = eur(&[&["411"]]);
 
-        let selected = evaluate(&[selected], vec![record(&["311"], -1000)], "EUR", &targets).unwrap();
+        let selected =
+            evaluate(&[selected], vec![record(&["311"], -1000)], "EUR", &targets).unwrap();
         assert_eq!(landed(&selected), vec![(1, path(&["411"]), d(-600))]);
 
         assert_eq!(cleared.body, Body::Incomplete);
@@ -2176,7 +3212,9 @@ mod tests {
         assert_eq!(cleared.taken_share, vec![MoneyRatio::zero()]);
         assert!(cleared.issues.contains(&Issue::MatchesNothing { line_id: 1 }));
         assert!(cleared.issues.contains(&Issue::LeftBehind {
-            account: path(&["311"]), amount: d(-1000), quantity: None,
+            account: path(&["311"]),
+            amount: d(-1000),
+            quantity: None,
         }));
     }
 
@@ -2184,33 +3222,144 @@ mod tests {
     fn lines_and_conditions_are_parsed_strictly() {
         let conditions = || vec![under(&["311"])];
         assert!(parse_line(row("all", None, "same", None, None), conditions()).is_ok());
-        assert!(parse_line(row("rewrite", None, "rewrite", Some(&["315"]), Some("311")), conditions()).is_err());
-        assert!(parse_line(row("all", None, "rewrite", Some(&["315"]), Some("311")), conditions()).is_ok());
-        assert!(parse_line(row("all", None, "rewrite", Some(&["315"]), None), conditions()).is_err());
+        assert!(
+            parse_line(
+                row("rewrite", None, "rewrite", Some(&["315"]), Some("311")),
+                conditions()
+            )
+            .is_err()
+        );
+        assert!(
+            parse_line(
+                row("all", None, "rewrite", Some(&["315"]), Some("311")),
+                conditions()
+            )
+            .is_ok()
+        );
+        assert!(
+            parse_line(
+                row("all", None, "rewrite", Some(&["315"]), None),
+                conditions()
+            )
+            .is_err()
+        );
         assert!(parse_line(row("all", None, "same", Some(&["311"]), None), conditions()).is_err());
         assert!(parse_line(row("all", Some(d(1)), "same", None, None), conditions()).is_err());
-        assert!(parse_line(row("percent", Some(d(101)), "same", None, None), conditions()).is_err());
+        assert!(
+            parse_line(
+                row("percent", Some(d(101)), "same", None, None),
+                conditions()
+            )
+            .is_err()
+        );
         assert!(parse_line(row("fixed", Some(d(-5)), "same", None, None), conditions()).is_err());
-        assert!(parse_line(LineRow { group_by: "total".into(), ..row("all", None, "same", None, None) }, conditions()).is_err());
-        assert!(parse_line(LineRow { kind: "steel".into(), ..row("all", None, "same", None, None) }, conditions()).is_err());
+        assert!(
+            parse_line(
+                LineRow {
+                    group_by: "total".into(),
+                    ..row("all", None, "same", None, None)
+                },
+                conditions()
+            )
+            .is_err()
+        );
+        assert!(
+            parse_line(
+                LineRow {
+                    kind: "steel".into(),
+                    ..row("all", None, "same", None, None)
+                },
+                conditions()
+            )
+            .is_err()
+        );
 
-        let typed_row = || LineRow { kind: "manual".into(), group_by: "total".into(), ..row("fixed", Some(d(-1500)), "fixed", Some(&["411"]), None) };
+        let typed_row = || LineRow {
+            kind: "manual".into(),
+            group_by: "total".into(),
+            ..row("fixed", Some(d(-1500)), "fixed", Some(&["411"]), None)
+        };
         assert_eq!(
             parse_line(typed_row(), Vec::new()).unwrap().body,
-            Body::Typed { amount: d(-1500), quantity: None, target: path(&["411"]) }
+            Body::Typed {
+                amount: d(-1500),
+                quantity: None,
+                target: path(&["411"])
+            }
         );
-        assert!(parse_line(LineRow { take: "all".into(), ..typed_row() }, Vec::new()).is_err());
+        assert!(
+            parse_line(
+                LineRow {
+                    take: "all".into(),
+                    ..typed_row()
+                },
+                Vec::new()
+            )
+            .is_err()
+        );
         assert!(parse_line(typed_row(), conditions()).is_err());
-        assert!(parse_line(LineRow { take_amount: None, ..typed_row() }, Vec::new()).is_err());
-        assert!(parse_line(LineRow { group_by: "account".into(), ..typed_row() }, Vec::new()).is_err());
-        assert!(parse_line(LineRow { when: "negative".into(), ..typed_row() }, Vec::new()).is_err());
-        assert!(parse_line(LineRow { target_mode: "same".into(), target_account: None, ..typed_row() }, Vec::new()).is_err());
-        assert!(parse_line(LineRow { take_quantity: Some(d(1)), ..typed_row() }, conditions()).is_err());
+        assert!(
+            parse_line(
+                LineRow {
+                    take_amount: None,
+                    ..typed_row()
+                },
+                Vec::new()
+            )
+            .is_err()
+        );
+        assert!(
+            parse_line(
+                LineRow {
+                    group_by: "account".into(),
+                    ..typed_row()
+                },
+                Vec::new()
+            )
+            .is_err()
+        );
+        assert!(
+            parse_line(
+                LineRow {
+                    when: "negative".into(),
+                    ..typed_row()
+                },
+                Vec::new()
+            )
+            .is_err()
+        );
+        assert!(
+            parse_line(
+                LineRow {
+                    target_mode: "same".into(),
+                    target_account: None,
+                    ..typed_row()
+                },
+                Vec::new()
+            )
+            .is_err()
+        );
+        assert!(
+            parse_line(
+                LineRow {
+                    take_quantity: Some(d(1)),
+                    ..typed_row()
+                },
+                conditions()
+            )
+            .is_err()
+        );
 
-        assert_eq!(parse_condition(1, "class", "is", " N ").unwrap(), class(StatementClass::Expenses));
+        assert_eq!(
+            parse_condition(1, "class", "is", " N ").unwrap(),
+            class(StatementClass::Expenses)
+        );
         assert_eq!(
             parse_condition(1, "currency", "not", "czk").unwrap(),
-            Condition { operator: Operator::Not, test: Test::Currency("CZK".into()) }
+            Condition {
+                operator: Operator::Not,
+                test: Test::Currency("CZK".into())
+            }
         );
         assert!(parse_condition(1, "class", "under", "N").is_err());
         assert!(parse_condition(1, "side", "is", "left").is_err());

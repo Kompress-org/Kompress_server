@@ -1,4 +1,6 @@
-use crate::common::{provision_accounting, setup_isolated_db, test_profile_name, unique_profile_name};
+use crate::common::{
+    provision_accounting, setup_isolated_db, test_profile_name, unique_profile_name,
+};
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, CopyProfileRequest, MoneyRounding, PostTableDefinitionRequest,
 };
@@ -21,7 +23,9 @@ async fn copying_an_accounting_table_copies_its_system_infrastructure() {
             global: false,
             profile_name: source_profile.clone(),
             table_name: table_name.to_string(),
-            columns: vec![ColumnDefinition { linked_value: None, required: false,
+            columns: vec![ColumnDefinition {
+                linked_value: None,
+                required: false,
                 name: "accounting".to_string(),
                 field_type: "accounting".to_string(),
                 rounding: MoneyRounding::None.into(),
@@ -62,7 +66,10 @@ async fn copying_an_accounting_table_copies_its_system_infrastructure() {
     .fetch_one(&pool)
     .await
     .expect("target profile metadata must be inspectable");
-    assert!(quantity_ledger_exists, "new target profile must contain a quantity ledger");
+    assert!(
+        quantity_ledger_exists,
+        "new target profile must contain a quantity ledger"
+    );
 
     let account_column_exists = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
@@ -78,7 +85,10 @@ async fn copying_an_accounting_table_copies_its_system_infrastructure() {
     .fetch_one(&pool)
     .await
     .expect("copied columns must be inspectable");
-    assert!(account_column_exists, "copied accounting table must contain account_id");
+    assert!(
+        account_column_exists,
+        "copied accounting table must contain account_id"
+    );
 
     let account_foreign_key_target = sqlx::query(
         r#"SELECT target.table_schema, target.table_name
@@ -99,8 +109,14 @@ async fn copying_an_accounting_table_copies_its_system_infrastructure() {
     .fetch_one(&pool)
     .await
     .expect("copied account reference must have a foreign key");
-    assert_eq!(account_foreign_key_target.get::<String, _>("table_schema"), "public");
-    assert_eq!(account_foreign_key_target.get::<String, _>("table_name"), "ledger_accounts");
+    assert_eq!(
+        account_foreign_key_target.get::<String, _>("table_schema"),
+        "public"
+    );
+    assert_eq!(
+        account_foreign_key_target.get::<String, _>("table_name"),
+        "ledger_accounts"
+    );
 
     let account_index_exists = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
@@ -117,7 +133,10 @@ async fn copying_an_accounting_table_copies_its_system_infrastructure() {
     .fetch_one(&pool)
     .await
     .expect("copied indexes must be inspectable");
-    assert!(account_index_exists, "copied accounting table must have its account index");
+    assert!(
+        account_index_exists,
+        "copied accounting table must have its account index"
+    );
 
     let revision_trigger_exists = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
@@ -133,7 +152,10 @@ async fn copying_an_accounting_table_copies_its_system_infrastructure() {
     .fetch_one(&pool)
     .await
     .expect("copied triggers must be inspectable");
-    assert!(revision_trigger_exists, "copied table must have its revision trigger");
+    assert!(
+        revision_trigger_exists,
+        "copied table must have its revision trigger"
+    );
 
     let accounting_metadata = sqlx::query(
         r#"SELECT

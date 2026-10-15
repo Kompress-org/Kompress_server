@@ -15,7 +15,7 @@ pub use calendar::{
 };
 pub use importer::{ECB_DATA_ENDPOINT, EcbImporter};
 pub use models::{EcbImportOutcome, ParsedEcbObservation, ParsedEcbPayload};
-pub use parser::{parse_ecb_csv, sha256_hex};
+pub use parser::parse_ecb_csv;
 pub(crate) use repo::ecb_observation_on_connection;
 pub use repo::{latest_verified_coverage, observation_on, required_publication_date};
 pub use scheduler::{latest_verifiable_date, next_import_at, spawn_ecb_importer};

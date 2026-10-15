@@ -1,4 +1,5 @@
 // src/table_script/grpc.rs
+use crate::auth::rbac;
 use crate::table_script::operations::{
     get_table_scripts, hydrate_script_dependencies, post_table_script,
 };
@@ -7,7 +8,6 @@ use common::proto::komp_ac::table_script::{
     HydrateScriptDependenciesResponse, PostTableScriptRequest, TableScriptResponse,
     table_script_server::TableScript,
 };
-use crate::auth::rbac;
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
@@ -36,7 +36,11 @@ async fn authorize_script_consumption<T>(
         &role,
         profile_name,
         table_name,
-        &[rbac::action::READ, rbac::action::INSERT, rbac::action::UPDATE],
+        &[
+            rbac::action::READ,
+            rbac::action::INSERT,
+            rbac::action::UPDATE,
+        ],
     )
     .await
 }

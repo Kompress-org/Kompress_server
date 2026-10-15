@@ -62,7 +62,10 @@ pub(crate) struct RowInput<'a, O> {
 }
 
 impl<T> RowContext<'_, T> {
-    pub(in crate::capabilities) fn with_options<'a, O>(&'a self, options: Option<&'a O>) -> RowContext<'a, O> {
+    pub(in crate::capabilities) fn with_options<'a, O>(
+        &'a self,
+        options: Option<&'a O>,
+    ) -> RowContext<'a, O> {
         RowContext {
             table: self.table,
             mutation: self.mutation,
@@ -77,7 +80,10 @@ impl<T> RowContext<'_, T> {
 }
 
 impl<T> RowInput<'_, T> {
-    pub(in crate::capabilities) fn with_options<'a, O>(&'a mut self, options: Option<&'a O>) -> RowInput<'a, O> {
+    pub(in crate::capabilities) fn with_options<'a, O>(
+        &'a mut self,
+        options: Option<&'a O>,
+    ) -> RowInput<'a, O> {
         RowInput {
             reference_match: self.reference_match,
             table: self.table,

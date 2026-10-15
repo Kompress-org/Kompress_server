@@ -100,11 +100,12 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
         .into_inner();
     assert!(response.id > 0);
     assert!(!response.preview_changed);
-    let stored: serde_json::Value =
-        sqlx::query_scalar("SELECT payload FROM sk_cz_registry_companies WHERE source = 1 AND source_id = '123'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let stored: serde_json::Value = sqlx::query_scalar(
+        "SELECT payload FROM sk_cz_registry_companies WHERE source = 1 AND source_id = '123'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(stored, payload);
     assert_eq!(
         service
@@ -116,29 +117,93 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
         response.id
     );
     for (directory, source, id, country) in [
-        (CompanyDirectory::SkCz, CompanySource::CzechAres, "00000123", "CZ"),
-        (CompanyDirectory::International, CompanySource::Gleif, "54930084UKLVMY22DS16", "DE"),
+        (
+            CompanyDirectory::SkCz,
+            CompanySource::CzechAres,
+            "00000123",
+            "CZ",
+        ),
+        (
+            CompanyDirectory::International,
+            CompanySource::Gleif,
+            "54930084UKLVMY22DS16",
+            "DE",
+        ),
     ] {
         let record = RegistryRecord {
-            key: CompanyKey { source: source.into(), id: id.into() },
-            details: CompanyDetails { name: "Verified provider".into(), registration_number: "00000123".into(), country_code: country.into(), address: "Address".into() },
+            key: CompanyKey {
+                source: source.into(),
+                id: id.into(),
+            },
+            details: CompanyDetails {
+                name: "Verified provider".into(),
+                registration_number: "00000123".into(),
+                country_code: country.into(),
+                address: "Address".into(),
+            },
             payload: serde_json::json!({"provider_record": id}),
         };
-        service.recent.lock().unwrap().push_back((Instant::now(), record.clone()));
-        let request = SelectCompanyRequest { profile_name: "company_test".into(), directory: directory.into(),
-            key: Some(record.key.clone()), preview: Some(record.details.clone()) };
-        let result = service.select_company(authenticated(actor, request.clone())).await.unwrap().into_inner();
+        service
+            .recent
+            .lock()
+            .unwrap()
+            .push_back((Instant::now(), record.clone()));
+        let request = SelectCompanyRequest {
+            profile_name: "company_test".into(),
+            directory: directory.into(),
+            key: Some(record.key.clone()),
+            preview: Some(record.details.clone()),
+        };
+        let result = service
+            .select_company(authenticated(actor, request.clone()))
+            .await
+            .unwrap()
+            .into_inner();
         assert!(result.id > 0);
-        let stored: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT payload FROM {} WHERE source = $1 AND source_id = $2", directory.registry_table())))
-            .bind(source as i32).bind(id).fetch_one(&pool).await.unwrap();
+        let stored: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT payload FROM {} WHERE source = $1 AND source_id = $2",
+            directory.registry_table()
+        )))
+        .bind(source as i32)
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(stored, record.payload);
-        let saved = service.search_companies(authenticated(actor, SearchCompaniesRequest {
-            profile_name: "company_test".into(), query: id.into(), directory: directory.into(),
-            registry_lookup: RegistryLookup::SavedOnly.into(),
-        })).await.unwrap().into_inner();
-        assert!(saved.suggestions.iter().any(|row| row.key.as_ref() == Some(&record.key)));
-        let other_directory = if directory == CompanyDirectory::SkCz { CompanyDirectory::International } else { CompanyDirectory::SkCz };
-        let error = service.select_company(authenticated(actor, SelectCompanyRequest { directory: other_directory.into(), ..request })).await.unwrap_err();
+        let saved = service
+            .search_companies(authenticated(
+                actor,
+                SearchCompaniesRequest {
+                    profile_name: "company_test".into(),
+                    query: id.into(),
+                    directory: directory.into(),
+                    registry_lookup: RegistryLookup::SavedOnly.into(),
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(
+            saved
+                .suggestions
+                .iter()
+                .any(|row| row.key.as_ref() == Some(&record.key))
+        );
+        let other_directory = if directory == CompanyDirectory::SkCz {
+            CompanyDirectory::International
+        } else {
+            CompanyDirectory::SkCz
+        };
+        let error = service
+            .select_company(authenticated(
+                actor,
+                SelectCompanyRequest {
+                    directory: other_directory.into(),
+                    ..request
+                },
+            ))
+            .await
+            .unwrap_err();
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
     }
     selection.key.as_mut().unwrap().source = 100;

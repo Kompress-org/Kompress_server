@@ -8,15 +8,16 @@ use crate::quantity_ledger::{QUANTITY_LEDGER_TABLE_NAME, provision_quantity_ledg
 use crate::table_definition::managed_table::{
     ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
 };
-use crate::table_definition::models::{GeneratedAliases, expand_generated_columns_with_modules, link_target, is_ledger_backed, map_field_type, validate_ledger_configuration};
+use crate::table_definition::models::{
+    GeneratedAliases, expand_generated_columns_with_modules, is_ledger_backed, link_target,
+    map_field_type, validate_ledger_configuration,
+};
+use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use common::proto::komp_ac::table_definition::{
     PostTableDefinitionRequest, TableDefinitionResponse,
 };
-use common::alias::{canonical_alias, canonical_table_name};
-use common::system_column::{
-    is_system_column, system_column_name_list, system_column_names,
-};
+use common::system_column::{is_system_column, system_column_name_list, system_column_names};
 use sqlx::{Postgres, Transaction};
 use std::collections::HashSet;
 use tonic::Status;
@@ -44,15 +45,27 @@ type SqlColumnDefinition = ManagedColumnDefinition;
 
 pub(crate) fn validate_identifier_format(s: &str, identifier_type: &str) -> Result<(), Status> {
     if s.is_empty() {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-771394918cac", &[("v0", format!("{}", identifier_type))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-771394918cac",
+            &[("v0", format!("{}", identifier_type))],
+        ));
     }
 
     if s.starts_with('_') {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-fc35d4162989", &[("v0", format!("{}", identifier_type))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-fc35d4162989",
+            &[("v0", format!("{}", identifier_type))],
+        ));
     }
 
     if s.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-31f41663aac2", &[("v0", format!("{}", identifier_type))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-31f41663aac2",
+            &[("v0", format!("{}", identifier_type))],
+        ));
     }
 
     let invalid_chars: Vec<char> = s
@@ -61,11 +74,22 @@ pub(crate) fn validate_identifier_format(s: &str, identifier_type: &str) -> Resu
         .collect();
 
     if !invalid_chars.is_empty() {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-16269c449b23", &[("v0", format!("{}", identifier_type)), ("v1", format!("{:?}", invalid_chars))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-16269c449b23",
+            &[
+                ("v0", format!("{}", identifier_type)),
+                ("v1", format!("{:?}", invalid_chars)),
+            ],
+        ));
     }
 
     if s.chars().any(|c| c.is_ascii_uppercase()) {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-3570e8f20791", &[("v0", format!("{}", identifier_type))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-3570e8f20791",
+            &[("v0", format!("{}", identifier_type))],
+        ));
     }
 
     Ok(())
@@ -89,20 +113,35 @@ pub(crate) fn is_reserved_schema(schema_name: &str) -> bool {
 pub(crate) fn validate_user_profile(s: &str) -> Result<String, Status> {
     let name = validate_exact_identifier(s, "Profile name")?;
     if name.eq_ignore_ascii_case(GLOBAL_SCHEMA_NAME) || is_reserved_schema(&name) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d00d91ff597c"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-d00d91ff597c",
+        ));
     }
     Ok(name)
 }
 
 pub(crate) fn validate_exact_identifier(s: &str, identifier_type: &str) -> Result<String, Status> {
     if s != s.trim() {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c5651b5ba5c6", &[("v0", format!("{}", identifier_type))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-c5651b5ba5c6",
+            &[("v0", format!("{}", identifier_type))],
+        ));
     }
 
     validate_identifier_format(s, identifier_type)?;
 
     if s.len() > MAX_IDENTIFIER_LENGTH {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-aa679e2c75e2", &[("v0", format!("{}", identifier_type)), ("v1", format!("{}", s)), ("v2", format!("{}", MAX_IDENTIFIER_LENGTH))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-aa679e2c75e2",
+            &[
+                ("v0", format!("{}", identifier_type)),
+                ("v1", format!("{}", s)),
+                ("v2", format!("{}", MAX_IDENTIFIER_LENGTH)),
+            ],
+        ));
     }
 
     Ok(s.to_string())
@@ -131,13 +170,28 @@ pub(crate) fn validate_column_alias(alias: &str) -> Result<String, Status> {
     let alias = crate::catalog::shared::aliasing::validate_visible_alias(alias, "Column alias")?;
     let canonical = canonical_alias(&alias);
     if canonical.is_empty() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-fd82c9aaced2"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-fd82c9aaced2",
+        ));
     }
-    if is_system_column(&canonical) && !crate::capabilities::registry().allows_system_column_alias(&canonical) {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-ee0e6f2e1256", &[("v0", format!("{}", system_column_names()
-                .map(|name| format!("'{name}'"))
-                .collect::<Vec<_>>()
-                .join(", ")))]));
+    if is_system_column(&canonical)
+        && !crate::capabilities::registry().allows_system_column_alias(&canonical)
+    {
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-ee0e6f2e1256",
+            &[(
+                "v0",
+                format!(
+                    "{}",
+                    system_column_names()
+                        .map(|name| format!("'{name}'"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )],
+        ));
     }
 
     Ok(alias)
@@ -158,15 +212,28 @@ pub(crate) fn validate_table_identifier(
         TableIdentifierKind::Reference { label } => label,
     };
     if table_name.is_empty() {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-771394918cac", &[("v0", format!("{}", identifier_type))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-771394918cac",
+            &[("v0", format!("{}", identifier_type))],
+        ));
     }
     if table_name != table_name.trim() {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c5651b5ba5c6", &[("v0", format!("{}", identifier_type))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-c5651b5ba5c6",
+            &[("v0", format!("{}", identifier_type))],
+        ));
     }
-    if !table_name.chars().all(|character| {
-        character.is_ascii_alphanumeric() || matches!(character, '_' | '-')
-    }) {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-113405ff0423", &[("v0", format!("{}", identifier_type))]));
+    if !table_name
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-'))
+    {
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-113405ff0423",
+            &[("v0", format!("{}", identifier_type))],
+        ));
     }
     if !table_name
         .chars()
@@ -177,7 +244,11 @@ pub(crate) fn validate_table_identifier(
             .last()
             .is_some_and(|character| character.is_ascii_alphanumeric())
     {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d832080603c1", &[("v0", format!("{}", identifier_type))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-d832080603c1",
+            &[("v0", format!("{}", identifier_type))],
+        ));
     }
 
     let max_length = match kind {
@@ -190,18 +261,39 @@ pub(crate) fn validate_table_identifier(
         } else {
             ""
         };
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-66bdc3b1036e", &[("v0", format!("{}", identifier_type)), ("v1", format!("{}", table_name)), ("v2", format!("{}", max_length)), ("v3", format!("{}", explanation))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-66bdc3b1036e",
+            &[
+                ("v0", format!("{}", identifier_type)),
+                ("v1", format!("{}", table_name)),
+                ("v2", format!("{}", max_length)),
+                ("v3", format!("{}", explanation)),
+            ],
+        ));
     }
 
     let canonical = common::alias::canonical_table_name(table_name);
     if kind == TableIdentifierKind::UserTable
-        && (canonical == QUANTITY_LEDGER_TABLE_NAME || crate::capabilities::registry().reserved_table(&canonical))
+        && (canonical == QUANTITY_LEDGER_TABLE_NAME
+            || crate::capabilities::registry().reserved_table(&canonical))
     {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-ce92e6fe66de", &[("v0", format!("{}", table_name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-ce92e6fe66de",
+            &[("v0", format!("{}", table_name))],
+        ));
     }
 
     if is_invalid_table_name(table_name) {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d51fe90bc2a6", &[("v0", format!("{}", identifier_type)), ("v1", format!("{}", system_column_name_list()))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-d51fe90bc2a6",
+            &[
+                ("v0", format!("{}", identifier_type)),
+                ("v1", format!("{}", system_column_name_list())),
+            ],
+        ));
     }
 
     Ok(table_name.to_string())
@@ -212,7 +304,13 @@ pub(crate) fn resolve_money_currency(
     default_currency: Option<&str>,
     column_name: &str,
 ) -> Result<String, Status> {
-    let currency = explicit.or(default_currency).ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-927d43609d25", &[("v0", format!("{}", column_name))]))?;
+    let currency = explicit.or(default_currency).ok_or_else(|| {
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-927d43609d25",
+            &[("v0", format!("{}", column_name))],
+        )
+    })?;
     normalize_currency_code(currency)
 }
 
@@ -244,16 +342,23 @@ fn prepare_table_definition_with_scope(
     };
 
     if is_reserved_schema(&profile_name) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d00d91ff597c"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-d00d91ff597c",
+        ));
     }
 
-    let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
+    let table_name =
+        validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
     let required_modules = crate::capabilities::registry().definition_modules(&request);
     modules.require_modules(&required_modules)?;
     let capability_state = modules.prepare_definition(&mut request, global)?;
     let row_display_columns = request.row_display_columns.clone();
     if global && request.columns.iter().any(is_ledger_backed) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-dea7d479fa5c"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-dea7d479fa5c",
+        ));
     }
     for column in &request.columns {
         validate_ledger_configuration(column)?;
@@ -281,23 +386,36 @@ fn prepare_table_definition_with_scope(
         let col_name = validate_column_alias(&col_def.name)?;
 
         if !seen_columns.insert(canonical_alias(&col_name)) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-0e4fc6ecaeaf", &[("v0", format!("{}", col_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-0e4fc6ecaeaf",
+                &[("v0", format!("{}", col_name))],
+            ));
         }
 
         map_field_type(&col_def.field_type)?;
 
         if let Some(linked_table_name) = link_target(&col_def.field_type) {
             if canonical_table_name(&linked_table_name) == canonical_table_name(&table_name) {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-f59242d48af6", &[("v0", format!("{}", col_name))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-f59242d48af6",
+                    &[("v0", format!("{}", col_name))],
+                ));
             }
             links.push((linked_table_name, col_name.clone()));
         }
 
         let is_money = col_def.field_type.eq_ignore_ascii_case("money");
-        let rounding = MoneyRounding::try_from(col_def.rounding)
-            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-67bde3d7060c"))?;
+        let rounding = MoneyRounding::try_from(col_def.rounding).map_err(|_| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-67bde3d7060c")
+        })?;
         if !is_money && rounding != MoneyRounding::None {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c455f6709a45", &[("v0", format!("{}", col_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-c455f6709a45",
+                &[("v0", format!("{}", col_name))],
+            ));
         }
         let currency = if is_money {
             if col_def.currency.is_empty() {
@@ -307,14 +425,23 @@ fn prepare_table_definition_with_scope(
             }
         } else {
             if !col_def.currency.is_empty() {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-87b9f417f08f", &[("v0", format!("{}", col_name))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-87b9f417f08f",
+                    &[("v0", format!("{}", col_name))],
+                ));
             }
             None
         };
         let required = col_def.required || policy.required;
-        let physical_name = policy.physical_name.unwrap_or_else(|| (idx + 1).to_string());
+        let physical_name = policy
+            .physical_name
+            .unwrap_or_else(|| (idx + 1).to_string());
         if !physical_names.insert(physical_name.clone()) {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-ae666f85f7d9"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-ae666f85f7d9",
+            ));
         }
         sql_columns.push(SqlColumnDefinition {
             ordinal: (idx + 1) as i32,
@@ -323,7 +450,9 @@ fn prepare_table_definition_with_scope(
             // below, once every column has one.
             generated_from_physical_column: generated_from,
             generated_role: generated_role.map(str::to_owned),
-            hidden_from_forms: false, invoice_template_managed: false, option_aliases: Vec::new(),
+            hidden_from_forms: false,
+            invoice_template_managed: false,
+            option_aliases: Vec::new(),
             physical_name,
             field_type: col_def.field_type.clone(),
             rounding,
@@ -350,7 +479,8 @@ fn prepare_table_definition_with_scope(
     }
     for column in &mut sql_columns {
         if let Some(parent) = &column.generated_from_physical_column {
-            column.generated_from_physical_column = Some(column_names.physical(parent)?.to_string());
+            column.generated_from_physical_column =
+                Some(column_names.physical(parent)?.to_string());
         }
     }
 
@@ -359,15 +489,23 @@ fn prepare_table_definition_with_scope(
     let mut seen_display_columns = HashSet::new();
     for column in &row_display_columns {
         if column == "id" {
-            return Err(Status::invalid_argument(
-                crate::i18n::text("server-19b5ae27b1bd"),
-            ));
+            return Err(Status::invalid_argument(crate::i18n::text(
+                "server-19b5ae27b1bd",
+            )));
         }
         if !stored_columns.iter().any(|stored| stored.name == *column) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-6b1080fa47fa", &[("v0", format!("{}", column))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-6b1080fa47fa",
+                &[("v0", format!("{}", column))],
+            ));
         }
         if !seen_display_columns.insert(column.clone()) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-ca92b915e26d", &[("v0", format!("{}", column))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-ca92b915e26d",
+                &[("v0", format!("{}", column))],
+            ));
         }
     }
 
@@ -377,15 +515,27 @@ fn prepare_table_definition_with_scope(
         let idx_name = validate_column_alias(&idx)?;
 
         if !seen_indexes.insert(idx_name.clone()) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c051a5e1c9b5", &[("v0", format!("{}", idx_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-c051a5e1c9b5",
+                &[("v0", format!("{}", idx_name))],
+            ));
         }
 
         if links.iter().any(|(_, name)| name == &idx_name) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d940677b096e", &[("v0", format!("{}", idx_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-d940677b096e",
+                &[("v0", format!("{}", idx_name))],
+            ));
         }
 
         if !requested_column_names.contains(&idx_name) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-25d8b0f138ea", &[("v0", format!("{}", idx_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-25d8b0f138ea",
+                &[("v0", format!("{}", idx_name))],
+            ));
         }
 
         indexes.push(idx_name);
@@ -419,10 +569,21 @@ pub async fn post_table_definition(
     {
         return super::link_column_projection::post_table_definition(db_pool, request).await;
     }
-    let scope_name = if request.global { GLOBAL_SCHEMA_NAME } else { &request.profile_name };
+    let scope_name = if request.global {
+        GLOBAL_SCHEMA_NAME
+    } else {
+        &request.profile_name
+    };
     let mut selection_tx = db_pool.begin().await.map_err(crate::error::internal)?;
-    let modules = crate::capabilities::runtime::configuration::selection_for_creation_on(&mut selection_tx, scope_name).await?;
-    selection_tx.commit().await.map_err(crate::error::internal)?;
+    let modules = crate::capabilities::runtime::configuration::selection_for_creation_on(
+        &mut selection_tx,
+        scope_name,
+    )
+    .await?;
+    selection_tx
+        .commit()
+        .await
+        .map_err(crate::error::internal)?;
     let prepared = prepare_table_definition(request, &modules)?;
 
     save_table_definition(db_pool, prepared).await
@@ -471,10 +632,17 @@ pub(crate) async fn execute_table_definition(
         prepared_modules,
     } = prepared;
     crate::capabilities::runtime::configuration::lock_configuration(tx).await?;
-    let selected_modules = crate::capabilities::runtime::configuration::selection_for_creation_on(&mut **tx, &profile_name).await?;
+    let selected_modules = crate::capabilities::runtime::configuration::selection_for_creation_on(
+        &mut **tx,
+        &profile_name,
+    )
+    .await?;
     selected_modules.require_modules(&required_modules)?;
     if selected_modules.ids() != prepared_modules {
-        return Err(crate::i18n::status(tonic::Code::Aborted, "server-96fead034337"));
+        return Err(crate::i18n::status(
+            tonic::Code::Aborted,
+            "server-96fead034337",
+        ));
     }
     let uses_quantity_ledger = sql_columns.iter().any(|column| column.quantity_ledger);
 
@@ -509,7 +677,11 @@ pub(crate) async fn execute_table_definition(
     .await
     .map_err(|error| crate::error::internal(format!("Table-scope lookup failed: {error}")))?;
     if conflicting_scope {
-        return Err(crate::i18n::status_args(tonic::Code::AlreadyExists, "server-template-f7fb23031210", &[("v0", format!("{}", table_name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::AlreadyExists,
+            "server-template-f7fb23031210",
+            &[("v0", format!("{}", table_name))],
+        ));
     }
 
     let profile_is_new = schema_id.is_none();
@@ -538,27 +710,50 @@ pub(crate) async fn execute_table_definition(
         profile_is_new,
     };
     if profile_is_new {
-        crate::capabilities::runtime::configuration::initialize_profile_selection(tx, &profile_name).await?;
-        crate::capabilities::registry().definition(
-            tx, crate::capabilities::DefinitionPhase::ProfileCreated,
-            definition_context, &sql_columns, Some(&capability_state),
-        ).await?;
-        crate::capabilities::runtime::configuration::activate_profile(tx, schema_id, &profile_name).await?;
+        crate::capabilities::runtime::configuration::initialize_profile_selection(
+            tx,
+            &profile_name,
+        )
+        .await?;
+        crate::capabilities::registry()
+            .definition(
+                tx,
+                crate::capabilities::DefinitionPhase::ProfileCreated,
+                definition_context,
+                &sql_columns,
+                Some(&capability_state),
+            )
+            .await?;
+        crate::capabilities::runtime::configuration::activate_profile(tx, schema_id, &profile_name)
+            .await?;
     }
     let profile_currency = sqlx::query_scalar::<_, Option<String>>(
         "SELECT accounting_currency FROM schemas WHERE id = $1 FOR UPDATE",
-    ).bind(schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    )
+    .bind(schema_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
     let default_currency = default_currency.or(profile_currency);
     for (column, stored) in sql_columns.iter_mut().zip(&mut stored_columns) {
         if column.field_type.eq_ignore_ascii_case("money") {
-            column.currency = Some(resolve_money_currency(column.currency.as_deref(), default_currency.as_deref(), &column.display_name)?);
+            column.currency = Some(resolve_money_currency(
+                column.currency.as_deref(),
+                default_currency.as_deref(),
+                &column.display_name,
+            )?);
             stored.currency = column.currency.clone().unwrap_or_default();
         }
     }
-    crate::capabilities::registry().definition(
-        tx, crate::capabilities::DefinitionPhase::BeforeCreate,
-        definition_context, &sql_columns, Some(&capability_state),
-    ).await?;
+    crate::capabilities::registry()
+        .definition(
+            tx,
+            crate::capabilities::DefinitionPhase::BeforeCreate,
+            definition_context,
+            &sql_columns,
+            Some(&capability_state),
+        )
+        .await?;
     if !global && (profile_is_new || uses_quantity_ledger) {
         provision_quantity_ledger_system_table(tx, schema_id, &profile_name).await?;
     }
@@ -580,7 +775,11 @@ pub(crate) async fn execute_table_definition(
         .await
         .map_err(|e| crate::error::internal(format!("Linked table lookup failed: {}", e)))?;
         let linked_id = linked_table.ok_or_else(|| {
-            crate::i18n::status_args(tonic::Code::NotFound, "server-template-fae56fa54aed", &[("v0", format!("{}", linked_table_name))])
+            crate::i18n::status_args(
+                tonic::Code::NotFound,
+                "server-template-fae56fa54aed",
+                &[("v0", format!("{}", linked_table_name))],
+            )
         })?;
         resolved_links.push((linked_id, link_name));
     }
@@ -599,20 +798,22 @@ pub(crate) async fn execute_table_definition(
     };
     let created_table = create_managed_table(tx, &managed_table).await?;
 
-    crate::capabilities::registry().definition(
-        tx,
-        crate::capabilities::DefinitionPhase::AfterCreate,
-        crate::capabilities::DefinitionContext {
-            schema_id,
-            profile_name: &managed_table.profile_name,
-            table_definition_id: Some(created_table.table_definition_id),
-            table_name: &managed_table.table_name,
-            global,
-            profile_is_new,
-        },
-        &managed_table.columns,
-        Some(&capability_state),
-    ).await?;
+    crate::capabilities::registry()
+        .definition(
+            tx,
+            crate::capabilities::DefinitionPhase::AfterCreate,
+            crate::capabilities::DefinitionContext {
+                schema_id,
+                profile_name: &managed_table.profile_name,
+                table_definition_id: Some(created_table.table_definition_id),
+                table_name: &managed_table.table_name,
+                global,
+                profile_is_new,
+            },
+            &managed_table.columns,
+            Some(&capability_state),
+        )
+        .await?;
     Ok(TableDefinitionResponse {
         success: true,
         sql: format!(
@@ -626,23 +827,29 @@ pub(crate) async fn execute_table_definition(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modules::accounting::schema::*;
+    use crate::capabilities::ModuleDefinition;
     use crate::modules::accounting::LEDGER_ACCOUNTS_TABLE_NAME;
+    use crate::modules::accounting::schema::*;
+    use crate::modules::accounting::table_definition::AccountingDefinition;
     use crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
+    use common::proto::komp_ac::table_definition::GeneratedColumnAlias;
     use common::search::JOURNAL_TABLE_NAME;
     use common::system_column::ACCOUNT_API_COLUMN;
-    use common::proto::komp_ac::table_definition::GeneratedColumnAlias;
-    use crate::capabilities::ModuleDefinition;
-    use crate::modules::accounting::table_definition::AccountingDefinition;
 
     fn accounting_definition(prepared: &PreparedTableDefinition) -> &AccountingDefinition {
-        prepared.capability_state.iter().find_map(|state| match state {
-            ModuleDefinition::Accounting(_, Some(state)) => Some(state),
-            _ => None,
-        }).expect("accounting definition was prepared")
+        prepared
+            .capability_state
+            .iter()
+            .find_map(|state| match state {
+                ModuleDefinition::Accounting(_, Some(state)) => Some(state),
+                _ => None,
+            })
+            .expect("accounting definition was prepared")
     }
 
-    fn prepare_table_definition(request: PostTableDefinitionRequest) -> Result<PreparedTableDefinition, Status> {
+    fn prepare_table_definition(
+        request: PostTableDefinitionRequest,
+    ) -> Result<PreparedTableDefinition, Status> {
         super::prepare_table_definition(request, &crate::capabilities::registry())
     }
 
@@ -690,8 +897,14 @@ mod tests {
 
     #[test]
     fn money_currency_defaults_require_a_currency_and_preserve_explicit_values() {
-        assert_eq!(resolve_money_currency(Some("GBP"), Some("USD"), "amount").unwrap(), "GBP");
-        assert_eq!(resolve_money_currency(None, Some("USD"), "amount").unwrap(), "USD");
+        assert_eq!(
+            resolve_money_currency(Some("GBP"), Some("USD"), "amount").unwrap(),
+            "GBP"
+        );
+        assert_eq!(
+            resolve_money_currency(None, Some("USD"), "amount").unwrap(),
+            "USD"
+        );
         assert!(resolve_money_currency(None, None, "amount").is_err());
         assert!(resolve_money_currency(Some("AAA"), Some("EUR"), "amount").is_err());
     }
@@ -746,12 +959,18 @@ mod tests {
     #[test]
     fn account_currency_expansion_requires_selected_exchange_rates() {
         for enabled in [false, true] {
-            let selected = if enabled { vec!["accounting".into(), "exchange_rates".into()] } else { vec!["accounting".into()] };
+            let selected = if enabled {
+                vec!["accounting".into(), "exchange_rates".into()]
+            } else {
+                vec!["accounting".into()]
+            };
             let modules = crate::capabilities::registry().selected(&selected).unwrap();
             for account_alias in ["code", "1"] {
                 let mut request = PostTableDefinitionRequest {
                     columns: vec![ColumnDefinition {
-                        name: account_alias.into(), field_type: ACCOUNT_FIELD_TYPE.into(), ..Default::default()
+                        name: account_alias.into(),
+                        field_type: ACCOUNT_FIELD_TYPE.into(),
+                        ..Default::default()
                     }],
                     row_display_columns: vec![account_alias.into()],
                     ..money_request()
@@ -761,12 +980,20 @@ mod tests {
                 assert_eq!(prepared.sql_columns.len(), prepared.stored_columns.len());
                 assert_eq!(prepared.stored_columns[0].name, account_alias);
                 assert!(prepared.stored_columns[0].required);
-                modules.validate_field_types(prepared.stored_columns.iter().map(|column| column.field_type.as_str())).unwrap();
+                modules
+                    .validate_field_types(
+                        prepared
+                            .stored_columns
+                            .iter()
+                            .map(|column| column.field_type.as_str()),
+                    )
+                    .unwrap();
                 if enabled {
                     assert_eq!(prepared.stored_columns[1].field_type, "account_currency");
                 }
                 request.generated_aliases = vec![GeneratedColumnAlias {
-                    generated_name: "Account currency".into(), alias: "Denomination".into(),
+                    generated_name: "Account currency".into(),
+                    alias: "Denomination".into(),
                 }];
                 request.row_display_columns = vec!["Denomination".into()];
                 let prepared = super::prepare_table_definition(request, &modules);
@@ -856,7 +1083,10 @@ mod tests {
         })
         .unwrap();
 
-        assert_eq!(accounting_definition(&prepared).account_column.as_deref(), Some("c_uctu"));
+        assert_eq!(
+            accounting_definition(&prepared).account_column.as_deref(),
+            Some("c_uctu")
+        );
         assert_eq!(prepared.sql_columns.len(), 2);
         assert_eq!(prepared.stored_columns.len(), 2);
         assert_eq!(prepared.stored_columns[1].name, "Account currency");
@@ -903,13 +1133,29 @@ mod tests {
 
     #[test]
     fn migrated_table_references_allow_full_identifiers_but_creation_reserves_index_space() {
-        let reference = TableIdentifierKind::Reference { label: "Declared table" };
+        let reference = TableIdentifierKind::Reference {
+            label: "Declared table",
+        };
         let accounting = "accounting_period_denomination_balances";
         assert!(validate_table_identifier(accounting, reference).is_ok());
         assert!(validate_table_identifier(&"t".repeat(MAX_IDENTIFIER_LENGTH), reference).is_ok());
-        assert!(validate_table_identifier(&"t".repeat(MAX_IDENTIFIER_LENGTH + 1), reference).is_err());
-        assert!(validate_table_identifier(&"t".repeat(MAX_TABLE_NAME_LENGTH), TableIdentifierKind::UserTable).is_ok());
-        assert!(validate_table_identifier(&"t".repeat(MAX_TABLE_NAME_LENGTH + 1), TableIdentifierKind::UserTable).is_err());
+        assert!(
+            validate_table_identifier(&"t".repeat(MAX_IDENTIFIER_LENGTH + 1), reference).is_err()
+        );
+        assert!(
+            validate_table_identifier(
+                &"t".repeat(MAX_TABLE_NAME_LENGTH),
+                TableIdentifierKind::UserTable
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_table_identifier(
+                &"t".repeat(MAX_TABLE_NAME_LENGTH + 1),
+                TableIdentifierKind::UserTable
+            )
+            .is_err()
+        );
         for invalid in [" table", "table ", "schema.table", "table;drop", "_table"] {
             assert!(validate_table_identifier(invalid, reference).is_err());
         }
@@ -960,7 +1206,11 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-        assert!(error.message().contains("provisioned by the exchange_rates module"));
+        assert!(
+            error
+                .message()
+                .contains("provisioned by the exchange_rates module")
+        );
     }
 
     #[test]
@@ -977,7 +1227,11 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(malformed.code(), tonic::Code::FailedPrecondition);
-        assert!(malformed.message().contains("provisioned by the exchange_rates module"));
+        assert!(
+            malformed
+                .message()
+                .contains("provisioned by the exchange_rates module")
+        );
 
         let global = prepare_table_definition(PostTableDefinitionRequest {
             profile_name: GLOBAL_SCHEMA_NAME.into(),
@@ -988,7 +1242,11 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(global.code(), tonic::Code::FailedPrecondition);
-        assert!(global.message().contains("provisioned by the exchange_rates module"));
+        assert!(
+            global
+                .message()
+                .contains("provisioned by the exchange_rates module")
+        );
     }
 
     #[test]
@@ -1004,7 +1262,12 @@ mod tests {
         .unwrap();
 
         assert_eq!(prepared.sql_columns[0].currency.as_deref(), Some("USD"));
-        assert_eq!(accounting_definition(&prepared).accounting_currency.as_deref(), Some("EUR"));
+        assert_eq!(
+            accounting_definition(&prepared)
+                .accounting_currency
+                .as_deref(),
+            Some("EUR")
+        );
     }
 
     #[test]
@@ -1048,7 +1311,12 @@ mod tests {
         })
         .unwrap();
 
-        assert_eq!(accounting_definition(&prepared).accounting_currency.as_deref(), Some("EUR"));
+        assert_eq!(
+            accounting_definition(&prepared)
+                .accounting_currency
+                .as_deref(),
+            Some("EUR")
+        );
     }
 
     #[test]
@@ -1075,7 +1343,8 @@ mod tests {
                     ..money_request().columns[0].clone()
                 }],
                 ..money_request()
-            }).unwrap();
+            })
+            .unwrap();
             assert_eq!(prepared.sql_columns[0].currency.as_deref(), expected);
         }
     }
@@ -1121,9 +1390,18 @@ mod tests {
 
         assert!(accounting_definition(&prepared).accounting);
         assert_eq!(prepared.row_display_columns, vec!["popis".to_string()]);
-        assert_eq!(accounting_definition(&prepared).accounting_columns.name, "popis");
-        assert_eq!(accounting_definition(&prepared).accounting_columns.debit, "md");
-        assert_eq!(accounting_definition(&prepared).accounting_columns.credit, ACCOUNTING_CREDIT_COLUMN);
+        assert_eq!(
+            accounting_definition(&prepared).accounting_columns.name,
+            "popis"
+        );
+        assert_eq!(
+            accounting_definition(&prepared).accounting_columns.debit,
+            "md"
+        );
+        assert_eq!(
+            accounting_definition(&prepared).accounting_columns.credit,
+            ACCOUNTING_CREDIT_COLUMN
+        );
 
         // The account link keeps its own physical name and its FK, which are
         // what it is rather than what it is called.
@@ -1230,9 +1508,7 @@ mod tests {
 
     #[test]
     fn creation_only_definition_rows_cannot_be_indexed() {
-        for (definition_name, currency) in
-            [("accounting", "EUR")]
-        {
+        for (definition_name, currency) in [("accounting", "EUR")] {
             let error = prepare_table_definition(PostTableDefinitionRequest {
                 profile_name: "default".into(),
                 table_name: "journal_rows".into(),

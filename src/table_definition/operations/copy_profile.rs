@@ -1,13 +1,13 @@
-use common::money::MoneyRounding;
-use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
+use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::db::DatabaseContext;
 use crate::quantity_ledger::provision_quantity_ledger_system_table;
+use crate::table_definition::models::map_field_type;
+use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_exact_identifier, validate_table_identifier,
 };
-use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
-use crate::table_definition::models::{map_field_type};
 use crate::table_script::DependencyAnalyzer;
+use common::money::MoneyRounding;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, CopyProfileRequest, CopyProfileResponse,
 };
@@ -18,7 +18,9 @@ use tonic::Status;
 
 mod portable;
 
-pub use portable::{export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import};
+pub use portable::{
+    export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import,
+};
 
 #[derive(Clone)]
 struct SourceTable {
@@ -83,11 +85,17 @@ pub async fn copy_profile(
     let selected_table_names = validate_selected_table_names(request.table_names)?;
 
     if is_reserved_schema(&target_profile_name) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-8d205132501c"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-8d205132501c",
+        ));
     }
 
     if source_profile_name == target_profile_name {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6356e84473de"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-6356e84473de",
+        ));
     }
 
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
@@ -105,9 +113,9 @@ pub async fn copy_profile(
     .await
     {
         Ok(stats) => {
-            schema_change.commit(tx)
-                .await
-                .map_err(|e| crate::error::internal(format!("Failed to commit transaction: {}", e)))?;
+            schema_change.commit(tx).await.map_err(|e| {
+                crate::error::internal(format!("Failed to commit transaction: {}", e))
+            })?;
             Ok(CopyProfileResponse {
                 success: true,
                 message: success_message(
@@ -140,7 +148,12 @@ async fn execute_copy_profile(
     let (target_schema_id, target_profile_is_new) =
         get_or_create_target_schema(tx, source_schema_id, target_profile_name).await?;
     if !target_profile_is_new {
-        crate::capabilities::runtime::configuration::copy_selection(tx, source_profile_name, target_profile_name).await?;
+        crate::capabilities::runtime::configuration::copy_selection(
+            tx,
+            source_profile_name,
+            target_profile_name,
+        )
+        .await?;
     }
 
     let source_tables = select_source_tables(
@@ -158,14 +171,23 @@ async fn execute_copy_profile(
             })?;
         copies_quantity_ledger |= columns.iter().any(|column| column.quantity_ledger);
     }
-    let source_table_ids = source_tables.iter().map(|table| table.id).collect::<Vec<_>>();
-    crate::capabilities::registry().profile_copy(
-        tx, crate::capabilities::ProfileCopyPhase::BeforeTables,
-        &crate::capabilities::ProfileCopyContext {
-            source_schema_id, target_schema_id, target_profile_name,
-            source_table_ids: &source_table_ids, table_id_map: &HashMap::new(),
-        },
-    ).await?;
+    let source_table_ids = source_tables
+        .iter()
+        .map(|table| table.id)
+        .collect::<Vec<_>>();
+    crate::capabilities::registry()
+        .profile_copy(
+            tx,
+            crate::capabilities::ProfileCopyPhase::BeforeTables,
+            &crate::capabilities::ProfileCopyContext {
+                source_schema_id,
+                target_schema_id,
+                target_profile_name,
+                source_table_ids: &source_table_ids,
+                table_id_map: &HashMap::new(),
+            },
+        )
+        .await?;
     if target_profile_is_new || copies_quantity_ledger {
         provision_quantity_ledger_system_table(tx, target_schema_id, target_profile_name).await?;
     }
@@ -175,16 +197,27 @@ async fn execute_copy_profile(
 
     for table in &source_tables {
         let definition = crate::table_definition::managed_table::ManagedTableDefinition {
-            schema_id: target_schema_id, global: false, profile_name: target_profile_name.into(), table_name: table.table_name.clone(),
-            stored_columns: serde_json::from_value(table.columns.clone()).map_err(crate::error::internal)?,
-            columns: Vec::new(), indexes: parse_indexes(&table.indexes, &table.table_name)?, links: Vec::new(),
-            default_currency: table.default_currency.clone(), row_display_columns: table.row_display_columns.clone(),
+            schema_id: target_schema_id,
+            global: false,
+            profile_name: target_profile_name.into(),
+            table_name: table.table_name.clone(),
+            stored_columns: serde_json::from_value(table.columns.clone())
+                .map_err(crate::error::internal)?,
+            columns: Vec::new(),
+            indexes: parse_indexes(&table.indexes, &table.table_name)?,
+            links: Vec::new(),
+            default_currency: table.default_currency.clone(),
+            row_display_columns: table.row_display_columns.clone(),
             table_kind: crate::table_definition::managed_table::ManagedTableKind::Dynamic,
         };
-        let new_id = crate::catalog::shared::entries::reserve_catalog_entry(tx, &definition).await?;
+        let new_id =
+            crate::catalog::shared::entries::reserve_catalog_entry(tx, &definition).await?;
         if table.deleted {
             sqlx::query("UPDATE table_definitions SET deleted = TRUE WHERE id = $1")
-                .bind(new_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+                .bind(new_id)
+                .execute(&mut **tx)
+                .await
+                .map_err(crate::error::internal)?;
         }
 
         table_id_map.insert(table.id, new_id);
@@ -233,13 +266,19 @@ async fn execute_copy_profile(
         .await?;
     }
 
-    crate::capabilities::registry().profile_copy(
-        tx, crate::capabilities::ProfileCopyPhase::TablesCreated,
-        &crate::capabilities::ProfileCopyContext {
-            source_schema_id, target_schema_id, target_profile_name,
-            source_table_ids: &source_table_ids, table_id_map: &table_id_map,
-        },
-    ).await?;
+    crate::capabilities::registry()
+        .profile_copy(
+            tx,
+            crate::capabilities::ProfileCopyPhase::TablesCreated,
+            &crate::capabilities::ProfileCopyContext {
+                source_schema_id,
+                target_schema_id,
+                target_profile_name,
+                source_table_ids: &source_table_ids,
+                table_id_map: &table_id_map,
+            },
+        )
+        .await?;
 
     for link in &links {
         let source_id = mapped_table_id(&table_id_map, link.source_table_id)?;
@@ -262,11 +301,23 @@ async fn execute_copy_profile(
             ))
         })?;
 
-        crate::catalog::shared::entries::attach_catalog_link(tx, source_id, column_id, &link.physical_name, linked_id).await?;
+        crate::catalog::shared::entries::attach_catalog_link(
+            tx,
+            source_id,
+            column_id,
+            &link.physical_name,
+            linked_id,
+        )
+        .await?;
 
         crate::table_definition::managed_table::attach_table_relationship(
-            tx, target_profile_name, &link.source_table_name, &link.physical_name, linked_id,
-        ).await?;
+            tx,
+            target_profile_name,
+            &link.source_table_name,
+            &link.physical_name,
+            linked_id,
+        )
+        .await?;
     }
 
     copy_link_projections(tx, &table_id_map).await?;
@@ -286,22 +337,34 @@ async fn execute_copy_profile(
     }
 
     copy_validation_rules(tx, &table_id_map).await?;
-    crate::capabilities::registry().profile_copy(
-        tx, crate::capabilities::ProfileCopyPhase::AfterTables,
-        &crate::capabilities::ProfileCopyContext {
-            source_schema_id, target_schema_id, target_profile_name,
-            source_table_ids: &source_table_ids, table_id_map: &table_id_map,
-        },
-    ).await?;
+    crate::capabilities::registry()
+        .profile_copy(
+            tx,
+            crate::capabilities::ProfileCopyPhase::AfterTables,
+            &crate::capabilities::ProfileCopyContext {
+                source_schema_id,
+                target_schema_id,
+                target_profile_name,
+                source_table_ids: &source_table_ids,
+                table_id_map: &table_id_map,
+            },
+        )
+        .await?;
     let scripts_copied =
         copy_scripts(tx, source_schema_id, target_schema_id, &table_id_map).await?;
-    crate::capabilities::registry().profile_copy(
-        tx, crate::capabilities::ProfileCopyPhase::AfterScripts,
-        &crate::capabilities::ProfileCopyContext {
-            source_schema_id, target_schema_id, target_profile_name,
-            source_table_ids: &source_table_ids, table_id_map: &table_id_map,
-        },
-    ).await?;
+    crate::capabilities::registry()
+        .profile_copy(
+            tx,
+            crate::capabilities::ProfileCopyPhase::AfterScripts,
+            &crate::capabilities::ProfileCopyContext {
+                source_schema_id,
+                target_schema_id,
+                target_profile_name,
+                source_table_ids: &source_table_ids,
+                table_id_map: &table_id_map,
+            },
+        )
+        .await?;
 
     Ok(CopyStats {
         tables_copied: source_tables.len() as i32,
@@ -315,7 +378,13 @@ fn success_message(
     target_profile_name: &str,
     warnings: &[String],
 ) -> String {
-    let mut message = crate::i18n::text_args("server-copy-success", &[("source", source_profile_name.to_string()), ("target", target_profile_name.to_string())]);
+    let mut message = crate::i18n::text_args(
+        "server-copy-success",
+        &[
+            ("source", source_profile_name.to_string()),
+            ("target", target_profile_name.to_string()),
+        ],
+    );
 
     if !warnings.is_empty() {
         message.push_str(". Warnings: ");
@@ -333,7 +402,11 @@ fn validate_selected_table_names(table_names: Vec<String>) -> Result<Vec<String>
     for table_name in table_names {
         let table_name = validate_table_identifier(&table_name, TableIdentifierKind::UserTable)?;
         if !seen.insert(common::alias::canonical_table_name(&table_name)) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-fbe50bed4fe1", &[("v0", format!("{}", table_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-fbe50bed4fe1",
+                &[("v0", format!("{}", table_name))],
+            ));
         }
         validated.push(table_name);
     }
@@ -361,7 +434,11 @@ fn select_source_tables(
 
     for table_name in selected_table_names {
         if !available.contains(&common::alias::canonical_table_name(table_name)) {
-            return Err(crate::i18n::status_args(tonic::Code::NotFound, "server-template-80b5298f21ac", &[("v0", format!("{}", table_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::NotFound,
+                "server-template-80b5298f21ac",
+                &[("v0", format!("{}", table_name))],
+            ));
         }
     }
 
@@ -391,10 +468,25 @@ fn select_links(
                 return Ok(link);
             }
             if !selected_table_ids.contains(&link.linked_table_id) {
-                if target_existing_tables.contains_key(&common::alias::canonical_table_name(&link.linked_table_name)) {
-                    warnings.push(crate::i18n::text_args("server-final-badc21b40bff", &[("v0", format!("{}", link.source_table_name)), ("v1", format!("{}", link.linked_table_name))]));
+                if target_existing_tables.contains_key(&common::alias::canonical_table_name(
+                    &link.linked_table_name,
+                )) {
+                    warnings.push(crate::i18n::text_args(
+                        "server-final-badc21b40bff",
+                        &[
+                            ("v0", format!("{}", link.source_table_name)),
+                            ("v1", format!("{}", link.linked_table_name)),
+                        ],
+                    ));
                 } else {
-                    return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-c5e244907417", &[("v0", format!("{}", link.source_table_name)), ("v1", format!("{}", link.linked_table_name))]));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::FailedPrecondition,
+                        "server-template-c5e244907417",
+                        &[
+                            ("v0", format!("{}", link.source_table_name)),
+                            ("v1", format!("{}", link.linked_table_name)),
+                        ],
+                    ));
                 }
             }
             Ok(link)
@@ -428,20 +520,34 @@ async fn get_or_create_target_schema(
     .map_err(|e| crate::error::internal(format!("Failed to create target profile: {}", e)))?
     .get::<i64, _>("id");
 
-    let source_profile_name = sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE id = $1")
-        .bind(source_schema_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to resolve copied module scope: {error}")))?;
+    let source_profile_name =
+        sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE id = $1")
+            .bind(source_schema_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to resolve copied module scope: {error}"))
+            })?;
     ensure_physical_schema(tx, target_profile_name).await?;
-    crate::capabilities::runtime::configuration::copy_selection(tx, &source_profile_name, target_profile_name).await?;
-    crate::capabilities::registry().profile_copy(
-        tx, crate::capabilities::ProfileCopyPhase::ProfileCreated,
-        &crate::capabilities::ProfileCopyContext {
-            source_schema_id, target_schema_id, target_profile_name,
-            source_table_ids: &[], table_id_map: &HashMap::new(),
-        },
-    ).await?;
+    crate::capabilities::runtime::configuration::copy_selection(
+        tx,
+        &source_profile_name,
+        target_profile_name,
+    )
+    .await?;
+    crate::capabilities::registry()
+        .profile_copy(
+            tx,
+            crate::capabilities::ProfileCopyPhase::ProfileCreated,
+            &crate::capabilities::ProfileCopyContext {
+                source_schema_id,
+                target_schema_id,
+                target_profile_name,
+                source_table_ids: &[],
+                table_id_map: &HashMap::new(),
+            },
+        )
+        .await?;
 
     Ok((target_schema_id, true))
 }
@@ -490,7 +596,10 @@ async fn load_target_table_ids(
         .into_iter()
         .map(|row| {
             let table_name: String = row.get("table_name");
-            (common::alias::canonical_table_name(&table_name), row.get("id"))
+            (
+                common::alias::canonical_table_name(&table_name),
+                row.get("id"),
+            )
         })
         .collect())
 }
@@ -500,8 +609,14 @@ fn ensure_selected_tables_do_not_exist(
     target_existing_tables: &HashMap<String, i64>,
 ) -> Result<(), Status> {
     for table in source_tables {
-        if target_existing_tables.contains_key(&common::alias::canonical_table_name(&table.table_name)) {
-            return Err(crate::i18n::status_args(tonic::Code::AlreadyExists, "server-template-260c3244910f", &[("v0", format!("{}", table.table_name))]));
+        if target_existing_tables
+            .contains_key(&common::alias::canonical_table_name(&table.table_name))
+        {
+            return Err(crate::i18n::status_args(
+                tonic::Code::AlreadyExists,
+                "server-template-260c3244910f",
+                &[("v0", format!("{}", table.table_name))],
+            ));
         }
     }
 
@@ -522,7 +637,9 @@ fn linked_target_table_id(
     }
 
     target_existing_tables
-        .get(&common::alias::canonical_table_name(&link.linked_table_name))
+        .get(&common::alias::canonical_table_name(
+            &link.linked_table_name,
+        ))
         .copied()
         .ok_or_else(|| {
             crate::error::internal(format!(
@@ -571,14 +688,17 @@ async fn load_column_mappings(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
 ) -> Result<Vec<ColumnMapping>, Status> {
-    let stored_columns: Vec<ColumnDefinition> = sqlx::query_scalar(
-        "SELECT columns FROM table_definitions WHERE id = $1",
-    )
-    .bind(table_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|e| crate::error::internal(format!("Failed to load stored columns: {}", e)))
-    .and_then(|value: Value| serde_json::from_value(value).map_err(|e| crate::error::internal(format!("Failed to parse stored columns: {}", e))))?;
+    let stored_columns: Vec<ColumnDefinition> =
+        sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = $1")
+            .bind(table_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|e| crate::error::internal(format!("Failed to load stored columns: {}", e)))
+            .and_then(|value: Value| {
+                serde_json::from_value(value).map_err(|e| {
+                    crate::error::internal(format!("Failed to parse stored columns: {}", e))
+                })
+            })?;
     let rows = sqlx::query(
         r#"
         SELECT ordinal, physical_name, display_name, field_type, rounding, currency,
@@ -598,14 +718,17 @@ async fn load_column_mappings(
         .enumerate()
         .map(|(index, row)| {
             let field_type: String = row.get("field_type");
-            let stored = stored_columns.get(index).ok_or_else(|| crate::error::internal("Stored column metadata is incomplete"))?;
+            let stored = stored_columns
+                .get(index)
+                .ok_or_else(|| crate::error::internal("Stored column metadata is incomplete"))?;
             Ok(ColumnMapping {
                 ordinal: row.get("ordinal"),
                 physical_name: row.get("physical_name"),
                 display_name: row.get("display_name"),
                 field_type,
-                rounding: crate::column_types::money::read_rounding(&row, "rounding")
-                    .map_err(|error| crate::error::internal(format!("Invalid column rounding: {error}")))?,
+                rounding: crate::column_types::money::read_rounding(&row, "rounding").map_err(
+                    |error| crate::error::internal(format!("Invalid column rounding: {error}")),
+                )?,
                 currency: row.get("currency"),
                 generated_from_physical_column: row.get("generated_from_physical_column"),
                 generated_role: row.get("generated_role"),
@@ -623,7 +746,12 @@ async fn copy_column_mappings(
     target_table_id: i64,
     columns: &[ColumnMapping],
 ) -> Result<(), Status> {
-    crate::catalog::shared::entries::insert_catalog_columns(tx, target_table_id, &managed_columns(columns)).await?;
+    crate::catalog::shared::entries::insert_catalog_columns(
+        tx,
+        target_table_id,
+        &managed_columns(columns),
+    )
+    .await?;
     Ok(())
 }
 
@@ -692,15 +820,30 @@ async fn load_links(
         .collect())
 }
 
-fn managed_columns(columns: &[ColumnMapping]) -> Vec<crate::table_definition::managed_table::ManagedColumnDefinition> {
-    columns.iter().map(|column| crate::table_definition::managed_table::ManagedColumnDefinition {
-        ordinal: column.ordinal, physical_name: column.physical_name.clone(), display_name: column.display_name.clone(),
-        field_type: column.field_type.clone(), rounding: column.rounding, currency: column.currency.clone(),
-        required: false, quantity_ledger: column.quantity_ledger, boolean_ledger: column.boolean_ledger,
-        generated_from_physical_column: column.generated_from_physical_column.clone(), generated_role: column.generated_role.clone(),
-        hidden_from_forms: column.hidden_from_forms, invoice_template_managed: column.invoice_template_managed,
-        option_aliases: Vec::new(),
-    }).collect()
+fn managed_columns(
+    columns: &[ColumnMapping],
+) -> Vec<crate::table_definition::managed_table::ManagedColumnDefinition> {
+    columns
+        .iter()
+        .map(
+            |column| crate::table_definition::managed_table::ManagedColumnDefinition {
+                ordinal: column.ordinal,
+                physical_name: column.physical_name.clone(),
+                display_name: column.display_name.clone(),
+                field_type: column.field_type.clone(),
+                rounding: column.rounding,
+                currency: column.currency.clone(),
+                required: false,
+                quantity_ledger: column.quantity_ledger,
+                boolean_ledger: column.boolean_ledger,
+                generated_from_physical_column: column.generated_from_physical_column.clone(),
+                generated_role: column.generated_role.clone(),
+                hidden_from_forms: column.hidden_from_forms,
+                invoice_template_managed: column.invoice_template_managed,
+                option_aliases: Vec::new(),
+            },
+        )
+        .collect()
 }
 
 async fn create_physical_table(
@@ -710,7 +853,14 @@ async fn create_physical_table(
     columns: &[ColumnMapping],
     table_definition_id: i64,
 ) -> Result<(), Status> {
-    crate::table_definition::managed_table::create_table_storage(tx, profile_name, table_name, &managed_columns(columns), table_definition_id).await?;
+    crate::table_definition::managed_table::create_table_storage(
+        tx,
+        profile_name,
+        table_name,
+        &managed_columns(columns),
+        table_definition_id,
+    )
+    .await?;
     Ok(())
 }
 
@@ -720,8 +870,13 @@ async fn add_foreign_key(
     link: &Link,
 ) -> Result<(), Status> {
     crate::table_definition::managed_table::attach_table_relationship(
-        tx, profile_name, &link.source_table_name, &link.physical_name, link.linked_table_id,
-    ).await?;
+        tx,
+        profile_name,
+        &link.source_table_name,
+        &link.physical_name,
+        link.linked_table_id,
+    )
+    .await?;
     Ok(())
 }
 
@@ -745,12 +900,15 @@ async fn copy_link_projections(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to load copied projections: {error}")))?;
         for row in rows {
-            let output_physical: String = row.try_get("output_physical")
-                .map_err(|error| crate::error::internal(format!("Invalid projection output: {error}")))?;
-            let link_physical: String = row.try_get("link_physical")
-                .map_err(|error| crate::error::internal(format!("Invalid projection link: {error}")))?;
-            let source_name: String = row.try_get("source_name")
-                .map_err(|error| crate::error::internal(format!("Invalid projection source: {error}")))?;
+            let output_physical: String = row.try_get("output_physical").map_err(|error| {
+                crate::error::internal(format!("Invalid projection output: {error}"))
+            })?;
+            let link_physical: String = row.try_get("link_physical").map_err(|error| {
+                crate::error::internal(format!("Invalid projection link: {error}"))
+            })?;
+            let source_name: String = row.try_get("source_name").map_err(|error| {
+                crate::error::internal(format!("Invalid projection source: {error}"))
+            })?;
             let result = sqlx::query(
                 r#"INSERT INTO table_definition_link_projections
                        (output_column_id, link_column_id, source_column_id)
@@ -773,7 +931,9 @@ async fn copy_link_projections(
             .await
             .map_err(|error| crate::error::internal(format!("Failed to copy link projection: {error}")))?;
             if result.rows_affected() != 1 {
-                return Err(crate::error::internal("Copied projection could not resolve its columns"));
+                return Err(crate::error::internal(
+                    "Copied projection could not resolve its columns",
+                ));
             }
         }
     }
@@ -788,15 +948,28 @@ async fn create_indexes<'a>(
     indexes: &[String],
     links: impl Iterator<Item = &'a Link>,
 ) -> Result<(), Status> {
-    let links = links.map(|link| {
-        let alias = columns.iter().find(|column| column.physical_name == link.physical_name)
-            .ok_or_else(|| crate::error::internal("Link column is missing"))?.display_name.clone();
-        Ok((link.linked_table_id, alias))
-    }).collect::<Result<Vec<_>, Status>>()?;
+    let links = links
+        .map(|link| {
+            let alias = columns
+                .iter()
+                .find(|column| column.physical_name == link.physical_name)
+                .ok_or_else(|| crate::error::internal("Link column is missing"))?
+                .display_name
+                .clone();
+            Ok((link.linked_table_id, alias))
+        })
+        .collect::<Result<Vec<_>, Status>>()?;
     let definition = crate::table_definition::managed_table::ManagedTableDefinition {
-        schema_id: 0, profile_name: profile_name.into(), table_name: table_name.into(), global: profile_name == GLOBAL_SCHEMA_NAME,
-        default_currency: None, stored_columns: Vec::new(), columns: managed_columns(columns),
-        indexes: indexes.to_vec(), links, row_display_columns: Vec::new(),
+        schema_id: 0,
+        profile_name: profile_name.into(),
+        table_name: table_name.into(),
+        global: profile_name == GLOBAL_SCHEMA_NAME,
+        default_currency: None,
+        stored_columns: Vec::new(),
+        columns: managed_columns(columns),
+        indexes: indexes.to_vec(),
+        links,
+        row_display_columns: Vec::new(),
         table_kind: crate::table_definition::managed_table::ManagedTableKind::Dynamic,
     };
     crate::table_definition::managed_table::finalize_table_indexes(tx, &definition).await?;
@@ -821,7 +994,10 @@ async fn copy_validation_rules(
             "SELECT data_key, config, locked FROM table_validation_rules WHERE table_def_id = $1 ORDER BY data_key",
         ).bind(source_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         for (physical, config, locked) in rules {
-            crate::table_validation::repo::restore_field_validation(tx, *target_id, &physical, config, locked).await?;
+            crate::table_validation::repo::restore_field_validation(
+                tx, *target_id, &physical, config, locked,
+            )
+            .await?;
         }
     }
 
@@ -857,12 +1033,20 @@ async fn copy_scripts(
     let mut copied = 0;
     for row in rows {
         let source_table_id = row.get::<i64, _>("table_definitions_id");
-        let Some(table_definition_id) = table_id_map.get(&source_table_id).copied() else { continue; };
-        crate::table_script::operations::post::store_table_script(tx,
+        let Some(table_definition_id) = table_id_map.get(&source_table_id).copied() else {
+            continue;
+        };
+        crate::table_script::operations::post::store_table_script(
+            tx,
             crate::table_script::operations::post::ScriptDefinition {
-                table_definition_id, target_column: row.get("target_column"), script: row.get("script"), description: row.get("description"),
-            }, crate::table_script::operations::post::ScriptWritePolicy::RestoreMissing,
-        ).await?;
+                table_definition_id,
+                target_column: row.get("target_column"),
+                script: row.get("script"),
+                description: row.get("description"),
+            },
+            crate::table_script::operations::post::ScriptWritePolicy::RestoreMissing,
+        )
+        .await?;
         copied += 1;
     }
     let _ = target_schema_id;

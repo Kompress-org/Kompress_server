@@ -1,12 +1,10 @@
-use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::db::DatabaseContext;
 use crate::table_definition::managed_table::ManagedTableKind;
+use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope, validate_table_identifier,
 };
-use crate::table_validation::config::{
-    deserialize_field_validation,
-};
+use crate::table_validation::config::deserialize_field_validation;
 use common::proto::komp_ac::table_definition::{
     SetColumnRequiredRequest, SetColumnRequiredResponse,
 };
@@ -42,8 +40,11 @@ pub async fn set_column_required(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
     let response = execute_set_column_required(
-        &mut tx, request, crate::table_validation::repo::RequiredSettingSource::User,
-    ).await?;
+        &mut tx,
+        request,
+        crate::table_validation::repo::RequiredSettingSource::User,
+    )
+    .await?;
     schema_change.commit(tx).await.map_err(|error| {
         crate::error::internal(format!("Failed to commit transaction: {error}"))
     })?;
@@ -58,14 +59,24 @@ pub(crate) async fn execute_set_column_required(
 ) -> Result<SetColumnRequiredResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d00d91ff597c"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-d00d91ff597c",
+        ));
     }
-    let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
+    let table_name =
+        validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
     if request.column_id < 1 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-aaaf3e18f081"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-aaaf3e18f081",
+        ));
     }
     if request.expected_row_version < 1 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4329f0cb8921"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-4329f0cb8921",
+        ));
     }
 
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
@@ -87,10 +98,21 @@ pub(crate) async fn execute_set_column_required(
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
 
     let source = crate::catalog::shared::table_source::load(&mut **tx, table.id).await?;
-    crate::catalog::shared::features::CatalogFeatures::new(table.table_kind, &source.relation, source.storage.as_ref())
-        .require(common::proto::komp_ac::table_definition::CatalogFeature::ColumnRequired)?;
+    crate::catalog::shared::features::CatalogFeatures::new(
+        table.table_kind,
+        &source.relation,
+        source.storage.as_ref(),
+    )
+    .require(common::proto::komp_ac::table_definition::CatalogFeature::ColumnRequired)?;
     if table.row_revision != request.expected_row_version {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7354ec7031c8", &[("v0", format!("{}", request.expected_row_version)), ("v1", format!("{}", table.row_revision))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-7354ec7031c8",
+            &[
+                ("v0", format!("{}", request.expected_row_version)),
+                ("v1", format!("{}", table.row_revision)),
+            ],
+        ));
     }
 
     let column = sqlx::query_as::<_, RequiredColumn>(
@@ -106,7 +128,14 @@ pub(crate) async fn execute_set_column_required(
     .await
     .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
     .ok_or_else(|| {
-        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d6a164bfcda3", &[("v0", format!("{}", request.column_id)), ("v1", format!("{}", table_name))])
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-d6a164bfcda3",
+            &[
+                ("v0", format!("{}", request.column_id)),
+                ("v1", format!("{}", table_name)),
+            ],
+        )
     })?;
 
     let validation_rule = sqlx::query_as::<_, ValidationRule>(
@@ -122,22 +151,39 @@ pub(crate) async fn execute_set_column_required(
     .map_err(|error| crate::error::internal(format!("Validation lookup failed: {error}")))?;
     let mut validation = match validation_rule {
         Some(rule) => deserialize_field_validation(column.physical_name.clone(), rule.config)
-            .map_err(|error| crate::error::internal(format!("Invalid validation metadata for '{}': {error}", column.display_name)))?,
-        None => crate::table_validation::config::default_field_validation(column.physical_name.clone(), &column.field_type, false),
+            .map_err(|error| {
+                crate::error::internal(format!(
+                    "Invalid validation metadata for '{}': {error}",
+                    column.display_name
+                ))
+            })?,
+        None => crate::table_validation::config::default_field_validation(
+            column.physical_name.clone(),
+            &column.field_type,
+            false,
+        ),
     };
 
     let requirement_changed = validation.required != request.required;
     validation.required = request.required;
-    if requirement_changed && crate::capabilities::registry().intrinsic_options(&column.field_type).is_some()
+    if requirement_changed
+        && crate::capabilities::registry()
+            .intrinsic_options(&column.field_type)
+            .is_some()
     {
         if let Some(allowed_values) = &mut validation.allowed_values {
             allowed_values.allow_empty = !request.required;
         }
     }
     let row_version = crate::table_validation::repo::store_field_validation(
-        tx, table.id, &column.physical_name, validation,
-        origin, None,
-    ).await?;
+        tx,
+        table.id,
+        &column.physical_name,
+        validation,
+        origin,
+        None,
+    )
+    .await?;
 
     Ok(SetColumnRequiredResponse {
         success: true,

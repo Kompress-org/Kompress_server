@@ -11,7 +11,12 @@ pub struct AccountPath {
 
 impl AccountPath {
     pub fn parse(value: &str) -> Result<Self, String> {
-        Self::from_segments(value.split(ACCOUNT_SEGMENT_SEPARATOR).map(str::to_string).collect())
+        Self::from_segments(
+            value
+                .split(ACCOUNT_SEGMENT_SEPARATOR)
+                .map(str::to_string)
+                .collect(),
+        )
     }
 
     pub fn from_segments(segments: Vec<String>) -> Result<Self, String> {
@@ -19,20 +24,38 @@ impl AccountPath {
             return Err("Posting account must contain at least one segment".to_string());
         }
         if segments.len() > MAX_ACCOUNT_SEGMENTS {
-            return Err(crate::i18n::text_args("server-template-1952d4d9d449", &[("v0", format!("{}", MAX_ACCOUNT_SEGMENTS))]));
+            return Err(crate::i18n::text_args(
+                "server-template-1952d4d9d449",
+                &[("v0", format!("{}", MAX_ACCOUNT_SEGMENTS))],
+            ));
         }
         for (index, segment) in segments.iter().enumerate() {
             if segment.is_empty() {
-                return Err(crate::i18n::text_args("server-template-550b7ed85603", &[("v0", format!("{}", index + 1))]));
+                return Err(crate::i18n::text_args(
+                    "server-template-550b7ed85603",
+                    &[("v0", format!("{}", index + 1))],
+                ));
             }
             if segment.chars().any(char::is_whitespace) {
-                return Err(crate::i18n::text_args("server-template-eb475968a74c", &[("v0", format!("{}", index + 1))]));
+                return Err(crate::i18n::text_args(
+                    "server-template-eb475968a74c",
+                    &[("v0", format!("{}", index + 1))],
+                ));
             }
             if segment.chars().any(char::is_control) {
-                return Err(crate::i18n::text_args("server-template-75307e60b868", &[("v0", format!("{}", index + 1))]));
+                return Err(crate::i18n::text_args(
+                    "server-template-75307e60b868",
+                    &[("v0", format!("{}", index + 1))],
+                ));
             }
             if segment.contains(ACCOUNT_SEGMENT_SEPARATOR) {
-                return Err(crate::i18n::text_args("server-template-a826c4d4746c", &[("v0", format!("{}", index + 1)), ("v1", format!("{}", ACCOUNT_SEGMENT_SEPARATOR))]));
+                return Err(crate::i18n::text_args(
+                    "server-template-a826c4d4746c",
+                    &[
+                        ("v0", format!("{}", index + 1)),
+                        ("v1", format!("{}", ACCOUNT_SEGMENT_SEPARATOR)),
+                    ],
+                ));
             }
         }
         let length = segments
@@ -40,7 +63,10 @@ impl AccountPath {
             .map(|segment| segment.chars().count())
             .sum::<usize>();
         if length > MAX_ACCOUNT_PATH_LENGTH {
-            return Err(crate::i18n::text_args("server-template-2b50dc764603", &[("v0", format!("{}", MAX_ACCOUNT_PATH_LENGTH))]));
+            return Err(crate::i18n::text_args(
+                "server-template-2b50dc764603",
+                &[("v0", format!("{}", MAX_ACCOUNT_PATH_LENGTH))],
+            ));
         }
         Ok(Self { segments })
     }
@@ -116,8 +142,8 @@ mod tests {
     #[test]
     fn accepts_exact_character_limit_and_rejects_one_more() {
         let maximum = "ž".repeat(128);
-        let path = AccountPath::parse(&maximum)
-            .expect("the documented character limit is inclusive");
+        let path =
+            AccountPath::parse(&maximum).expect("the documented character limit is inclusive");
 
         assert_eq!(path.as_external(), maximum);
         assert!(AccountPath::parse(&"ž".repeat(129)).is_err());

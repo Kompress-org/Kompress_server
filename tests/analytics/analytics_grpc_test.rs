@@ -1,4 +1,3 @@
-use server::db::DatabaseContext;
 use crate::common::{load_display_to_physical_map, setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::analytics::analytics_service_client::AnalyticsServiceClient;
 use common::proto::komp_ac::analytics::analytics_service_server::AnalyticsServiceServer;
@@ -13,9 +12,10 @@ use rand::distr::Alphanumeric;
 use rand::{RngExt, rng};
 use rust_decimal::Decimal;
 use server::analytics::{AnalyticsEngine, AnalyticsRuntime, AnalyticsServiceImpl};
-use server::auth::{jwt::Claims, middleware::AuthenticatedUser};
 use server::auth::rbac;
+use server::auth::{jwt::Claims, middleware::AuthenticatedUser};
 use server::db::DatabaseConfig;
+use server::db::DatabaseContext;
 use server::table_definition::post_table_definition;
 use std::str::FromStr;
 use tokio::sync::oneshot;
@@ -431,7 +431,9 @@ async fn create_runtime_table(pool: &DatabaseContext, profile_name: &str, table_
 }
 
 fn column(name: &str, field_type: &str) -> ColumnDefinition {
-    ColumnDefinition { linked_value: None, required: false,
+    ColumnDefinition {
+        linked_value: None,
+        required: false,
         quantity_ledger: false,
         boolean_ledger: 0,
         name: name.to_string(),

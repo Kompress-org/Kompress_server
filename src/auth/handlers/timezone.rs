@@ -11,7 +11,10 @@ pub async fn set_timezone(
     let user_id = request
         .extensions()
         .get::<Claims>()
-        .ok_or(crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?
+        .ok_or(crate::i18n::status(
+            tonic::Code::Unauthenticated,
+            "server-3cef941d4635",
+        ))?
         .sub;
     let timezone = request.into_inner().timezone;
     validate_timezone(&timezone)?;

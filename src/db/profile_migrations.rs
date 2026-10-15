@@ -1,3 +1,4 @@
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use sqlx::{Acquire, Postgres, Transaction, migrate::Migrator};
 use tonic::Status;
 
@@ -10,19 +11,32 @@ pub(crate) async fn migrate_profile_module(
     mut migrator: Migrator,
 ) -> Result<(), Status> {
     let profile_name =
-        crate::table_definition::operations::post_table_definition::validate_user_profile(context.profile_name)?;
+        crate::table_definition::operations::post_table_definition::validate_user_profile(
+            context.profile_name,
+        )?;
     if context.global {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-42b14629555b"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-42b14629555b",
+        ));
     }
     let history_name = format!("_sqlx_migrations_{migration_id}");
     if migration_id.is_empty()
-        || !migration_id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-        || history_name.len() > 63
+        || !migration_id
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+        || history_name.len() > crate::catalog::shared::object_naming::MAX_IDENTIFIER_LENGTH
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-94db0bbc586e"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-94db0bbc586e",
+        ));
     }
     if migrator.no_tx || migrator.iter().any(|migration| migration.no_tx) {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-1e75fbaaacc8"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-1e75fbaaacc8",
+        ));
     }
 
     let mut migration_tx = tx.begin().await.map_err(crate::error::internal)?;
@@ -41,7 +55,10 @@ pub(crate) async fn migrate_profile_module(
         .map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-0e34ba3755ae"))?;
         if profile.0 != profile_name {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4a33bb2953ea"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-4a33bb2953ea",
+            ));
         }
 
         let previous = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
@@ -69,9 +86,14 @@ pub(crate) async fn migrate_profile_module(
         migrator.dangerous_set_table_name(format!("{schema}.{}", quote_identifier(&history_name)));
         migrator.create_schema(schema);
         migrator.set_locking(false);
-        migrator.run_direct(None, &mut *migration_tx, false).await.map_err(|error| {
-            crate::error::internal(format!("Profile migration '{migration_id}' for '{profile_name}' failed: {error}"))
-        })?;
+        migrator
+            .run_direct(None, &mut *migration_tx, false)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!(
+                    "Profile migration '{migration_id}' for '{profile_name}' failed: {error}"
+                ))
+            })?;
 
         sqlx::query(
             "SELECT set_config('search_path', $1, true),
@@ -85,25 +107,28 @@ pub(crate) async fn migrate_profile_module(
         .await
         .map_err(crate::error::internal)?;
         Ok(())
-    }.await;
+    }
+    .await;
 
     match result {
         Ok(()) => migration_tx.commit().await.map_err(crate::error::internal),
         Err(error) => {
-            migration_tx.rollback().await.map_err(crate::error::internal)?;
+            migration_tx
+                .rollback()
+                .await
+                .map_err(crate::error::internal)?;
             Err(error)
         }
     }
 }
 
-fn quote_identifier(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::{PgPool, SqlSafeStr, migrate::{Migration, MigrationType}};
+    use sqlx::{
+        PgPool, SqlSafeStr,
+        migrate::{Migration, MigrationType},
+    };
 
     const CREATE_RECORDS: &str = "CREATE TABLE records (
         id BIGSERIAL PRIMARY KEY,
@@ -115,7 +140,13 @@ mod tests {
             current_setting('komp_ac.migration_control_schema'));";
 
     fn migration(version: i64, sql: &'static str) -> Migration {
-        Migration::new(version, "profile fixture".into(), MigrationType::Simple, sql.into_sql_str(), false)
+        Migration::new(
+            version,
+            "profile fixture".into(),
+            MigrationType::Simple,
+            sql.into_sql_str(),
+            false,
+        )
     }
 
     fn initial() -> Migrator {
@@ -125,7 +156,10 @@ mod tests {
     fn upgraded() -> Migrator {
         Migrator::with_migrations(vec![
             migration(1, CREATE_RECORDS),
-            migration(2, "ALTER TABLE records ADD COLUMN upgraded BOOLEAN NOT NULL DEFAULT TRUE"),
+            migration(
+                2,
+                "ALTER TABLE records ADD COLUMN upgraded BOOLEAN NOT NULL DEFAULT TRUE",
+            ),
         ])
     }
 
@@ -135,11 +169,23 @@ mod tests {
 
     async fn profile<'a>(pool: &PgPool, name: &'a str) -> ModuleContext<'a> {
         let schema_id = sqlx::query_scalar("INSERT INTO schemas (name) VALUES ($1) RETURNING id")
-            .bind(name).fetch_one(pool).await.unwrap();
-        ModuleContext { schema_id, profile_name: name, global: false }
+            .bind(name)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        ModuleContext {
+            schema_id,
+            profile_name: name,
+            global: false,
+        }
     }
 
-    async fn apply(pool: &PgPool, owner: &str, context: ModuleContext<'_>, migrations: Migrator) -> Result<(), Status> {
+    async fn apply(
+        pool: &PgPool,
+        owner: &str,
+        context: ModuleContext<'_>,
+        migrations: Migrator,
+    ) -> Result<(), Status> {
         let mut tx = pool.begin().await.map_err(crate::error::internal)?;
         migrate_profile_module(&mut tx, owner, context, migrations).await?;
         tx.commit().await.map_err(crate::error::internal)
@@ -151,69 +197,124 @@ mod tests {
         let first = profile(&pool, "first").await;
         let second = profile(&pool, "second").await;
         let _unused = profile(&pool, "unused").await;
-        let core_versions: Vec<i64> = sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
-            .fetch_all(&pool).await.unwrap();
+        let core_versions: Vec<i64> =
+            sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
 
         apply(&pool, "fixture", first, initial()).await.unwrap();
         apply(&pool, "fixture", second, initial()).await.unwrap();
         apply(&pool, "fixture", first, upgraded()).await.unwrap();
         apply(&pool, "fixture", first, upgraded()).await.unwrap();
-        apply(&pool, "other", first, Migrator::with_migrations(vec![
-            migration(1, "CREATE TABLE other_records (id BIGSERIAL PRIMARY KEY)"),
-        ])).await.unwrap();
+        apply(
+            &pool,
+            "other",
+            first,
+            Migrator::with_migrations(vec![migration(
+                1,
+                "CREATE TABLE other_records (id BIGSERIAL PRIMARY KEY)",
+            )]),
+        )
+        .await
+        .unwrap();
 
-        let first_versions: Vec<i64> = sqlx::query_scalar("SELECT version FROM first._sqlx_migrations_fixture ORDER BY version")
-            .fetch_all(&pool).await.unwrap();
-        let second_versions: Vec<i64> = sqlx::query_scalar("SELECT version FROM second._sqlx_migrations_fixture ORDER BY version")
-            .fetch_all(&pool).await.unwrap();
-        let other_versions: Vec<i64> = sqlx::query_scalar("SELECT version FROM first._sqlx_migrations_other ORDER BY version")
-            .fetch_all(&pool).await.unwrap();
+        let first_versions: Vec<i64> = sqlx::query_scalar(
+            "SELECT version FROM first._sqlx_migrations_fixture ORDER BY version",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let second_versions: Vec<i64> = sqlx::query_scalar(
+            "SELECT version FROM second._sqlx_migrations_fixture ORDER BY version",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let other_versions: Vec<i64> =
+            sqlx::query_scalar("SELECT version FROM first._sqlx_migrations_other ORDER BY version")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
         assert_eq!(first_versions, [1, 2]);
         assert_eq!(second_versions, [1]);
         assert_eq!(other_versions, [1]);
-        let rows: Vec<(i64, bool)> = sqlx::query_as("SELECT profile_id, upgraded FROM first.records")
-            .fetch_all(&pool).await.unwrap();
+        let rows: Vec<(i64, bool)> =
+            sqlx::query_as("SELECT profile_id, upgraded FROM first.records")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
         assert_eq!(rows, [(first.schema_id, true)]);
         let second_owner: i64 = sqlx::query_scalar("SELECT profile_id FROM second.records")
-            .fetch_one(&pool).await.unwrap();
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(second_owner, second.schema_id);
         let absent: bool = sqlx::query_scalar(
             "SELECT to_regnamespace('unused') IS NULL AND to_regclass('public.records') IS NULL
                 AND to_regclass('second.other_records') IS NULL",
-        ).fetch_one(&pool).await.unwrap();
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert!(absent);
-        let retained_core_versions: Vec<i64> = sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
-            .fetch_all(&pool).await.unwrap();
+        let retained_core_versions: Vec<i64> =
+            sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
         assert_eq!(retained_core_versions, core_versions);
     }
 
     #[sqlx::test(migrations = false)]
-    async fn failed_migrations_rollback_schema_and_history_without_aborting_the_caller(pool: PgPool) {
+    async fn failed_migrations_rollback_schema_and_history_without_aborting_the_caller(
+        pool: PgPool,
+    ) {
         setup(&pool).await;
         let context = profile(&pool, "first").await;
         let mut tx = pool.begin().await.unwrap();
         let previous: String = sqlx::query_scalar("SELECT current_setting('search_path')")
-            .fetch_one(&mut *tx).await.unwrap();
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
         let failure = Migrator::with_migrations(vec![
             migration(1, CREATE_RECORDS),
             migration(2, "CREATE TABLE partial_records (id BIGINT); SELECT 1 / 0"),
         ]);
-        let error = migrate_profile_module(&mut tx, "fixture", context, failure).await.unwrap_err();
+        let error = migrate_profile_module(&mut tx, "fixture", context, failure)
+            .await
+            .unwrap_err();
         assert_eq!(error.code(), tonic::Code::Internal);
         let current: String = sqlx::query_scalar("SELECT current_setting('search_path')")
-            .fetch_one(&mut *tx).await.unwrap();
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
         assert_eq!(current, previous);
         let absent: bool = sqlx::query_scalar("SELECT to_regnamespace('first') IS NULL")
-            .fetch_one(&mut *tx).await.unwrap();
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
         assert!(absent);
         sqlx::query("UPDATE schemas SET description = 'caller survived' WHERE id = $1")
-            .bind(context.schema_id).execute(&mut *tx).await.unwrap();
+            .bind(context.schema_id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
         tx.commit().await.unwrap();
 
-        tokio::time::timeout(std::time::Duration::from_secs(5), apply(&pool, "fixture", context, initial()))
-            .await.unwrap().unwrap();
-        let description: String = sqlx::query_scalar("SELECT description FROM schemas WHERE id = $1")
-            .bind(context.schema_id).fetch_one(&pool).await.unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            apply(&pool, "fixture", context, initial()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let description: String =
+            sqlx::query_scalar("SELECT description FROM schemas WHERE id = $1")
+                .bind(context.schema_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(description, "caller survived");
     }
 
@@ -222,13 +323,19 @@ mod tests {
         setup(&pool).await;
         let context = profile(&pool, "first").await;
         let mut tx = pool.begin().await.unwrap();
-        migrate_profile_module(&mut tx, "fixture", context, initial()).await.unwrap();
+        migrate_profile_module(&mut tx, "fixture", context, initial())
+            .await
+            .unwrap();
         let installed: bool = sqlx::query_scalar("SELECT to_regclass('first.records') IS NOT NULL")
-            .fetch_one(&mut *tx).await.unwrap();
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
         assert!(installed);
         tx.rollback().await.unwrap();
         let absent: bool = sqlx::query_scalar("SELECT to_regnamespace('first') IS NULL")
-            .fetch_one(&pool).await.unwrap();
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert!(absent);
         apply(&pool, "fixture", context, initial()).await.unwrap();
     }
@@ -242,9 +349,24 @@ mod tests {
             migration(1, "CREATE TABLE changed_records (id BIGINT)"),
             migration(2, "CREATE TABLE pending_records (id BIGINT)"),
         ]);
-        assert_eq!(apply(&pool, "fixture", context, changed).await.unwrap_err().code(), tonic::Code::Internal);
-        let missing = Migrator::with_migrations(vec![migration(2, "CREATE TABLE pending_records (id BIGINT)")]);
-        assert_eq!(apply(&pool, "fixture", context, missing).await.unwrap_err().code(), tonic::Code::Internal);
+        assert_eq!(
+            apply(&pool, "fixture", context, changed)
+                .await
+                .unwrap_err()
+                .code(),
+            tonic::Code::Internal
+        );
+        let missing = Migrator::with_migrations(vec![migration(
+            2,
+            "CREATE TABLE pending_records (id BIGINT)",
+        )]);
+        assert_eq!(
+            apply(&pool, "fixture", context, missing)
+                .await
+                .unwrap_err()
+                .code(),
+            tonic::Code::Internal
+        );
         let absent: bool = sqlx::query_scalar(
             "SELECT to_regclass('first.changed_records') IS NULL AND to_regclass('first.pending_records') IS NULL",
         ).fetch_one(&pool).await.unwrap();
@@ -256,11 +378,17 @@ mod tests {
     async fn unqualified_profile_ddl_cannot_fall_back_to_shared_storage(pool: PgPool) {
         setup(&pool).await;
         let context = profile(&pool, "first").await;
-        sqlx::query("CREATE TABLE shared_only (id BIGINT PRIMARY KEY)").execute(&pool).await.unwrap();
-        let migrations = Migrator::with_migrations(vec![
-            migration(1, "ALTER TABLE shared_only ADD COLUMN unexpected TEXT"),
-        ]);
-        let error = apply(&pool, "fixture", context, migrations).await.unwrap_err();
+        sqlx::query("CREATE TABLE shared_only (id BIGINT PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let migrations = Migrator::with_migrations(vec![migration(
+            1,
+            "ALTER TABLE shared_only ADD COLUMN unexpected TEXT",
+        )]);
+        let error = apply(&pool, "fixture", context, migrations)
+            .await
+            .unwrap_err();
         assert_eq!(error.code(), tonic::Code::Internal);
         let unchanged: bool = sqlx::query_scalar(
             "SELECT NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'shared_only'::regclass AND attname = 'unexpected')",
@@ -277,12 +405,21 @@ mod tests {
                 apply(&pool, "fixture", context, upgraded()),
                 apply(&pool, "fixture", context, upgraded()),
             )
-        }).await.unwrap().unwrap();
+        })
+        .await
+        .unwrap()
+        .unwrap();
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM first.records")
-            .fetch_one(&pool).await.unwrap();
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(count, 1);
-        let versions: Vec<i64> = sqlx::query_scalar("SELECT version FROM first._sqlx_migrations_fixture ORDER BY version")
-            .fetch_all(&pool).await.unwrap();
+        let versions: Vec<i64> = sqlx::query_scalar(
+            "SELECT version FROM first._sqlx_migrations_fixture ORDER BY version",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
         assert_eq!(versions, [1, 2]);
     }
 
@@ -300,20 +437,36 @@ mod tests {
             "SELECT set_config('search_path', $1, true),
                     set_config('komp_ac.migration_profile_id', 'previous-profile', true),
                     set_config('komp_ac.migration_control_schema', 'previous-control', true)",
-        ).bind(&previous).execute(&mut *tx).await.unwrap();
-        let context = ModuleContext { schema_id: 42, profile_name: "first", global: false };
+        )
+        .bind(&previous)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let context = ModuleContext {
+            schema_id: 42,
+            profile_name: "first",
+            global: false,
+        };
         let migrations = Migrator::with_migrations(vec![
             migration(1, CREATE_RECORDS),
-            migration(2, "DO $$ BEGIN
+            migration(
+                2,
+                "DO $$ BEGIN
                 EXECUTE format(
                     'ALTER TABLE records ADD FOREIGN KEY (profile_id) REFERENCES %I.schemas(id)',
                     current_setting('komp_ac.migration_control_schema')
                 );
-            END $$"),
+            END $$",
+            ),
         ]);
-        migrate_profile_module(&mut tx, "fixture", context, migrations).await.unwrap();
-        let recorded: (i64, String) = sqlx::query_as("SELECT profile_id, control_schema FROM first.records")
-            .fetch_one(&mut *tx).await.unwrap();
+        migrate_profile_module(&mut tx, "fixture", context, migrations)
+            .await
+            .unwrap();
+        let recorded: (i64, String) =
+            sqlx::query_as("SELECT profile_id, control_schema FROM first.records")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
         assert_eq!(recorded, (42, control.into()));
         let linked_control: String = sqlx::query_scalar(
             "SELECT namespace.nspname FROM pg_constraint constraint_row
@@ -326,7 +479,14 @@ mod tests {
             "SELECT current_setting('search_path'), current_setting('komp_ac.migration_profile_id'),
                     current_setting('komp_ac.migration_control_schema')",
         ).fetch_one(&mut *tx).await.unwrap();
-        assert_eq!(restored, (previous, "previous-profile".into(), "previous-control".into()));
+        assert_eq!(
+            restored,
+            (
+                previous,
+                "previous-profile".into(),
+                "previous-control".into()
+            )
+        );
         tx.commit().await.unwrap();
     }
 
@@ -337,20 +497,38 @@ mod tests {
         let mut tx = pool.begin().await.unwrap();
         let mut nontransactional = migration(1, "CREATE TABLE forbidden (id BIGINT)");
         nontransactional.no_tx = true;
-        let error = migrate_profile_module(&mut tx, "fixture", context, Migrator::with_migrations(vec![nontransactional]))
-            .await.unwrap_err();
+        let error = migrate_profile_module(
+            &mut tx,
+            "fixture",
+            context,
+            Migrator::with_migrations(vec![nontransactional]),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
         for invalid in [
-            ModuleContext { global: true, ..context },
-            ModuleContext { profile_name: "second", ..context },
+            ModuleContext {
+                global: true,
+                ..context
+            },
+            ModuleContext {
+                profile_name: "second",
+                ..context
+            },
         ] {
-            let error = migrate_profile_module(&mut tx, "fixture", invalid, initial()).await.unwrap_err();
+            let error = migrate_profile_module(&mut tx, "fixture", invalid, initial())
+                .await
+                .unwrap_err();
             assert_eq!(error.code(), tonic::Code::InvalidArgument);
         }
-        let error = migrate_profile_module(&mut tx, "bad.identity", context, initial()).await.unwrap_err();
+        let error = migrate_profile_module(&mut tx, "bad.identity", context, initial())
+            .await
+            .unwrap_err();
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
         let absent: bool = sqlx::query_scalar("SELECT to_regnamespace('first') IS NULL")
-            .fetch_one(&mut *tx).await.unwrap();
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
         assert!(absent);
         tx.commit().await.unwrap();
     }

@@ -79,9 +79,15 @@ pub fn internal_error_object(reference_id: uuid::Uuid) -> String {
 }
 
 pub fn is_internal_error_object(object: &str) -> bool {
-    object == INTERNAL_ERROR_DETAILS || object.strip_prefix("diagnostics:internal-errors/")
-        .and_then(|reference| uuid::Uuid::parse_str(reference).ok().map(|id| (reference, id)))
-        .is_some_and(|(reference, id)| reference == id.to_string())
+    object == INTERNAL_ERROR_DETAILS
+        || object
+            .strip_prefix("diagnostics:internal-errors/")
+            .and_then(|reference| {
+                uuid::Uuid::parse_str(reference)
+                    .ok()
+                    .map(|id| (reference, id))
+            })
+            .is_some_and(|(reference, id)| reference == id.to_string())
 }
 
 pub fn is_grantable_action(object: &str, action: &str) -> bool {

@@ -197,10 +197,18 @@ const FORBIDDEN_FORMS: &[&str] = &[
 ];
 
 pub(crate) fn validate_script_is_read_only(script: &str) -> Result<(), String> {
-    let mut parser = Parser::new(script).map_err(|e| crate::i18n::text_args("server-detail-4522195289f1", &[("detail0", format!("{}", e))]))?;
-    let expressions = parser
-        .parse()
-        .map_err(|e| crate::i18n::text_args("server-detail-4522195289f1", &[("detail0", format!("{}", e))]))?;
+    let mut parser = Parser::new(script).map_err(|e| {
+        crate::i18n::text_args(
+            "server-detail-4522195289f1",
+            &[("detail0", format!("{}", e))],
+        )
+    })?;
+    let expressions = parser.parse().map_err(|e| {
+        crate::i18n::text_args(
+            "server-detail-4522195289f1",
+            &[("detail0", format!("{}", e))],
+        )
+    })?;
 
     for expr in &expressions {
         validate_expr_is_read_only(expr)?;
@@ -215,7 +223,10 @@ fn validate_expr_is_read_only(expr: &SExpr) -> Result<(), String> {
         SExpr::List(elements) => {
             if let Some(SExpr::Atom(form)) = elements.first() {
                 if FORBIDDEN_FORMS.contains(&form.as_str()) {
-                    return Err(crate::i18n::text_args("server-template-4c0820d2d23e", &[("v0", format!("{}", form))]));
+                    return Err(crate::i18n::text_args(
+                        "server-template-4c0820d2d23e",
+                        &[("v0", format!("{}", form))],
+                    ));
                 }
             }
 

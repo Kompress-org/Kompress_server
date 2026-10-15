@@ -297,9 +297,12 @@ fn bound_names<'a>(exprs: impl Iterator<Item = &'a ExprKind>) -> Vec<String> {
 /// Expansion is read-only with respect to the engine: it takes the compiler lock
 /// and interns sources, but installs no bindings.
 fn validate_script_against_whitelist(engine: &mut Engine, script: &str) -> Result<(), String> {
-    let expanded = engine
-        .emit_expanded_ast(script, None)
-        .map_err(|error| crate::i18n::text_args("server-detail-9b701d2e825e", &[("detail0", format!("{}", error))]))?;
+    let expanded = engine.emit_expanded_ast(script, None).map_err(|error| {
+        crate::i18n::text_args(
+            "server-detail-9b701d2e825e",
+            &[("detail0", format!("{}", error))],
+        )
+    })?;
 
     let mut scope = Scope::default();
     for expr in &expanded {
@@ -314,10 +317,19 @@ fn validate_script_against_whitelist(engine: &mut Engine, script: &str) -> Resul
 /// Runtime execution trusts scripts loaded from `table_scripts`, avoiding an
 /// extra parse, expansion and validation on every table-data write.
 pub(crate) fn validate_script_before_storage(script: &str) -> Result<(), tonic::Status> {
-    let mut engine = catch_unwind(AssertUnwindSafe(Engine::new))
-        .map_err(|payload| crate::error::internal(format!("Failed to initialize Steel validation engine: {}", crate::error::panic_detail(payload.as_ref()))))?;
-    validate_script_against_whitelist(&mut engine, script)
-        .map_err(|error| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-3b17872c1a2f", &[("detail0", format!("{}", error))]))
+    let mut engine = catch_unwind(AssertUnwindSafe(Engine::new)).map_err(|payload| {
+        crate::error::internal(format!(
+            "Failed to initialize Steel validation engine: {}",
+            crate::error::panic_detail(payload.as_ref())
+        ))
+    })?;
+    validate_script_against_whitelist(&mut engine, script).map_err(|error| {
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-3b17872c1a2f",
+            &[("detail0", format!("{}", error))],
+        )
+    })
 }
 
 fn validate_expr(expr: &ExprKind, scope: &mut Scope) -> Result<(), String> {
@@ -333,7 +345,10 @@ fn validate_expr(expr: &ExprKind, scope: &mut Scope) -> Result<(), String> {
                 if scope.contains(&name) || is_allowed_name(&name) {
                     Ok(())
                 } else {
-                    Err(crate::i18n::text_args("server-template-de8e03ce1935", &[("v0", format!("{}", name))]))
+                    Err(crate::i18n::text_args(
+                        "server-template-de8e03ce1935",
+                        &[("v0", format!("{}", name))],
+                    ))
                 }
             }
         },

@@ -9,7 +9,10 @@ fn foreign(value: i64, currency: &str) -> IsoMoney {
 }
 
 fn path(segments: &[&str]) -> Vec<String> {
-    segments.iter().map(|segment| (*segment).to_string()).collect()
+    segments
+        .iter()
+        .map(|segment| (*segment).to_string())
+        .collect()
 }
 
 #[test]
@@ -42,15 +45,16 @@ fn direct_balances_separate_three_hierarchy_levels() {
 
 #[test]
 fn direct_balances_reject_a_child_without_its_parent() {
-    let aggregates = BTreeMap::from([(
-        path(&["311", "10"]),
-        money(10_000, 0),
-    )]);
+    let aggregates = BTreeMap::from([(path(&["311", "10"]), money(10_000, 0))]);
 
     let error = direct_account_balances(&aggregates).unwrap_err();
 
     assert_eq!(error.code(), tonic::Code::Internal);
-    assert!(error.message().starts_with("Internal server error (reference: "));
+    assert!(
+        error
+            .message()
+            .starts_with("Internal server error (reference: ")
+    );
     assert!(!error.message().contains("missing its parent"));
 }
 
@@ -66,7 +70,11 @@ fn carry_forward_rejects_mixed_currency_hierarchies_even_for_zero() {
 
 #[test]
 fn carry_forward_precision_failure_preserves_existing_balance() {
-    let maximum = money_from_decimal(Decimal::from_str_exact("792281625142643375935439503.35").unwrap(), "EUR").unwrap();
+    let maximum = money_from_decimal(
+        Decimal::from_str_exact("792281625142643375935439503.35").unwrap(),
+        "EUR",
+    )
+    .unwrap();
     let mut balances = BTreeMap::from([(path(&["311"]), maximum)]);
     assert!(add_money_balance(&mut balances, &path(&["311"]), money(1, 2)).is_err());
     assert_eq!(balances[&path(&["311"])], maximum);
@@ -77,7 +85,10 @@ fn carry_forward_precision_failure_preserves_existing_balance() {
 #[test]
 fn denomination_keys_cannot_relabel_money() {
     let mut balances = BTreeMap::new();
-    assert!(add_denomination_balance(&mut balances, &(path(&["311"]), "CZK".into()), money(1, 0)).is_err());
+    assert!(
+        add_denomination_balance(&mut balances, &(path(&["311"]), "CZK".into()), money(1, 0))
+            .is_err()
+    );
     assert!(balances.is_empty());
 }
 
@@ -103,8 +114,14 @@ async fn frozen_carry_forward_reads_keep_both_money_dimensions(pool: sqlx::PgPoo
 #[test]
 fn closed_balances_reject_currency_outside_the_profiles_book_currency() {
     let rows = vec![
-        ClosedBalanceRow { account_segments: path(&["311"]), balance: money(1, 0) },
-        ClosedBalanceRow { account_segments: path(&["321"]), balance: foreign(1, "USD") },
+        ClosedBalanceRow {
+            account_segments: path(&["311"]),
+            balance: money(1, 0),
+        },
+        ClosedBalanceRow {
+            account_segments: path(&["321"]),
+            balance: foreign(1, "USD"),
+        },
     ];
 
     let error = ensure_closed_balance_currency(42, "EUR", &rows).unwrap_err();
@@ -141,38 +158,68 @@ fn explicit_mappings_require_matching_denomination_currencies() {
 }
 
 #[sqlx::test(migrations = false)]
-async fn carry_periods_require_accounting_in_each_profile_even_when_it_is_a_default(pool: sqlx::PgPool) {
+async fn carry_periods_require_accounting_in_each_profile_even_when_it_is_a_default(
+    pool: sqlx::PgPool,
+) {
     crate::db::migrate(&pool).await.unwrap();
     sqlx::query("INSERT INTO module_defaults (module_id) VALUES ('accounting')")
-        .execute(&pool).await.unwrap();
+        .execute(&pool)
+        .await
+        .unwrap();
     for name in ["carry_source", "carry_target"] {
         let schema_id: i64 = sqlx::query_scalar(
             "INSERT INTO schemas (name, accounting_currency) VALUES ($1, 'EUR') RETURNING id",
-        ).bind(name).fetch_one(&pool).await.unwrap();
+        )
+        .bind(name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         let period_id: i64 = sqlx::query_scalar(
             "INSERT INTO accounting_periods (schema_id, period_start, period_end, period_type)
              VALUES ($1, '2026-01-01', '2026-01-31', 'month') RETURNING id",
-        ).bind(schema_id).fetch_one(&pool).await.unwrap();
+        )
+        .bind(schema_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         let mut tx = pool.begin().await.unwrap();
         let error = load_period_context(&mut tx, period_id).await.err().unwrap();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
         assert!(error.message().contains(name));
         tx.rollback().await.unwrap();
-        sqlx::query("INSERT INTO profile_modules (scope_name, module_id) VALUES ($1, 'accounting')")
-            .bind(name).execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO profile_modules (scope_name, module_id) VALUES ($1, 'accounting')",
+        )
+        .bind(name)
+        .execute(&pool)
+        .await
+        .unwrap();
         let mut tx = pool.begin().await.unwrap();
-        assert_eq!(load_period_context(&mut tx, period_id).await.unwrap().profile_name, name);
+        assert_eq!(
+            load_period_context(&mut tx, period_id)
+                .await
+                .unwrap()
+                .profile_name,
+            name
+        );
         tx.rollback().await.unwrap();
         let error = crate::capabilities::runtime::configuration::set_configuration(
             &crate::db::DatabaseContext::uncached(pool.clone()),
             common::proto::komp_ac::table_definition::SetModuleConfigurationRequest {
                 data_access_updates: Vec::new(),
                 scope: Some(common::proto::komp_ac::table_definition::ModuleScope {
-                    target: Some(common::proto::komp_ac::table_definition::module_scope::Target::ProfileName(name.into())),
+                    target: Some(
+                        common::proto::komp_ac::table_definition::module_scope::Target::ProfileName(
+                            name.into(),
+                        ),
+                    ),
                 }),
-                enabled_modules: Vec::new(), accounting_currency: String::new(),
+                enabled_modules: Vec::new(),
+                accounting_currency: String::new(),
             },
-        ).await.unwrap_err();
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     }
 }

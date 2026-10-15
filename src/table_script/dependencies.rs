@@ -12,10 +12,10 @@ pub use common::relationship::{
     RelationshipHop, RelationshipLink, resolve_anchored_relationship_path,
 };
 
-use crate::script_support::link_resolution::{LinkResolutionError, LinkResolver, ResolvedLink};
 use crate::script_support::database_calls::{
     is_database_function, nested_expressions_start_at, roles_of,
 };
+use crate::script_support::link_resolution::{LinkResolutionError, LinkResolver, ResolvedLink};
 
 #[cfg(test)]
 mod tests {
@@ -154,7 +154,8 @@ mod tests {
             })
             .unwrap();
         let stored =
-            serde_json::to_value(quantity_dependency.dependency_type.to_context("product")).unwrap();
+            serde_json::to_value(quantity_dependency.dependency_type.to_context("product"))
+                .unwrap();
         assert!(matches!(
             serde_json::from_value::<super::ScriptDependencyContext>(stored).unwrap(),
             super::ScriptDependencyContext::LedgerEffect { .. }
@@ -240,9 +241,7 @@ pub use common::script_operations::{AggregateOperation, LedgerEffectOperation};
 #[derive(Debug, Clone)]
 pub enum DependencyType {
     /// Direct column access via steel_get_column
-    ColumnAccess {
-        column: String,
-    },
+    ColumnAccess { column: String },
     LedgerEffect {
         operation: LedgerEffectOperation,
         column: String,
@@ -359,10 +358,16 @@ impl From<DependencyError> for Status {
             DependencyError::InvalidTableReference {
                 table_name,
                 script_context,
-            } => crate::i18n::status_args(tonic::Code::NotFound, "server-script-table-missing", &[("table", table_name), ("script", script_context)]),
-            DependencyError::ScriptParseError { error } => {
-                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-detail-4522195289f1", &[("detail0", format!("{}", error))])
-            }
+            } => crate::i18n::status_args(
+                tonic::Code::NotFound,
+                "server-script-table-missing",
+                &[("table", table_name), ("script", script_context)],
+            ),
+            DependencyError::ScriptParseError { error } => crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-detail-4522195289f1",
+                &[("detail0", format!("{}", error))],
+            ),
             DependencyError::DatabaseError { error } => {
                 crate::error::internal(format!("Database error: {}", error))
             }
@@ -397,7 +402,13 @@ impl DatabaseDependencyExtractor {
             .get(index)
             .and_then(ExprKind::to_string_literal)
             .ok_or_else(|| {
-                crate::i18n::text_args("server-script-static-argument", &[("function", function.to_string()), ("position", index.to_string())])
+                crate::i18n::text_args(
+                    "server-script-static-argument",
+                    &[
+                        ("function", function.to_string()),
+                        ("position", index.to_string()),
+                    ],
+                )
             })
     }
 
@@ -525,7 +536,10 @@ impl<'a> VisitorMutUnitRef<'a> for DatabaseDependencyExtractor {
     fn visit_atom(&mut self, atom: &'a Atom) {
         if let Some(identifier) = atom.ident().map(|identifier| identifier.resolve()) {
             if is_database_function(identifier) {
-                self.set_error(crate::i18n::text_args("server-script-direct-call", &[("function", identifier.to_string())]));
+                self.set_error(crate::i18n::text_args(
+                    "server-script-direct-call",
+                    &[("function", identifier.to_string())],
+                ));
             }
         }
     }
@@ -565,9 +579,12 @@ impl DependencyAnalyzer {
         // different links, and both dependencies have to survive.
         let mut seen = HashSet::new();
         dependencies.retain(|dependency| {
-            let context =
-                serde_json::to_string(&dependency.dependency_type.to_context(&dependency.name_in_script))
-                    .unwrap_or_default();
+            let context = serde_json::to_string(
+                &dependency
+                    .dependency_type
+                    .to_context(&dependency.name_in_script),
+            )
+            .unwrap_or_default();
             seen.insert((dependency.name_in_script.clone(), context))
         });
 
@@ -639,12 +656,16 @@ impl DependencyAnalyzer {
             // An aggregate names the table at the far end of a path, not a
             // link, so its first argument is a table name and needs no link
             // resolution.
-            *path =
-                resolve_anchored_relationship_path(&source_table, &dependency.name_in_script, via_table, &links)
-                    .map_err(|message| DependencyError::InvalidTableReference {
-                        table_name: dependency.name_in_script.clone(),
-                        script_context: message,
-                    })?;
+            *path = resolve_anchored_relationship_path(
+                &source_table,
+                &dependency.name_in_script,
+                via_table,
+                &links,
+            )
+            .map_err(|message| DependencyError::InvalidTableReference {
+                table_name: dependency.name_in_script.clone(),
+                script_context: message,
+            })?;
         }
         Ok(())
     }
@@ -734,16 +755,19 @@ impl DependencyAnalyzer {
 
         // Insert new dependencies
         for dep in dependencies {
-            let resolved = dep.resolved.as_ref().ok_or_else(|| {
-                DependencyError::DatabaseError {
-                    error: crate::i18n::text_args("server-detail-e58d554d677e", &[("v0", format!("{}", dep.name_in_script))]),
-                }
-            })?;
+            let resolved = dep
+                .resolved
+                .as_ref()
+                .ok_or_else(|| DependencyError::DatabaseError {
+                    error: crate::i18n::text_args(
+                        "server-detail-e58d554d677e",
+                        &[("v0", format!("{}", dep.name_in_script))],
+                    ),
+                })?;
 
-            let value = serde_json::to_value(dep.dependency_type.to_context(&dep.name_in_script)).map_err(|e| {
-                DependencyError::DatabaseError {
-                    error: format!("Failed to serialize dependency type: {}", e),
-                }
+            let value = serde_json::to_value(dep.dependency_type.to_context(&dep.name_in_script))
+                .map_err(|e| DependencyError::DatabaseError {
+                error: format!("Failed to serialize dependency type: {}", e),
             })?;
             let link_column_id = resolved.link.as_ref().map(|link| link.column_id);
             sqlx::query!(

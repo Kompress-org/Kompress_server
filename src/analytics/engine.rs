@@ -152,8 +152,13 @@ impl AnalyticsEngine {
             ("db".to_string(), config.database_name.clone()),
             ("sslmode".to_string(), "disable".to_string()),
         ]));
-        let connection_pool = Arc::new(PostgresConnectionPool::new(params).await?
-            .with_unsupported_type_action(datafusion_table_providers::UnsupportedTypeAction::String));
+        let connection_pool = Arc::new(
+            PostgresConnectionPool::new(params)
+                .await?
+                .with_unsupported_type_action(
+                    datafusion_table_providers::UnsupportedTypeAction::String,
+                ),
+        );
         let runtime = RuntimeEnvBuilder::new()
             .with_memory_pool(Arc::new(FairSpillPool::new(MEMORY_LIMIT_BYTES)))
             .with_temp_file_path(std::env::temp_dir().join("komp_ac-datafusion"))
@@ -175,7 +180,14 @@ impl AnalyticsEngine {
         sql: &str,
         requested_max_rows: u32,
     ) -> Result<PreparedAnalyticsQuery, AnalyticsError> {
-        self.prepare_query_with_parameters(profile_name, tables, sql, requested_max_rows, HashMap::new()).await
+        self.prepare_query_with_parameters(
+            profile_name,
+            tables,
+            sql,
+            requested_max_rows,
+            HashMap::new(),
+        )
+        .await
     }
 
     pub async fn prepare_query_with_parameters(
@@ -186,7 +198,15 @@ impl AnalyticsEngine {
         requested_max_rows: u32,
         parameters: HashMap<String, datafusion::scalar::ScalarValue>,
     ) -> Result<PreparedAnalyticsQuery, AnalyticsError> {
-        self.prepare_query_with_date_filter(profile_name, tables, sql, requested_max_rows, parameters, None).await
+        self.prepare_query_with_date_filter(
+            profile_name,
+            tables,
+            sql,
+            requested_max_rows,
+            parameters,
+            None,
+        )
+        .await
     }
 
     pub async fn prepare_query_with_date_filter(
@@ -207,11 +227,14 @@ impl AnalyticsEngine {
                 AnalyticsError::Unavailable("Analytics execution is shutting down".to_string())
             })?;
 
-        let context = tokio::time::timeout(QUERY_TIMEOUT, self.build_context(profile_name, tables, date_filter))
-            .await
-            .map_err(|_| {
-                AnalyticsError::DeadlineExceeded("Analytics catalog setup timed out".to_string())
-            })??;
+        let context = tokio::time::timeout(
+            QUERY_TIMEOUT,
+            self.build_context(profile_name, tables, date_filter),
+        )
+        .await
+        .map_err(|_| {
+            AnalyticsError::DeadlineExceeded("Analytics catalog setup timed out".to_string())
+        })??;
 
         let dataframe = tokio::time::timeout(QUERY_TIMEOUT, context.sql(sql))
             .await
@@ -219,7 +242,9 @@ impl AnalyticsEngine {
                 AnalyticsError::DeadlineExceeded("Analytics query planning timed out".to_string())
             })?
             .map_err(map_query_error)?;
-        let dataframe = dataframe.with_param_values(parameters).map_err(map_query_error)?;
+        let dataframe = dataframe
+            .with_param_values(parameters)
+            .map_err(map_query_error)?;
         let columns = dataframe
             .schema()
             .fields()
@@ -263,7 +288,9 @@ impl AnalyticsEngine {
         tokio::time::timeout(QUERY_TIMEOUT, async {
             let context = self.build_context(profile_name, tables, None).await?;
             describe_in_context(&context, sql, parameters).await
-        }).await.map_err(|_| AnalyticsError::DeadlineExceeded("Report validation timed out".into()))?
+        })
+        .await
+        .map_err(|_| AnalyticsError::DeadlineExceeded("Report validation timed out".into()))?
     }
 
     async fn build_context(
@@ -272,8 +299,12 @@ impl AnalyticsEngine {
         tables: &[AnalyticsTableMetadata],
         date_filter: Option<&ViewDateFilter>,
     ) -> Result<SessionContext, AnalyticsError> {
-        if date_filter.is_some_and(|filter| !tables.iter().any(|table| table.table_name == filter.table)) {
-            return Err(AnalyticsError::FailedPrecondition(crate::i18n::text("server-final-57f7d1a9131b").into()));
+        if date_filter
+            .is_some_and(|filter| !tables.iter().any(|table| table.table_name == filter.table))
+        {
+            return Err(AnalyticsError::FailedPrecondition(
+                crate::i18n::text("server-final-57f7d1a9131b").into(),
+            ));
         }
         let target_partitions = std::thread::available_parallelism()
             .map(usize::from)
@@ -290,16 +321,31 @@ impl AnalyticsEngine {
         let schema = Arc::new(MemorySchemaProvider::new());
 
         for table in tables {
-            let storage = table.source.as_ref().and_then(|source| source.storage.as_ref());
+            let storage = table
+                .source
+                .as_ref()
+                .and_then(|source| source.storage.as_ref());
             let provider = self
                 .table_factory
                 .table_provider(TableReference::partial(
-                    storage.map_or_else(|| table.physical_schema.clone(), |storage| storage.schema.clone()),
-                    storage.map_or_else(|| table.table_name.clone(), |storage| storage.relation.clone()),
+                    storage.map_or_else(
+                        || table.physical_schema.clone(),
+                        |storage| storage.schema.clone(),
+                    ),
+                    storage.map_or_else(
+                        || table.table_name.clone(),
+                        |storage| storage.relation.clone(),
+                    ),
                 ))
                 .await
                 .map_err(|error| {
-                    AnalyticsError::FailedPrecondition(crate::i18n::text_args("server-final-f7d409391616", &[("v0", format!("{}", table.table_name)), ("detail1", format!("{}", error))]))
+                    AnalyticsError::FailedPrecondition(crate::i18n::text_args(
+                        "server-final-f7d409391616",
+                        &[
+                            ("v0", format!("{}", table.table_name)),
+                            ("detail1", format!("{}", error)),
+                        ],
+                    ))
                 })?;
             let provider = Arc::new(super::postgres_provider::PostgresProvider(provider));
             let view = alias_view(&context, provider, table)?;
@@ -328,7 +374,9 @@ async fn describe_in_context(
 ) -> Result<datafusion::arrow::datatypes::SchemaRef, AnalyticsError> {
     validate_read_only_query(sql)?;
     let dataframe = context.sql(sql).await.map_err(map_query_error)?;
-    let dataframe = dataframe.with_param_values(parameters).map_err(map_query_error)?;
+    let dataframe = dataframe
+        .with_param_values(parameters)
+        .map_err(map_query_error)?;
     Ok(dataframe.schema().inner().clone())
 }
 
@@ -343,15 +391,33 @@ fn date_filtered_view(
         AnalyticsError::FailedPrecondition(crate::i18n::text("server-final-5bbf18c776cc").into())
     })?;
     if !matches!(field.data_type(), DataType::Date32 | DataType::Date64) {
-        return Err(AnalyticsError::FailedPrecondition(crate::i18n::text("server-73ccd58fcdd7").into()));
+        return Err(AnalyticsError::FailedPrecondition(
+            crate::i18n::text("server-73ccd58fcdd7").into(),
+        ));
     }
     let column = datafusion::logical_expr::cast(
-        datafusion::logical_expr::Expr::Column(datafusion::common::Column::from_name(&filter.column)), DataType::Date32,
+        datafusion::logical_expr::Expr::Column(datafusion::common::Column::from_name(
+            &filter.column,
+        )),
+        DataType::Date32,
     );
-    context.read_table(provider).map_err(map_query_error)?
-        .filter(column.clone().gt_eq(lit(datafusion::scalar::ScalarValue::Date32(Some(filter.start))))
-            .and(column.lt_eq(lit(datafusion::scalar::ScalarValue::Date32(Some(filter.end))))))
-        .map(|dataframe| dataframe.into_view()).map_err(map_query_error)
+    context
+        .read_table(provider)
+        .map_err(map_query_error)?
+        .filter(
+            column
+                .clone()
+                .gt_eq(lit(datafusion::scalar::ScalarValue::Date32(Some(
+                    filter.start,
+                ))))
+                .and(
+                    column.lt_eq(lit(datafusion::scalar::ScalarValue::Date32(Some(
+                        filter.end,
+                    )))),
+                ),
+        )
+        .map(|dataframe| dataframe.into_view())
+        .map_err(map_query_error)
 }
 
 fn alias_view(
@@ -374,14 +440,31 @@ fn alias_view(
     }
     for column in &table.columns {
         if !provider_names.contains(column.physical_name.as_str()) {
-            return Err(AnalyticsError::FailedPrecondition(crate::i18n::text_args("server-final-9fba4cc6cad0", &[("v0", format!("{}", table.table_name)), ("v1", format!("{}", column.display_name))])));
+            return Err(AnalyticsError::FailedPrecondition(crate::i18n::text_args(
+                "server-final-9fba4cc6cad0",
+                &[
+                    ("v0", format!("{}", table.table_name)),
+                    ("v1", format!("{}", column.display_name)),
+                ],
+            )));
         }
         ensure_unique_public_name(&mut public_names, &table.table_name, &column.display_name)?;
         let mut stored = col(&column.physical_name);
-        if table.source.as_ref().and_then(|source| source.storage.as_ref()).is_some_and(|storage| storage.columns.iter().any(|spec| {
-            spec.physical_name == column.physical_name && spec.column_type.text_representation()
-        })) {
-            stored = datafusion::logical_expr::cast(stored, datafusion::arrow::datatypes::DataType::Utf8);
+        if table
+            .source
+            .as_ref()
+            .and_then(|source| source.storage.as_ref())
+            .is_some_and(|storage| {
+                storage.columns.iter().any(|spec| {
+                    spec.physical_name == column.physical_name
+                        && spec.column_type.text_representation()
+                })
+            })
+        {
+            stored = datafusion::logical_expr::cast(
+                stored,
+                datafusion::arrow::datatypes::DataType::Utf8,
+            );
         }
         let public = if let Some((value, alias)) = column.option_aliases.iter().next() {
             let mut cases = when(stored.clone().eq(lit(value.clone())), lit(alias.clone()));
@@ -394,28 +477,48 @@ fn alias_view(
         };
         expressions.push(public.alias(&column.display_name));
     }
-    let storage = table.source.as_ref().and_then(|source| source.storage.as_ref());
+    let storage = table
+        .source
+        .as_ref()
+        .and_then(|source| source.storage.as_ref());
     let created_at = match storage {
         Some(storage) => storage.created_at.as_deref(),
-        None => provider_names.contains("created_at").then_some("created_at"),
+        None => provider_names
+            .contains("created_at")
+            .then_some("created_at"),
     };
     if let Some(column) = created_at {
         ensure_unique_public_name(&mut public_names, &table.table_name, "created_at")?;
         expressions.push(col(column).alias("created_at"));
     } else if storage.is_some() {
         ensure_unique_public_name(&mut public_names, &table.table_name, "created_at")?;
-        expressions.push(lit(datafusion::scalar::ScalarValue::TimestampMicrosecond(None, Some("UTC".into()))).alias("created_at"));
+        expressions.push(
+            lit(datafusion::scalar::ScalarValue::TimestampMicrosecond(
+                None,
+                Some("UTC".into()),
+            ))
+            .alias("created_at"),
+        );
     }
 
     let mut dataframe = context.read_table(provider).map_err(map_catalog_error)?;
-    if storage.map_or_else(|| provider_names.contains("deleted"), |storage| storage.deletion.is_soft_delete()) {
+    if storage.map_or_else(
+        || provider_names.contains("deleted"),
+        |storage| storage.deletion.is_soft_delete(),
+    ) {
         dataframe = dataframe
             .filter(col("deleted").eq(lit(false)))
             .map_err(map_catalog_error)?;
     }
     if let Some(source) = &table.source {
-        if let Some(crate::catalog::module_tables::table_spec::StorageSpec { row_scope: crate::catalog::module_tables::table_spec::RowScope::Profile { column }, .. }) = &source.storage {
-            dataframe = dataframe.filter(col(column).eq(lit(source.schema_id))).map_err(map_catalog_error)?;
+        if let Some(crate::catalog::module_tables::table_spec::StorageSpec {
+            row_scope: crate::catalog::module_tables::table_spec::RowScope::Profile { column },
+            ..
+        }) = &source.storage
+        {
+            dataframe = dataframe
+                .filter(col(column).eq(lit(source.schema_id)))
+                .map_err(map_catalog_error)?;
         }
     }
     dataframe
@@ -432,23 +535,38 @@ fn ensure_unique_public_name(
     if public_names.insert(column_name.to_string()) {
         Ok(())
     } else {
-        Err(AnalyticsError::FailedPrecondition(crate::i18n::text_args("server-final-76be0c518406", &[("v0", format!("{}", table_name)), ("v1", format!("{}", column_name))])))
+        Err(AnalyticsError::FailedPrecondition(crate::i18n::text_args(
+            "server-final-76be0c518406",
+            &[
+                ("v0", format!("{}", table_name)),
+                ("v1", format!("{}", column_name)),
+            ],
+        )))
     }
 }
 
-pub(crate) fn validate_read_only_query(sql: &str) -> Result<(), AnalyticsError> {
+/// Parses `sql` as exactly one read-only query and returns it, so callers can
+/// inspect the same tree instead of parsing again.
+pub(crate) fn validate_read_only_query(sql: &str) -> Result<Box<Query>, AnalyticsError> {
     if sql.trim().is_empty() {
         return Err(AnalyticsError::InvalidArgument(
             crate::i18n::text("server-final-517a07a36683").to_string(),
         ));
     }
     if sql.len() > MAX_SQL_BYTES {
-        return Err(AnalyticsError::InvalidArgument(crate::i18n::text_args("server-final-da45f15d8929", &[("v0", format!("{}", MAX_SQL_BYTES))])));
+        return Err(AnalyticsError::InvalidArgument(crate::i18n::text_args(
+            "server-final-da45f15d8929",
+            &[("v0", format!("{}", MAX_SQL_BYTES))],
+        )));
     }
 
     let dialect = PostgreSqlDialect {};
-    let mut statements = DFParser::parse_sql_with_dialect(sql, &dialect)
-        .map_err(|error| AnalyticsError::InvalidArgument(crate::i18n::text_args("server-final-09071c90f2b1", &[("detail0", format!("{}", error))])))?;
+    let mut statements = DFParser::parse_sql_with_dialect(sql, &dialect).map_err(|error| {
+        AnalyticsError::InvalidArgument(crate::i18n::text_args(
+            "server-final-09071c90f2b1",
+            &[("detail0", format!("{}", error))],
+        ))
+    })?;
     if statements.len() != 1 {
         return Err(AnalyticsError::InvalidArgument(
             crate::i18n::text("server-final-5ebfa585db47").to_string(),
@@ -464,7 +582,7 @@ pub(crate) fn validate_read_only_query(sql: &str) -> Result<(), AnalyticsError> 
     if query.visit(&mut ReadOnlyQueryVisitor).is_break() {
         return Err(read_only_query_error());
     }
-    Ok(())
+    Ok(query)
 }
 
 struct ReadOnlyQueryVisitor;
@@ -498,9 +616,7 @@ impl Visitor for ReadOnlyQueryVisitor {
 }
 
 fn read_only_query_error() -> AnalyticsError {
-    AnalyticsError::PermissionDenied(
-        crate::i18n::text("server-final-ad9e9233d6fa").to_string(),
-    )
+    AnalyticsError::PermissionDenied(crate::i18n::text("server-final-ad9e9233d6fa").to_string())
 }
 
 fn normalize_max_rows(requested: u32) -> Result<usize, AnalyticsError> {
@@ -509,17 +625,26 @@ fn normalize_max_rows(requested: u32) -> Result<usize, AnalyticsError> {
     }
     let requested = requested as usize;
     if requested > MAX_ROWS {
-        return Err(AnalyticsError::InvalidArgument(crate::i18n::text_args("server-final-324b04c16256", &[("v0", format!("{}", MAX_ROWS))])));
+        return Err(AnalyticsError::InvalidArgument(crate::i18n::text_args(
+            "server-final-324b04c16256",
+            &[("v0", format!("{}", MAX_ROWS))],
+        )));
     }
     Ok(requested)
 }
 
 fn map_catalog_error(error: datafusion::error::DataFusionError) -> AnalyticsError {
-    AnalyticsError::FailedPrecondition(crate::i18n::text_args("server-final-5070656cbb2a", &[("detail0", format!("{}", error))]))
+    AnalyticsError::FailedPrecondition(crate::i18n::text_args(
+        "server-final-5070656cbb2a",
+        &[("detail0", format!("{}", error))],
+    ))
 }
 
 fn map_query_error(error: datafusion::error::DataFusionError) -> AnalyticsError {
-    AnalyticsError::InvalidArgument(crate::i18n::text_args("server-final-c9050b510748", &[("detail0", format!("{}", error))]))
+    AnalyticsError::InvalidArgument(crate::i18n::text_args(
+        "server-final-c9050b510748",
+        &[("detail0", format!("{}", error))],
+    ))
 }
 
 #[cfg(test)]
@@ -534,42 +659,132 @@ mod tests {
     use datafusion::arrow::datatypes::{DataType, Field, Schema};
     use datafusion::arrow::record_batch::RecordBatch;
     use datafusion::datasource::MemTable;
-    use std::collections::HashMap;
     use datafusion::prelude::SessionContext;
+    use std::collections::HashMap;
     use std::sync::Arc;
 
     #[tokio::test]
     async fn viewing_period_filters_source_rows_before_totals_and_discard_restores_them() {
         use datafusion::arrow::array::Date32Array;
-        let schema = Arc::new(Schema::new(vec![Field::new("1", DataType::Date32, true), Field::new("2", DataType::Int64, false)]));
-        let batch = RecordBatch::try_new(Arc::clone(&schema), vec![
-            Arc::new(Date32Array::from(vec![Some(0), Some(1), Some(2), None])) as ArrayRef,
-            Arc::new(Int64Array::from(vec![10, 20, 30, 40])) as ArrayRef,
-        ]).unwrap();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("1", DataType::Date32, true),
+            Field::new("2", DataType::Int64, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![
+                Arc::new(Date32Array::from(vec![Some(0), Some(1), Some(2), None])) as ArrayRef,
+                Arc::new(Int64Array::from(vec![10, 20, 30, 40])) as ArrayRef,
+            ],
+        )
+        .unwrap();
         let source = Arc::new(MemTable::try_new(schema, vec![vec![batch]]).unwrap());
-        let table = AnalyticsTableMetadata { id: 1, table_name: "invoices".into(), physical_schema: "profile".into(), source: None,
-            columns: [("1", "Issued.On", "date"), ("2", "Amount", "integer")].into_iter().map(|(physical, alias, kind)| AnalyticsColumnMetadata {
-                physical_name: physical.into(), display_name: alias.into(), field_type: kind.into(),
-                rounding: common::money::MoneyRounding::None, currency: None, option_aliases: HashMap::new(),
-            }).collect(), links: vec![],
+        let table = AnalyticsTableMetadata {
+            id: 1,
+            table_name: "invoices".into(),
+            physical_schema: "profile".into(),
+            source: None,
+            columns: [("1", "Issued.On", "date"), ("2", "Amount", "integer")]
+                .into_iter()
+                .map(|(physical, alias, kind)| AnalyticsColumnMetadata {
+                    physical_name: physical.into(),
+                    display_name: alias.into(),
+                    field_type: kind.into(),
+                    rounding: common::money::MoneyRounding::None,
+                    currency: None,
+                    option_aliases: HashMap::new(),
+                })
+                .collect(),
+            links: vec![],
         };
         let context = SessionContext::new();
         let original = alias_view(&context, source, &table).unwrap();
-        let filter = super::ViewDateFilter { table: "invoices".into(), column: "Issued.On".into(), start: 1, end: 2 };
+        let filter = super::ViewDateFilter {
+            table: "invoices".into(),
+            column: "Issued.On".into(),
+            start: 1,
+            end: 2,
+        };
         let narrowed = super::date_filtered_view(&context, original.clone(), &filter).unwrap();
         context.register_table("narrowed", narrowed).unwrap();
-        context.register_table("original", original.clone()).unwrap();
+        context
+            .register_table("original", original.clone())
+            .unwrap();
         let sql = "SELECT SUM(\"Amount\") AS total FROM narrowed";
         let batches = context.sql(sql).await.unwrap().collect().await.unwrap();
-        assert_eq!(batches[0].column(0).as_any().downcast_ref::<Int64Array>().unwrap().value(0), 50);
-        let batches = context.sql("SELECT SUM(\"Amount\") AS total FROM original").await.unwrap().collect().await.unwrap();
-        assert_eq!(batches[0].column(0).as_any().downcast_ref::<Int64Array>().unwrap().value(0), 100);
-        let same_day = super::ViewDateFilter { end: 1, ..filter.clone() };
-        context.register_table("same_day", super::date_filtered_view(&context, original.clone(), &same_day).unwrap()).unwrap();
-        let batches = context.sql("SELECT SUM(\"Amount\") FROM same_day").await.unwrap().collect().await.unwrap();
-        assert_eq!(batches[0].column(0).as_any().downcast_ref::<Int64Array>().unwrap().value(0), 20);
-        assert!(super::date_filtered_view(&context, original.clone(), &super::ViewDateFilter { column: "1".into(), ..filter.clone() }).is_err());
-        assert!(super::date_filtered_view(&context, original, &super::ViewDateFilter { column: "Amount".into(), ..filter }).is_err());
+        assert_eq!(
+            batches[0]
+                .column(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .value(0),
+            50
+        );
+        let batches = context
+            .sql("SELECT SUM(\"Amount\") AS total FROM original")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        assert_eq!(
+            batches[0]
+                .column(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .value(0),
+            100
+        );
+        let same_day = super::ViewDateFilter {
+            end: 1,
+            ..filter.clone()
+        };
+        context
+            .register_table(
+                "same_day",
+                super::date_filtered_view(&context, original.clone(), &same_day).unwrap(),
+            )
+            .unwrap();
+        let batches = context
+            .sql("SELECT SUM(\"Amount\") FROM same_day")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        assert_eq!(
+            batches[0]
+                .column(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .value(0),
+            20
+        );
+        assert!(
+            super::date_filtered_view(
+                &context,
+                original.clone(),
+                &super::ViewDateFilter {
+                    column: "1".into(),
+                    ..filter.clone()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            super::date_filtered_view(
+                &context,
+                original,
+                &super::ViewDateFilter {
+                    column: "Amount".into(),
+                    ..filter
+                }
+            )
+            .is_err()
+        );
     }
 
     #[derive(Debug)]
@@ -578,7 +793,11 @@ mod tests {
     #[tonic::async_trait]
     impl datafusion::catalog::TableProvider for SchemaOnlyTable {
         fn schema(&self) -> datafusion::arrow::datatypes::SchemaRef {
-            Arc::new(Schema::new(vec![Field::new("amount", DataType::Int64, false)]))
+            Arc::new(Schema::new(vec![Field::new(
+                "amount",
+                DataType::Int64,
+                false,
+            )]))
         }
 
         fn table_type(&self) -> datafusion::logical_expr::TableType {
@@ -599,14 +818,32 @@ mod tests {
     #[tokio::test]
     async fn report_validation_binds_parameters_and_checks_columns_without_scanning() {
         let context = SessionContext::new();
-        context.register_table("sales", Arc::new(SchemaOnlyTable)).unwrap();
-        let values = HashMap::from([("minimum".into(), datafusion::scalar::ScalarValue::Int64(Some(10)))]);
-        let schema = super::describe_in_context(&context,
-            "SELECT SUM(amount) AS total FROM sales WHERE amount >= CAST($minimum AS BIGINT)", values).await.unwrap();
+        context
+            .register_table("sales", Arc::new(SchemaOnlyTable))
+            .unwrap();
+        let values = HashMap::from([(
+            "minimum".into(),
+            datafusion::scalar::ScalarValue::Int64(Some(10)),
+        )]);
+        let schema = super::describe_in_context(
+            &context,
+            "SELECT SUM(amount) AS total FROM sales WHERE amount >= CAST($minimum AS BIGINT)",
+            values,
+        )
+        .await
+        .unwrap();
         assert_eq!(schema.field(0).name(), "total");
         assert_eq!(schema.field(0).data_type(), &DataType::Int64);
-        assert!(super::describe_in_context(&context, "SELECT missing FROM sales", HashMap::new()).await.is_err());
-        assert!(super::describe_in_context(&context, "DELETE FROM sales", HashMap::new()).await.is_err());
+        assert!(
+            super::describe_in_context(&context, "SELECT missing FROM sales", HashMap::new())
+                .await
+                .is_err()
+        );
+        assert!(
+            super::describe_in_context(&context, "DELETE FROM sales", HashMap::new())
+                .await
+                .is_err()
+        );
     }
 
     #[test]
@@ -646,47 +883,80 @@ mod tests {
 
     #[tokio::test]
     async fn registered_analytics_view_enforces_profile_scope_and_column_allowlist() {
-        use crate::catalog::shared::table_source::TableSource;
         use crate::catalog::module_tables::table_spec::*;
+        use crate::catalog::shared::table_source::TableSource;
         let schema = Arc::new(Schema::new(vec![
             Field::new("id", DataType::Int64, false),
             Field::new("schema_id", DataType::Int64, false),
             Field::new("title", DataType::Utf8, false),
             Field::new("output", DataType::Utf8, false),
         ]));
-        let batch = RecordBatch::try_new(Arc::clone(&schema), vec![
-            Arc::new(Int64Array::from(vec![1, 2])) as ArrayRef,
-            Arc::new(Int64Array::from(vec![10, 20])) as ArrayRef,
-            Arc::new(StringArray::from(vec!["Mine", "Other profile"])) as ArrayRef,
-            Arc::new(StringArray::from(vec!["private output", "other output"])) as ArrayRef,
-        ]).unwrap();
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![
+                Arc::new(Int64Array::from(vec![1, 2])) as ArrayRef,
+                Arc::new(Int64Array::from(vec![10, 20])) as ArrayRef,
+                Arc::new(StringArray::from(vec!["Mine", "Other profile"])) as ArrayRef,
+                Arc::new(StringArray::from(vec!["private output", "other output"])) as ArrayRef,
+            ],
+        )
+        .unwrap();
         let provider = Arc::new(MemTable::try_new(schema, vec![vec![batch]]).unwrap());
         let table = AnalyticsTableMetadata {
-            id: 7, table_name: "archive".into(), physical_schema: "first".into(),
+            id: 7,
+            table_name: "archive".into(),
+            physical_schema: "first".into(),
             source: Some(TableSource {
-                schema_id: 10, schema: "first".into(), relation: "archive".into(),
+                schema_id: 10,
+                schema: "first".into(),
+                relation: "archive".into(),
                 storage: Some(StorageSpec {
-                    schema: "public".into(), relation: "document_archive".into(),
+                    schema: "public".into(),
+                    relation: "document_archive".into(),
                     columns: vec![ColumnSpec::new("title", ColumnType::Text)],
-                    row_scope: RowScope::Profile { column: "schema_id".into() },
+                    row_scope: RowScope::Profile {
+                        column: "schema_id".into(),
+                    },
                     row_writes: RowWritePolicy::Module,
                     links: Vec::new(),
                     projections: Vec::new(),
-                    deletion: DeletionPolicy::None, history: HistoryPolicy::CurrentOnly,
-                    navigation: NavigationPolicy::Direct, created_at: None,
+                    deletion: DeletionPolicy::None,
+                    history: HistoryPolicy::CurrentOnly,
+                    navigation: NavigationPolicy::Direct,
+                    created_at: None,
                 }),
             }),
             columns: vec![AnalyticsColumnMetadata {
-                physical_name: "title".into(), display_name: "Document label".into(), field_type: "TEXT".into(),
-                rounding: common::money::MoneyRounding::None, currency: None, option_aliases: HashMap::new(),
+                physical_name: "title".into(),
+                display_name: "Document label".into(),
+                field_type: "TEXT".into(),
+                rounding: common::money::MoneyRounding::None,
+                currency: None,
+                option_aliases: HashMap::new(),
             }],
             links: Vec::new(),
         };
         let context = SessionContext::new();
-        context.register_table("archive", alias_view(&context, provider, &table).unwrap()).unwrap();
-        let batches = context.sql("SELECT \"Document label\", created_at FROM archive").await.unwrap().collect().await.unwrap();
+        context
+            .register_table("archive", alias_view(&context, provider, &table).unwrap())
+            .unwrap();
+        let batches = context
+            .sql("SELECT \"Document label\", created_at FROM archive")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
         assert_eq!(batches.iter().map(RecordBatch::num_rows).sum::<usize>(), 1);
-        assert_eq!(batches[0].column(0).as_any().downcast_ref::<StringArray>().unwrap().value(0), "Mine");
+        assert_eq!(
+            batches[0]
+                .column(0)
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .unwrap()
+                .value(0),
+            "Mine"
+        );
         assert_eq!(batches[0].column(1).null_count(), 1);
         assert!(context.sql("SELECT schema_id FROM archive").await.is_err());
         assert!(context.sql("SELECT output FROM archive").await.is_err());
@@ -771,10 +1041,7 @@ mod tests {
                 field_type: "Text".to_string(),
                 rounding: common::money::MoneyRounding::None,
                 currency: None,
-                option_aliases: HashMap::from([(
-                    "draft".to_string(),
-                    "Rozpracované".to_string(),
-                )]),
+                option_aliases: HashMap::from([("draft".to_string(), "Rozpracované".to_string())]),
             }],
             links: Vec::new(),
         };

@@ -1,9 +1,10 @@
 // src/table_validation/grpc.rs
+use crate::auth::rbac;
 use crate::table_validation::config::{
     apply_field_validation_patch, deserialize_field_validation, empty_field_validation,
     has_meaningful_validation, merge_reusable_validations, serialize_field_validation,
-    validate_and_normalize_field_validation,
-    validate_and_normalize_reusable_validation, validate_field_keys_exist,
+    validate_and_normalize_field_validation, validate_and_normalize_reusable_validation,
+    validate_field_keys_exist,
 };
 use crate::table_validation::repo;
 use common::proto::komp_ac::table_validation::validation_set_rule_item::Source as ValidationSetRuleItemSource;
@@ -19,7 +20,6 @@ use common::proto::komp_ac::table_validation::{
     ValidationSetDefinition, ValidationSetRuleItem,
     table_validation_service_server::TableValidationService,
 };
-use crate::auth::rbac;
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use tonic::{Request, Response, Status};
@@ -37,7 +37,11 @@ async fn resolve_data_key(
         .await
         .map_err(|e| crate::error::internal(format!("Column mapping lookup failed: {e:#}")))?
         .ok_or_else(|| {
-            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-afd1de5bf1f0", &[("v0", format!("{}", alias))])
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-afd1de5bf1f0",
+                &[("v0", format!("{}", alias))],
+            )
         })
 }
 
@@ -65,17 +69,15 @@ impl TableValidationService for TableValidationSvc {
         }
         let req = req.into_inner();
 
-        let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
-            .await?;
+        let table_def_id =
+            repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name).await?;
 
         let rules = repo::get_validations(&self.db, table_def_id)
             .await
             .map_err(|e| crate::error::internal(format!("Failed to fetch rules: {:#}", e)))?;
-        let option_aliases = crate::catalog::shared::option_aliases::load_output_aliases(
-            &self.db,
-            table_def_id,
-        )
-        .await?;
+        let option_aliases =
+            crate::catalog::shared::option_aliases::load_output_aliases(&self.db, table_def_id)
+                .await?;
 
         let mut fields_out = Vec::new();
         for r in rules {
@@ -114,23 +116,24 @@ impl TableValidationService for TableValidationSvc {
     ) -> Result<Response<UpdateFieldValidationResponse>, Status> {
         rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let req = req.into_inner();
-        let update_mask = req.update_mask.as_ref().ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-6863a00ac56b"))?;
+        let update_mask = req.update_mask.as_ref().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-6863a00ac56b")
+        })?;
 
-        let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(&self.db).await;
+        let schema_change =
+            crate::catalog::shared::read_plan_cache::begin_schema_change(&self.db).await;
         let mut tx = self.db.begin().await.map_err(crate::error::internal)?;
 
-        let table_def_id = repo::get_table_def_id(&mut *tx, &req.profile_name, &req.table_name)
-            .await?;
+        let table_def_id =
+            repo::get_table_def_id(&mut *tx, &req.profile_name, &req.table_name).await?;
         repo::lock_table(&mut tx, table_def_id).await?;
         let stored_data_key = resolve_data_key(&mut *tx, table_def_id, &req.data_key).await?;
 
         if let Some(mut validation) = req.validation {
             validation.data_key = req.data_key.clone();
-            let option_aliases = crate::catalog::shared::option_aliases::load_output_aliases(
-                &mut *tx,
-                table_def_id,
-            )
-            .await?;
+            let option_aliases =
+                crate::catalog::shared::option_aliases::load_output_aliases(&mut *tx, table_def_id)
+                    .await?;
             crate::catalog::shared::option_aliases::resolve_validation_alias_inputs(
                 &mut validation,
                 &option_aliases,
@@ -139,7 +142,11 @@ impl TableValidationService for TableValidationSvc {
                 .await
                 .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?
             {
-                return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-23ce83ff88a8", &[("v0", format!("{}", req.data_key))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::FailedPrecondition,
+                    "server-template-23ce83ff88a8",
+                    &[("v0", format!("{}", req.data_key))],
+                ));
             }
 
             let required_selected = update_mask.paths.iter().any(|path| path == "required");
@@ -159,11 +166,10 @@ impl TableValidationService for TableValidationSvc {
                 .transpose()
                 .map_err(|e| crate::error::internal(format!("Invalid stored validation: {e:#}")))?;
                 let current = match current_config {
-                    Some(config) => deserialize_field_validation(
-                        stored_data_key.clone(),
-                        config,
-                    )
-                    .map_err(|e| crate::error::internal(format!("Invalid stored validation: {e:#}")))?,
+                    Some(config) => deserialize_field_validation(stored_data_key.clone(), config)
+                        .map_err(|e| {
+                        crate::error::internal(format!("Invalid stored validation: {e:#}"))
+                    })?,
                     None => empty_field_validation(stored_data_key.clone()),
                 };
                 apply_field_validation_patch(current, validation, &update_mask.paths)?
@@ -180,17 +186,39 @@ impl TableValidationService for TableValidationSvc {
             let mut stored_validation = validation.clone();
             stored_validation.data_key = stored_data_key.clone();
             repo::store_field_validation(
-                &mut tx, table_def_id, &stored_data_key, stored_validation,
-                if required_selected { repo::RequiredSettingSource::User } else { repo::RequiredSettingSource::Unchanged }, None,
-            ).await?;
-            schema_change.commit(tx).await.map_err(crate::error::internal)?;
+                &mut tx,
+                table_def_id,
+                &stored_data_key,
+                stored_validation,
+                if required_selected {
+                    repo::RequiredSettingSource::User
+                } else {
+                    repo::RequiredSettingSource::Unchanged
+                },
+                None,
+            )
+            .await?;
+            schema_change
+                .commit(tx)
+                .await
+                .map_err(crate::error::internal)?;
 
             Ok(Response::new(UpdateFieldValidationResponse {
                 success: true,
-                message: crate::i18n::text_args("server-final-0194fa678dcb", &[("v0", format!("{}", req.profile_name)), ("v1", format!("{}", req.table_name)), ("v2", format!("{}", req.data_key))]),
+                message: crate::i18n::text_args(
+                    "server-final-0194fa678dcb",
+                    &[
+                        ("v0", format!("{}", req.profile_name)),
+                        ("v1", format!("{}", req.table_name)),
+                        ("v2", format!("{}", req.data_key)),
+                    ],
+                ),
             }))
         } else {
-            Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-72efeb0344f9"))
+            Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-72efeb0344f9",
+            ))
         }
     }
 
@@ -201,29 +229,40 @@ impl TableValidationService for TableValidationSvc {
         rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let req = req.into_inner();
 
-        let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(&self.db).await;
+        let schema_change =
+            crate::catalog::shared::read_plan_cache::begin_schema_change(&self.db).await;
         let mut tx = self.db.begin().await.map_err(crate::error::internal)?;
 
-        let table_def_id = repo::get_table_def_id(&mut *tx, &req.profile_name, &req.table_name)
-            .await?;
+        let table_def_id =
+            repo::get_table_def_id(&mut *tx, &req.profile_name, &req.table_name).await?;
         repo::lock_table(&mut tx, table_def_id).await?;
 
         if repo::has_locked_field_validations(&mut *tx, table_def_id)
             .await
             .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?
         {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-bb262b9cdf82"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-bb262b9cdf82",
+            ));
         }
 
         let mut seen = HashSet::new();
         let mut keys = Vec::with_capacity(req.fields.len());
         for field in &req.fields {
             if field.data_key.trim().is_empty() {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4e525c030d3f"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-4e525c030d3f",
+                ));
             }
 
             if !seen.insert(common::alias::canonical_alias(&field.data_key)) {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-804d67241f72", &[("v0", format!("{}", field.data_key))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-804d67241f72",
+                    &[("v0", format!("{}", field.data_key))],
+                ));
             }
 
             keys.push(field.data_key.clone());
@@ -232,11 +271,9 @@ impl TableValidationService for TableValidationSvc {
         validate_field_keys_exist(&mut *tx, table_def_id, keys).await?;
 
         let mut normalized_fields = Vec::with_capacity(req.fields.len());
-        let option_aliases = crate::catalog::shared::option_aliases::load_output_aliases(
-            &mut *tx,
-            table_def_id,
-        )
-        .await?;
+        let option_aliases =
+            crate::catalog::shared::option_aliases::load_output_aliases(&mut *tx, table_def_id)
+                .await?;
         for mut field in req.fields {
             let data_key = field.data_key.clone();
             crate::catalog::shared::option_aliases::resolve_validation_alias_inputs(
@@ -244,13 +281,9 @@ impl TableValidationService for TableValidationSvc {
                 &option_aliases,
             )?;
             let stored_data_key = resolve_data_key(&mut *tx, table_def_id, &data_key).await?;
-            let mut normalized = validate_and_normalize_field_validation(
-                &mut *tx,
-                table_def_id,
-                &data_key,
-                field,
-            )
-            .await?;
+            let mut normalized =
+                validate_and_normalize_field_validation(&mut *tx, table_def_id, &data_key, field)
+                    .await?;
             normalized.data_key = stored_data_key.clone();
             normalized_fields.push((stored_data_key, normalized));
         }
@@ -267,16 +300,37 @@ impl TableValidationService for TableValidationSvc {
         }
         for (stored_data_key, field) in normalized_fields {
             repo::store_field_validation(
-                &mut tx, table_def_id, &stored_data_key, field, repo::RequiredSettingSource::User, None,
-            ).await?;
+                &mut tx,
+                table_def_id,
+                &stored_data_key,
+                field,
+                repo::RequiredSettingSource::User,
+                None,
+            )
+            .await?;
         }
-        sqlx::query("DELETE FROM table_validation_rules WHERE table_def_id = $1 AND data_key = ANY($2)")
-            .bind(table_def_id).bind(removed).execute(&mut *tx).await.map_err(crate::error::internal)?;
-        schema_change.commit(tx).await.map_err(crate::error::internal)?;
+        sqlx::query(
+            "DELETE FROM table_validation_rules WHERE table_def_id = $1 AND data_key = ANY($2)",
+        )
+        .bind(table_def_id)
+        .bind(removed)
+        .execute(&mut *tx)
+        .await
+        .map_err(crate::error::internal)?;
+        schema_change
+            .commit(tx)
+            .await
+            .map_err(crate::error::internal)?;
 
         Ok(Response::new(ReplaceTableValidationResponse {
             success: true,
-            message: crate::i18n::text_args("server-final-9787aadd4c49", &[("v0", format!("{}", req.profile_name)), ("v1", format!("{}", req.table_name))]),
+            message: crate::i18n::text_args(
+                "server-final-9787aadd4c49",
+                &[
+                    ("v0", format!("{}", req.profile_name)),
+                    ("v1", format!("{}", req.table_name)),
+                ],
+            ),
         }))
     }
 
@@ -286,13 +340,13 @@ impl TableValidationService for TableValidationSvc {
     ) -> Result<Response<UpsertValidationRuleResponse>, Status> {
         rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let req = req.into_inner();
-        let rule = req
-            .rule
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-23e7c0a28103"))?;
+        let rule = req.rule.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-23e7c0a28103")
+        })?;
         let name = normalize_name(&rule.name, "Validation rule name")?;
-        let validation = rule
-            .validation
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-17f3375b1b65"))?;
+        let validation = rule.validation.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-17f3375b1b65")
+        })?;
         let validation = validate_and_normalize_reusable_validation(validation)?;
         let json_value = serialize_field_validation(&validation)?;
 
@@ -302,7 +356,10 @@ impl TableValidationService for TableValidationSvc {
 
         Ok(Response::new(UpsertValidationRuleResponse {
             success: true,
-            message: crate::i18n::text_args("server-final-c23550f06e81", &[("v0", format!("{}", name))]),
+            message: crate::i18n::text_args(
+                "server-final-c23550f06e81",
+                &[("v0", format!("{}", name))],
+            ),
         }))
     }
 
@@ -313,9 +370,9 @@ impl TableValidationService for TableValidationSvc {
         rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let _req = req.into_inner();
 
-        let rows = repo::list_reusable_rules(&self.db)
-            .await
-            .map_err(|e| crate::error::internal(format!("Failed to fetch validation rules: {e:#}")))?;
+        let rows = repo::list_reusable_rules(&self.db).await.map_err(|e| {
+            crate::error::internal(format!("Failed to fetch validation rules: {e:#}"))
+        })?;
 
         let mut rules = Vec::with_capacity(rows.len());
         for row in rows {
@@ -358,9 +415,9 @@ impl TableValidationService for TableValidationSvc {
     ) -> Result<Response<UpsertValidationSetResponse>, Status> {
         rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let req = req.into_inner();
-        let set = req
-            .set
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-844430312a69"))?;
+        let set = req.set.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-844430312a69")
+        })?;
         let name = normalize_name(&set.name, "Validation set name")?;
         let items = normalize_set_items(set.rule_items)?;
 
@@ -375,7 +432,10 @@ impl TableValidationService for TableValidationSvc {
 
         Ok(Response::new(UpsertValidationSetResponse {
             success: true,
-            message: crate::i18n::text_args("server-final-57cdf3108715", &[("v0", format!("{}", name))]),
+            message: crate::i18n::text_args(
+                "server-final-57cdf3108715",
+                &[("v0", format!("{}", name))],
+            ),
         }))
     }
 
@@ -386,9 +446,9 @@ impl TableValidationService for TableValidationSvc {
         rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let _req = req.into_inner();
 
-        let rows = repo::list_validation_sets(&self.db)
-            .await
-            .map_err(|e| crate::error::internal(format!("Failed to fetch validation sets: {e:#}")))?;
+        let rows = repo::list_validation_sets(&self.db).await.map_err(|e| {
+            crate::error::internal(format!("Failed to fetch validation sets: {e:#}"))
+        })?;
 
         let mut sets = Vec::with_capacity(rows.len());
         for row in rows {
@@ -427,11 +487,12 @@ impl TableValidationService for TableValidationSvc {
         rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let req = req.into_inner();
 
-        let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(&self.db).await;
+        let schema_change =
+            crate::catalog::shared::read_plan_cache::begin_schema_change(&self.db).await;
         let mut tx = self.db.begin().await.map_err(crate::error::internal)?;
 
-        let table_def_id = repo::get_table_def_id(&mut *tx, &req.profile_name, &req.table_name)
-            .await?;
+        let table_def_id =
+            repo::get_table_def_id(&mut *tx, &req.profile_name, &req.table_name).await?;
         repo::lock_table(&mut tx, table_def_id).await?;
         let set_name = normalize_name(&req.set_name, "Validation set name")?;
         let stored_data_key = resolve_data_key(&mut *tx, table_def_id, &req.data_key).await?;
@@ -440,7 +501,11 @@ impl TableValidationService for TableValidationSvc {
             .await
             .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?
         {
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-23ce83ff88a8", &[("v0", format!("{}", req.data_key))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-23ce83ff88a8",
+                &[("v0", format!("{}", req.data_key))],
+            ));
         }
 
         let set = repo::get_validation_set(&mut *tx, &set_name)
@@ -462,23 +527,38 @@ impl TableValidationService for TableValidationSvc {
         let mut stored_validation = validation.clone();
         stored_validation.data_key = stored_data_key.clone();
         repo::store_field_validation(
-            &mut tx, table_def_id, &stored_data_key, stored_validation, repo::RequiredSettingSource::User, None,
-        ).await?;
-
-        let option_aliases = crate::catalog::shared::option_aliases::load_output_aliases(
-            &mut *tx,
+            &mut tx,
             table_def_id,
+            &stored_data_key,
+            stored_validation,
+            repo::RequiredSettingSource::User,
+            None,
         )
         .await?;
+
+        let option_aliases =
+            crate::catalog::shared::option_aliases::load_output_aliases(&mut *tx, table_def_id)
+                .await?;
         let mut public_validation = validation;
         crate::catalog::shared::option_aliases::expose_validation_aliases(
             &mut public_validation,
             &option_aliases,
         );
-        schema_change.commit(tx).await.map_err(crate::error::internal)?;
+        schema_change
+            .commit(tx)
+            .await
+            .map_err(crate::error::internal)?;
         Ok(Response::new(ApplyValidationSetResponse {
             success: true,
-            message: crate::i18n::text_args("server-final-aabdf5634827", &[("v0", format!("{}", set_name)), ("v1", format!("{}", req.profile_name)), ("v2", format!("{}", req.table_name)), ("v3", format!("{}", req.data_key))]),
+            message: crate::i18n::text_args(
+                "server-final-aabdf5634827",
+                &[
+                    ("v0", format!("{}", set_name)),
+                    ("v1", format!("{}", req.profile_name)),
+                    ("v2", format!("{}", req.table_name)),
+                    ("v3", format!("{}", req.data_key)),
+                ],
+            ),
             validation: Some(public_validation),
         }))
     }
@@ -490,11 +570,12 @@ impl TableValidationService for TableValidationSvc {
         rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let req = req.into_inner();
 
-        let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(&self.db).await;
+        let schema_change =
+            crate::catalog::shared::read_plan_cache::begin_schema_change(&self.db).await;
         let mut tx = self.db.begin().await.map_err(crate::error::internal)?;
 
-        let table_def_id = repo::get_table_def_id(&mut *tx, &req.profile_name, &req.table_name)
-            .await?;
+        let table_def_id =
+            repo::get_table_def_id(&mut *tx, &req.profile_name, &req.table_name).await?;
         repo::lock_table(&mut tx, table_def_id).await?;
         let stored_data_key = resolve_data_key(&mut *tx, table_def_id, &req.data_key).await?;
 
@@ -505,7 +586,8 @@ impl TableValidationService for TableValidationSvc {
         ).bind(table_def_id).bind(&stored_data_key).fetch_optional(&mut *tx).await.map_err(crate::error::internal)?;
         if !stored.as_ref().is_some_and(|(_, locked)| *locked) {
             let mut validation = if let Some((config, _)) = stored {
-                deserialize_field_validation(stored_data_key.clone(), config).map_err(crate::error::internal)?
+                deserialize_field_validation(stored_data_key.clone(), config)
+                    .map_err(crate::error::internal)?
             } else {
                 let (field_type, required): (String, bool) = sqlx::query_as(
                     "SELECT column_meta.field_type, (column_spec->>'required')::boolean
@@ -513,18 +595,38 @@ impl TableValidationService for TableValidationSvc {
                      CROSS JOIN LATERAL jsonb_array_elements(definition.columns) AS columns(column_spec)
                      WHERE definition.id = $1 AND column_meta.physical_name = $2 AND column_spec->>'name' = column_meta.display_name",
                 ).bind(table_def_id).bind(&stored_data_key).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
-                crate::table_validation::config::default_field_validation(stored_data_key.clone(), &field_type, required)
+                crate::table_validation::config::default_field_validation(
+                    stored_data_key.clone(),
+                    &field_type,
+                    required,
+                )
             };
             validation.locked = true;
             repo::store_field_validation(
-                &mut tx, table_def_id, &stored_data_key, validation, repo::RequiredSettingSource::Unchanged, None,
-            ).await?;
+                &mut tx,
+                table_def_id,
+                &stored_data_key,
+                validation,
+                repo::RequiredSettingSource::Unchanged,
+                None,
+            )
+            .await?;
         }
-        schema_change.commit(tx).await.map_err(crate::error::internal)?;
+        schema_change
+            .commit(tx)
+            .await
+            .map_err(crate::error::internal)?;
 
         Ok(Response::new(LockFieldValidationResponse {
             success: true,
-            message: crate::i18n::text_args("server-final-b4e1aedda45c", &[("v0", format!("{}", req.profile_name)), ("v1", format!("{}", req.table_name)), ("v2", format!("{}", req.data_key))]),
+            message: crate::i18n::text_args(
+                "server-final-b4e1aedda45c",
+                &[
+                    ("v0", format!("{}", req.profile_name)),
+                    ("v1", format!("{}", req.table_name)),
+                    ("v2", format!("{}", req.data_key)),
+                ],
+            ),
         }))
     }
 }
@@ -532,7 +634,11 @@ impl TableValidationService for TableValidationSvc {
 fn normalize_name(value: &str, label: &str) -> Result<String, Status> {
     let name = value.trim().to_string();
     if name.is_empty() {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-771394918cac", &[("v0", format!("{}", label))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-771394918cac",
+            &[("v0", format!("{}", label))],
+        ));
     }
 
     Ok(name)
@@ -542,7 +648,10 @@ fn normalize_set_items(
     rule_items: Vec<ValidationSetRuleItem>,
 ) -> Result<Vec<ValidationSetItemDraft>, Status> {
     if rule_items.is_empty() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6d3e7c5b80ed"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-6d3e7c5b80ed",
+        ));
     }
 
     let mut items = Vec::with_capacity(rule_items.len());
@@ -550,24 +659,35 @@ fn normalize_set_items(
     let mut seen_global_ids = HashSet::new();
 
     for item in rule_items {
-        let source = item
-            .source
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-f1732b8ea09d"))?;
+        let source = item.source.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-f1732b8ea09d")
+        })?;
 
         match source {
             ValidationSetRuleItemSource::GlobalRuleName(rule_name) => {
                 let rule_name = normalize_name(&rule_name, "Validation rule name")?;
                 if !seen_global_names.insert(rule_name.clone()) {
-                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-0a2b63a4f258", &[("v0", format!("{}", rule_name))]));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-0a2b63a4f258",
+                        &[("v0", format!("{}", rule_name))],
+                    ));
                 }
                 items.push(ValidationSetItemDraft::GlobalRuleName(rule_name));
             }
             ValidationSetRuleItemSource::GlobalRuleId(rule_id) => {
                 if rule_id <= 0 {
-                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-49f9a2937b7d"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-49f9a2937b7d",
+                    ));
                 }
                 if !seen_global_ids.insert(rule_id) {
-                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-2ff69ae2740a", &[("v0", format!("{}", rule_id))]));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-2ff69ae2740a",
+                        &[("v0", format!("{}", rule_id))],
+                    ));
                 }
                 items.push(ValidationSetItemDraft::GlobalRuleId(rule_id));
             }
@@ -659,11 +779,19 @@ fn resolve_set_item_validations(
                 .get(rule_name)
                 .cloned()
                 .ok_or_else(|| {
-                    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-7c1c45fca341", &[("v0", format!("{}", rule_name))])
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-7c1c45fca341",
+                        &[("v0", format!("{}", rule_name))],
+                    )
                 }),
             ValidationSetItemDraft::GlobalRuleId(rule_id) => {
                 available_rules.by_id.get(rule_id).cloned().ok_or_else(|| {
-                    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-66daa595d5f5", &[("v0", format!("{}", rule_id))])
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-66daa595d5f5",
+                        &[("v0", format!("{}", rule_id))],
+                    )
                 })
             }
             ValidationSetItemDraft::InlineRule { validation, .. } => Ok(validation.clone()),

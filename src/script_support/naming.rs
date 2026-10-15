@@ -23,15 +23,16 @@
 
 use std::collections::HashMap;
 
+use crate::catalog::shared::row_data::ColumnNames;
 use sqlx::{Postgres, Row, Transaction};
 use steel::compiler::passes::VisitorMutUnitRef;
 use steel::parser::ast::{ExprKind, List, Quote};
 use steel::parser::parser::Parser;
 use tonic::Status;
-use crate::catalog::shared::row_data::ColumnNames;
 
 use crate::script_support::database_calls::{ArgumentRole, nested_expressions_start_at, roles_of};
 use crate::script_support::link_resolution::LinkResolver;
+use crate::script_support::source_edit::{SourceEdit, apply_edits};
 
 /// Every column name in one profile, plus the links of the table a script
 /// belongs to.
@@ -60,7 +61,9 @@ impl ScriptNaming {
         .bind(schema_id)
         .fetch_all(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to load column names: {}", error)))?;
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to load column names: {}", error))
+        })?;
 
         let mut by_table: HashMap<String, ColumnNames> = HashMap::new();
         for row in rows {
@@ -94,7 +97,11 @@ impl ScriptNaming {
             .and_then(|columns| columns.physical(alias).ok())
             .map(str::to_string)
             .ok_or_else(|| {
-                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-82dba91f7063", &[("v0", format!("{}", table)), ("v1", format!("{}", alias))])
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-82dba91f7063",
+                    &[("v0", format!("{}", table)), ("v1", format!("{}", alias))],
+                )
             })
     }
 
@@ -169,11 +176,16 @@ impl ScriptNaming {
 
     fn rewrite(&self, script: &str, direction: Direction) -> Result<String, Status> {
         let expressions = Parser::parse(script).map_err(|error| {
-            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-feee6d9dd0c0", &[("detail0", format!("{}", error))])
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-feee6d9dd0c0",
+                &[("detail0", format!("{}", error))],
+            )
         })?;
 
         let mut collector = EditCollector {
             naming: self,
+            source: script,
             direction,
             edits: Vec::new(),
             error: None,
@@ -183,7 +195,8 @@ impl ScriptNaming {
         }
         match collector.error {
             Some(error) => Err(error),
-            None => Ok(splice(script, collector.edits)),
+            None => apply_edits(script, collector.edits)
+                .map_err(|error| crate::error::internal(error.to_string())),
         }
     }
 
@@ -218,8 +231,9 @@ impl ScriptNaming {
 /// does, because quoted data is not code.
 struct EditCollector<'a> {
     naming: &'a ScriptNaming,
+    source: &'a str,
     direction: Direction,
-    edits: Vec<Edit>,
+    edits: Vec<SourceEdit>,
     error: Option<Status>,
 }
 
@@ -234,9 +248,13 @@ impl EditCollector<'_> {
             return;
         }
         for (index, role) in &call.named_columns {
-            let noted = literal_at(list, *index).and_then(|(written, span)| {
+            let noted = literal_at(list, *index).and_then(|(written, (start, end))| {
                 let replacement = self.naming.rename(list, *role, &written, self.direction)?;
-                Ok(Edit { span, replacement })
+                Ok(SourceEdit {
+                    start,
+                    end,
+                    replacement: requote(self.source.get(start..end), &replacement),
+                })
             });
             match noted {
                 Ok(edit) => self.edits.push(edit),
@@ -254,7 +272,9 @@ impl<'a> VisitorMutUnitRef<'a> for EditCollector<'_> {
         if self.error.is_some() {
             return;
         }
-        if let Some(function) = list.first_ident().map(|identifier| identifier.resolve().to_string())
+        if let Some(function) = list
+            .first_ident()
+            .map(|identifier| identifier.resolve().to_string())
         {
             if let Some(first_nested) = nested_expressions_start_at(&function) {
                 self.note_call(list, &function);
@@ -288,13 +308,6 @@ enum Direction {
     ToDisplay,
 }
 
-/// One source range and what belongs there instead.
-#[derive(Debug, Clone)]
-struct Edit {
-    span: (usize, usize),
-    replacement: String,
-}
-
 /// The literal text of an argument and the source range it occupies.
 ///
 /// The range covers the quotes as written, so the replacement is re-quoted the
@@ -304,9 +317,7 @@ fn literal_at(list: &List, index: usize) -> Result<(String, (usize, usize)), Sta
         Status::invalid_argument(crate::i18n::text("server-extra-80c6de87ddaa").to_string())
     })?;
     let written = argument.to_string_literal().ok_or_else(|| {
-        Status::invalid_argument(
-            crate::i18n::text("server-extra-440218e966cb").to_string(),
-        )
+        Status::invalid_argument(crate::i18n::text("server-extra-440218e966cb").to_string())
     })?;
     let ExprKind::Atom(atom) = argument else {
         return Err(crate::error::internal("A string literal is not an atom"));
@@ -315,35 +326,20 @@ fn literal_at(list: &List, index: usize) -> Result<(String, (usize, usize)), Sta
     Ok((written, span))
 }
 
-/// Rebuilds the script with the noted ranges replaced.
-///
-/// Every byte outside a range is copied, so whatever the parser did not point
-/// at cannot change -- which is what makes a comment safe.
-fn splice(source: &str, mut edits: Vec<Edit>) -> String {
-    edits.sort_by_key(|edit| edit.span.0);
-
-    let mut out = String::with_capacity(source.len());
-    let mut cursor = 0;
-    for edit in edits {
-        let (start, end) = edit.span;
-        if start < cursor {
-            continue;
+/// The replacement text for a literal's range. The parser's range takes in
+/// the quotes, so they are put back exactly as they were found.
+fn requote(written: Option<&str>, replacement: &str) -> String {
+    match written {
+        Some(written)
+            if written.len() >= 2 && written.starts_with('"') && written.ends_with('"') =>
+        {
+            format!(
+                "\"{}\"",
+                replacement.replace('\\', "\\\\").replace('"', "\\\"")
+            )
         }
-        out.push_str(&source[cursor..start]);
-        // The parser's range takes in the quotes, so they are put back exactly
-        // as they were found.
-        let written = &source[start..end];
-        if written.starts_with('"') && written.ends_with('"') && written.len() >= 2 {
-            out.push('"');
-            out.push_str(&edit.replacement.replace('\\', "\\\\").replace('"', "\\\""));
-            out.push('"');
-        } else {
-            out.push_str(&edit.replacement);
-        }
-        cursor = end;
+        _ => replacement.to_string(),
     }
-    out.push_str(&source[cursor..]);
-    out
 }
 
 #[cfg(test)]
@@ -389,10 +385,16 @@ mod tests {
         assert_eq!(stored, r#"(has-var? "3")"#);
         assert_eq!(names.to_alias(&stored).unwrap(), public);
         let present = crate::steel::builtins::functions::SteelContext::new(
-            HashMap::new(), HashMap::new(), std::collections::HashSet::from(["3".to_string()]), None,
+            HashMap::new(),
+            HashMap::new(),
+            std::collections::HashSet::from(["3".to_string()]),
+            None,
         );
         let absent = crate::steel::builtins::functions::SteelContext::new(
-            HashMap::new(), HashMap::new(), std::collections::HashSet::new(), None,
+            HashMap::new(),
+            HashMap::new(),
+            std::collections::HashSet::new(),
+            None,
         );
         assert!(present.has_variable("3"));
         assert!(!absent.has_variable("3"));
@@ -401,9 +403,21 @@ mod tests {
             assert!(names.to_display(&script).is_err());
             assert!(names.to_stored(&script).is_err());
         }
-        assert!(names.to_stored(r#"(has-var? (string-append "to" "tal"))"#).is_err());
-        names.by_table.get_mut("faktura").unwrap().insert("3", "4").unwrap();
-        assert_eq!(names.to_stored(r#"(has-var? "3")"#).unwrap(), r#"(has-var? "4")"#);
+        assert!(
+            names
+                .to_stored(r#"(has-var? (string-append "to" "tal"))"#)
+                .is_err()
+        );
+        names
+            .by_table
+            .get_mut("faktura")
+            .unwrap()
+            .insert("3", "4")
+            .unwrap();
+        assert_eq!(
+            names.to_stored(r#"(has-var? "3")"#).unwrap(),
+            r#"(has-var? "4")"#
+        );
     }
 
     #[test]
@@ -474,7 +488,10 @@ mod tests {
         ] {
             let stored = naming.to_stored(written).expect("stores");
             let shown = naming.to_alias(&stored).expect("shows");
-            assert_eq!(shown, written, "a stored script has to read back as written");
+            assert_eq!(
+                shown, written,
+                "a stored script has to read back as written"
+            );
         }
     }
 
@@ -491,7 +508,8 @@ mod tests {
     /// like a call is not one.
     #[test]
     fn a_line_comment_is_never_touched() {
-        let script = "; (steel_get_column \"nesmysl\" \"nic\")\n(steel_get_column \"dodavatel\" \"meno\")";
+        let script =
+            "; (steel_get_column \"nesmysl\" \"nic\")\n(steel_get_column \"dodavatel\" \"meno\")";
 
         let stored = naming()
             .to_stored(script)

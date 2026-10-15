@@ -23,8 +23,7 @@ impl DumpConfig {
             .unwrap_or_else(|| "pg_restore".to_string());
         Self {
             dump_binary: std::env::var("PG_DUMP_BIN").unwrap_or(default_dump),
-            restore_binary: std::env::var("PG_RESTORE_BIN")
-                .unwrap_or(default_restore),
+            restore_binary: std::env::var("PG_RESTORE_BIN").unwrap_or(default_restore),
             dump_dir: std::env::var("PG_DUMP_DIR")
                 .unwrap_or_else(|_| "dumps".to_string())
                 .into(),

@@ -15,6 +15,7 @@ pub(super) const BOOKS: &[&str] = &[
     "single_entry_cash_accounts",
     "single_entry_categories",
     "single_entry_book_classes",
+    "single_entry_form_lines",
     "single_entry_revaluation_rules",
     "single_entry_postings",
     "single_entry_posting_lines",
@@ -40,6 +41,9 @@ const POLICIES: &[SystemTablePolicy] = &[
     policy("single_entry_category_history"),
     policy("single_entry_book_classes"),
     policy("single_entry_book_class_history"),
+    policy("single_entry_form_lines"),
+    policy("single_entry_form_line_parts"),
+    policy("single_entry_form_line_history"),
     policy("single_entry_revaluation_rules"),
     policy("single_entry_revaluation_rule_history"),
     policy("single_entry_postings"),
@@ -88,7 +92,7 @@ impl Capability for SingleEntryAccountingCapability {
     type ValueBinding = ();
     type IndexProjection = ();
     type PublicProjection = ();
-    type ProfileBlueprint = ();
+    type ProfileBlueprint = super::blueprint::SingleEntryBlueprint;
 
     fn id(&self) -> &'static str {
         super::ID
@@ -110,10 +114,17 @@ impl Capability for SingleEntryAccountingCapability {
                 .columns(["starts_on", "ends_on", "state", "closed_at"])
                 .display_by("starts_on"),
             ExposedTable::shared("single_entry_cash_accounts")
-                .columns(["name", "kind", "currency", "iban", "statement_item"])
+                .columns([
+                    "name",
+                    "kind",
+                    "currency",
+                    "iban",
+                    "line_id",
+                    "overdraft_line_id",
+                ])
                 .display_by("name"),
             ExposedTable::shared("single_entry_categories")
-                .columns(["name", "kind", "statement_item", "archived"])
+                .columns(["name", "kind", "line_id", "archived"])
                 .display_by("name"),
             ExposedTable::shared("single_entry_postings")
                 .columns([
@@ -141,7 +152,7 @@ impl Capability for SingleEntryAccountingCapability {
                     "register_item_id",
                     "category_id",
                     "amount",
-                    "amount_eur",
+                    "amount_accounting",
                     "quantity",
                 ])
                 .display_by("posting_id"),
@@ -152,13 +163,31 @@ impl Capability for SingleEntryAccountingCapability {
                 .columns(["category_id", "snapshot", "changed_by", "changed_at"])
                 .display_by("category_id"),
             ExposedTable::shared("single_entry_book_classes")
-                .columns(["name", "book", "statement_item", "archived"])
+                .columns(["name", "book", "line_id", "archived"])
                 .display_by("name"),
             ExposedTable::shared("single_entry_book_class_history")
                 .columns(["class_id", "snapshot", "changed_by", "changed_at"])
                 .display_by("class_id"),
+            ExposedTable::shared("single_entry_form_lines")
+                .columns(["statement", "form_row", "label", "section", "archived"])
+                .display_by("label"),
+            ExposedTable::shared("single_entry_form_line_parts")
+                .columns(["line_id", "part_id", "subtract"])
+                .display_by("line_id"),
+            ExposedTable::shared("single_entry_form_line_history")
+                .columns(["line_id", "snapshot", "changed_by", "changed_at"])
+                .display_by("line_id"),
             ExposedTable::shared("single_entry_revaluation_rules")
-                .columns(["cash_account_id", "class_id", "mode", "reason", "rate_policy", "rate_source", "gain_category_id", "loss_category_id"])
+                .columns([
+                    "cash_account_id",
+                    "class_id",
+                    "mode",
+                    "reason",
+                    "rate_policy",
+                    "rate_source",
+                    "gain_category_id",
+                    "loss_category_id",
+                ])
                 .display_by("mode"),
             ExposedTable::shared("single_entry_revaluation_rule_history")
                 .columns(["rule_id", "snapshot", "changed_by", "changed_at"])
@@ -174,17 +203,38 @@ impl Capability for SingleEntryAccountingCapability {
                     "description",
                     "currency",
                     "revision",
-                    "statement_item",
+                    "line_id",
                 ])
                 .display_by("document_number"),
             ExposedTable::shared("single_entry_register_items")
-                .columns(["class_id", "name", "reference", "description", "quantity_unit"])
+                .columns([
+                    "class_id",
+                    "name",
+                    "reference",
+                    "description",
+                    "quantity_unit",
+                ])
                 .display_by("name"),
             ExposedTable::shared("single_entry_inventory_counts")
-                .columns(["period_id", "counted_on", "document_number", "responsible", "note", "created_by", "created_at"])
+                .columns([
+                    "period_id",
+                    "counted_on",
+                    "document_number",
+                    "responsible",
+                    "note",
+                    "created_by",
+                    "created_at",
+                ])
                 .display_by("document_number"),
             ExposedTable::shared("single_entry_inventory_count_lines")
-                .columns(["count_id", "item_id", "book_quantity", "book_value_eur", "counted_quantity", "counted_value_eur"])
+                .columns([
+                    "count_id",
+                    "item_id",
+                    "book_quantity",
+                    "book_value_accounting",
+                    "counted_quantity",
+                    "counted_value_accounting",
+                ])
                 .display_by("item_id"),
         ]
     }
@@ -209,13 +259,13 @@ impl Capability for SingleEntryAccountingCapability {
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(crate::error::internal)?;
-        if currency.as_deref().is_some_and(|value| value != "EUR") {
+        // Books are kept in the profile accounting currency, as in double-entry;
+        // the profile cannot change it once set.
+        if currency.is_none() {
             return Err(Status::failed_precondition(
-                "Slovak single-entry books use EUR as their accounting currency",
+                "Set the profile accounting currency before enabling single-entry accounting",
             ));
         }
-        sqlx::query("UPDATE schemas SET accounting_currency = 'EUR' WHERE id = $1 AND accounting_currency IS NULL")
-            .bind(context.schema_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
         Ok(())
     }
 
@@ -225,6 +275,10 @@ impl Capability for SingleEntryAccountingCapability {
         context: ModuleContext<'_>,
     ) -> Result<(), Status> {
         guard_history(tx, context.schema_id).await
+    }
+
+    fn profile_blueprint(&self) -> Option<Self::ProfileBlueprint> {
+        Some(super::blueprint::SingleEntryBlueprint)
     }
 
     async fn delete_profile(
@@ -245,6 +299,9 @@ impl Capability for SingleEntryAccountingCapability {
             "DELETE FROM single_entry_book_class_history WHERE schema_id = $1",
             "DELETE FROM single_entry_book_classes WHERE schema_id = $1",
             "DELETE FROM single_entry_periods WHERE schema_id = $1",
+            "DELETE FROM single_entry_form_line_history WHERE schema_id = $1",
+            "DELETE FROM single_entry_form_line_parts WHERE schema_id = $1",
+            "DELETE FROM single_entry_form_lines WHERE schema_id = $1",
         ] {
             sqlx::query(query)
                 .bind(schema)
@@ -272,22 +329,71 @@ impl Capability for SingleEntryAccountingCapability {
                 ));
             }
         }
-        if phase == DefinitionPhase::BeforeDelete && let Some(table) = context.table_definition_id {
-            sqlx::query("DELETE FROM single_entry_workflow_history WHERE table_id = $1").bind(table).execute(&mut **tx).await.map_err(crate::error::internal)?;
-            sqlx::query("DELETE FROM single_entry_table_workflows WHERE table_id = $1").bind(table).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        if phase == DefinitionPhase::BeforeDelete
+            && let Some(table) = context.table_definition_id
+        {
+            sqlx::query("DELETE FROM single_entry_workflow_history WHERE table_id = $1")
+                .bind(table)
+                .execute(&mut **tx)
+                .await
+                .map_err(crate::error::internal)?;
+            sqlx::query("DELETE FROM single_entry_table_workflows WHERE table_id = $1")
+                .bind(table)
+                .execute(&mut **tx)
+                .await
+                .map_err(crate::error::internal)?;
         }
         Ok(())
     }
 
-    async fn remove_columns(&self, tx: &mut Transaction<'_, Postgres>, table: i64, physicals: &[&str]) -> Result<(), Status> {
-        let workflow: Option<serde_json::Value> = sqlx::query_scalar("SELECT definition FROM single_entry_table_workflows WHERE table_id = $1")
-            .bind(table).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    async fn remove_columns(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: i64,
+        physicals: &[&str],
+    ) -> Result<(), Status> {
+        let workflow: Option<serde_json::Value> = sqlx::query_scalar(
+            "SELECT definition FROM single_entry_table_workflows WHERE table_id = $1",
+        )
+        .bind(table)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
         if let Some(workflow) = workflow {
-            let workflow: common::proto::komp_ac::single_entry_accounting::TableWorkflow = serde_json::from_value(workflow).map_err(crate::error::internal)?;
-            let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut **tx, table, &[]).await.map_err(crate::error::internal)?;
-            let ids: Vec<String> = columns.iter().filter(|column| physicals.contains(&column.physical_name.as_str())).map(|column| column.id.to_string()).collect();
-            if ids.contains(&workflow.posting_column_id) || workflow.fields.iter().filter_map(|mapping| mapping.value.as_ref()).chain(workflow.lines.iter().flat_map(|line| [&line.item, &line.amount_eur, &line.amount, &line.quantity].into_iter().flatten())).any(|value| ids.contains(&value.column_id)) {
-                return Err(Status::failed_precondition("Change the single-entry workflow before removing one of its columns"));
+            let workflow: common::proto::komp_ac::single_entry_accounting::TableWorkflow =
+                serde_json::from_value(workflow).map_err(crate::error::internal)?;
+            let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
+                &mut **tx,
+                table,
+                &[],
+            )
+            .await
+            .map_err(crate::error::internal)?;
+            let ids: Vec<String> = columns
+                .iter()
+                .filter(|column| physicals.contains(&column.physical_name.as_str()))
+                .map(|column| column.id.to_string())
+                .collect();
+            if ids.contains(&workflow.posting_column_id)
+                || workflow
+                    .fields
+                    .iter()
+                    .filter_map(|mapping| mapping.value.as_ref())
+                    .chain(workflow.lines.iter().flat_map(|line| {
+                        [
+                            &line.item,
+                            &line.amount_accounting,
+                            &line.amount,
+                            &line.quantity,
+                        ]
+                        .into_iter()
+                        .flatten()
+                    }))
+                    .any(|value| ids.contains(&value.column_id))
+            {
+                return Err(Status::failed_precondition(
+                    "Change the single-entry workflow before removing one of its columns",
+                ));
             }
         }
         Ok(())

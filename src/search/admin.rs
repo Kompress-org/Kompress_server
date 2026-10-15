@@ -1,7 +1,7 @@
+use common::proto::komp_ac::search::search_admin_server::{SearchAdmin, SearchAdminServer};
 use common::proto::komp_ac::search::{
     ReindexProfileRequest, ReindexResponse, ReindexTableChunkRequest, ReindexTableRequest,
 };
-use common::proto::komp_ac::search::search_admin_server::{SearchAdmin, SearchAdminServer};
 use sqlx::PgPool;
 use tokio::sync::{mpsc, oneshot};
 use tonic::{Request, Response, Status};
@@ -17,24 +17,30 @@ pub struct SearchAdminService {
 }
 
 impl SearchAdminService {
-    pub fn new(
-        db_pool: PgPool,
-        indexer_tx: mpsc::Sender<crate::search::IndexCommand>,
-    ) -> Self {
-        Self { db_pool, indexer_tx }
+    pub fn new(db_pool: PgPool, indexer_tx: mpsc::Sender<crate::search::IndexCommand>) -> Self {
+        Self {
+            db_pool,
+            indexer_tx,
+        }
     }
 
     fn require_search_enabled(&self) -> Result<(), Status> {
         if cfg!(feature = "tantivy") {
             Ok(())
         } else {
-            Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-f4cb2bdbe2d0"))
+            Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-f4cb2bdbe2d0",
+            ))
         }
     }
 
     fn require_search_profile(profile_name: &str) -> Result<(), Status> {
         if profile_name == crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME {
-            Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7583626fa26e"))
+            Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-7583626fa26e",
+            ))
         } else {
             Ok(())
         }
@@ -42,7 +48,9 @@ impl SearchAdminService {
 
     async fn wait_for_rebuild(
         &self,
-        command: impl FnOnce(oneshot::Sender<Result<crate::search::RebuildResult, String>>) -> crate::search::IndexCommand,
+        command: impl FnOnce(
+            oneshot::Sender<Result<crate::search::RebuildResult, String>>,
+        ) -> crate::search::IndexCommand,
     ) -> Result<crate::search::RebuildResult, Status> {
         let (completion_tx, completion_rx) = oneshot::channel();
         self.indexer_tx
@@ -67,13 +75,23 @@ impl SearchAdmin for SearchAdminService {
         let mut request = request.into_inner();
         Self::require_search_profile(&request.profile_name)?;
         if request.row_ids.is_empty() {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3eb3c1eb4cbe"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-3eb3c1eb4cbe",
+            ));
         }
         if request.row_ids.len() > MAX_REINDEX_CHUNK_ROWS {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-5d760f087d29", &[("v0", format!("{}", MAX_REINDEX_CHUNK_ROWS))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-5d760f087d29",
+                &[("v0", format!("{}", MAX_REINDEX_CHUNK_ROWS))],
+            ));
         }
         if request.row_ids.iter().any(|row_id| *row_id <= 0) {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-084ba0e2aab0"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-084ba0e2aab0",
+            ));
         }
         request.row_ids.sort_unstable();
         request.row_ids.dedup();
@@ -94,12 +112,12 @@ impl SearchAdmin for SearchAdminService {
             &request.row_ids,
         )
         .await
-        .map_err(|error| crate::error::internal(format!(
-            "Failed to queue search reindex chunk: {error}"
-        )))?;
-        tx.commit().await.map_err(|error| crate::error::internal(format!(
-            "Failed to commit search reindex request: {error}"
-        )))?;
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to queue search reindex chunk: {error}"))
+        })?;
+        tx.commit().await.map_err(|error| {
+            crate::error::internal(format!("Failed to commit search reindex request: {error}"))
+        })?;
         Ok(Response::new(ReindexResponse {
             row_count: queued_rows,
             affected_tables: 1,
@@ -116,13 +134,15 @@ impl SearchAdmin for SearchAdminService {
         Self::require_search_profile(&request.profile_name)?;
         let profile_name = request.profile_name;
         let table_name = request.table_name;
-        let result = self.wait_for_rebuild(move |completion| {
-            crate::search::IndexCommand::RebuildTable {
-                profile_name,
-                table_name,
-                completion,
-            }
-        }).await?;
+        let result = self
+            .wait_for_rebuild(
+                move |completion| crate::search::IndexCommand::RebuildTable {
+                    profile_name,
+                    table_name,
+                    completion,
+                },
+            )
+            .await?;
         Ok(Response::new(ReindexResponse {
             row_count: result.row_count,
             affected_tables: result.table_count,
@@ -138,12 +158,14 @@ impl SearchAdmin for SearchAdminService {
         let request = request.into_inner();
         Self::require_search_profile(&request.profile_name)?;
         let profile_name = request.profile_name;
-        let result = self.wait_for_rebuild(move |completion| {
-            crate::search::IndexCommand::RebuildProfile {
-                profile_name,
-                completion,
-            }
-        }).await?;
+        let result = self
+            .wait_for_rebuild(
+                move |completion| crate::search::IndexCommand::RebuildProfile {
+                    profile_name,
+                    completion,
+                },
+            )
+            .await?;
         Ok(Response::new(ReindexResponse {
             row_count: result.row_count,
             affected_tables: result.table_count,

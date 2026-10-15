@@ -1,8 +1,11 @@
+pub(crate) use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use sqlx::{PgExecutor, Row};
 use tonic::Status;
 
 use super::schema_qualifier::qualified_table_name;
-use crate::catalog::module_tables::table_spec::{HistoryPolicy, NavigationPolicy, RowScope, StorageSpec};
+use crate::catalog::module_tables::table_spec::{
+    HistoryPolicy, NavigationPolicy, RowScope, StorageSpec,
+};
 
 #[derive(Clone, Debug)]
 pub struct TableSource {
@@ -67,7 +70,9 @@ impl TableSource {
     }
 
     pub(crate) fn catalog_managed(&self) -> bool {
-        self.storage.as_ref().is_some_and(|storage| storage.catalog_managed())
+        self.storage
+            .as_ref()
+            .is_some_and(|storage| storage.catalog_managed())
     }
 
     pub(crate) fn owner_column(&self) -> Option<&str> {
@@ -83,23 +88,44 @@ impl TableSource {
         names: &super::row_data::ColumnNames,
     ) -> Result<(), Status> {
         use crate::catalog::module_tables::table_spec::ColumnType;
-        let Some(storage) = &self.storage else { return Ok(()) };
+        let Some(storage) = &self.storage else {
+            return Ok(());
+        };
         for column in &storage.columns {
-            let Some(prost_types::value::Kind::StringValue(value)) = data.get(&column.physical_name).and_then(|value| value.kind.as_ref()) else { continue };
+            let Some(prost_types::value::Kind::StringValue(value)) = data
+                .get(&column.physical_name)
+                .and_then(|value| value.kind.as_ref())
+            else {
+                continue;
+            };
             let valid = match column.column_type {
                 ColumnType::Uuid => uuid::Uuid::parse_str(value).is_ok(),
                 ColumnType::Json => serde_json::from_str::<serde_json::Value>(value).is_ok(),
                 _ => true,
             };
             if !valid {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-6bd94d961520", &[("v0", format!("{}", column.column_type.postgres_type())), ("v1", format!("{}", names.alias(&column.physical_name)?))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-6bd94d961520",
+                    &[
+                        ("v0", format!("{}", column.column_type.postgres_type())),
+                        ("v1", format!("{}", names.alias(&column.physical_name)?)),
+                    ],
+                ));
             }
         }
         Ok(())
     }
 
-    fn column_type(&self, column: &str) -> Option<crate::catalog::module_tables::table_spec::ColumnType> {
-        self.storage.as_ref()?.columns.iter().find(|item| item.physical_name == column)
+    fn column_type(
+        &self,
+        column: &str,
+    ) -> Option<crate::catalog::module_tables::table_spec::ColumnType> {
+        self.storage
+            .as_ref()?
+            .columns
+            .iter()
+            .find(|item| item.physical_name == column)
             .map(|item| item.column_type)
     }
 
@@ -112,11 +138,18 @@ impl TableSource {
         }
     }
 
-    pub(crate) fn projection_parameter(&self, column: &str, index: usize, sql_type: &str) -> String {
+    pub(crate) fn projection_parameter(
+        &self,
+        column: &str,
+        index: usize,
+        sql_type: &str,
+    ) -> String {
         use crate::catalog::module_tables::table_spec::ColumnType;
         match self.column_type(column) {
             Some(ColumnType::Uuid | ColumnType::Json) => self.write_parameter(column, index),
-            _ if crate::column_types::temporal::is_temporal_sql_type(sql_type) => format!("${index}"),
+            _ if crate::column_types::temporal::is_temporal_sql_type(sql_type) => {
+                format!("${index}")
+            }
             _ => format!("(${index}::TEXT)::{sql_type}"),
         }
     }
@@ -142,11 +175,6 @@ impl TableSource {
         }
     }
 }
-
-pub(crate) fn quote(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
-}
-
 
 /// Preserve exact top-level JSON numbers before serde_json can decode them as floats.
 pub(crate) fn exact_row_json(expression: &str) -> String {

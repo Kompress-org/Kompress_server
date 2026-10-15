@@ -26,7 +26,10 @@ impl From<CatalogTable> for Table {
             name: table.name,
             depends_on: table.depends_on,
             row_display_columns: table.row_display_columns,
-            table_kind: common::proto::komp_ac::table_definition::ManagedTableKind::from(table.table_kind).into(),
+            table_kind: common::proto::komp_ac::table_definition::ManagedTableKind::from(
+                table.table_kind,
+            )
+            .into(),
             global: table.global,
             profile_name: table.profile_name,
         }
@@ -54,15 +57,21 @@ pub async fn get_table_catalog(
 
     let profile_id = if let Some(profile) = requested_profile.as_deref() {
         Some(
-            sqlx::query_scalar::<_, i64>(
-                "SELECT id FROM schemas WHERE name = $1 AND name <> $2",
-            )
-            .bind(profile)
-            .bind(GLOBAL_SCHEMA_NAME)
-            .fetch_optional(db_pool)
-            .await
-            .map_err(|error| crate::error::internal(format!("Failed to fetch profile: {error}")))?
-            .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-e927b7623722", &[("v0", format!("{}", profile))]))?,
+            sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1 AND name <> $2")
+                .bind(profile)
+                .bind(GLOBAL_SCHEMA_NAME)
+                .fetch_optional(db_pool)
+                .await
+                .map_err(|error| {
+                    crate::error::internal(format!("Failed to fetch profile: {error}"))
+                })?
+                .ok_or_else(|| {
+                    crate::i18n::status_args(
+                        tonic::Code::NotFound,
+                        "server-template-e927b7623722",
+                        &[("v0", format!("{}", profile))],
+                    )
+                })?,
         )
     } else {
         None
@@ -118,12 +127,14 @@ pub async fn get_table_catalog(
             continue;
         }
 
-        let table_name: String = record
-            .try_get("table_name")
-            .map_err(|error| crate::error::internal(format!("Failed to read table name: {error}")))?;
+        let table_name: String = record.try_get("table_name").map_err(|error| {
+            crate::error::internal(format!("Failed to read table name: {error}"))
+        })?;
         let dependencies = record
             .try_get::<Option<serde_json::Value>, _>("dependencies")
-            .map_err(|error| crate::error::internal(format!("Failed to read dependencies: {error}")))?
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to read dependencies: {error}"))
+            })?
             .map(serde_json::from_value::<Vec<serde_json::Value>>)
             .transpose()
             .map_err(|error| {
@@ -147,9 +158,9 @@ pub async fn get_table_catalog(
             row_display_columns: record.try_get("row_display_columns").map_err(|error| {
                 crate::error::internal(format!("Failed to read row display columns: {error}"))
             })?,
-            table_kind: record
-                .try_get("table_kind")
-                .map_err(|error| crate::error::internal(format!("Failed to read table kind: {error}")))?,
+            table_kind: record.try_get("table_kind").map_err(|error| {
+                crate::error::internal(format!("Failed to read table kind: {error}"))
+            })?,
             global: record.try_get("is_global").map_err(|error| {
                 crate::error::internal(format!("Failed to read table scope: {error}"))
             })?,
@@ -159,7 +170,12 @@ pub async fn get_table_catalog(
         });
     }
 
-    filter_column_visibility(db_pool, requested_profile.as_deref().unwrap_or(GLOBAL_SCHEMA_NAME), &mut tables).await?;
+    filter_column_visibility(
+        db_pool,
+        requested_profile.as_deref().unwrap_or(GLOBAL_SCHEMA_NAME),
+        &mut tables,
+    )
+    .await?;
     order_tables(&mut tables);
 
     Ok(Response::new(GetTableCatalogResponse {
@@ -174,9 +190,15 @@ pub(super) async fn filter_column_visibility(
 ) -> Result<(), Status> {
     let selected = crate::capabilities::for_profile(pool, profile_name).await?;
     for table in tables {
-        let visibility = selected.load_column_visibility(pool, table.id, &table.name).await?;
-        table.row_display_columns.retain(|name| visibility.is_visible(name));
-        table.depends_on.retain(|dependency| visibility.is_visible(&dependency.column_name));
+        let visibility = selected
+            .load_column_visibility(pool, table.id, &table.name)
+            .await?;
+        table
+            .row_display_columns
+            .retain(|name| visibility.is_visible(name));
+        table
+            .depends_on
+            .retain(|dependency| visibility.is_visible(&dependency.column_name));
     }
     Ok(())
 }
@@ -235,12 +257,7 @@ mod tests {
                 .map(|table| table.name.as_str())
                 .collect::<Vec<_>>(),
             vec![
-                "global_a",
-                "global_b",
-                "user_a",
-                "user_b",
-                "system_a",
-                "system_b",
+                "global_a", "global_b", "user_a", "user_b", "system_a", "system_b",
             ]
         );
     }

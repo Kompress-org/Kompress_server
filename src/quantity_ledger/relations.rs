@@ -1,3 +1,4 @@
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 
@@ -59,9 +60,17 @@ pub(crate) async fn resolve_quantity_ledger_relation(
     .await
     .map_err(|error| crate::error::internal(format!("Quantity ledger lookup failed: {error}")))?
     .ok_or_else(|| {
-        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-067ddc97a240", &[("v0", format!("{}", profile_name))])
+        crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-067ddc97a240",
+            &[("v0", format!("{}", profile_name))],
+        )
     })?;
-    Ok(QuantityLedgerRelation::new(schema_id, stored_name, control_schema))
+    Ok(QuantityLedgerRelation::new(
+        schema_id,
+        stored_name,
+        control_schema,
+    ))
 }
 
 pub(crate) async fn resolve_quantity_ledger_relation_in_transaction(
@@ -80,11 +89,15 @@ pub(crate) async fn resolve_quantity_ledger_relation_in_transaction(
     .await
     .map_err(|error| crate::error::internal(format!("Quantity ledger lookup failed: {error}")))?
     .ok_or_else(|| {
-        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-067ddc97a240", &[("v0", format!("{}", profile_name))])
+        crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-067ddc97a240",
+            &[("v0", format!("{}", profile_name))],
+        )
     })?;
-    Ok(QuantityLedgerRelation::new(schema_id, stored_name, control_schema))
-}
-
-fn quote_identifier(identifier: &str) -> String {
-    format!(r#""{}""#, identifier.replace('"', "\"\""))
+    Ok(QuantityLedgerRelation::new(
+        schema_id,
+        stored_name,
+        control_schema,
+    ))
 }

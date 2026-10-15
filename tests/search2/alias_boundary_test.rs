@@ -5,23 +5,18 @@ use common::proto::komp_ac::search::{
 use common::proto::komp_ac::search2::{
     ColumnFilter, FilterType, Search2Request, search2_server::Search2,
 };
-use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, PostTableDefinitionRequest,
-};
-use server::search::{SearchIndexOperation, enqueue_search_index_job, synchronize_search_index};
+use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use rust_decimal::Decimal;
+use search::SearcherService;
 use server::search::fulltext::grpc::AuthorizedSearchService;
 use server::search::structured::grpc::Search2Service;
+use server::search::{SearchIndexOperation, enqueue_search_index_job, synchronize_search_index};
 use server::table_definition::post_table_definition;
-use search::SearcherService;
-use rust_decimal::Decimal;
 use std::collections::HashMap;
 use tonic::{Code, Request};
 
 fn unique_profile_name() -> String {
-    format!(
-        "search_alias_{}",
-        jiff::Timestamp::now().as_nanosecond()
-    )
+    format!("search_alias_{}", jiff::Timestamp::now().as_nanosecond())
 }
 
 #[tokio::test]
@@ -41,7 +36,9 @@ async fn search2_accepts_aliases_and_rejects_real_column_names() {
             accounting_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: table_name.to_string(),
-            columns: vec![ColumnDefinition { linked_value: None, required: false,
+            columns: vec![ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -166,16 +163,13 @@ async fn search2_casts_public_link_filters_to_the_physical_bigint_type() {
         .await
         .expect("linked search table should be created");
     }
-    let parent_sql = format!(
-        r#"INSERT INTO "{profile_name}"."adresar" DEFAULT VALUES RETURNING id"#
-    );
+    let parent_sql =
+        format!(r#"INSERT INTO "{profile_name}"."adresar" DEFAULT VALUES RETURNING id"#);
     let parent_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(parent_sql))
         .fetch_one(&pool)
         .await
         .expect("parent row should insert");
-    let child_sql = format!(
-        r#"INSERT INTO "{profile_name}"."uctovnictvo" ("1") VALUES ($1)"#
-    );
+    let child_sql = format!(r#"INSERT INTO "{profile_name}"."uctovnictvo" ("1") VALUES ($1)"#);
     sqlx::query(sqlx::AssertSqlSafe(child_sql))
         .bind(parent_id)
         .execute(&pool)
@@ -223,7 +217,9 @@ async fn registered_search_api_orders_by_alias_and_rejects_a_real_column_name() 
             accounting_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: table_name.to_string(),
-            columns: vec![ColumnDefinition { linked_value: None, required: false,
+            columns: vec![ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -377,10 +373,26 @@ async fn structured_search_filters_text_numeric_date_and_boolean_without_broad_m
             profile_name: profile_name.clone(),
             table_name: table_name.to_string(),
             columns: vec![
-                ColumnDefinition { name: "label".to_string(), field_type: "text".to_string(), ..Default::default() },
-                ColumnDefinition { name: "amount".to_string(), field_type: "numeric".to_string(), ..Default::default() },
-                ColumnDefinition { name: "issued_on".to_string(), field_type: "date".to_string(), ..Default::default() },
-                ColumnDefinition { name: "settled".to_string(), field_type: "boolean".to_string(), ..Default::default() },
+                ColumnDefinition {
+                    name: "label".to_string(),
+                    field_type: "text".to_string(),
+                    ..Default::default()
+                },
+                ColumnDefinition {
+                    name: "amount".to_string(),
+                    field_type: "numeric".to_string(),
+                    ..Default::default()
+                },
+                ColumnDefinition {
+                    name: "issued_on".to_string(),
+                    field_type: "date".to_string(),
+                    ..Default::default()
+                },
+                ColumnDefinition {
+                    name: "settled".to_string(),
+                    field_type: "boolean".to_string(),
+                    ..Default::default()
+                },
             ],
             row_display_columns: vec!["label".to_string()],
             ..Default::default()
@@ -427,7 +439,9 @@ async fn structured_search_filters_text_numeric_date_and_boolean_without_broad_m
                 .expect("filter matrix row must insert"),
         );
     }
-    let service = Search2Service { db_pool: pool.pool().clone() };
+    let service = Search2Service {
+        db_pool: pool.pool().clone(),
+    };
     let search = |filters: Vec<ColumnFilter>| Search2Request {
         profile_name: profile_name.clone(),
         table_name: table_name.to_string(),
@@ -437,14 +451,13 @@ async fn structured_search_filters_text_numeric_date_and_boolean_without_broad_m
         order_by: Some("id".to_string()),
         order_desc: Some(false),
     };
-    let filter = |column: &str, filter_type: FilterType, value: &str, value2: Option<&str>| {
-        ColumnFilter {
+    let filter =
+        |column: &str, filter_type: FilterType, value: &str, value2: Option<&str>| ColumnFilter {
             column_name: column.to_string(),
             filter_type: filter_type.into(),
             value: value.to_string(),
             value2: value2.map(str::to_string),
-        }
-    };
+        };
     for (filters, expected) in [
         (
             vec![filter("label", FilterType::Contains, "alpha", None)],
@@ -455,7 +468,12 @@ async fn structured_search_filters_text_numeric_date_and_boolean_without_broad_m
             vec![ids[2]],
         ),
         (
-            vec![filter("issued_on", FilterType::Range, "2027-02-01", Some("2027-03-01"))],
+            vec![filter(
+                "issued_on",
+                FilterType::Range,
+                "2027-02-01",
+                Some("2027-03-01"),
+            )],
             vec![ids[1]],
         ),
         (
@@ -489,7 +507,12 @@ async fn structured_search_filters_text_numeric_date_and_boolean_without_broad_m
             value: "10".to_string(),
             value2: None,
         }]),
-        search(vec![filter("issued_on", FilterType::Range, "2027-01-01", None)]),
+        search(vec![filter(
+            "issued_on",
+            FilterType::Range,
+            "2027-01-01",
+            None,
+        )]),
     ] {
         let error = service
             .search_table(superadmin_request(request))
@@ -539,34 +562,39 @@ async fn structured_search_never_resolves_an_identically_named_table_in_another_
         .fetch_one(&pool)
         .await
         .expect("secret column mapping must load");
-        let insert = format!(
-            r#"INSERT INTO "{profile_name}"."{table_name}" ("{physical}") VALUES ($1)"#
-        );
+        let insert =
+            format!(r#"INSERT INTO "{profile_name}"."{table_name}" ("{physical}") VALUES ($1)"#);
         sqlx::query(sqlx::AssertSqlSafe(insert))
-            .bind(if profile_name == &first_profile { "first-only" } else { "second-only" })
+            .bind(if profile_name == &first_profile {
+                "first-only"
+            } else {
+                "second-only"
+            })
             .execute(&pool)
             .await
             .expect("isolated row must insert");
     }
 
-    let response = Search2Service { db_pool: pool.pool().clone() }
-        .search_table(superadmin_request(Search2Request {
-            profile_name: first_profile,
-            table_name: table_name.to_string(),
-            column_filters: vec![ColumnFilter {
-                column_name: "secret".to_string(),
-                filter_type: FilterType::Contains.into(),
-                value: "second-only".to_string(),
-                value2: None,
-            }],
-            text_query: None,
-            limit: Some(10),
-            order_by: None,
-            order_desc: None,
-        }))
-        .await
-        .expect("profile-scoped search must execute")
-        .into_inner();
+    let response = Search2Service {
+        db_pool: pool.pool().clone(),
+    }
+    .search_table(superadmin_request(Search2Request {
+        profile_name: first_profile,
+        table_name: table_name.to_string(),
+        column_filters: vec![ColumnFilter {
+            column_name: "secret".to_string(),
+            filter_type: FilterType::Contains.into(),
+            value: "second-only".to_string(),
+            value2: None,
+        }],
+        text_query: None,
+        limit: Some(10),
+        order_by: None,
+        order_desc: None,
+    }))
+    .await
+    .expect("profile-scoped search must execute")
+    .into_inner();
     assert!(response.hits.is_empty());
     assert_eq!(response.total_count, 0);
 }
@@ -638,7 +666,9 @@ async fn duplicate_outbox_delivery_and_indexer_restart_leave_one_search_document
     )
     .await
     .expect("duplicate durable index event must enqueue");
-    tx.commit().await.expect("duplicate events must commit together");
+    tx.commit()
+        .await
+        .expect("duplicate events must commit together");
 
     synchronize_search_index(&pool)
         .await
@@ -685,58 +715,106 @@ async fn filtered_navigation_returns_live_record_and_filtered_bounds() {
     sqlx::query("INSERT INTO users (id, username, role, timezone, phone_country) VALUES ($1, 'filtered_navigation', 'superadmin', 'UTC', 'SK')")
         .bind(uuid::Uuid::nil()).execute(&pool).await.unwrap();
     let profile = unique_profile_name();
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: profile.clone(),
-        table_name: "records".into(),
-        accounting_currency: String::new(),
-        rate_source_id: String::new(),
-        columns: ["category", "name", "note"].into_iter().map(|name| ColumnDefinition {
-            name: name.into(), field_type: "text".into(), ..Default::default()
-        }).collect(),
-        row_display_columns: vec!["name".into()],
-        ..Default::default()
-    }).await.unwrap();
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.clone(),
+            table_name: "records".into(),
+            accounting_currency: String::new(),
+            rate_source_id: String::new(),
+            columns: ["category", "name", "note"]
+                .into_iter()
+                .map(|name| ColumnDefinition {
+                    name: name.into(),
+                    field_type: "text".into(),
+                    ..Default::default()
+                })
+                .collect(),
+            row_display_columns: vec!["name".into()],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     let mut ids = Vec::new();
-    for (category, name) in [("included", "Alpha"), ("included", "Beta"), ("excluded", "Gamma")] {
+    for (category, name) in [
+        ("included", "Alpha"),
+        ("included", "Beta"),
+        ("excluded", "Gamma"),
+    ] {
         let id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "{profile}"."records" ("1", "2", "3") VALUES ($1, $2, 'indexed note') RETURNING id"#
         )))
         .bind(category).bind(name).fetch_one(&pool).await.unwrap();
         let mut tx = pool.begin().await.unwrap();
-        enqueue_search_index_job(&mut tx, &profile, "records", id, SearchIndexOperation::Upsert)
-            .await.unwrap();
+        enqueue_search_index_job(
+            &mut tx,
+            &profile,
+            "records",
+            id,
+            SearchIndexOperation::Upsert,
+        )
+        .await
+        .unwrap();
         tx.commit().await.unwrap();
         ids.push(id);
     }
     synchronize_search_index(&pool).await.unwrap();
-
 
     let service = AuthorizedSearchService::new(pool.pool().clone());
     let query = SearchRequest {
         profile_name: profile,
         table_name: Some("records".into()),
         must: vec![ColumnConstraint {
-            column: "category".into(), query: "included".into(), mode: MatchMode::Exact as i32,
+            column: "category".into(),
+            query: "included".into(),
+            mode: MatchMode::Exact as i32,
         }],
         offset: Some(1),
-        order: Some(SearchOrder { column: "name".into(), direction: SearchOrderDirection::Desc as i32 }),
+        order: Some(SearchOrder {
+            column: "name".into(),
+            direction: SearchOrderDirection::Desc as i32,
+        }),
         ..Default::default()
     };
-    service.get_filtered_row(superadmin_request(query.clone())).await
+    service
+        .get_filtered_row(superadmin_request(query.clone()))
+        .await
         .expect("both indexed rows should initially be navigable");
     let profile_name = &query.profile_name;
     sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "{profile_name}"."records" SET "3" = 'live note' WHERE id = $1"#
     )))
-    .bind(ids[0]).execute(&pool).await.unwrap();
-    assert_eq!(service.get_filtered_row(superadmin_request(query.clone())).await.unwrap_err().code(), Code::NotFound);
+    .bind(ids[0])
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        service
+            .get_filtered_row(superadmin_request(query.clone()))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::NotFound
+    );
     let mut tx = pool.begin().await.unwrap();
-    enqueue_search_index_job(&mut tx, &query.profile_name, "records", ids[0], SearchIndexOperation::Upsert)
-        .await.unwrap();
+    enqueue_search_index_job(
+        &mut tx,
+        &query.profile_name,
+        "records",
+        ids[0],
+        SearchIndexOperation::Upsert,
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     synchronize_search_index(&pool).await.unwrap();
     let service = AuthorizedSearchService::new(pool.pool().clone());
-    let row = service.get_filtered_row(superadmin_request(query.clone())).await.unwrap().into_inner();
+    let row = service
+        .get_filtered_row(superadmin_request(query.clone()))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(row.data.get("id"), Some(&ids[0].to_string()));
     assert_eq!(row.data.get("note").map(String::as_str), Some("live note"));
     assert_eq!(row.row_display_values, ["Alpha"]);
@@ -749,27 +827,78 @@ async fn filtered_navigation_returns_live_record_and_filtered_bounds() {
     zero.must[0].query = "absent".into();
     let mut invalid = query.clone();
     invalid.table_name = None;
-    let batch = BatchCountRequest { requests: vec![query.clone(), invalid, zero, query.clone()] };
-    let results = service.batch_count(superadmin_request(batch.clone())).await.unwrap().into_inner().results;
+    let batch = BatchCountRequest {
+        requests: vec![query.clone(), invalid, zero, query.clone()],
+    };
+    let results = service
+        .batch_count(superadmin_request(batch.clone()))
+        .await
+        .unwrap()
+        .into_inner()
+        .results;
     assert_eq!(results.len(), 4);
     assert_eq!(results[0].outcome, Some(Outcome::Count(2)));
     assert!(matches!(results[1].outcome, Some(Outcome::Error(_))));
     assert_eq!(results[2].outcome, Some(Outcome::Count(0)));
     assert_eq!(results[3].outcome, Some(Outcome::Count(2)));
-    assert_eq!(service.batch_count(Request::new(batch)).await.unwrap_err().code(), Code::Unauthenticated);
-    assert_eq!(service.batch_count(superadmin_request(BatchCountRequest {
-        requests: vec![query.clone(); 65],
-    })).await.unwrap_err().code(), Code::InvalidArgument);
-    assert!(service.batch_count(superadmin_request(BatchCountRequest { requests: Vec::new() }))
-        .await.unwrap().into_inner().results.is_empty());
+    assert_eq!(
+        service
+            .batch_count(Request::new(batch))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Unauthenticated
+    );
+    assert_eq!(
+        service
+            .batch_count(superadmin_request(BatchCountRequest {
+                requests: vec![query.clone(); 65],
+            }))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::InvalidArgument
+    );
+    assert!(
+        service
+            .batch_count(superadmin_request(BatchCountRequest {
+                requests: Vec::new()
+            }))
+            .await
+            .unwrap()
+            .into_inner()
+            .results
+            .is_empty()
+    );
 
     let mut missing = query.clone();
     missing.offset = Some(2);
-    assert_eq!(service.get_filtered_row(superadmin_request(missing)).await.unwrap_err().code(), Code::NotFound);
+    assert_eq!(
+        service
+            .get_filtered_row(superadmin_request(missing))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::NotFound
+    );
     let mut archived = query.clone();
     archived.version_scope = 1;
-    assert_eq!(service.get_filtered_row(superadmin_request(archived)).await.unwrap_err().code(), Code::InvalidArgument);
-    assert_eq!(service.get_filtered_row(Request::new(query)).await.unwrap_err().code(), Code::Unauthenticated);
+    assert_eq!(
+        service
+            .get_filtered_row(superadmin_request(archived))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::InvalidArgument
+    );
+    assert_eq!(
+        service
+            .get_filtered_row(Request::new(query))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Unauthenticated
+    );
 }
 
 #[tokio::test]
@@ -783,29 +912,43 @@ async fn account_full_path_search_uses_catalog_column_and_current_alias() {
     let _ = server::auth::rbac::init_rbac(&pool).await;
     let profile_name = unique_profile_name();
     crate::common::enable_profile_modules(&pool, &profile_name, &["accounting"]).await;
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: profile_name.clone(),
-        table_name: "accounts".into(),
-        accounting_currency: "EUR".into(),
-        rate_source_id: String::new(),
-        columns: vec![ColumnDefinition {
-            name: "account".into(),
-            field_type: "account".into(),
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile_name.clone(),
+            table_name: "accounts".into(),
+            accounting_currency: "EUR".into(),
+            rate_source_id: String::new(),
+            columns: vec![ColumnDefinition {
+                name: "account".into(),
+                field_type: "account".into(),
+                ..Default::default()
+            }],
+            row_display_columns: vec!["account".into()],
             ..Default::default()
-        }],
-        row_display_columns: vec!["account".into()],
-        ..Default::default()
-    }).await.unwrap();
+        },
+    )
+    .await
+    .unwrap();
     let (sender, _receiver) = tokio::sync::mpsc::channel(8);
     let mut ids = Vec::new();
     for path in ["Assets/Bank/Main", "Expenses/Bank/Main"] {
-        let response = server::tables_data::post_table_data(&pool, PostTableDataRequest {
-            profile_name: profile_name.clone(),
-            table_name: "accounts".into(),
-            data: HashMap::from([("account".into(), Value {
-                kind: Some(Kind::StringValue(path.into())),
-            })]),
-        }, &sender).await.unwrap();
+        let response = server::tables_data::post_table_data(
+            &pool,
+            PostTableDataRequest {
+                profile_name: profile_name.clone(),
+                table_name: "accounts".into(),
+                data: HashMap::from([(
+                    "account".into(),
+                    Value {
+                        kind: Some(Kind::StringValue(path.into())),
+                    },
+                )]),
+            },
+            &sender,
+        )
+        .await
+        .unwrap();
         ids.push(response.inserted_id);
     }
     synchronize_search_index(&pool).await.unwrap();
@@ -820,20 +963,37 @@ async fn account_full_path_search_uses_catalog_column_and_current_alias() {
     let mut previous_alias = "account";
     for alias in ["account", "renamed_account", physical_alias.as_str()] {
         if alias != previous_alias {
-            crate::common::set_single_column_alias(&pool, crate::common::SingleColumnAliasChange {
-                profile_name: profile_name.clone(), table_name: "accounts".into(),
-                old_column_name: previous_alias.into(), new_column_name: alias.into(),
-            }).await.unwrap();
+            crate::common::set_single_column_alias(
+                &pool,
+                crate::common::SingleColumnAliasChange {
+                    profile_name: profile_name.clone(),
+                    table_name: "accounts".into(),
+                    old_column_name: previous_alias.into(),
+                    new_column_name: alias.into(),
+                },
+            )
+            .await
+            .unwrap();
             previous_alias = alias;
         }
-        let listed = service.search(superadmin_request(SearchRequest {
-            profile_name: profile_name.clone(), table_name: Some("accounts".into()),
-            limit: Some(10), ..Default::default()
-        })).await.unwrap().into_inner();
+        let listed = service
+            .search(superadmin_request(SearchRequest {
+                profile_name: profile_name.clone(),
+                table_name: Some("accounts".into()),
+                limit: Some(10),
+                ..Default::default()
+            }))
+            .await
+            .unwrap()
+            .into_inner();
         assert_eq!(listed.hits.len(), 2);
         for hit in listed.hits {
             assert!(ids.contains(&hit.id));
-            let expected = if hit.id == ids[0] { "Assets/Bank/Main" } else { "Expenses/Bank/Main" };
+            let expected = if hit.id == ids[0] {
+                "Assets/Bank/Main"
+            } else {
+                "Expenses/Bank/Main"
+            };
             let content: serde_json::Value = serde_json::from_str(&hit.content_json).unwrap();
             assert_eq!(content[alias], expected);
             assert_eq!(hit.row_display_columns, [alias]);
@@ -843,30 +1003,41 @@ async fn account_full_path_search_uses_catalog_column_and_current_alias() {
             ("Assets/Bank/Main", MatchMode::Exact, 1),
             ("ank", MatchMode::Fuzzy, 2),
         ] {
-            let response = service.search(superadmin_request(SearchRequest {
-                profile_name: profile_name.clone(),
-                table_name: Some("accounts".into()),
-                must: vec![ColumnConstraint {
-                    column: alias.into(), query: query.into(), mode: mode as i32,
-                }],
-                limit: Some(10),
-                ..Default::default()
-            })).await.unwrap().into_inner();
+            let response = service
+                .search(superadmin_request(SearchRequest {
+                    profile_name: profile_name.clone(),
+                    table_name: Some("accounts".into()),
+                    must: vec![ColumnConstraint {
+                        column: alias.into(),
+                        query: query.into(),
+                        mode: mode as i32,
+                    }],
+                    limit: Some(10),
+                    ..Default::default()
+                }))
+                .await
+                .unwrap()
+                .into_inner();
             assert_eq!(response.hits.len(), expected);
             if expected == 1 {
                 assert_eq!(response.hits[0].id, ids[0]);
-                let content: serde_json::Value = serde_json::from_str(&response.hits[0].content_json).unwrap();
+                let content: serde_json::Value =
+                    serde_json::from_str(&response.hits[0].content_json).unwrap();
                 assert_eq!(content[alias], "Assets/Bank/Main");
             }
         }
     }
-    let response = service.search(superadmin_request(SearchRequest {
-        profile_name,
-        table_name: Some("accounts".into()),
-        free_query: "Assets".into(),
-        limit: Some(10),
-        ..Default::default()
-    })).await.unwrap().into_inner();
+    let response = service
+        .search(superadmin_request(SearchRequest {
+            profile_name,
+            table_name: Some("accounts".into()),
+            free_query: "Assets".into(),
+            limit: Some(10),
+            ..Default::default()
+        }))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(response.hits.len(), 1);
     assert_eq!(response.hits[0].id, ids[0]);
 }

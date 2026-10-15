@@ -44,7 +44,10 @@ pub(super) fn allocate_charge(
 ) -> Result<Vec<AcquisitionChange>, Status> {
     validate_amount(amount.abs())?;
     if amount.is_zero() || targets.is_empty() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-301d1e613001"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-301d1e613001",
+        ));
     }
     let mut targets = targets.iter().collect::<Vec<_>>();
     targets.sort_by_key(|target| target.receipt_portion);
@@ -56,12 +59,18 @@ pub(super) fn allocate_charge(
                 .accepted_revision
                 .is_some_and(|revision| revision <= 0)
         {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-32e8ffbcf040"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-32e8ffbcf040",
+            ));
         }
         positive(target.quantity)?;
         validate_amount(target.accepted_total)?;
         if target.accepted_total.currency() != amount.currency() {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6639819e48bc"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-6639819e48bc",
+            ));
         }
     }
     let deltas = match allocation {
@@ -100,24 +109,34 @@ pub(super) fn allocate_charge(
         }
         ChargeAllocation::Explicit(supplied) => {
             if supplied.len() != targets.len() {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f7bba957f869"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-f7bba957f869",
+                ));
             }
             let mut supplied_ids = BTreeSet::new();
             let mut total = IsoMoney::from_decimal(Decimal::ZERO, amount.currency());
             for (id, value) in supplied {
                 if !ids.contains(id) || !supplied_ids.insert(*id) {
-                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e40ccbe8d51d"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-e40ccbe8d51d",
+                    ));
                 }
                 validate_amount(value.abs())?;
-                if !value.is_zero()
-                    && value.is_negative() != amount.is_negative()
-                {
-                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3c13c847f551"));
+                if !value.is_zero() && value.is_negative() != amount.is_negative() {
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-3c13c847f551",
+                    ));
                 }
                 total = add_money(total, *value).map_err(Status::invalid_argument)?;
             }
             if !total.eq(&amount).map_err(Status::invalid_argument)? {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d45ade90cd5d"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-d45ade90cd5d",
+                ));
             }
             targets
                 .iter()

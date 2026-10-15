@@ -41,8 +41,10 @@ impl CatalogFeatures {
             dynamic: kind == ManagedTableKind::Dynamic,
             bound_storage: storage.is_some(),
             catalog_managed: storage.is_some_and(StorageSpec::catalog_managed),
-            managed_deletion: storage.is_some_and(|storage| storage.deletion == DeletionPolicy::ManagedSoftDelete),
-            managed_history: storage.is_none_or(|storage| storage.history == HistoryPolicy::ManagedVersions),
+            managed_deletion: storage
+                .is_some_and(|storage| storage.deletion == DeletionPolicy::ManagedSoftDelete),
+            managed_history: storage
+                .is_none_or(|storage| storage.history == HistoryPolicy::ManagedVersions),
             user_maintained: policy.as_ref().is_some_and(|policy| policy.user_maintained),
             write_error: policy.as_ref().and_then(|policy| policy.write_error),
             delete_error: policy.as_ref().and_then(|policy| policy.delete_error),
@@ -53,27 +55,39 @@ impl CatalogFeatures {
         match feature {
             CatalogFeature::Unspecified => false,
             CatalogFeature::ResetModuleDefaults => self.bound_storage,
-            CatalogFeature::WriteRows => self.write_error.is_none() && if self.bound_storage {
-                self.catalog_managed
-            } else {
-                self.dynamic || self.user_maintained
-            },
-            CatalogFeature::DeleteRows => self.delete_error.is_none() && if self.bound_storage {
-                self.managed_deletion
-            } else {
-                self.dynamic || self.user_maintained
-            },
-            CatalogFeature::ArchiveRows => if self.bound_storage {
-                self.managed_history && self.write_error.is_none()
-            } else {
-                self.dynamic
-            },
+            CatalogFeature::WriteRows => {
+                self.write_error.is_none()
+                    && if self.bound_storage {
+                        self.catalog_managed
+                    } else {
+                        self.dynamic || self.user_maintained
+                    }
+            }
+            CatalogFeature::DeleteRows => {
+                self.delete_error.is_none()
+                    && if self.bound_storage {
+                        self.managed_deletion
+                    } else {
+                        self.dynamic || self.user_maintained
+                    }
+            }
+            CatalogFeature::ArchiveRows => {
+                if self.bound_storage {
+                    self.managed_history && self.write_error.is_none()
+                } else {
+                    self.dynamic
+                }
+            }
             CatalogFeature::ColumnPresentation | CatalogFeature::ColumnOptionAliases => true,
-            CatalogFeature::ColumnRequired | CatalogFeature::ColumnFormVisibility
-            | CatalogFeature::RowDisplayColumns | CatalogFeature::Validation
+            CatalogFeature::ColumnRequired
+            | CatalogFeature::ColumnFormVisibility
+            | CatalogFeature::RowDisplayColumns
+            | CatalogFeature::Validation
             | CatalogFeature::Scripts => self.dynamic || self.catalog_managed,
-            CatalogFeature::AddColumns | CatalogFeature::ReplaceDefinition
-            | CatalogFeature::Indexes | CatalogFeature::DeleteTable => self.dynamic,
+            CatalogFeature::AddColumns
+            | CatalogFeature::ReplaceDefinition
+            | CatalogFeature::Indexes
+            | CatalogFeature::DeleteTable => self.dynamic,
         }
     }
 
@@ -87,8 +101,9 @@ impl CatalogFeatures {
             _ => None,
         };
         let fallback = match feature {
-            CatalogFeature::ArchiveRows if self.bound_storage && !self.managed_history =>
-                "Managed versioning is not enabled for this table",
+            CatalogFeature::ArchiveRows if self.bound_storage && !self.managed_history => {
+                "Managed versioning is not enabled for this table"
+            }
             CatalogFeature::Validation => "This table does not support catalog validation changes",
             CatalogFeature::ResetModuleDefaults => "Only module tables have resettable defaults",
             CatalogFeature::Unspecified => "A catalog feature must be specified",
@@ -98,23 +113,42 @@ impl CatalogFeatures {
     }
 
     pub(crate) fn public_features(&self) -> Vec<i32> {
-        ALL.iter().copied().filter(|feature| self.supports(*feature)).map(|feature| feature as i32).collect()
+        ALL.iter()
+            .copied()
+            .filter(|feature| self.supports(*feature))
+            .map(|feature| feature as i32)
+            .collect()
     }
 }
 
-pub(crate) async fn load(executor: impl PgExecutor<'_>, table_id: i64) -> Result<CatalogFeatures, Status> {
-    let (kind, name, storage): (ManagedTableKind, String, Option<serde_json::Value>) = sqlx::query_as(
-        "SELECT definition.table_kind, definition.table_name, binding.storage
+pub(crate) async fn load(
+    executor: impl PgExecutor<'_>,
+    table_id: i64,
+) -> Result<CatalogFeatures, Status> {
+    let (kind, name, storage): (ManagedTableKind, String, Option<serde_json::Value>) =
+        sqlx::query_as(
+            "SELECT definition.table_kind, definition.table_name, binding.storage
          FROM table_definitions definition
          LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
          WHERE definition.id = $1 AND definition.deleted = FALSE",
-    ).bind(table_id).fetch_optional(executor).await.map_err(crate::error::internal)?
+        )
+        .bind(table_id)
+        .fetch_optional(executor)
+        .await
+        .map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
-    let storage = storage.map(serde_json::from_value::<StorageSpec>).transpose().map_err(crate::error::internal)?;
+    let storage = storage
+        .map(serde_json::from_value::<StorageSpec>)
+        .transpose()
+        .map_err(crate::error::internal)?;
     Ok(CatalogFeatures::new(kind, &name, storage.as_ref()))
 }
 
-pub(crate) async fn require(executor: impl PgExecutor<'_>, table_id: i64, feature: CatalogFeature) -> Result<(), Status> {
+pub(crate) async fn require(
+    executor: impl PgExecutor<'_>,
+    table_id: i64,
+    feature: CatalogFeature,
+) -> Result<(), Status> {
     load(executor, table_id).await?.require(feature)
 }
 
@@ -125,10 +159,21 @@ mod tests {
 
     #[test]
     fn every_public_feature_has_a_policy_and_matches_enforcement() {
-        let descriptor = prost_types::FileDescriptorSet::decode(common::proto::komp_ac::FILE_DESCRIPTOR_SET).unwrap();
-        let declared = descriptor.file.iter().flat_map(|file| &file.enum_type)
-            .find(|item| item.name.as_deref() == Some("CatalogFeature")).unwrap();
-        let mut expected: Vec<i32> = declared.value.iter().map(|value| value.number.unwrap()).filter(|value| *value != 0).collect();
+        let descriptor =
+            prost_types::FileDescriptorSet::decode(common::proto::komp_ac::FILE_DESCRIPTOR_SET)
+                .unwrap();
+        let declared = descriptor
+            .file
+            .iter()
+            .flat_map(|file| &file.enum_type)
+            .find(|item| item.name.as_deref() == Some("CatalogFeature"))
+            .unwrap();
+        let mut expected: Vec<i32> = declared
+            .value
+            .iter()
+            .map(|value| value.number.unwrap())
+            .filter(|value| *value != 0)
+            .collect();
         let mut actual: Vec<i32> = ALL.iter().map(|feature| *feature as i32).collect();
         expected.sort();
         actual.sort();
@@ -149,7 +194,10 @@ mod tests {
         for policy in [dynamic, read_only, managed] {
             let reported = policy.public_features();
             for feature in ALL {
-                assert_eq!(reported.contains(&(*feature as i32)), policy.require(*feature).is_ok());
+                assert_eq!(
+                    reported.contains(&(*feature as i32)),
+                    policy.require(*feature).is_ok()
+                );
             }
             assert!(!reported.contains(&0));
             assert!(policy.require(CatalogFeature::Unspecified).is_err());
@@ -173,5 +221,4 @@ mod tests {
         policy.delete_error = Some("backend restriction");
         assert!(!policy.supports(CatalogFeature::DeleteRows));
     }
-
 }

@@ -18,14 +18,14 @@ pub(super) fn fingerprint(entry: &api::Entry) -> String {
     if let Ok(amount) = model::decimal(&stable.amount) {
         stable.amount = amount.normalize().to_string();
     }
-    model::sha256(&stable.encode_to_vec())
+    crate::digest::sha256_hex(&stable.encode_to_vec())
 }
 
 fn weak_fingerprint(entry: &api::Entry) -> String {
     let amount = model::decimal(&entry.amount)
         .map(|amount| amount.normalize().to_string())
         .unwrap_or_else(|_| entry.amount.clone());
-    model::sha256(
+    crate::digest::sha256_hex(
         &serde_json::to_vec(&[
             &entry.booking_date,
             &amount,
@@ -83,7 +83,10 @@ async fn validate(
             .as_ref()
             .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-907f04da2873"))?;
         if statement.iban != binding.iban || statement.currency != binding.currency {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-19ccf335814a"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-19ccf335814a",
+            ));
         }
         if !statement_refs.insert(statement.bank_reference.clone()) {
             preview.issues.push(model::issue(
@@ -107,7 +110,11 @@ async fn validate(
             .iter()
             .any(|(from, to)| from <= &statement.to_date && to >= &statement.from_date);
         if overlap || staged_overlap {
-            preview.issues.push(model::issue(api::IssueKind::Overlap, crate::i18n::text("server-367325437cc3"), false));
+            preview.issues.push(model::issue(
+                api::IssueKind::Overlap,
+                crate::i18n::text("server-367325437cc3"),
+                false,
+            ));
         }
         periods.push((statement.from_date.clone(), statement.to_date.clone()));
         let mut within_statement = std::collections::HashSet::new();
@@ -137,8 +144,15 @@ async fn validate(
                     references.insert(entry.bank_reference.clone(), (current, String::new()));
                 }
             } else if let Some(record_id) = weak.get(&weak_fingerprint(entry)) {
-                preview.issues.push(api::Issue { entry_id: ordinal.to_string(), record_id: record_id.clone(), ..model::issue(api::IssueKind::PossibleDuplicate,
-                    crate::i18n::text("server-24d5e4491f4d"), true) });
+                preview.issues.push(api::Issue {
+                    entry_id: ordinal.to_string(),
+                    record_id: record_id.clone(),
+                    ..model::issue(
+                        api::IssueKind::PossibleDuplicate,
+                        crate::i18n::text("server-24d5e4491f4d"),
+                        true,
+                    )
+                });
             } else if let Some((reference, index)) = staged_weak.get(&weak_fingerprint(entry)) {
                 preview.issues.push(api::Issue {
                     entry_id: ordinal.to_string(),
@@ -169,26 +183,48 @@ pub(super) async fn preview(
     input: api::PreviewImportRequest,
 ) -> Result<api::ImportPreview, Status> {
     if api::ImportFormat::try_from(input.format) != Ok(api::ImportFormat::Camt053) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-82cb91361bab"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-82cb91361bab",
+        ));
     }
     if input.filename.trim().is_empty()
         || input.filename.len() > 255
         || input.filename.chars().any(char::is_control)
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-97906f365630"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-97906f365630",
+        ));
     }
     let mut statements = camt::parse(&input.contents)?;
     let binding_id = if input.binding_id.is_empty() {
-        let statement = statements.first().and_then(|preview| preview.statement.as_ref())
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-b2e2a02d5a83"))?;
-        let id: Option<i64> = sqlx::query_scalar("SELECT id FROM bank_bindings WHERE schema_id = $1 AND iban = $2 AND currency = $3")
-            .bind(schema).bind(&statement.iban).bind(&statement.currency).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
-        id.ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-fd47dfaed516"))?.to_string()
-    } else { input.binding_id.clone() };
+        let statement = statements
+            .first()
+            .and_then(|preview| preview.statement.as_ref())
+            .ok_or_else(|| {
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-b2e2a02d5a83")
+            })?;
+        let id: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM bank_bindings WHERE schema_id = $1 AND iban = $2 AND currency = $3",
+        )
+        .bind(schema)
+        .bind(&statement.iban)
+        .bind(&statement.currency)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(crate::error::internal)?;
+        id.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-fd47dfaed516")
+        })?
+        .to_string()
+    } else {
+        input.binding_id.clone()
+    };
     let binding = storage::binding(connection, schema, &binding_id).await?;
     bindings::authorize(connection, schema, role, &binding).await?;
     storage::lock(connection, schema).await?;
-    let hash = model::sha256(&input.contents);
+    let hash = crate::digest::sha256_hex(&input.contents);
     let old = sqlx::query("SELECT id, committed, token, actor FROM bank_imports
         WHERE schema_id = $1 AND binding_id = $2 AND sha256 = $3 AND (committed = TRUE OR actor = $4)
         ORDER BY committed DESC LIMIT 1")
@@ -201,7 +237,10 @@ pub(super) async fn preview(
             return Ok(api::ImportPreview {
                 file_sha256: hash,
                 binding_id: binding.id.clone(),
-                existing_import_id: old.try_get::<i64, _>("id").map_err(crate::error::internal)?.to_string(),
+                existing_import_id: old
+                    .try_get::<i64, _>("id")
+                    .map_err(crate::error::internal)?
+                    .to_string(),
                 issues: vec![model::issue(
                     api::IssueKind::DuplicateFile,
                     crate::i18n::text("server-048e7acf43d4"),
@@ -253,8 +292,8 @@ pub(super) async fn commit(
     token: &str,
     decisions: &[api::DuplicateDecision],
 ) -> Result<api::ImportResult, Status> {
-    let token =
-        Uuid::parse_str(token).map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-3d631ee5969f"))?;
+    let token = Uuid::parse_str(token)
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-3d631ee5969f"))?;
     storage::lock(connection, schema).await?;
     let row = sqlx::query("SELECT id, binding_id, binding_revision, committed, preview FROM bank_imports WHERE schema_id = $1 AND token = $2 AND actor = $3 FOR UPDATE")
         .bind(schema).bind(token).bind(actor).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
@@ -285,7 +324,10 @@ pub(super) async fn commit(
         .map_err(crate::error::internal)?
         != model::id(&binding.revision)?
     {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-ad05d1d1cb01"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-ad05d1d1cb01",
+        ));
     }
     let mut preview: api::ImportPreview = storage::decode(
         &row.try_get::<Vec<u8>, _>("preview")
@@ -310,13 +352,17 @@ pub(super) async fn commit(
     }
     let mut resolved = HashMap::new();
     for decision in decisions {
-        let choice = api::DuplicateChoice::try_from(decision.choice)
-            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-de88fb1674eb"))?;
+        let choice = api::DuplicateChoice::try_from(decision.choice).map_err(|_| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-de88fb1674eb")
+        })?;
         if choice == api::DuplicateChoice::Unspecified
             || decision.reason.trim().is_empty()
             || decision.reason.len() > 2000
         {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f5664c664b7c"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-f5664c664b7c",
+            ));
         }
         let statement = preview
             .statements
@@ -345,12 +391,18 @@ pub(super) async fn commit(
             }
         }
         if !found {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b709021e5173"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-b709021e5173",
+            ));
         }
         let existing = if choice == api::DuplicateChoice::Existing {
             if !decision.existing_statement_reference.is_empty() {
                 if !decision.existing_entry_id.is_empty() {
-                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c1f15b45e986"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-c1f15b45e986",
+                    ));
                 }
                 let (position, fingerprint) = staged_candidates
                     .get(&(
@@ -363,10 +415,15 @@ pub(super) async fn commit(
                 if *position
                     >= *statement_order
                         .get(&decision.statement_reference)
-                        .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-181c25f351b9"))?
+                        .ok_or_else(|| {
+                            crate::i18n::status(tonic::Code::DataLoss, "server-181c25f351b9")
+                        })?
                     || fingerprint != &weak_fingerprint(entry)
                 {
-                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ddd96b35b3b9"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-ddd96b35b3b9",
+                    ));
                 }
                 DuplicateTarget::Staged(
                     decision.existing_statement_reference.clone(),
@@ -379,7 +436,10 @@ pub(super) async fn commit(
                     || weak_fingerprint(&existing) != weak_fingerprint(entry)
                     || decision.existing_entry_index != 0
                 {
-                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ecef807eb89f"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-ecef807eb89f",
+                    ));
                 }
                 DuplicateTarget::Stored(model::id(&decision.existing_entry_id)?)
             }
@@ -388,7 +448,10 @@ pub(super) async fn commit(
                 || !decision.existing_statement_reference.is_empty()
                 || decision.existing_entry_index != 0
             {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a10d027eac8b"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-a10d027eac8b",
+                ));
             }
             DuplicateTarget::Separate
         };
@@ -399,7 +462,10 @@ pub(super) async fn commit(
             )
             .is_some()
         {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-186cc8e3a41c"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-186cc8e3a41c",
+            ));
         }
     }
     if preview
@@ -407,7 +473,10 @@ pub(super) async fn commit(
         .iter()
         .any(|statement| statement.issues.iter().any(|issue| issue.blocking))
     {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-95ef477f2d3c"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-95ef477f2d3c",
+        ));
     }
     let imported_at = storage::timestamp(connection).await?;
     let mut ids = Vec::new();
@@ -456,7 +525,10 @@ pub(super) async fn commit(
                     .bind(schema).bind(binding_id).bind(bank_reference).bind(fingerprint(&entry)).bind(entry.encode_to_vec()).fetch_one(&mut *connection).await.map_err(crate::error::internal)?
             };
             if !selected_entries.insert(entry_id) {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1771f18441ee"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-1771f18441ee",
+                ));
             }
             inserted_entries.insert((statement.bank_reference.clone(), ordinal as u32), entry_id);
             sqlx::query("INSERT INTO bank_statement_entries (statement_id, entry_id, ordinal) VALUES ($1, $2, $3)")

@@ -71,40 +71,78 @@ pub struct QuantityLedgerEntry {
 
 pub(crate) fn validate_entry(entry: PostQuantityEntry) -> Result<PostQuantityEntry, Status> {
     if entry.profile_name.is_empty() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3a939a125c00"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-3a939a125c00",
+        ));
     }
     if entry.name.is_empty() || entry.name != entry.name.trim() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d8ca2d39e605"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-d8ca2d39e605",
+        ));
     }
     if entry.name.chars().count() > MAX_QUANTITY_NAME_LENGTH {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-f50afe287ea4", &[("v0", format!("{}", MAX_QUANTITY_NAME_LENGTH))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-f50afe287ea4",
+            &[("v0", format!("{}", MAX_QUANTITY_NAME_LENGTH))],
+        ));
     }
     if entry.unit.is_empty() || entry.unit != entry.unit.trim() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-282385142c3b"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-282385142c3b",
+        ));
     }
     if entry.unit.chars().count() > MAX_QUANTITY_UNIT_LENGTH {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-8b5a33174a14", &[("v0", format!("{}", MAX_QUANTITY_UNIT_LENGTH))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-8b5a33174a14",
+            &[("v0", format!("{}", MAX_QUANTITY_UNIT_LENGTH))],
+        ));
     }
 
     let amount = entry.change.amount();
     let positive = if entry.quantity_type == QuantityType::Money {
-        money_from_decimal(amount, &entry.unit).map_err(Status::invalid_argument)?.is_positive()
-    } else { amount > Decimal::ZERO };
+        money_from_decimal(amount, &entry.unit)
+            .map_err(Status::invalid_argument)?
+            .is_positive()
+    } else {
+        amount > Decimal::ZERO
+    };
     if !positive {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-38d6de93f1b6"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-38d6de93f1b6",
+        ));
     }
 
     match entry.quantity_type {
         QuantityType::Integer if !amount.fract().is_zero() => {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-30b823152c90"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-30b823152c90",
+            ));
         }
         QuantityType::Money => {
             let currency =
                 require_iso_currency_code(&entry.unit).map_err(Status::invalid_argument)?;
             let money =
                 money_from_decimal(amount, &entry.unit).map_err(Status::invalid_argument)?;
-            if !money.round(currency.exponent, Round::HalfUp).eq(&money).map_err(Status::out_of_range)? {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4482cb874b03", &[("v0", format!("{}", currency.exponent)), ("v1", format!("{}", currency.iso_alpha_code))]));
+            if !money
+                .round(currency.exponent, Round::HalfUp)
+                .eq(&money)
+                .map_err(Status::out_of_range)?
+            {
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-4482cb874b03",
+                    &[
+                        ("v0", format!("{}", currency.exponent)),
+                        ("v1", format!("{}", currency.iso_alpha_code)),
+                    ],
+                ));
             }
         }
         QuantityType::Integer | QuantityType::Decimal => {}

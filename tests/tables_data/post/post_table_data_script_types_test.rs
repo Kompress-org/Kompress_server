@@ -192,12 +192,11 @@ async fn post_compares_text_script_values_as_text(pool: sqlx::PgPool) {
             .and_then(|value| value.to_str().ok()),
         Some(common::grpc_error::COMPUTED_VALUE_MISMATCH_REASON)
     );
-    let stored_rows = sqlx::query_scalar::<_, i64>(
-        r#"SELECT COUNT(*) FROM "text_script_profile"."documents""#,
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("stored text-script rows must be countable");
+    let stored_rows =
+        sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "text_script_profile"."documents""#)
+            .fetch_one(&pool)
+            .await
+            .expect("stored text-script rows must be countable");
     assert_eq!(stored_rows, 1, "the mismatched value must not be persisted");
 }
 

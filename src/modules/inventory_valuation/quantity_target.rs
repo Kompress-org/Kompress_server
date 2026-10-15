@@ -62,7 +62,10 @@ impl Projection {
     ) -> Result<Self, Status> {
         let source = table_source::load(&mut **tx, identity.row.table_id).await?;
         if source.schema_id != schema_id || identity.row.row_id <= 0 {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ec1a118a06be"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-ec1a118a06be",
+            ));
         }
         let row = sqlx::query(
             "SELECT column_meta.physical_name, column_meta.display_name, column_meta.field_type, definition.columns
@@ -80,17 +83,21 @@ impl Projection {
         let column = columns
             .iter()
             .find(|column| column.name == alias)
-            .ok_or_else(|| {
-                crate::i18n::status(tonic::Code::DataLoss, "server-b8759ad5dabc")
-            })?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-b8759ad5dabc"))?;
         if !column.quantity_ledger || !column.field_type.eq_ignore_ascii_case(&field_type) {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-45ce0eb211d8"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-45ce0eb211d8",
+            ));
         }
         let quantity_type = match field_type.to_ascii_lowercase().as_str() {
             "int" | "bigint" => QuantityType::Integer,
             "numeric" => QuantityType::Decimal,
             _ => {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4e87502136c5"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-4e87502136c5",
+                ));
             }
         };
         Ok(Self {
@@ -110,11 +117,14 @@ impl Projection {
     }
 
     pub async fn lock(&self, tx: &mut Transaction<'_, Postgres>) -> Result<Decimal, Status> {
-        crate::quantity_ledger::read_column_quantity(&mut **tx, self.identity.row.table_id, self.identity.row.row_id, &self.physical).await
+        crate::quantity_ledger::read_column_quantity(
+            &mut **tx,
+            self.identity.row.table_id,
+            self.identity.row.row_id,
+            &self.physical,
+        )
+        .await
     }
-
-
-
 }
 
 pub(super) fn check_balance(
@@ -127,17 +137,29 @@ pub(super) fn check_balance(
         || expected < Decimal::ZERO
         || (quantity_type == QuantityType::Integer && !expected.fract().is_zero())
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a4328e4decda"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-a4328e4decda",
+        ));
     }
     if let Some(entry) = entry {
         if entry.quantity_type != quantity_type || entry.unit != unit {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-1da32d7ea429"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-1da32d7ea429",
+            ));
         }
         if entry.balance != expected {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-731e0aea203c"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-731e0aea203c",
+            ));
         }
     } else if !expected.is_zero() {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-88c4a27c6532"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-88c4a27c6532",
+        ));
     }
     Ok(())
 }
@@ -160,7 +182,10 @@ pub(super) async fn adopt(
         .map_err(crate::error::internal)?;
     let unit: String = row.try_get("base_unit").map_err(crate::error::internal)?;
     if unit.is_empty() || unit.trim() != unit || unit.chars().count() > 32 {
-        return Err(crate::i18n::status(tonic::Code::DataLoss, "server-17ae967657b6"));
+        return Err(crate::i18n::status(
+            tonic::Code::DataLoss,
+            "server-17ae967657b6",
+        ));
     }
     let (ledger_name, quantity_type, projection) = match adoption.target {
         TargetSpec::Ledger {
@@ -168,7 +193,10 @@ pub(super) async fn adopt(
             quantity_type,
         } => {
             if name.starts_with("column:") {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6d32509e3252"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-6d32509e3252",
+                ));
             }
             (name, quantity_type, None)
         }
@@ -181,31 +209,58 @@ pub(super) async fn adopt(
             )
         }
     };
-    let unit = if projection.is_some() { "unit".to_owned() } else { unit };
+    let unit = if projection.is_some() {
+        "unit".to_owned()
+    } else {
+        unit
+    };
     if ledger_name.is_empty()
         || ledger_name.trim() != ledger_name
         || ledger_name.chars().count() > 128
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d075af107420"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-d075af107420",
+        ));
     }
     if adoption.mode == OpeningMode::CreateQuantity && !adoption.expected_quantity.is_zero() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4d455804de5c"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-4d455804de5c",
+        ));
     }
     match adoption.location {
         Location::Unlocated => {}
         Location::Site(identity) => {
             let source = table_source::load(&mut **tx, identity.table_id).await?;
             if source.schema_id != operation.schema_id {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d9f90ff94223"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-d9f90ff94223",
+                ));
             }
-            if crate::tables_data::read_source_record(&mut **tx, identity.table_id, identity.row_id, &[]).await?.deleted {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6c136304ea2c"));
+            if crate::tables_data::read_source_record(
+                &mut **tx,
+                identity.table_id,
+                identity.row_id,
+                &[],
+            )
+            .await?
+            .deleted
+            {
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-6c136304ea2c",
+                ));
             }
         }
         Location::InTransit(event) => {
             if event.0 <= 0 || adoption.mode != OpeningMode::CreateQuantity || projection.is_some()
             {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-326533d0ddcc"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-326533d0ddcc",
+                ));
             }
         }
     }
@@ -251,11 +306,17 @@ pub(super) async fn adopt(
                 return Ok(id);
             }
         }
-        return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-39ae9c80b164"));
+        return Err(crate::i18n::status(
+            tonic::Code::AlreadyExists,
+            "server-39ae9c80b164",
+        ));
     }
     if let Some(projection) = &projection {
         if projection.lock(tx).await? != adoption.expected_quantity {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-3b211facf0a4"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-3b211facf0a4",
+            ));
         }
     }
     let current = ledger::read_current_quantity_in_transaction(tx, &profile, &ledger_name).await?;
@@ -317,7 +378,10 @@ pub(super) async fn load(
                 .await?,
             ),
             _ => {
-                return Err(crate::i18n::status(tonic::Code::DataLoss, "server-a46920323653"));
+                return Err(crate::i18n::status(
+                    tonic::Code::DataLoss,
+                    "server-a46920323653",
+                ));
             }
         };
         let quantity_type = QuantityType::from_code(
@@ -330,7 +394,10 @@ pub(super) async fn load(
                 column.quantity_type != quantity_type || column.ledger_name() != ledger_name
             })
         {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-712d73b565f3"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-712d73b565f3",
+            ));
         }
         let mode = match row
             .try_get::<String, _>("opening_mode")
@@ -339,7 +406,12 @@ pub(super) async fn load(
         {
             "create_quantity" => OpeningMode::CreateQuantity,
             "attach_existing_quantity" => OpeningMode::AttachExistingQuantity,
-            _ => return Err(crate::i18n::status(tonic::Code::DataLoss, "server-ca1f7b1803da")),
+            _ => {
+                return Err(crate::i18n::status(
+                    tonic::Code::DataLoss,
+                    "server-ca1f7b1803da",
+                ));
+            }
         };
         targets.push(Target {
             id: row.try_get("id").map_err(crate::error::internal)?,

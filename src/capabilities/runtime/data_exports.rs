@@ -28,15 +28,24 @@ impl ExportRegistry {
         let mut requests = HashMap::new();
         for (module, provided, requested) in declarations {
             if !valid_name(module) || requests.insert(module, requested.to_vec()).is_some() {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-e5636bdfce61"));
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-e5636bdfce61",
+                ));
             }
             for export in provided {
                 let id = export.id();
                 if id.provider() != module || !valid_name(id.name()) || id.version() == 0 {
-                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-df71e6be59da"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::FailedPrecondition,
+                        "server-df71e6be59da",
+                    ));
                 }
                 if export.description().trim().is_empty() {
-                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-1198e4202507"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::FailedPrecondition,
+                        "server-1198e4202507",
+                    ));
                 }
                 let mut languages = HashSet::new();
                 for (language, text) in export.translations() {
@@ -47,11 +56,17 @@ impl ExportRegistry {
                         || text.trim().is_empty()
                         || !languages.insert(*language)
                     {
-                        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-cd85d32a2703"));
+                        return Err(crate::i18n::status(
+                            tonic::Code::FailedPrecondition,
+                            "server-cd85d32a2703",
+                        ));
                     }
                 }
                 if exports.insert(id, *export).is_some() {
-                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-3a8fab3561c8"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::FailedPrecondition,
+                        "server-3a8fab3561c8",
+                    ));
                 }
             }
         }
@@ -59,7 +74,11 @@ impl ExportRegistry {
             let mut unique = HashSet::new();
             for id in requested {
                 if id.provider() == *module || !exports.contains_key(id) || !unique.insert(*id) {
-                    return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-2c320046f2b5", &[("v0", format!("{}", module))]));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::FailedPrecondition,
+                        "server-template-2c320046f2b5",
+                        &[("v0", format!("{}", module))],
+                    ));
                 }
             }
         }
@@ -68,7 +87,10 @@ impl ExportRegistry {
 
     pub(super) fn resolve(&self, id: &ModuleDataExportId) -> Result<DataExport, Status> {
         if !valid_name(&id.providing_module) || !valid_name(&id.name) || id.version == 0 {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-384b25b9850d"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-384b25b9850d",
+            ));
         }
         self.exports
             .values()
@@ -83,10 +105,9 @@ impl ExportRegistry {
     }
 
     pub(super) fn get(&self, id: DataExportId) -> Result<DataExport, Status> {
-        self.exports
-            .get(&id)
-            .copied()
-            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-6bfc5553de64"))
+        self.exports.get(&id).copied().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-6bfc5553de64")
+        })
     }
 
     pub(super) fn requested_by(&self, module: &str, id: DataExportId) -> bool {

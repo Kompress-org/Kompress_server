@@ -16,7 +16,9 @@ pub(crate) struct ImportBinding<'a> {
 }
 
 pub(crate) trait ValueBinding {
-    fn import_binding(&self) -> Option<ImportBinding<'_>> { None }
+    fn import_binding(&self) -> Option<ImportBinding<'_>> {
+        None
+    }
 
     fn add_input_names(&self, _names: &mut ColumnNames) -> Result<(), Status> {
         Ok(())

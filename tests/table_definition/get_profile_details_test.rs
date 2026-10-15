@@ -1,20 +1,18 @@
-use server::db::DatabaseContext;
-use crate::common::{SingleColumnAliasChange, set_single_column_alias, setup_isolated_db, superadmin_request};
+use crate::common::{
+    SingleColumnAliasChange, set_single_column_alias, setup_isolated_db, superadmin_request,
+};
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, GetProfileDetailsRequest, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::table_script::PostTableScriptRequest;
+use server::db::DatabaseContext;
 use server::table_definition::get_profile_details;
 use server::table_definition::post_table_definition;
 use server::table_script::post_table_script;
 use tonic::Code;
 
 fn unique_profile_name(prefix: &str) -> String {
-    format!(
-        "{}_{}",
-        prefix,
-        jiff::Timestamp::now().as_nanosecond()
-    )
+    format!("{}_{}", prefix, jiff::Timestamp::now().as_nanosecond())
 }
 
 async fn create_empty_profile(pool: &DatabaseContext, profile_name: &str) {
@@ -37,7 +35,9 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &s
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
             columns: vec![
-                ColumnDefinition { linked_value: None, required: false,
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
                     rounding: 0,
@@ -45,7 +45,9 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &s
                     field_type: "text".to_string(),
                     currency: String::new(),
                 },
-                ColumnDefinition { linked_value: None, required: false,
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
                     rounding: 0,
@@ -99,10 +101,7 @@ async fn creating_an_ordinary_profile_table_does_not_enable_accounting() {
         .iter()
         .map(|table| table.name.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(
-        table_names,
-        vec!["customers", "quantity_ledger"]
-    );
+    assert_eq!(table_names, vec!["customers", "quantity_ledger"]);
     let managed_tables = response
         .tables
         .iter()
@@ -110,7 +109,8 @@ async fn creating_an_ordinary_profile_table_does_not_enable_accounting() {
         .collect::<Vec<_>>();
     assert_eq!(managed_tables.len(), 1);
     assert!(managed_tables.iter().all(|table| {
-        table.table_kind == common::proto::komp_ac::table_definition::ManagedTableKind::System as i32
+        table.table_kind
+            == common::proto::komp_ac::table_definition::ManagedTableKind::System as i32
             && table
                 .column_behaviors
                 .values()
@@ -142,7 +142,8 @@ async fn accounting_companions_report_provenance_without_losing_renameability() 
         .await
         .expect("RBAC must initialize for profile details");
     let profile_name = unique_profile_name("accounting_column_behavior");
-    crate::common::enable_profile_modules(&pool, &profile_name, &["accounting", "exchange_rates"]).await;
+    crate::common::enable_profile_modules(&pool, &profile_name, &["accounting", "exchange_rates"])
+        .await;
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
@@ -223,7 +224,8 @@ async fn managed_accounting_table_names_are_reserved() {
                 accounting_currency: String::new(),
                 profile_name: profile_name.clone(),
                 table_name: table_name.to_string(),
-                columns: vec![ColumnDefinition { required: false,
+                columns: vec![ColumnDefinition {
+                    required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
                     name: "custom".to_string(),
@@ -300,7 +302,10 @@ async fn get_profile_details_returns_tables_and_scripts() {
         .iter()
         .find(|table| table.name == "quantity_ledger")
         .expect("new profiles retain their managed quantity ledger");
-    assert_eq!(quantity_ledger.table_kind, common::proto::komp_ac::table_definition::ManagedTableKind::System as i32);
+    assert_eq!(
+        quantity_ledger.table_kind,
+        common::proto::komp_ac::table_definition::ManagedTableKind::System as i32
+    );
 
     let insert = format!(r#"INSERT INTO "{profile_name}"."customers" DEFAULT VALUES"#);
     sqlx::query(sqlx::AssertSqlSafe(insert))
@@ -342,7 +347,9 @@ async fn get_profile_details_describes_generated_phone_columns() {
             accounting_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: "contacts".to_string(),
-            columns: vec![ColumnDefinition { linked_value: None, required: false,
+            columns: vec![ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -408,7 +415,9 @@ async fn get_profile_details_describes_generated_iban_columns() {
             accounting_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: "bank_accounts".to_string(),
-            columns: vec![ColumnDefinition { linked_value: None, required: false,
+            columns: vec![ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,

@@ -568,15 +568,35 @@ fn source_column_mapping_uses_metadata_identity_after_alias_changes() {
 }
 #[test]
 fn unrelated_list_edits_do_not_publish_another_revision() {
-    use crate::capabilities::contracts::RowMutation;
     use super::configuration::should_publish;
     use super::model::Publication;
+    use crate::capabilities::contracts::RowMutation;
 
-    assert!(!should_publish(RowMutation::Update, None, Publication::Published));
-    assert!(!should_publish(RowMutation::Update, Some(Publication::Published), Publication::Published));
-    assert!(should_publish(RowMutation::Update, Some(Publication::Draft), Publication::Published));
-    assert!(should_publish(RowMutation::Insert, None, Publication::Published));
-    assert!(!should_publish(RowMutation::Update, Some(Publication::Published), Publication::Draft));
+    assert!(!should_publish(
+        RowMutation::Update,
+        None,
+        Publication::Published
+    ));
+    assert!(!should_publish(
+        RowMutation::Update,
+        Some(Publication::Published),
+        Publication::Published
+    ));
+    assert!(should_publish(
+        RowMutation::Update,
+        Some(Publication::Draft),
+        Publication::Published
+    ));
+    assert!(should_publish(
+        RowMutation::Insert,
+        None,
+        Publication::Published
+    ));
+    assert!(!should_publish(
+        RowMutation::Update,
+        Some(Publication::Published),
+        Publication::Draft
+    ));
 }
 
 #[test]
@@ -596,46 +616,146 @@ fn pricing_input_evidence_compares_values_without_decimal_scale_noise() {
 fn pricing_choices_have_stable_fingerprints_and_reject_conflicting_choices() {
     use super::options::{BindingChoice, PriceChoice, SaveOptions};
 
-    let choice = |id| BindingChoice { binding_id: id, choice: PriceChoice::Manual { reason: "Agreed on call".into(), fingerprint: None }, conversion_options: None };
-    let forward = SaveOptions { choices: vec![choice(1), choice(2)] };
-    let reverse = SaveOptions { choices: vec![choice(2), choice(1)] };
-    assert_eq!(forward.fingerprint().unwrap(), reverse.fingerprint().unwrap());
-    assert!(SaveOptions { choices: vec![choice(1), choice(1)] }.validate().is_err());
-    let changed = SaveOptions { choices: vec![BindingChoice { binding_id: 1, choice: PriceChoice::Keep { reason: "Agreed on call".into(), fingerprint: None }, conversion_options: None }, choice(2)] };
-    assert_ne!(forward.fingerprint().unwrap(), changed.fingerprint().unwrap());
+    let choice = |id| BindingChoice {
+        binding_id: id,
+        choice: PriceChoice::Manual {
+            reason: "Agreed on call".into(),
+            fingerprint: None,
+        },
+        conversion_options: None,
+    };
+    let forward = SaveOptions {
+        choices: vec![choice(1), choice(2)],
+    };
+    let reverse = SaveOptions {
+        choices: vec![choice(2), choice(1)],
+    };
+    assert_eq!(
+        forward.fingerprint().unwrap(),
+        reverse.fingerprint().unwrap()
+    );
+    assert!(
+        SaveOptions {
+            choices: vec![choice(1), choice(1)]
+        }
+        .validate()
+        .is_err()
+    );
+    let changed = SaveOptions {
+        choices: vec![
+            BindingChoice {
+                binding_id: 1,
+                choice: PriceChoice::Keep {
+                    reason: "Agreed on call".into(),
+                    fingerprint: None,
+                },
+                conversion_options: None,
+            },
+            choice(2),
+        ],
+    };
+    assert_ne!(
+        forward.fingerprint().unwrap(),
+        changed.fingerprint().unwrap()
+    );
 }
 
 #[test]
 fn priced_accounting_save_requires_both_modules_and_preserves_both_options() {
-    use crate::capabilities::{RowOptions, RowOptionsRequest, registry};
     use super::options::{BindingChoice, PriceChoice, SaveOptions};
+    use crate::capabilities::{RowOptions, RowOptionsRequest, registry};
 
-    let accounting = RowOptionsRequest::Accounting(crate::currency_conversion::CurrencyConversionOptions::default()).prepare();
+    let accounting = RowOptionsRequest::Accounting(
+        crate::currency_conversion::CurrencyConversionOptions::default(),
+    )
+    .prepare();
     let original_fingerprint = accounting.fingerprint().to_vec();
-    let pricing = SaveOptions { choices: vec![BindingChoice { binding_id: 1, choice: PriceChoice::Manual { reason: String::new(), fingerprint: None }, conversion_options: None }] };
+    let pricing = SaveOptions {
+        choices: vec![BindingChoice {
+            binding_id: 1,
+            choice: PriceChoice::Manual {
+                reason: String::new(),
+                fingerprint: None,
+            },
+            conversion_options: None,
+        }],
+    };
     let combined = RowOptions::with_pricing(Some(accounting), pricing).unwrap();
     assert!(combined.values().accounting.is_some());
     assert!(combined.values().pricing.is_some());
     assert_ne!(combined.fingerprint(), original_fingerprint.as_slice());
-    for modules in [vec!["pricing".into()], vec!["accounting".into()], Vec::new()] {
-        assert!(registry().selected(&modules).unwrap().validate_row_options(Some(combined.values())).is_err());
+    for modules in [
+        vec!["pricing".into()],
+        vec!["accounting".into()],
+        Vec::new(),
+    ] {
+        assert!(
+            registry()
+                .selected(&modules)
+                .unwrap()
+                .validate_row_options(Some(combined.values()))
+                .is_err()
+        );
     }
-    registry().selected(&["pricing".into(), "accounting".into()]).unwrap().validate_row_options(Some(combined.values())).unwrap();
+    registry()
+        .selected(&["pricing".into(), "accounting".into()])
+        .unwrap()
+        .validate_row_options(Some(combined.values()))
+        .unwrap();
 }
 
 #[test]
 fn public_pricing_choices_reject_unknown_and_contradictory_operations() {
-    use common::proto::komp_ac::pricing::{PricingChoice, PricingChoiceKind};
     use super::options::{PriceChoice, SaveOptions};
+    use common::proto::komp_ac::pricing::{PricingChoice, PricingChoiceKind};
 
-    let input = PricingChoice { binding_id: 1, kind: PricingChoiceKind::Manual as i32, reason: "Customer agreement".into(), ..Default::default() };
+    let input = PricingChoice {
+        binding_id: 1,
+        kind: PricingChoiceKind::Manual as i32,
+        reason: "Customer agreement".into(),
+        ..Default::default()
+    };
     let options = SaveOptions::from_proto(vec![input.clone()]).unwrap();
-    assert!(matches!(&options.choices[0].choice, PriceChoice::Manual { reason, .. } if reason == "Customer agreement"));
-    assert!(SaveOptions::from_proto(vec![PricingChoice { kind: -1, ..input.clone() }]).is_err());
-    assert!(SaveOptions::from_proto(vec![PricingChoice { fingerprint: "a".repeat(64), ..input.clone() }]).is_ok());
-    assert!(SaveOptions::from_proto(vec![PricingChoice { fingerprint: "invalid".into(), ..input.clone() }]).is_err());
-    assert!(SaveOptions::from_proto(vec![PricingChoice { kind: PricingChoiceKind::Suggestion as i32, fingerprint: "a".repeat(64), ..input.clone() }]).is_err());
-    assert!(SaveOptions::from_proto(vec![PricingChoice { kind: PricingChoiceKind::Keep as i32, reason: String::new(), ..input }]).is_ok());
+    assert!(
+        matches!(&options.choices[0].choice, PriceChoice::Manual { reason, .. } if reason == "Customer agreement")
+    );
+    assert!(
+        SaveOptions::from_proto(vec![PricingChoice {
+            kind: -1,
+            ..input.clone()
+        }])
+        .is_err()
+    );
+    assert!(
+        SaveOptions::from_proto(vec![PricingChoice {
+            fingerprint: "a".repeat(64),
+            ..input.clone()
+        }])
+        .is_ok()
+    );
+    assert!(
+        SaveOptions::from_proto(vec![PricingChoice {
+            fingerprint: "invalid".into(),
+            ..input.clone()
+        }])
+        .is_err()
+    );
+    assert!(
+        SaveOptions::from_proto(vec![PricingChoice {
+            kind: PricingChoiceKind::Suggestion as i32,
+            fingerprint: "a".repeat(64),
+            ..input.clone()
+        }])
+        .is_err()
+    );
+    assert!(
+        SaveOptions::from_proto(vec![PricingChoice {
+            kind: PricingChoiceKind::Keep as i32,
+            reason: String::new(),
+            ..input
+        }])
+        .is_ok()
+    );
 }
 
 #[test]
@@ -644,20 +764,36 @@ fn pricing_transport_preserves_exact_amounts_and_typed_outcomes() {
     use prost::Message;
 
     let preview = PricePreview {
-        binding_id: 1, outcome: PricingOutcome::Suggested as i32,
-        suggested_price: Some(MoneyAmount { amount: "123456789012345678.123456789".into(), currency: "KWD".into() }),
-        fingerprint: "b".repeat(64), ..Default::default()
+        binding_id: 1,
+        outcome: PricingOutcome::Suggested as i32,
+        suggested_price: Some(MoneyAmount {
+            amount: "123456789012345678.123456789".into(),
+            currency: "KWD".into(),
+        }),
+        fingerprint: "b".repeat(64),
+        ..Default::default()
     };
-    assert_eq!(PricePreview::decode(preview.encode_to_vec().as_slice()).unwrap(), preview);
+    assert_eq!(
+        PricePreview::decode(preview.encode_to_vec().as_slice()).unwrap(),
+        preview
+    );
     let json = serde_json::to_value(&preview).unwrap();
-    assert_eq!(json["suggested_price"]["amount"], "123456789012345678.123456789");
-    assert_eq!(serde_json::from_value::<PricePreview>(json).unwrap(), preview);
+    assert_eq!(
+        json["suggested_price"]["amount"],
+        "123456789012345678.123456789"
+    );
+    assert_eq!(
+        serde_json::from_value::<PricePreview>(json).unwrap(),
+        preview
+    );
 }
 
 fn portable_pricing_setup(source: i64, list: i64, policy: i64) -> serde_json::Value {
-    let column = |table: &str, alias: &str| serde_json::json!({
-        "table": { "name": table, "global": false }, "alias": alias,
-    });
+    let column = |table: &str, alias: &str| {
+        serde_json::json!({
+            "table": { "name": table, "global": false }, "alias": alias,
+        })
+    };
     serde_json::json!({
         "version": 1,
         "sources": [{ "key": source, "name": "Catalogue", "entries": { "name": "prices", "global": false },
@@ -683,7 +819,12 @@ fn portable_pricing_setup(source: i64, list: i64, policy: i64) -> serde_json::Va
 fn portable_pricing_rekeys_local_references_without_database_identity() {
     use super::portable::Configuration;
 
-    let decode = |value| serde_json::from_value::<Configuration>(value).unwrap().canonical().unwrap();
+    let decode = |value| {
+        serde_json::from_value::<Configuration>(value)
+            .unwrap()
+            .canonical()
+            .unwrap()
+    };
     let first = decode(portable_pricing_setup(100, 200, 300));
     let copied = decode(portable_pricing_setup(7, 8, 9));
     assert_eq!(first, copied);
@@ -698,7 +839,11 @@ fn portable_pricing_rekeys_local_references_without_database_identity() {
 fn portable_pricing_rejects_broken_references_and_preserves_linked_field_paths() {
     use super::portable::Configuration;
 
-    let validate = |value| serde_json::from_value::<Configuration>(value).unwrap().canonical();
+    let validate = |value| {
+        serde_json::from_value::<Configuration>(value)
+            .unwrap()
+            .canonical()
+    };
     let base = portable_pricing_setup(1, 2, 3);
     let mut unknown_list = base.clone();
     unknown_list["bindings"][0]["default_list"] = 999.into();
@@ -710,7 +855,10 @@ fn portable_pricing_rejects_broken_references_and_preserves_linked_field_paths()
     reversed_dates["lists"][0]["valid_until"] = "2025-12-31".into();
     assert!(validate(reversed_dates).is_err());
     let mut duplicate = base.clone();
-    duplicate["bindings"].as_array_mut().unwrap().push(base["bindings"][0].clone());
+    duplicate["bindings"]
+        .as_array_mut()
+        .unwrap()
+        .push(base["bindings"][0].clone());
     assert!(validate(duplicate).is_err());
     let mut indirect = base.clone();
     indirect["bindings"][0]["columns"]["date_column_id"]["table"]["name"] = "orders".into();
@@ -719,7 +867,12 @@ fn portable_pricing_rejects_broken_references_and_preserves_linked_field_paths()
         "table": { "name": "sales", "global": false }, "alias": "order",
     });
     let configuration = validate(indirect).unwrap();
-    assert!(configuration.table_references().iter().any(|table| table.name == "orders"));
+    assert!(
+        configuration
+            .table_references()
+            .iter()
+            .any(|table| table.name == "orders")
+    );
     let mut unknown = base;
     unknown["lists"][0]["publication"] = "published".into();
     assert!(serde_json::from_value::<Configuration>(unknown).is_err());

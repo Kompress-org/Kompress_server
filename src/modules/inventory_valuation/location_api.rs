@@ -38,7 +38,10 @@ pub(super) async fn adopt(
         || input.reason.len() > 2048
         || input.reason.chars().any(char::is_control)
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e2672348be48"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-e2672348be48",
+        ));
     }
     let key = contract::key(&input.request_key)?;
     let pool_id = contract::id(&input.pool_id)?;
@@ -51,7 +54,11 @@ pub(super) async fn adopt(
         row_id: contract::id(&record.row_id)?,
     };
     let expected = contract::decimal(&input.existing_quantity)?;
-    let target = super::api_contract::quantity_target(input.column_target.as_ref(), &input.ledger_name, input.quantity_type)?;
+    let target = super::api_contract::quantity_target(
+        input.column_target.as_ref(),
+        &input.ledger_name,
+        input.quantity_type,
+    )?;
     let fingerprint = snapshot::fingerprint(&serde_json::json!({ "location_setup": input }))?;
     let mut tx = pool.begin().await.map_err(crate::error::internal)?;
     let schema = operations::scope(&mut tx, context.profile_name).await?;
@@ -69,7 +76,8 @@ pub(super) async fn adopt(
     let operation: i64 = sqlx::query_scalar("INSERT INTO inventory_operations (schema_id, actor_id, request_key, request_fingerprint, operation_kind, reason, state, result) VALUES ($1, $2, $3, $4, $5, $6, 'preparing', '{}') RETURNING id")
         .bind(schema).bind(context.actor_id).bind(key).bind(fingerprint).bind(OperationKind::AdoptPool.storage()).bind(&input.reason).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
     if let quantity_target::TargetSpec::Column(column) = &target {
-        rbac::authorize_catalogue_on(&mut *tx, context.role, column.row.table_id, action::READ).await?;
+        rbac::authorize_catalogue_on(&mut *tx, context.role, column.row.table_id, action::READ)
+            .await?;
     }
     quantity_target::adopt(
         &mut tx,

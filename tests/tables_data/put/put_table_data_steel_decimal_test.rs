@@ -28,7 +28,9 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
         columns: vec![
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -36,7 +38,9 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
                 field_type: "numeric".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -44,7 +48,9 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
                 field_type: "int".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -52,7 +58,9 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
                 field_type: "numeric".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -473,7 +481,9 @@ async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
         profile_name: "test_put_advanced_math".to_string(),
         table_name: "calculations".to_string(),
         columns: vec![
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -481,7 +491,9 @@ async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
                 field_type: "numeric".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -489,7 +501,9 @@ async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
                 field_type: "numeric".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -612,7 +626,9 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
         profile_name: "test_put_financial".to_string(),
         table_name: "finance".to_string(),
         columns: vec![
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -620,7 +636,9 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
                 field_type: "numeric".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -628,7 +646,9 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
                 field_type: "numeric".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -636,7 +656,9 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
                 field_type: "numeric".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -644,7 +666,9 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
                 field_type: "numeric".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -984,7 +1008,9 @@ async fn test_decimal_precision_behavior(pool: sqlx::PgPool) {
         profile_name: "test_precision".to_string(),
         table_name: "precision_test".to_string(),
         columns: vec![
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -992,7 +1018,9 @@ async fn test_decimal_precision_behavior(pool: sqlx::PgPool) {
                 field_type: "numeric".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -1000,7 +1028,9 @@ async fn test_decimal_precision_behavior(pool: sqlx::PgPool) {
                 field_type: "numeric".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -1131,7 +1161,9 @@ async fn setup_test_schema_via_handler(
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
         columns: vec![
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -1139,7 +1171,9 @@ async fn setup_test_schema_via_handler(
                 field_type: "numeric".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -1147,7 +1181,9 @@ async fn setup_test_schema_via_handler(
                 field_type: "int".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -1155,7 +1191,9 @@ async fn setup_test_schema_via_handler(
                 field_type: "numeric".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, required: false,
+            ColumnDefinition {
+                linked_value: None,
+                required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,

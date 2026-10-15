@@ -22,14 +22,17 @@ impl CapabilityRegistry {
         let scopes = sqlx::query_as::<_, (i64, String)>("SELECT id, name FROM schemas ORDER BY id")
             .fetch_all(&mut **tx)
             .await
-            .map_err(|error| crate::error::internal(format!("Failed to load module scopes: {error}")))?;
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to load module scopes: {error}"))
+            })?;
         for (schema_id, profile_name) in scopes {
             let selected = super::selection::for_profile_on(&mut **tx, &profile_name).await?;
             selected.validate_data_dependencies()?;
             let context = super::ModuleContext {
                 schema_id,
                 profile_name: &profile_name,
-                global: profile_name == crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME,
+                global: profile_name
+                    == crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME,
             };
             for entry in &selected.entries {
                 entry.bootstrap(tx, context).await?;
@@ -38,7 +41,11 @@ impl CapabilityRegistry {
         Ok(())
     }
 
-    pub(crate) async fn delete_profile(&self, tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<(), Status> {
+    pub(crate) async fn delete_profile(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        schema_id: i64,
+    ) -> Result<(), Status> {
         let selected = super::selection::for_schema_on(&mut **tx, schema_id).await?;
         selected.validate()?;
         for entry in &selected.entries {

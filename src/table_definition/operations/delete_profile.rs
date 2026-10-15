@@ -1,3 +1,4 @@
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::db::DatabaseContext;
 use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::operations::post_table_definition::{
@@ -13,19 +14,19 @@ struct ProfileTable {
     table_kind: ManagedTableKind,
 }
 
-fn quote_identifier(identifier: &str) -> String {
-    format!(r#""{}""#, identifier.replace('"', "\"\""))
-}
-
 pub async fn delete_profile(
     db_pool: &DatabaseContext,
     request: DeleteProfileRequest,
 ) -> Result<DeleteProfileResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name)
-        || profile_name.eq_ignore_ascii_case(crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME)
+        || profile_name
+            .eq_ignore_ascii_case(crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME)
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6c0577e8375f"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-6c0577e8375f",
+        ));
     }
 
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
@@ -34,14 +35,19 @@ pub async fn delete_profile(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
     crate::capabilities::runtime::configuration::lock_configuration(&mut transaction).await?;
-    let schema_id = sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM schemas WHERE name = $1 FOR UPDATE",
-    )
-    .bind(&profile_name)
-    .fetch_optional(&mut *transaction)
-    .await
-    .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?
-    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-0193c743366f", &[("v0", format!("{}", profile_name))]))?;
+    let schema_id =
+        sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1 FOR UPDATE")
+            .bind(&profile_name)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?
+            .ok_or_else(|| {
+                crate::i18n::status_args(
+                    tonic::Code::NotFound,
+                    "server-template-0193c743366f",
+                    &[("v0", format!("{}", profile_name))],
+                )
+            })?;
 
     let profile_tables = sqlx::query_as::<_, ProfileTable>(
         r#"SELECT id, table_name, table_kind
@@ -57,7 +63,8 @@ pub async fn delete_profile(
 
     let mut sources = Vec::with_capacity(profile_tables.len());
     for table in &profile_tables {
-        sources.push(crate::catalog::shared::table_source::load(&mut *transaction, table.id).await?);
+        sources
+            .push(crate::catalog::shared::table_source::load(&mut *transaction, table.id).await?);
     }
     reject_profile_table_data(&mut transaction, &profile_tables, &sources).await?;
 
@@ -71,13 +78,20 @@ pub async fn delete_profile(
     .map_err(|error| crate::error::internal(format!("Failed to lock profile data stores: {error}")))?;
 
     if !sources.is_empty() {
-        let locked_tables = sources.iter().map(|source| source.physical_relation())
-            .collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(", ");
+        let locked_tables = sources
+            .iter()
+            .map(|source| source.physical_relation())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(", ");
         let lock_sql = format!("LOCK TABLE {locked_tables} IN ACCESS EXCLUSIVE MODE");
         sqlx::query(sqlx::AssertSqlSafe(lock_sql))
             .execute(&mut *transaction)
             .await
-            .map_err(|error| crate::error::internal(format!("Failed to lock profile tables: {error}")))?;
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to lock profile tables: {error}"))
+            })?;
     }
 
     reject_profile_table_data(&mut transaction, &profile_tables, &sources).await?;
@@ -98,7 +112,10 @@ pub async fn delete_profile(
         .await
         .map_err(|error| crate::error::internal(format!("Archived-row lookup failed: {error}")))?;
         if has_archived_rows {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-652d815d3433"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-652d815d3433",
+            ));
         }
     }
     let has_staged_import = sqlx::query_scalar::<_, bool>(
@@ -117,15 +134,21 @@ pub async fn delete_profile(
     .bind(&profile_name)
     .fetch_one(&mut *transaction)
     .await
-    .map_err(|error| crate::error::internal(format!("Posted-record history lookup failed: {error}")))?;
-    if has_staged_import
-        || has_posted_record_history
-    {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5f91cd1f8926"));
+    .map_err(|error| {
+        crate::error::internal(format!("Posted-record history lookup failed: {error}"))
+    })?;
+    if has_staged_import || has_posted_record_history {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-5f91cd1f8926",
+        ));
     }
 
-    crate::capabilities::registry().delete_profile(&mut transaction, schema_id).await?;
-    crate::capabilities::runtime::configuration::delete_selection(&mut transaction, &profile_name).await?;
+    crate::capabilities::registry()
+        .delete_profile(&mut transaction, schema_id)
+        .await?;
+    crate::capabilities::runtime::configuration::delete_selection(&mut transaction, &profile_name)
+        .await?;
     sqlx::query("DELETE FROM table_scripts WHERE schema_id = $1")
         .bind(schema_id)
         .execute(&mut *transaction)
@@ -180,31 +203,44 @@ pub async fn delete_profile(
         .bind(schema_id)
         .execute(&mut *transaction)
         .await
-        .map_err(|error| crate::error::internal(format!("Table definition cleanup failed: {error}")))?;
+        .map_err(|error| {
+            crate::error::internal(format!("Table definition cleanup failed: {error}"))
+        })?;
 
-    let drop_schema_sql = format!("DROP SCHEMA IF EXISTS {} CASCADE", quote_identifier(&profile_name));
+    let drop_schema_sql = format!(
+        "DROP SCHEMA IF EXISTS {} CASCADE",
+        quote_identifier(&profile_name)
+    );
     sqlx::query(sqlx::AssertSqlSafe(drop_schema_sql))
         .execute(&mut *transaction)
         .await
-        .map_err(|error| crate::error::internal(format!("Profile schema deletion failed: {error}")))?;
+        .map_err(|error| {
+            crate::error::internal(format!("Profile schema deletion failed: {error}"))
+        })?;
     sqlx::query("DELETE FROM schemas WHERE id = $1")
         .bind(schema_id)
         .execute(&mut *transaction)
         .await
-        .map_err(|error| crate::error::internal(format!("Profile metadata deletion failed: {error}")))?;
+        .map_err(|error| {
+            crate::error::internal(format!("Profile metadata deletion failed: {error}"))
+        })?;
 
-    schema_change.commit(transaction)
+    schema_change
+        .commit(transaction)
         .await
         .map_err(|error| crate::error::internal(format!("Transaction commit failed: {error}")))?;
     if removed_profile_grants {
-        crate::auth::rbac::reload(db_pool)
-            .await
-            .map_err(|error| crate::error::internal(format!("Authorization reload failed: {error}")))?;
+        crate::auth::rbac::reload(db_pool).await.map_err(|error| {
+            crate::error::internal(format!("Authorization reload failed: {error}"))
+        })?;
     }
 
     Ok(DeleteProfileResponse {
         success: true,
-        message: crate::i18n::text_args("server-final-151fd50609f7", &[("v0", format!("{}", profile_name))]),
+        message: crate::i18n::text_args(
+            "server-final-151fd50609f7",
+            &[("v0", format!("{}", profile_name))],
+        ),
         tables_deleted: profile_tables
             .iter()
             .filter(|table| table.table_kind == ManagedTableKind::Dynamic)
@@ -220,16 +256,23 @@ async fn reject_profile_table_data(
     let mut tables_with_data = Vec::new();
     for (table, source) in profile_tables.iter().zip(sources) {
         let has_rows: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM {} profile_rows)", source.read_sql()
+            "SELECT EXISTS (SELECT 1 FROM {} profile_rows)",
+            source.read_sql()
         )))
-        .fetch_one(&mut **transaction).await.map_err(crate::error::internal)?;
+        .fetch_one(&mut **transaction)
+        .await
+        .map_err(crate::error::internal)?;
         if has_rows {
             tables_with_data.push(table.table_name.clone());
         }
     }
 
     if !tables_with_data.is_empty() {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-c37e5a0b4cea", &[("v0", format!("{}", tables_with_data.join(", ")))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-c37e5a0b4cea",
+            &[("v0", format!("{}", tables_with_data.join(", ")))],
+        ));
     }
 
     Ok(())

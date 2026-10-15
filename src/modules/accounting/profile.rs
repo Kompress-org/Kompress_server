@@ -9,7 +9,7 @@ pub(super) async fn copy(
     context: &ProfileCopyContext<'_>,
 ) -> Result<(), Status> {
     match phase {
-        ProfileCopyPhase::AfterScripts => {},
+        ProfileCopyPhase::AfterScripts => {}
         ProfileCopyPhase::ProfileCreated => {
             sqlx::query(
                 r#"
@@ -27,12 +27,17 @@ pub(super) async fn copy(
             .map_err(|error| {
                 crate::error::internal(format!("Failed to copy accounting currency: {error}"))
             })?;
-            activate(tx, crate::capabilities::contracts::ModuleContext {
-                schema_id: context.target_schema_id,
-                profile_name: context.target_profile_name,
-                global: false,
-            }).await?;
-            super::transfer_policy::copy(tx, context.source_schema_id, context.target_schema_id).await?;
+            activate(
+                tx,
+                crate::capabilities::contracts::ModuleContext {
+                    schema_id: context.target_schema_id,
+                    profile_name: context.target_profile_name,
+                    global: false,
+                },
+            )
+            .await?;
+            super::transfer_policy::copy(tx, context.source_schema_id, context.target_schema_id)
+                .await?;
         }
         ProfileCopyPhase::BeforeTables => {
             let copies_catalog = sqlx::query_scalar::<_, bool>(
@@ -81,7 +86,10 @@ pub(super) async fn copy(
             }
             let count = copied_posting_count(tx, context.source_table_ids).await?;
             if count > 1 {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9e44a1459687"));
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-9e44a1459687",
+                ));
             }
             if count == 1 {
                 let target_has_posting = sqlx::query_scalar::<_, bool>(
@@ -104,7 +112,10 @@ pub(super) async fn copy(
                     ))
                 })?;
                 if target_has_posting {
-                    return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-ebb5105c864d"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::AlreadyExists,
+                        "server-ebb5105c864d",
+                    ));
                 }
             }
         }
@@ -180,21 +191,38 @@ pub(super) async fn activate(
     tx: &mut Transaction<'_, Postgres>,
     context: crate::capabilities::contracts::ModuleContext<'_>,
 ) -> Result<(), Status> {
-    crate::capabilities::runtime::selection::require_enabled_on(&mut **tx, context.profile_name, "accounting").await?;
+    crate::capabilities::runtime::selection::require_enabled_on(
+        &mut **tx,
+        context.profile_name,
+        "accounting",
+    )
+    .await?;
     if context.global {
         return Ok(());
     }
     super::tables::register(tx, context.schema_id, context.profile_name).await?;
     let has_accounts: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM profile_account_definitions WHERE schema_id = $1)",
-    ).bind(context.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    )
+    .bind(context.schema_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
     if has_accounts {
-        super::periods::revaluation_setup::provision_currency(tx, context.schema_id, context.profile_name).await?;
+        super::periods::revaluation_setup::provision_currency(
+            tx,
+            context.schema_id,
+            context.profile_name,
+        )
+        .await?;
     }
     Ok(())
 }
 
-pub(super) async fn validate_deactivation(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<(), Status> {
+pub(super) async fn validate_deactivation(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+) -> Result<(), Status> {
     let has_data = sqlx::query_scalar::<_, bool>(
         r#"
         SELECT EXISTS (SELECT 1 FROM profile_account_definitions WHERE schema_id = $1)
@@ -206,9 +234,16 @@ pub(super) async fn validate_deactivation(tx: &mut Transaction<'_, Postgres>, sc
     .bind(schema_id)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to inspect accounting module usage: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!(
+            "Failed to inspect accounting module usage: {error}"
+        ))
+    })?;
     if has_data {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-a09f6d7821d4"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-a09f6d7821d4",
+        ));
     }
     Ok(())
 }
@@ -241,20 +276,41 @@ pub(super) async fn delete(
         crate::error::internal(format!("Accounting-approval lookup failed: {error}"))
     })?;
     if has_journal_corrections || has_accounting_periods || has_profile_approval {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5f91cd1f8926"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-5f91cd1f8926",
+        ));
     }
     sqlx::query("DELETE FROM accounting_cash_rounding_rules WHERE schema_id = $1")
-        .bind(schema_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        .bind(schema_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
     sqlx::query("DELETE FROM accounting_cash_rounding_accounts WHERE schema_id = $1")
-        .bind(schema_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        .bind(schema_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
     sqlx::query("DELETE FROM accounting_closing_accounts WHERE schema_id = $1")
-        .bind(schema_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        .bind(schema_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
     sqlx::query("DELETE FROM accounting_transfer_settings WHERE schema_id = $1")
-        .bind(schema_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        .bind(schema_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
     sqlx::query("DELETE FROM accounting_transfer_policy_history WHERE schema_id = $1")
-        .bind(schema_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        .bind(schema_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
     sqlx::query("DELETE FROM accounting_transfer_policy WHERE schema_id = $1")
-        .bind(schema_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        .bind(schema_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
     sqlx::query("DELETE FROM profile_account_definitions WHERE schema_id = $1")
         .bind(schema_id)
         .execute(&mut **tx)

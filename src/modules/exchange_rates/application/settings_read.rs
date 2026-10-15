@@ -1,5 +1,5 @@
-use sqlx::Row;
 use sqlx::PgConnection;
+use sqlx::Row;
 use tonic::Status;
 
 use super::{CurrencyCode, ExchangeRateError};
@@ -32,7 +32,13 @@ pub(crate) async fn resolve_profile_source(
         .map(str::to_string)
         .or_else(|| default_source.clone())
         .ok_or_else(|| {
-            ExchangeRateError::InvalidRateSelection(crate::i18n::text_args("server-final-21ae72020b78", &[("v0", format!("{}", foreign_currency)), ("v1", format!("{}", profile_name))]))
+            ExchangeRateError::InvalidRateSelection(crate::i18n::text_args(
+                "server-final-21ae72020b78",
+                &[
+                    ("v0", format!("{}", foreign_currency)),
+                    ("v1", format!("{}", profile_name)),
+                ],
+            ))
         })?;
     let enabled = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (SELECT 1 FROM profile_foreign_currency_sources
@@ -44,13 +50,34 @@ pub(crate) async fn resolve_profile_source(
     .fetch_one(&mut *connection)
     .await?;
     if !enabled {
-        return Err(ExchangeRateError::InvalidRateSelection(crate::i18n::text_args("server-final-d311cf6f0729", &[("v0", format!("{}", chosen)), ("v1", format!("{}", foreign_currency)), ("v2", format!("{}", profile_name))])));
+        return Err(ExchangeRateError::InvalidRateSelection(
+            crate::i18n::text_args(
+                "server-final-d311cf6f0729",
+                &[
+                    ("v0", format!("{}", chosen)),
+                    ("v1", format!("{}", foreign_currency)),
+                    ("v2", format!("{}", profile_name)),
+                ],
+            ),
+        ));
     }
     let provider = super::source(&chosen).ok_or_else(|| {
-        ExchangeRateError::InvalidConfiguration(crate::i18n::text_args("server-extra-2125b29ea6b5", &[("v0", format!("{}", chosen))]))
+        ExchangeRateError::InvalidConfiguration(crate::i18n::text_args(
+            "server-extra-2125b29ea6b5",
+            &[("v0", format!("{}", chosen))],
+        ))
     })?;
     if !provider.supports_pair(accounting_currency, foreign_currency) {
-        return Err(ExchangeRateError::InvalidConfiguration(crate::i18n::text_args("server-extra-412fc6913c13", &[("v0", format!("{}", chosen)), ("v1", format!("{}", accounting_currency)), ("v2", format!("{}", foreign_currency))])));
+        return Err(ExchangeRateError::InvalidConfiguration(
+            crate::i18n::text_args(
+                "server-extra-412fc6913c13",
+                &[
+                    ("v0", format!("{}", chosen)),
+                    ("v1", format!("{}", accounting_currency)),
+                    ("v2", format!("{}", foreign_currency)),
+                ],
+            ),
+        ));
     }
     Ok((
         chosen.clone(),
@@ -72,7 +99,13 @@ pub async fn require_enabled_currency(
     .await
     .map_err(|error| crate::error::internal(error.to_string()))?
     .flatten()
-    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-0193c743366f", &[("v0", format!("{}", profile_name))]))?;
+    .ok_or_else(|| {
+        crate::i18n::status_args(
+            tonic::Code::NotFound,
+            "server-template-0193c743366f",
+            &[("v0", format!("{}", profile_name))],
+        )
+    })?;
     let accounting = CurrencyCode::from_stored_code(&accounting_text)
         .map_err(|error| crate::error::internal(error.to_string()))?;
     if accounting == currency {
@@ -95,7 +128,14 @@ pub async fn require_enabled_currency(
         .await
         .map_err(|error| crate::error::internal(error.to_string()))?;
         if !complete {
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-2b6efad87c0f", &[("v0", format!("{}", currency)), ("v1", format!("{}", source_id))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-2b6efad87c0f",
+                &[
+                    ("v0", format!("{}", currency)),
+                    ("v1", format!("{}", source_id)),
+                ],
+            ));
         }
     }
     Ok(())
@@ -106,14 +146,17 @@ pub(super) async fn profile_currency(
     profile_name: &str,
     currency: &str,
 ) -> Result<common::proto::komp_ac::exchange_rates::ProfileForeignCurrency, Status> {
-    Ok(profile_currencies(pool, profile_name, Some(currency)).await?
-        .into_iter().next().unwrap_or_else(|| {
-            common::proto::komp_ac::exchange_rates::ProfileForeignCurrency {
+    Ok(profile_currencies(pool, profile_name, Some(currency))
+        .await?
+        .into_iter()
+        .next()
+        .unwrap_or_else(
+            || common::proto::komp_ac::exchange_rates::ProfileForeignCurrency {
                 currency: currency.to_string(),
                 default_source_id: String::new(),
                 sources: Vec::new(),
-            }
-        }))
+            },
+        ))
 }
 
 async fn profile_currencies(
@@ -144,7 +187,8 @@ async fn profile_currencies(
     .map_err(|error| crate::error::internal(error.to_string()))?;
     let mut currencies: Vec<ProfileForeignCurrency> = Vec::new();
     for row in rows {
-        let currency: String = row.try_get("foreign_currency")
+        let currency: String = row
+            .try_get("foreign_currency")
             .map_err(|error| crate::error::internal(error.to_string()))?;
         let source = ProfileCurrencySource {
             source_id: row.try_get("source_id").unwrap_or_default(),
@@ -165,13 +209,19 @@ async fn profile_currencies(
                 .flatten()
                 .map(|date| date.to_jiff().to_string()),
         };
-        if let Some(previous) = currencies.last_mut().filter(|previous| previous.currency == currency) {
+        if let Some(previous) = currencies
+            .last_mut()
+            .filter(|previous| previous.currency == currency)
+        {
             previous.sources.push(source);
         } else {
             currencies.push(ProfileForeignCurrency {
                 currency,
-                default_source_id: row.try_get::<Option<String>, _>("default_source_id")
-                    .ok().flatten().unwrap_or_default(),
+                default_source_id: row
+                    .try_get::<Option<String>, _>("default_source_id")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
                 sources: vec![source],
             });
         }
@@ -183,7 +233,8 @@ pub async fn get_profile_settings(
     pool: &sqlx::PgPool,
     profile_name: &str,
 ) -> Result<common::proto::komp_ac::exchange_rates::ProfileExchangeRateSettings, Status> {
-    crate::capabilities::runtime::selection::require_enabled(pool, profile_name, "exchange_rates").await?;
+    crate::capabilities::runtime::selection::require_enabled(pool, profile_name, "exchange_rates")
+        .await?;
     let accounting_currency = sqlx::query_scalar::<_, Option<String>>(
         "SELECT accounting_currency FROM schemas WHERE name = $1",
     )
@@ -192,7 +243,13 @@ pub async fn get_profile_settings(
     .await
     .map_err(|error| crate::error::internal(error.to_string()))?
     .flatten()
-    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-0193c743366f", &[("v0", format!("{}", profile_name))]))?;
+    .ok_or_else(|| {
+        crate::i18n::status_args(
+            tonic::Code::NotFound,
+            "server-template-0193c743366f",
+            &[("v0", format!("{}", profile_name))],
+        )
+    })?;
     let enabled_source_ids = sqlx::query_scalar::<_, String>(
         r#"SELECT source_id FROM profile_enabled_rate_sources enabled
            JOIN schemas profile ON profile.id = enabled.schema_id

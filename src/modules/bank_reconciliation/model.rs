@@ -1,15 +1,18 @@
+use crate::column_types::money::{IsoMoney, money_from_decimal};
 use common::proto::komp_ac::bank_reconciliation as api;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use tonic::Status;
-use crate::column_types::money::{IsoMoney, money_from_decimal};
 
 pub(super) fn id(value: &str) -> Result<i64, Status> {
     if value.is_empty()
         || value.starts_with('0')
         || !value.bytes().all(|byte| byte.is_ascii_digit())
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-05a17926bb1d"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-05a17926bb1d",
+        ));
     }
     value
         .parse::<i64>()
@@ -32,7 +35,10 @@ pub(super) fn date(value: &str) -> Result<Date, Status> {
             .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
         || value.starts_with("0000")
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-466a497febf5"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-466a497febf5",
+        ));
     }
     value
         .parse::<Date>()
@@ -43,15 +49,25 @@ pub(super) fn money(value: Decimal, currency: &str) -> Result<IsoMoney, Status> 
     money_from_decimal(value, currency).map_err(Status::invalid_argument)
 }
 
-pub(super) fn sum(currency: &str, values: impl IntoIterator<Item = Decimal>) -> Result<Decimal, Status> {
-    let total = values.into_iter().try_fold(money(Decimal::ZERO, currency)?, |total, value| {
-        total.add(money(value, currency)?).map_err(Status::out_of_range)
-    })?;
+pub(super) fn sum(
+    currency: &str,
+    values: impl IntoIterator<Item = Decimal>,
+) -> Result<Decimal, Status> {
+    let total = values
+        .into_iter()
+        .try_fold(money(Decimal::ZERO, currency)?, |total, value| {
+            total
+                .add(money(value, currency)?)
+                .map_err(Status::out_of_range)
+        })?;
     Ok(*total.amount())
 }
 
 pub(super) fn subtract(currency: &str, left: Decimal, right: Decimal) -> Result<Decimal, Status> {
-    Ok(*money(left, currency)?.sub(money(right, currency)?).map_err(Status::out_of_range)?.amount())
+    Ok(*money(left, currency)?
+        .sub(money(right, currency)?)
+        .map_err(Status::out_of_range)?
+        .amount())
 }
 
 pub(super) fn kind(value: i32) -> Result<api::SourceKind, Status> {
@@ -59,7 +75,10 @@ pub(super) fn kind(value: i32) -> Result<api::SourceKind, Status> {
         Ok(
             kind @ (api::SourceKind::Payment | api::SourceKind::Invoice | api::SourceKind::Ledger),
         ) => Ok(kind),
-        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b968489a344e")),
+        _ => Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-b968489a344e",
+        )),
     }
 }
 
@@ -71,7 +90,10 @@ pub(super) fn flow(value: i32) -> Result<api::Flow, Status> {
             | api::Flow::Outgoing
             | api::Flow::DebitCredit),
         ) => Ok(flow),
-        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b7c1e29a8e67")),
+        _ => Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-b7c1e29a8e67",
+        )),
     }
 }
 
@@ -81,20 +103,15 @@ pub(super) fn signed(currency: &str, amount: Decimal, flow: api::Flow) -> Result
         api::Flow::Signed => Ok(amount),
         api::Flow::Incoming if !money.is_negative() => Ok(amount),
         api::Flow::Outgoing if !money.is_negative() => Ok(*money.negated().amount()),
-        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e0f862b4f7be")),
+        _ => Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-e0f862b4f7be",
+        )),
     }
 }
 
 pub(super) fn iban(value: &str) -> Result<String, Status> {
-    let normalized: String = value
-        .chars()
-        .filter(|ch| !ch.is_ascii_whitespace())
-        .collect::<String>()
-        .to_ascii_uppercase();
-    normalized
-        .parse::<iban::Iban>()
-        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-f72052bfbbbd"))?;
-    Ok(normalized)
+    Ok(crate::column_types::normalize_iban(value)?.electronic)
 }
 
 pub(super) fn issue(
@@ -110,22 +127,34 @@ pub(super) fn issue(
     }
 }
 
-pub(super) fn sha256(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(bytes))
+pub(super) fn allocation_total(
+    currency: &str,
+    allocations: &[api::Allocation],
+) -> Result<Decimal, Status> {
+    sum(
+        currency,
+        allocations
+            .iter()
+            .map(|allocation| decimal(&allocation.amount))
+            .collect::<Result<Vec<_>, _>>()?,
+    )
 }
 
-pub(super) fn allocation_total(currency: &str, allocations: &[api::Allocation]) -> Result<Decimal, Status> {
-    sum(currency, allocations
-        .iter()
-        .map(|allocation| decimal(&allocation.amount))
-        .collect::<Result<Vec<_>, _>>()?)
-}
-
-pub(super) fn require_allocation(currency: &str, available: Decimal, amount: Decimal) -> Result<(), Status> {
+pub(super) fn require_allocation(
+    currency: &str,
+    available: Decimal,
+    amount: Decimal,
+) -> Result<(), Status> {
     let amount = money(amount, currency)?;
-    if !amount.is_positive() || amount.gt(&money(available, currency)?).map_err(Status::out_of_range)? {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5cc1964725cb"));
+    if !amount.is_positive()
+        || amount
+            .gt(&money(available, currency)?)
+            .map_err(Status::out_of_range)?
+    {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-5cc1964725cb",
+        ));
     }
     Ok(())
 }
@@ -194,7 +223,10 @@ mod tests {
             sum("EUR", [decimal("0.1").unwrap(), decimal("0.2").unwrap()]).unwrap(),
             decimal("0.3").unwrap()
         );
-        assert!(require_allocation("EUR", decimal("12.50").unwrap(), decimal("12.51").unwrap()).is_err());
+        assert!(
+            require_allocation("EUR", decimal("12.50").unwrap(), decimal("12.51").unwrap())
+                .is_err()
+        );
         assert!(require_allocation("EUR", Decimal::ONE, Decimal::ZERO).is_err());
         assert!(sum("EUR", [Decimal::MAX, Decimal::ONE]).is_err());
         assert!(sum("AAA", [Decimal::ONE]).is_err());
@@ -202,7 +234,11 @@ mod tests {
         assert!(sum("EUR", [Decimal::MAX, decimal("0.1").unwrap()]).is_err());
         assert!(subtract("EUR", Decimal::MAX, decimal("0.1").unwrap()).is_err());
         assert_eq!(
-            sum("EUR", [decimal("7922816251426433759354395033.5").unwrap(); 2]).unwrap(),
+            sum(
+                "EUR",
+                [decimal("7922816251426433759354395033.5").unwrap(); 2]
+            )
+            .unwrap(),
             decimal("15845632502852867518708790067").unwrap()
         );
         assert!(decimal("1e2").is_err());

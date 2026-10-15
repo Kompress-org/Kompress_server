@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 
@@ -61,9 +60,9 @@ pub(super) async fn input(
             if value.is_empty() {
                 None
             } else {
-                let id = value
-                    .parse::<i64>()
-                    .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-1e19df00d76e"))?;
+                let id = value.parse::<i64>().map_err(|_| {
+                    crate::i18n::status(tonic::Code::InvalidArgument, "server-1e19df00d76e")
+                })?;
                 Some(
                     identity::canonical(
                         &mut *connection,
@@ -81,8 +80,9 @@ pub(super) async fn input(
         )?,
         customer,
         quantity: parse_decimal_exact(quantity).map_err(Status::invalid_argument)?,
-        date: crate::column_types::temporal::parse_civil_date(&date, "Date")
-            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-6aa993e1ae40"))?,
+        date: crate::column_types::temporal::parse_civil_date(&date, "Date").map_err(|_| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-6aa993e1ae40")
+        })?,
     };
     input.validate()?;
     Ok(InputState::Ready(input))
@@ -192,7 +192,7 @@ pub(super) struct QuoteEvidence {
 impl QuoteEvidence {
     pub(super) fn fingerprint(&self) -> Result<String, Status> {
         let encoded = serde_json::to_vec(self).map_err(crate::error::internal)?;
-        Ok(format!("{:x}", Sha256::digest(encoded)))
+        Ok(crate::digest::sha256_hex(&encoded))
     }
 }
 
@@ -216,7 +216,10 @@ pub(super) async fn quote(
     let current: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pricing_bindings WHERE schema_id = $1 AND id = $2 AND row_revision = $3 AND deleted = FALSE AND enabled = TRUE)")
         .bind(schema_id).bind(binding.id).bind(binding.revision).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if !current {
-        return Err(crate::i18n::status(tonic::Code::Aborted, "server-f6d18d76ea2a"));
+        return Err(crate::i18n::status(
+            tonic::Code::Aborted,
+            "server-f6d18d76ea2a",
+        ));
     }
     let assignments = match AssignmentSource::load(&mut **tx, schema_id, &binding.source).await? {
         Some(source) => source.read(&mut **tx, schema_id, binding.source.id).await?,
@@ -236,11 +239,9 @@ pub(super) async fn quote(
         Some(revision) => engine::select(&revision.prices, input, binding.policy.selection)?,
         None => PriceSelection::NoMatch,
     };
-    let currency = binding
-        .price
-        .currency
-        .as_deref()
-        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-391b57fd0f11"))?;
+    let currency = binding.price.currency.as_deref().ok_or_else(|| {
+        crate::i18n::status(tonic::Code::FailedPrecondition, "server-391b57fd0f11")
+    })?;
     let target_currency = require_iso_currency_code(currency).map_err(Status::invalid_argument)?;
     let mut evidence = QuoteEvidence {
         version: 1,
@@ -282,7 +283,10 @@ pub(super) async fn quote(
         });
         if selected.unit_price.currency() == target_currency {
             if conversion_options.is_some() {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-aa85469fa2eb"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-aa85469fa2eb",
+                ));
             }
             selected.unit_price = MoneyCalculation::from(selected.unit_price)
                 .finish(binding.policy.rounding)
@@ -304,7 +308,10 @@ pub(super) async fn quote(
         }
         evidence.suggested_amount = Some(selected.unit_price.amount().normalize().to_string());
     } else if conversion_options.is_some() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-64f2c0bec1d4"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-64f2c0bec1d4",
+        ));
     }
     Ok(Quote {
         selection,

@@ -1,7 +1,9 @@
-pub mod template;
 pub(crate) mod tables;
+pub mod template;
 
-use crate::capabilities::contracts::{Capability, ModuleContext, ProfileCopyContext, ProfileCopyPhase};
+use crate::capabilities::contracts::{
+    Capability, ModuleContext, ProfileCopyContext, ProfileCopyPhase,
+};
 use crate::documents::{DocumentFormat, lifecycle};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
@@ -22,7 +24,9 @@ impl Capability for TextCapability {
     fn id(&self) -> &'static str {
         DocumentFormat::PlainText.module_id()
     }
-    fn tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> { tables::declarations() }
+    fn tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> {
+        tables::declarations()
+    }
     fn global_tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> {
         crate::documents::tables::global_declarations()
     }

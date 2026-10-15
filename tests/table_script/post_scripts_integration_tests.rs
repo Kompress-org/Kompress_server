@@ -169,7 +169,9 @@ mod integration_tests {
                 "comprehensive_table",
                 vec![
                     // Supported types for math operations
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -177,7 +179,9 @@ mod integration_tests {
                         field_type: "INTEGER".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -185,7 +189,9 @@ mod integration_tests {
                         field_type: "NUMERIC(10, 2)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -193,7 +199,9 @@ mod integration_tests {
                         field_type: "NUMERIC(28, 15)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -202,7 +210,9 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     // Supported but not for math operations
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -210,7 +220,9 @@ mod integration_tests {
                         field_type: "TEXT".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -219,7 +231,9 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     // Prohibited types entirely
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -227,7 +241,9 @@ mod integration_tests {
                         field_type: "BIGINT".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -235,7 +251,9 @@ mod integration_tests {
                         field_type: "DATE".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -244,7 +262,9 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     // Result columns of various types
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -252,7 +272,9 @@ mod integration_tests {
                         field_type: "INTEGER".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -260,7 +282,9 @@ mod integration_tests {
                         field_type: "NUMERIC(15, 5)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -335,7 +359,9 @@ mod integration_tests {
             .create_table_with_types(
                 "precision_table",
                 vec![
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -343,7 +369,9 @@ mod integration_tests {
                         field_type: "NUMERIC(5, 2)".to_string(),
                         currency: String::new(),
                     }, // e.g., 999.99
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -351,7 +379,9 @@ mod integration_tests {
                         field_type: "NUMERIC(10, 4)".to_string(),
                         currency: String::new(),
                     }, // e.g., 999999.9999
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -359,7 +389,9 @@ mod integration_tests {
                         field_type: "NUMERIC(28, 15)".to_string(),
                         currency: String::new(),
                     }, // Maximum PostgreSQL precision
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -367,7 +399,9 @@ mod integration_tests {
                         field_type: "NUMERIC(14, 4)".to_string(),
                         currency: String::new(),
                     }, // Standard currency precision
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -375,7 +409,9 @@ mod integration_tests {
                         field_type: "NUMERIC(5, 4)".to_string(),
                         currency: String::new(),
                     }, // e.g., 0.9999 (99.99%)
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -383,7 +419,9 @@ mod integration_tests {
                         field_type: "INTEGER".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -439,7 +477,9 @@ mod integration_tests {
             .create_table_with_types(
                 "financial_instruments",
                 vec![
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -447,7 +487,9 @@ mod integration_tests {
                         field_type: "NUMERIC(16, 2)".to_string(),
                         currency: String::new(),
                     }, // Principal amount
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -455,7 +497,9 @@ mod integration_tests {
                         field_type: "NUMERIC(6, 5)".to_string(),
                         currency: String::new(),
                     }, // Interest rate (e.g., 0.05250)
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -463,7 +507,9 @@ mod integration_tests {
                         field_type: "INTEGER".to_string(),
                         currency: String::new(),
                     }, // Time period
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -471,7 +517,9 @@ mod integration_tests {
                         field_type: "INTEGER".to_string(),
                         currency: String::new(),
                     }, // Compounding frequency
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -479,7 +527,9 @@ mod integration_tests {
                         field_type: "NUMERIC(10, 2)".to_string(),
                         currency: String::new(),
                     }, // Transaction fees
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -524,7 +574,9 @@ mod integration_tests {
             .create_table_with_types(
                 "scientific_data",
                 vec![
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -532,7 +584,9 @@ mod integration_tests {
                         field_type: "NUMERIC(30, 10)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -540,7 +594,9 @@ mod integration_tests {
                         field_type: "NUMERIC(30, 20)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -578,7 +634,9 @@ mod integration_tests {
             .create_table_with_types(
                 "table_a",
                 vec![
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -586,7 +644,9 @@ mod integration_tests {
                         field_type: "NUMERIC(10, 2)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -603,7 +663,9 @@ mod integration_tests {
             .create_table_with_types(
                 "table_b",
                 vec![
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -611,7 +673,9 @@ mod integration_tests {
                         field_type: "NUMERIC(10, 2)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -714,7 +778,9 @@ mod integration_tests {
             .create_table_with_types(
                 "self_ref_table",
                 vec![
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -722,7 +788,9 @@ mod integration_tests {
                         field_type: "NUMERIC(10, 2)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -775,7 +843,9 @@ mod integration_tests {
             .create_table_with_types(
                 "error_test_table",
                 vec![
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -783,7 +853,9 @@ mod integration_tests {
                         field_type: "TEXT".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -791,7 +863,9 @@ mod integration_tests {
                         field_type: "NUMERIC(10, 2)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -799,7 +873,9 @@ mod integration_tests {
                         field_type: "BOOLEAN".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -876,7 +952,9 @@ mod integration_tests {
             .create_table_with_types(
                 "performance_table",
                 vec![
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -884,7 +962,9 @@ mod integration_tests {
                         field_type: "NUMERIC(15, 8)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -892,7 +972,9 @@ mod integration_tests {
                         field_type: "NUMERIC(15, 8)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -900,7 +982,9 @@ mod integration_tests {
                         field_type: "NUMERIC(15, 8)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -908,7 +992,9 @@ mod integration_tests {
                         field_type: "NUMERIC(15, 8)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -958,7 +1044,9 @@ mod integration_tests {
             .create_table_with_types(
                 "boundary_table",
                 vec![
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -966,7 +1054,9 @@ mod integration_tests {
                         field_type: "NUMERIC(1, 0)".to_string(),
                         currency: String::new(),
                     }, // Minimum: single digit, no decimal
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -974,7 +1064,9 @@ mod integration_tests {
                         field_type: "NUMERIC(1000, 999)".to_string(),
                         currency: String::new(),
                     }, // Maximum PostgreSQL allows
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -982,7 +1074,9 @@ mod integration_tests {
                         field_type: "NUMERIC(10, 0)".to_string(),
                         currency: String::new(),
                     }, // Integer-like numeric
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -990,7 +1084,9 @@ mod integration_tests {
                         field_type: "NUMERIC(28, 28)".to_string(),
                         currency: String::new(),
                     }, // Maximum scale
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -1025,7 +1121,9 @@ mod integration_tests {
         let adresar_id = helper
             .create_table_with_types(
                 "adresar",
-                vec![ColumnDefinition { linked_value: None, required: false,
+                vec![ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
                     rounding: 0,
@@ -1038,7 +1136,9 @@ mod integration_tests {
         let faktura_id = helper
             .create_table_with_types(
                 "faktura",
-                vec![ColumnDefinition { linked_value: None, required: false,
+                vec![ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
                     rounding: 0,
@@ -1048,8 +1148,12 @@ mod integration_tests {
                 }],
             )
             .await;
-        helper.link_tables(faktura_id, adresar_id, "odberatel").await;
-        helper.link_tables(faktura_id, adresar_id, "dodavatel").await;
+        helper
+            .link_tables(faktura_id, adresar_id, "odberatel")
+            .await;
+        helper
+            .link_tables(faktura_id, adresar_id, "dodavatel")
+            .await;
         (helper, faktura_id)
     }
 
@@ -1140,7 +1244,9 @@ mod integration_tests {
         let adresar_id = helper
             .create_table_with_types(
                 "adresar",
-                vec![ColumnDefinition { linked_value: None, required: false,
+                vec![ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
                     rounding: 0,
@@ -1153,7 +1259,9 @@ mod integration_tests {
         let faktura_id = helper
             .create_table_with_types(
                 "faktura",
-                vec![ColumnDefinition { linked_value: None, required: false,
+                vec![ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
                     rounding: 0,
@@ -1163,7 +1271,9 @@ mod integration_tests {
                 }],
             )
             .await;
-        helper.link_tables(faktura_id, adresar_id, "odberatel").await;
+        helper
+            .link_tables(faktura_id, adresar_id, "odberatel")
+            .await;
 
         let error = helper
             .create_script(
@@ -1190,7 +1300,9 @@ mod integration_tests {
         helper
             .create_table_with_types(
                 "sklad",
-                vec![ColumnDefinition { linked_value: None, required: false,
+                vec![ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
                     rounding: 0,
@@ -1203,7 +1315,9 @@ mod integration_tests {
         let faktura_id = helper
             .create_table_with_types(
                 "faktura",
-                vec![ColumnDefinition { linked_value: None, required: false,
+                vec![ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
                     rounding: 0,
@@ -1230,8 +1344,8 @@ mod integration_tests {
 #[cfg(test)]
 mod steel_decimal_integration_tests {
     use super::*;
-    use server::steel::execution::execute_script;
     use server::steel::builtins::functions::{ScriptValue, SteelContext};
+    use server::steel::execution::execute_script;
     use std::collections::HashMap;
 
     /// Keys a row snapshot the way a stored script reads it: by the columns'
@@ -1284,7 +1398,9 @@ mod steel_decimal_integration_tests {
             .create_table_with_types(
                 "test_execution_table",
                 vec![
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -1292,7 +1408,9 @@ mod steel_decimal_integration_tests {
                         field_type: "NUMERIC(10, 2)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -1300,7 +1418,9 @@ mod steel_decimal_integration_tests {
                         field_type: "INTEGER".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -1308,7 +1428,9 @@ mod steel_decimal_integration_tests {
                         field_type: "NUMERIC(5, 4)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -1401,7 +1523,9 @@ mod steel_decimal_integration_tests {
             .create_table_with_types(
                 "precision_test_table",
                 vec![
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -1409,7 +1533,9 @@ mod steel_decimal_integration_tests {
                         field_type: "NUMERIC(20, 12)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,
@@ -1417,7 +1543,9 @@ mod steel_decimal_integration_tests {
                         field_type: "NUMERIC(20, 12)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition { linked_value: None, required: false,
+                    ColumnDefinition {
+                        linked_value: None,
+                        required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
                         rounding: 0,

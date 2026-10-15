@@ -9,6 +9,11 @@ pub(super) async fn authorize_catalog_search(
     profile: &str,
 ) -> Result<(), Status> {
     rbac::authorize_table_for_role(
-        pool, role, profile, super::LEDGER_ACCOUNTS_TABLE_NAME, rbac::action::READ,
-    ).await
+        pool,
+        role,
+        profile,
+        super::LEDGER_ACCOUNTS_TABLE_NAME,
+        rbac::action::READ,
+    )
+    .await
 }

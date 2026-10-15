@@ -1,3 +1,4 @@
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::catalog::shared::row_data::PhysicalRow;
 use std::collections::HashMap;
 
@@ -66,8 +67,9 @@ pub(crate) async fn reconcile_script_effects(
     let mut touched = Vec::<BooleanTarget>::new();
 
     for (effect_index, effect) in effects.iter().enumerate() {
-        let effect_index = i32::try_from(effect_index)
-            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-7858c2ab0c5c"))?;
+        let effect_index = i32::try_from(effect_index).map_err(|_| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-7858c2ab0c5c")
+        })?;
         let target = resolve_target(
             tx,
             profile_name,
@@ -225,17 +227,28 @@ async fn resolve_target(
         .and_then(|resolver| resolver.resolve_stored(&effect.target_table))
         .map_err(Status::from)?;
     let link = resolved.link.ok_or_else(|| {
-        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-5557ca4ced9e", &[("v0", format!("{}", effect.target_table))])
+        crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-5557ca4ced9e",
+            &[("v0", format!("{}", effect.target_table))],
+        )
     })?;
     let row_id = row_data
         .get(&link.physical_name)
         .ok_or_else(|| {
-            crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-09f3081c2096", &[("v0", format!("{}", link.display_name))])
+            crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-09f3081c2096",
+                &[("v0", format!("{}", link.display_name))],
+            )
         })?
         .parse::<i64>()
         .map_err(|_| crate::i18n::status(tonic::Code::FailedPrecondition, "server-28e8d267c235"))?;
     if row_id <= 0 {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-70f17703b09d"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-70f17703b09d",
+        ));
     }
     resolve_target_metadata(
         tx,
@@ -298,12 +311,21 @@ async fn resolve_target_metadata(
     let column = columns
         .iter()
         .find(|column| column.name == display_name)
-        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-01e034aceffa"))?;
+        .ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-01e034aceffa")
+        })?;
     if column.quantity_ledger
         || !column.field_type.eq_ignore_ascii_case("boolean")
         || !crate::table_definition::models::has_boolean_ledger(column)
     {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-d0640349e6c4", &[("v0", format!("{}", table_name)), ("v1", format!("{}", display_name))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-d0640349e6c4",
+            &[
+                ("v0", format!("{}", table_name)),
+                ("v1", format!("{}", display_name)),
+            ],
+        ));
     }
     let operator = BooleanLedgerOperator::try_from(column.boolean_ledger)
         .map_err(|_| crate::i18n::status(tonic::Code::FailedPrecondition, "server-fbb968e0c986"))?;
@@ -311,7 +333,10 @@ async fn resolve_target_metadata(
         operator,
         BooleanLedgerOperator::Any | BooleanLedgerOperator::All
     ) {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-d39034e3a091"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-d39034e3a091",
+        ));
     }
     let target = BooleanTarget {
         table_definition_id,
@@ -341,13 +366,22 @@ async fn lock_target(
         .map_err(|error| {
             crate::error::internal(format!("Failed to lock Boolean ledger target: {error}"))
         })?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-004ca52f9455"))?;
+        .ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-004ca52f9455")
+        })?;
     if deleted {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-dd2d3bc144df"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-dd2d3bc144df",
+        ));
     }
     crate::tables_data::operations::row_versioning::require_archive_for_linked_table(
-        tx, target.table_definition_id, target.row_id, version,
-    ).await
+        tx,
+        target.table_definition_id,
+        target.row_id,
+        version,
+    )
+    .await
 }
 
 async fn project_target(
@@ -359,7 +393,10 @@ async fn project_target(
         BooleanLedgerOperator::Any => "BOOL_OR(value)",
         BooleanLedgerOperator::All => "BOOL_AND(value)",
         BooleanLedgerOperator::Unspecified => {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-ade02c1e7823"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-ade02c1e7823",
+            ));
         }
     };
     let sql = format!(
@@ -393,7 +430,9 @@ async fn project_target(
         .map_err(|error| {
             crate::error::internal(format!("Failed to project Boolean ledger value: {error}"))
         })?;
-    if updated.rows_affected() == 0 { return Ok(()); }
+    if updated.rows_affected() == 0 {
+        return Ok(());
+    }
     enqueue_search_index_job(
         tx,
         profile_name,
@@ -420,8 +459,4 @@ fn internal_row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!(
         "Failed to read Boolean ledger contribution: {error}"
     ))
-}
-
-fn quote_identifier(identifier: &str) -> String {
-    format!(r#""{}""#, identifier.replace('"', "\"\""))
 }

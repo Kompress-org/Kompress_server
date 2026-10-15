@@ -9,7 +9,7 @@ use super::{ModuleContext, registry};
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::db::DatabaseContext;
 
-use super::selection::{for_profile_on, SELECTION_LOCK};
+use super::selection::{SELECTION_LOCK, for_profile_on};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ModuleScope {
@@ -29,7 +29,10 @@ impl ModuleScope {
                 };
                 Ok(Self::Profile(name))
             }
-            None => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-162d516fe391")),
+            None => Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-162d516fe391",
+            )),
         }
     }
 
@@ -53,35 +56,74 @@ async fn configuration(
         ModuleScope::Defaults => defaults_on(executor).await?,
         ModuleScope::Profile(name) => selection_for_creation_on(executor, name).await?,
     };
-    let selected_modules = selected.ids().into_iter().map(str::to_string).collect::<Vec<_>>();
+    let selected_modules = selected
+        .ids()
+        .into_iter()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
     let accounting_currency = match scope {
         ModuleScope::Defaults => String::new(),
         ModuleScope::Profile(name) => sqlx::query_scalar::<_, Option<String>>(
             "SELECT accounting_currency FROM schemas WHERE name = $1",
-        ).bind(name).fetch_optional(&mut *executor).await.map_err(crate::error::internal)?
-            .flatten().unwrap_or_default(),
+        )
+        .bind(name)
+        .fetch_optional(&mut *executor)
+        .await
+        .map_err(crate::error::internal)?
+        .flatten()
+        .unwrap_or_default(),
     };
     let schema_id = match scope {
         ModuleScope::Defaults => None,
         ModuleScope::Profile(name) => sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
-            .bind(name).fetch_optional(&mut *executor).await.map_err(crate::error::internal)?,
+            .bind(name)
+            .fetch_optional(&mut *executor)
+            .await
+            .map_err(crate::error::internal)?,
     };
     Ok(ModuleConfiguration {
         data_access_requests: super::data_access::requests(executor, schema_id).await?,
         accounting_currency,
         scope: Some(scope.to_proto()),
         available_modules: registry().ids().into_iter().map(str::to_string).collect(),
-        modules: registry().entries.iter().map(|module| common::proto::komp_ac::table_definition::ModuleDescriptor {
-            id: module.id().into(),
-            exclusive_roles: module.exclusive_roles().iter().map(|role| *role as i32).collect(),
-            column_roles: module.column_roles().iter().map(|role| common::proto::komp_ac::table_definition::ModuleColumnRoleDescriptor {
-                name: role.role.name().into(), field_type: role.field_type.into(),
-            }).collect(),
-            field_types: module.column_types().iter().map(|column| common::proto::komp_ac::table_definition::ModuleFieldType {
-                name: column.name.into(),
-                required_modules: column.required_modules.iter().map(|id| (*id).into()).collect(),
-            }).collect(),
-        }).collect(),
+        modules: registry()
+            .entries
+            .iter()
+            .map(
+                |module| common::proto::komp_ac::table_definition::ModuleDescriptor {
+                    id: module.id().into(),
+                    exclusive_roles: module
+                        .exclusive_roles()
+                        .iter()
+                        .map(|role| *role as i32)
+                        .collect(),
+                    column_roles: module
+                        .column_roles()
+                        .iter()
+                        .map(|role| {
+                            common::proto::komp_ac::table_definition::ModuleColumnRoleDescriptor {
+                                name: role.role.name().into(),
+                                field_type: role.field_type.into(),
+                            }
+                        })
+                        .collect(),
+                    field_types: module
+                        .column_types()
+                        .iter()
+                        .map(
+                            |column| common::proto::komp_ac::table_definition::ModuleFieldType {
+                                name: column.name.into(),
+                                required_modules: column
+                                    .required_modules
+                                    .iter()
+                                    .map(|id| (*id).into())
+                                    .collect(),
+                            },
+                        )
+                        .collect(),
+                },
+            )
+            .collect(),
         effective_modules: selected_modules.clone(),
         selected_modules,
     })
@@ -140,10 +182,22 @@ async fn validate_deactivation(
                 .any(|column| column.describes(&field_type))
         });
         if owns_table || owns_column {
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-de9e7412d863", &[("v0", format!("{}", module.id())), ("v1", format!("{}", context.profile_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-de9e7412d863",
+                &[
+                    ("v0", format!("{}", module.id())),
+                    ("v1", format!("{}", context.profile_name)),
+                ],
+            ));
         }
     }
-    crate::catalog::module_tables::registration::validate_deactivation(tx, context.schema_id, module.id()).await?;
+    crate::catalog::module_tables::registration::validate_deactivation(
+        tx,
+        context.schema_id,
+        module.id(),
+    )
+    .await?;
     module.validate_deactivation(tx, context).await
 }
 
@@ -156,9 +210,14 @@ pub(crate) async fn set_configuration(
         None
     } else {
         if matches!(scope, ModuleScope::Defaults) {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ed250c7b852d"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-ed250c7b852d",
+            ));
         }
-        Some(crate::column_types::money::normalize_currency_code(&request.accounting_currency)?)
+        Some(crate::column_types::money::normalize_currency_code(
+            &request.accounting_currency,
+        )?)
     };
     let selected = registry().selected(&request.enabled_modules)?;
     selected.validate_data_dependencies()?;
@@ -167,23 +226,34 @@ pub(crate) async fn set_configuration(
         ModuleScope::Profile(name) => name,
         ModuleScope::Defaults => {
             if !access_updates.is_empty() {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-137f35397b14"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-137f35397b14",
+                ));
             }
             let mut tx = db.begin().await.map_err(crate::error::internal)?;
             lock_configuration(&mut tx).await?;
             sqlx::query("DELETE FROM module_defaults")
-                .execute(&mut *tx).await.map_err(crate::error::internal)?;
+                .execute(&mut *tx)
+                .await
+                .map_err(crate::error::internal)?;
             for module in selected.ids() {
                 sqlx::query("INSERT INTO module_defaults (module_id) VALUES ($1)")
-                    .bind(module).execute(&mut *tx).await.map_err(crate::error::internal)?;
+                    .bind(module)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(crate::error::internal)?;
             }
             let response = configuration(&mut tx, &scope).await?;
             tx.commit().await.map_err(crate::error::internal)?;
             return Ok(response);
         }
     };
-    crate::db::migrate_modules(db.pool(), &request.enabled_modules).await
-        .map_err(|error| crate::error::internal(format!("Failed to migrate selected modules: {error}")))?;
+    crate::db::migrate_modules(db.pool(), &request.enabled_modules)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to migrate selected modules: {error}"))
+        })?;
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db).await;
     let mut tx = db.begin().await.map_err(|error| {
         crate::error::internal(format!(
@@ -197,20 +267,35 @@ pub(crate) async fn set_configuration(
         .map_err(|error| {
             crate::error::internal(format!("Failed to lock module configuration: {error}"))
         })?;
-    let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1 FOR UPDATE")
-        .bind(profile_name).fetch_optional(&mut *tx).await.map_err(crate::error::internal)?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))?;
+    let schema_id =
+        sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1 FOR UPDATE")
+            .bind(profile_name)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(crate::error::internal)?
+            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))?;
     if let Some(currency) = currency {
         let stored = sqlx::query_scalar::<_, Option<String>>(
             "SELECT accounting_currency FROM schemas WHERE name = $1 FOR UPDATE",
-        ).bind(profile_name).fetch_optional(&mut *tx).await.map_err(crate::error::internal)?
-            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))?;
+        )
+        .bind(profile_name)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(crate::error::internal)?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))?;
         if stored.as_ref().is_some_and(|stored| stored != &currency) {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-d7b24c6abe33"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-d7b24c6abe33",
+            ));
         }
         if stored.is_none() {
             sqlx::query("UPDATE schemas SET accounting_currency = $2 WHERE name = $1")
-                .bind(profile_name).bind(&currency).execute(&mut *tx).await.map_err(crate::error::internal)?;
+                .bind(profile_name)
+                .bind(&currency)
+                .execute(&mut *tx)
+                .await
+                .map_err(crate::error::internal)?;
         }
     }
     let previous = for_profile_on(&mut tx, profile_name).await?;
@@ -246,12 +331,18 @@ pub(crate) async fn set_configuration(
     for module in &previous.entries {
         if !current.contains(module.id()) {
             validate_deactivation(&mut tx, module, context).await?;
-            crate::catalog::module_tables::registration::deactivate(&mut tx, schema_id, module.id()).await?;
+            crate::catalog::module_tables::registration::deactivate(
+                &mut tx,
+                schema_id,
+                module.id(),
+            )
+            .await?;
         }
     }
     for module in &current.entries {
         if !previous.contains(module.id()) {
             module.activate(&mut tx, context).await?;
+            module.enabled(&mut tx, context).await?;
         }
     }
     if previous.ids() != current.ids() {
@@ -303,8 +394,13 @@ pub(crate) async fn activate_module(
     module_id: &str,
 ) -> Result<(), Status> {
     let selected = for_profile_on(&mut **tx, context.profile_name).await?;
-    let module = selected.entries.iter().find(|module| module.id() == module_id)
-        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-47842b38d83c"))?;
+    let module = selected
+        .entries
+        .iter()
+        .find(|module| module.id() == module_id)
+        .ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-47842b38d83c")
+        })?;
     module.activate(tx, context).await
 }
 
@@ -312,9 +408,15 @@ pub(crate) async fn defaults_on(
     connection: &mut sqlx::PgConnection,
 ) -> Result<super::CapabilityRegistry, Status> {
     sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
-        .bind(SELECTION_LOCK).execute(&mut *connection).await.map_err(crate::error::internal)?;
-    let ids = sqlx::query_scalar::<_, String>("SELECT module_id FROM module_defaults ORDER BY module_id")
-        .fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+        .bind(SELECTION_LOCK)
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::error::internal)?;
+    let ids =
+        sqlx::query_scalar::<_, String>("SELECT module_id FROM module_defaults ORDER BY module_id")
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(crate::error::internal)?;
     registry().selected(&ids)
 }
 
@@ -323,8 +425,12 @@ pub(crate) async fn selection_for_creation_on(
     profile_name: &str,
 ) -> Result<super::CapabilityRegistry, Status> {
     let selected = for_profile_on(connection, profile_name).await?;
-    let exists = sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)")
-        .bind(profile_name).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    let exists =
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)")
+            .bind(profile_name)
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(crate::error::internal)?;
     if exists || profile_name == GLOBAL_SCHEMA_NAME {
         Ok(selected)
     } else {
@@ -336,12 +442,18 @@ pub(crate) async fn initialize_profile_selection(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
 ) -> Result<(), Status> {
-    if profile_name == GLOBAL_SCHEMA_NAME { return Ok(()); }
+    if profile_name == GLOBAL_SCHEMA_NAME {
+        return Ok(());
+    }
     defaults_on(&mut **tx).await?;
     sqlx::query(
         "INSERT INTO profile_modules (scope_name, module_id)
          SELECT $1, module_id FROM module_defaults",
-    ).bind(profile_name).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    )
+    .bind(profile_name)
+    .execute(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
     Ok(())
 }
 
@@ -359,6 +471,28 @@ pub(crate) async fn activate_profile(
     };
     for module in &selected.entries {
         module.activate(tx, context).await?;
+    }
+    Ok(())
+}
+
+/// Runs the switch-on step of the given modules, which are selected and
+/// activated already. For a blueprint import that turns modules on.
+pub(crate) async fn enable_modules(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    profile_name: &str,
+    module_ids: &[&str],
+) -> Result<(), Status> {
+    let selected = for_profile_on(&mut **tx, profile_name).await?;
+    let context = ModuleContext {
+        schema_id,
+        profile_name,
+        global: profile_name == GLOBAL_SCHEMA_NAME,
+    };
+    for module in &selected.entries {
+        if module_ids.contains(&module.id()) {
+            module.enabled(tx, context).await?;
+        }
     }
     Ok(())
 }

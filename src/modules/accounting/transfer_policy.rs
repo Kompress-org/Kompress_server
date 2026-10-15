@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 use super::account_values::StatementClass;
+use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 
 pub(crate) const TABLE: &str = "accounting_transfer_settings";
 pub(crate) const COLUMNS: &[&str] = &["unrestricted_transfers"];
@@ -48,41 +48,66 @@ pub(crate) enum Operation {
 
 impl TransferPolicy {
     pub(crate) fn allows(&self, operation: Operation, class: Option<StatementClass>) -> bool {
-        self.unrestricted_transfers || match operation {
-            Operation::Close => matches!(class, Some(StatementClass::Expenses | StatementClass::Revenue)),
-            Operation::Destination => matches!(class, None | Some(StatementClass::EquityAndLiabilities)),
-        }
+        self.unrestricted_transfers
+            || match operation {
+                Operation::Close => matches!(
+                    class,
+                    Some(StatementClass::Expenses | StatementClass::Revenue)
+                ),
+                Operation::Destination => {
+                    matches!(class, None | Some(StatementClass::EquityAndLiabilities))
+                }
+            }
     }
 
-    pub(crate) fn selects_for_closing(&self, class: Option<StatementClass>, selected: bool) -> bool {
-        matches!(class, Some(StatementClass::Expenses | StatementClass::Revenue))
-            || (self.unrestricted_transfers && selected)
+    pub(crate) fn selects_for_closing(
+        &self,
+        class: Option<StatementClass>,
+        selected: bool,
+    ) -> bool {
+        matches!(
+            class,
+            Some(StatementClass::Expenses | StatementClass::Revenue)
+        ) || (self.unrestricted_transfers && selected)
     }
 }
 
 pub(crate) fn class(value: Option<&str>) -> Result<Option<StatementClass>, Status> {
     match value {
         None | Some("") => Ok(None),
-        Some(value) => StatementClass::parse(value).map(Some)
-            .ok_or_else(|| Status::failed_precondition("An account has an invalid statement classification")),
+        Some(value) => StatementClass::parse(value).map(Some).ok_or_else(|| {
+            Status::failed_precondition("An account has an invalid statement classification")
+        }),
     }
 }
 
-pub(crate) fn fill_defaults(data: &mut crate::catalog::shared::row_data::PhysicalRow<prost_types::Value>) -> Result<(), Status> {
-    data.entry("unrestricted_transfers".into()).or_insert(prost_types::Value {
-        kind: Some(prost_types::value::Kind::BoolValue(false)),
-    });
+pub(crate) fn fill_defaults(
+    data: &mut crate::catalog::shared::row_data::PhysicalRow<prost_types::Value>,
+) -> Result<(), Status> {
+    data.entry("unrestricted_transfers".into())
+        .or_insert(prost_types::Value {
+            kind: Some(prost_types::value::Kind::BoolValue(false)),
+        });
     Ok(())
 }
 
-pub(crate) async fn load(tx: &mut Transaction<'_, Postgres>, schema: i64) -> Result<TransferPolicy, Status> {
+pub(crate) async fn load(
+    tx: &mut Transaction<'_, Postgres>,
+    schema: i64,
+) -> Result<TransferPolicy, Status> {
     let unrestricted_transfers: Option<bool> = sqlx::query_scalar(
         "SELECT unrestricted_transfers FROM accounting_transfer_settings WHERE schema_id = $1 AND NOT deleted",
     ).bind(schema).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-    Ok(TransferPolicy { unrestricted_transfers: unrestricted_transfers.unwrap_or(false) })
+    Ok(TransferPolicy {
+        unrestricted_transfers: unrestricted_transfers.unwrap_or(false),
+    })
 }
 
-pub(crate) async fn copy(tx: &mut Transaction<'_, Postgres>, source_schema: i64, target_schema: i64) -> Result<(), Status> {
+pub(crate) async fn copy(
+    tx: &mut Transaction<'_, Postgres>,
+    source_schema: i64,
+    target_schema: i64,
+) -> Result<(), Status> {
     super::periods::lifecycle::lock_schema_periods_shared(tx, source_schema).await?;
     sqlx::query("INSERT INTO accounting_transfer_settings (schema_id, unrestricted_transfers) SELECT $2, unrestricted_transfers FROM accounting_transfer_settings WHERE schema_id = $1 AND NOT deleted")
         .bind(source_schema).bind(target_schema).execute(&mut **tx).await.map_err(crate::error::internal)?;
@@ -93,25 +118,44 @@ pub(crate) async fn copy(tx: &mut Transaction<'_, Postgres>, source_schema: i64,
 
 fn require_superadmin(role: Option<&str>) -> Result<(), Status> {
     if role != Some(crate::auth::rbac::SUPERADMIN) {
-        return Err(Status::permission_denied("Only the superadmin may change the accounting transfer policy"));
+        return Err(Status::permission_denied(
+            "Only the superadmin may change the accounting transfer policy",
+        ));
     }
     Ok(())
 }
 
-pub(crate) async fn row<O>(tx: &mut Transaction<'_, Postgres>, phase: RowPhase, context: &RowContext<'_, O>) -> Result<(), Status> {
+pub(crate) async fn row<O>(
+    tx: &mut Transaction<'_, Postgres>,
+    phase: RowPhase,
+    context: &RowContext<'_, O>,
+) -> Result<(), Status> {
     if phase == RowPhase::BeforeWrite {
         let role: Option<String> = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
-            .bind(context.actor_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+            .bind(context.actor_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?;
         require_superadmin(role.as_deref())?;
         if context.mutation == RowMutation::Delete {
-            return Err(Status::failed_precondition("Change the accounting transfer policy settings instead of deleting the policy"));
+            return Err(Status::failed_precondition(
+                "Change the accounting transfer policy settings instead of deleting the policy",
+            ));
         }
-        super::periods::lifecycle::lock_schema_periods_exclusive(tx, context.table.schema_id).await?;
-        super::periods::lifecycle::ensure_profile_unapproved(tx, context.table.schema_id, "reconfigured").await?;
+        super::periods::lifecycle::lock_schema_periods_exclusive(tx, context.table.schema_id)
+            .await?;
+        super::periods::lifecycle::ensure_profile_unapproved(
+            tx,
+            context.table.schema_id,
+            "reconfigured",
+        )
+        .await?;
         let closed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE schema_id = $1 AND status = 'closed')")
             .bind(context.table.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if closed {
-            return Err(Status::failed_precondition("Reopen the profile's closed periods before changing its accounting transfer policy"));
+            return Err(Status::failed_precondition(
+                "Reopen the profile's closed periods before changing its accounting transfer policy",
+            ));
         }
     } else {
         let policy = load(tx, context.table.schema_id).await?;
@@ -140,13 +184,22 @@ mod tests {
         }
         assert!(!policy.allows(Operation::Destination, Some(StatementClass::Assets)));
         assert!(policy.allows(Operation::Destination, None));
-        assert!(policy.allows(Operation::Destination, Some(StatementClass::EquityAndLiabilities)));
+        assert!(policy.allows(
+            Operation::Destination,
+            Some(StatementClass::EquityAndLiabilities)
+        ));
     }
 
     #[test]
     fn unlock_permits_all_classes_without_selecting_all_accounts() {
-        let policy = TransferPolicy { unrestricted_transfers: true };
-        for class in [Some(StatementClass::Assets), Some(StatementClass::EquityAndLiabilities), None] {
+        let policy = TransferPolicy {
+            unrestricted_transfers: true,
+        };
+        for class in [
+            Some(StatementClass::Assets),
+            Some(StatementClass::EquityAndLiabilities),
+            None,
+        ] {
             assert!(policy.allows(Operation::Close, class));
             assert!(policy.allows(Operation::Destination, class));
             assert!(!policy.selects_for_closing(class, false));

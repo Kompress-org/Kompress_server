@@ -66,7 +66,10 @@ impl Capability for PostingTemplatesCapability {
         context: ModuleContext<'_>,
     ) -> Result<(), Status> {
         if context.global {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-edb292984d0e"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-edb292984d0e",
+            ));
         }
         Ok(())
     }
@@ -113,7 +116,10 @@ impl Capability for PostingTemplatesCapability {
             .await
             .map_err(crate::error::internal)?;
             if used {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b9b0ce485474"));
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-b9b0ce485474",
+                ));
             }
         }
         Ok(())

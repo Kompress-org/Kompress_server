@@ -1,6 +1,6 @@
+use crate::modules::accounting::AccountingColumnRole;
 use common::proto::komp_ac::table_definition::ModuleColumnRole as ProtoRole;
 use tonic::Status;
-use crate::modules::accounting::AccountingColumnRole;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -80,7 +80,10 @@ impl<'r> sqlx::Decode<'r, sqlx::Postgres> for ModuleColumnRole {
 }
 
 impl<'q> sqlx::Encode<'q, sqlx::Postgres> for ModuleColumnRole {
-    fn encode_by_ref(&self, buffer: &mut sqlx::postgres::PgArgumentBuffer) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
+    fn encode_by_ref(
+        &self,
+        buffer: &mut sqlx::postgres::PgArgumentBuffer,
+    ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
         <&str as sqlx::Encode<'q, sqlx::Postgres>>::encode_by_ref(&self.as_str(), buffer)
     }
 }
@@ -104,14 +107,25 @@ mod tests {
             assert_eq!(role.name(), name);
             assert_eq!(role.as_str(), stored);
             assert_eq!(ModuleColumnRole::try_from(stored.clone()).unwrap(), role);
-            assert_eq!(ModuleColumnRole::from_proto(Some(ProtoRole {
-                module_id: "accounting".into(), name: name.into(),
-            })).unwrap(), Some(role));
+            assert_eq!(
+                ModuleColumnRole::from_proto(Some(ProtoRole {
+                    module_id: "accounting".into(),
+                    name: name.into(),
+                }))
+                .unwrap(),
+                Some(role)
+            );
             let json = serde_json::Value::String(stored.clone());
             assert_eq!(serde_json::to_value(role).unwrap(), json);
-            assert_eq!(serde_json::from_value::<ModuleColumnRole>(json).unwrap(), role);
+            assert_eq!(
+                serde_json::from_value::<ModuleColumnRole>(json).unwrap(),
+                role
+            );
             let mut buffer = sqlx::postgres::PgArgumentBuffer::default();
-            assert!(matches!(sqlx::Encode::<sqlx::Postgres>::encode_by_ref(&role, &mut buffer).unwrap(), sqlx::encode::IsNull::No));
+            assert!(matches!(
+                sqlx::Encode::<sqlx::Postgres>::encode_by_ref(&role, &mut buffer).unwrap(),
+                sqlx::encode::IsNull::No
+            ));
             assert_eq!(&buffer[..], stored.as_bytes());
         }
         assert_eq!(ModuleColumnRole::from_proto(None).unwrap(), None);
@@ -128,12 +142,19 @@ mod tests {
             ("unknown", "debit"),
             ("", "debit"),
         ] {
-            assert!(ModuleColumnRole::from_proto(Some(ProtoRole {
-                module_id: module.into(), name: name.into(),
-            })).is_err());
+            assert!(
+                ModuleColumnRole::from_proto(Some(ProtoRole {
+                    module_id: module.into(),
+                    name: name.into(),
+                }))
+                .is_err()
+            );
             let stored = format!("{module}:{name}");
             assert!(ModuleColumnRole::try_from(stored.clone()).is_err());
-            assert!(serde_json::from_value::<ModuleColumnRole>(serde_json::Value::String(stored)).is_err());
+            assert!(
+                serde_json::from_value::<ModuleColumnRole>(serde_json::Value::String(stored))
+                    .is_err()
+            );
         }
         assert!(ModuleColumnRole::try_from("debit".to_string()).is_err());
     }

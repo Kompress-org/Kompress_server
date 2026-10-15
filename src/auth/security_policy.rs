@@ -4,8 +4,7 @@ use crate::{
     ssh_auth::{flows::Binding, service::binding},
 };
 use common::proto::komp_ac::auth::{
-    AuthenticationGroup, AuthenticationMethod as Method, AuthenticationPolicy,
-    SecuritySettings,
+    AuthenticationGroup, AuthenticationMethod as Method, AuthenticationPolicy, SecuritySettings,
 };
 use sqlx::{PgConnection, PgPool};
 use tonic::{Request, Status};
@@ -45,24 +44,48 @@ impl Methods {
 pub struct Rule(Vec<Methods>);
 impl Rule {
     pub fn parse(policy: &AuthenticationPolicy) -> Result<Self, Status> {
-        Self::from_values(&policy.groups.iter().map(|group| group.methods.clone()).collect::<Vec<_>>())
+        Self::from_values(
+            &policy
+                .groups
+                .iter()
+                .map(|group| group.methods.clone())
+                .collect::<Vec<_>>(),
+        )
     }
     fn from_values(values: &[Vec<i32>]) -> Result<Self, Status> {
         if values.len() > 32 {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d64362fe67da"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-d64362fe67da",
+            ));
         }
         let mut groups = Vec::new();
         for group in values {
-            if group.is_empty() { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f6363b4f5c4f")); }
+            if group.is_empty() {
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-f6363b4f5c4f",
+                ));
+            }
             let mut methods = Methods::default();
             for value in group {
-                let method = Method::try_from(*value).map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-16cf7d790073"))?;
+                let method = Method::try_from(*value).map_err(|_| {
+                    crate::i18n::status(tonic::Code::InvalidArgument, "server-16cf7d790073")
+                })?;
                 if method == Method::Unspecified || methods.contains(Methods::one(method)) {
-                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-791a4580c654"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-791a4580c654",
+                    ));
                 }
                 methods = methods.with(method);
             }
-            if groups.contains(&methods) { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3aff5942204d")); }
+            if groups.contains(&methods) {
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-3aff5942204d",
+                ));
+            }
             groups.push(methods);
         }
         Ok(Self(groups))
@@ -71,19 +94,41 @@ impl Rule {
         self.0.is_empty() || self.0.iter().any(|group| verified.contains(*group))
     }
     pub fn and(&self, other: &Self) -> Self {
-        if self.0.is_empty() { return other.clone(); }
-        if other.0.is_empty() { return self.clone(); }
+        if self.0.is_empty() {
+            return other.clone();
+        }
+        if other.0.is_empty() {
+            return self.clone();
+        }
         let mut groups = Vec::new();
         for left in &self.0 {
             for right in &other.0 {
                 let group = Methods(left.0 | right.0);
-                if !groups.contains(&group) { groups.push(group); }
+                if !groups.contains(&group) {
+                    groups.push(group);
+                }
             }
         }
-        Self(groups.iter().copied().filter(|group| !groups.iter().any(|smaller| group != smaller && group.contains(*smaller))).collect())
+        Self(
+            groups
+                .iter()
+                .copied()
+                .filter(|group| {
+                    !groups
+                        .iter()
+                        .any(|smaller| group != smaller && group.contains(*smaller))
+                })
+                .collect(),
+        )
     }
     pub fn contract(&self) -> AuthenticationPolicy {
-        AuthenticationPolicy { groups: self.values().into_iter().map(|methods| AuthenticationGroup { methods }).collect() }
+        AuthenticationPolicy {
+            groups: self
+                .values()
+                .into_iter()
+                .map(|methods| AuthenticationGroup { methods })
+                .collect(),
+        }
     }
     pub fn values(&self) -> Vec<Vec<i32>> {
         self.0.iter().map(|group| group.list()).collect()
@@ -100,10 +145,25 @@ pub struct Policies {
     pub available: Methods,
 }
 pub async fn load(connection: &mut PgConnection, user: Uuid) -> Result<Policies, Status> {
-    let (login, sensitive): (sqlx::types::Json<Vec<Vec<i32>>>, sqlx::types::Json<Vec<Vec<i32>>>) = sqlx::query_as("SELECT login_groups, sensitive_groups FROM auth_security_policy WHERE singleton FOR SHARE")
-        .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-    let selected: Option<(Option<sqlx::types::Json<Vec<Vec<i32>>>>, Option<sqlx::types::Json<Vec<Vec<i32>>>>)> = sqlx::query_as("SELECT login_groups, sensitive_groups FROM auth_user_policy WHERE user_id = $1")
-        .bind(user).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
+    let (login, sensitive): (
+        sqlx::types::Json<Vec<Vec<i32>>>,
+        sqlx::types::Json<Vec<Vec<i32>>>,
+    ) = sqlx::query_as(
+        "SELECT login_groups, sensitive_groups FROM auth_security_policy WHERE singleton FOR SHARE",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
+    let selected: Option<(
+        Option<sqlx::types::Json<Vec<Vec<i32>>>>,
+        Option<sqlx::types::Json<Vec<Vec<i32>>>>,
+    )> = sqlx::query_as(
+        "SELECT login_groups, sensitive_groups FROM auth_user_policy WHERE user_id = $1",
+    )
+    .bind(user)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
     let (password, ssh, totp): (bool, bool, bool) = sqlx::query_as(
         "SELECT password_hash IS NOT NULL,
                 EXISTS (SELECT 1 FROM auth_ssh_keys WHERE user_id = $1),
@@ -117,8 +177,14 @@ pub async fn load(connection: &mut PgConnection, user: Uuid) -> Result<Policies,
     let minimum_login = Rule::from_values(&login.0)?;
     let minimum_sensitive = Rule::from_values(&sensitive.0)?;
     let (selected_login, selected_sensitive) = selected.unwrap_or_default();
-    let selected_login = selected_login.as_ref().map(|groups| Rule::from_values(&groups.0)).transpose()?;
-    let selected_sensitive = selected_sensitive.as_ref().map(|groups| Rule::from_values(&groups.0)).transpose()?;
+    let selected_login = selected_login
+        .as_ref()
+        .map(|groups| Rule::from_values(&groups.0))
+        .transpose()?;
+    let selected_sensitive = selected_sensitive
+        .as_ref()
+        .map(|groups| Rule::from_values(&groups.0))
+        .transpose()?;
     let login = selected_login
         .as_ref()
         .map_or_else(|| minimum_login.clone(), |rule| minimum_login.and(rule));
@@ -167,8 +233,8 @@ pub async fn verified(
              AND s.expires_at > $4 AND (s.idle_seconds IS NULL OR s.last_activity_at + make_interval(secs => s.idle_seconds::DOUBLE PRECISION) > $4)")
         .bind(actor.session).bind(actor.user).bind(actor.epoch).bind(sessions::now().to_sqlx())
         .fetch_optional(connection).await.map_err(crate::error::internal)?;
-    let (password, ssh, totp) =
-        row.ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-51db2eb9009e"))?;
+    let (password, ssh, totp) = row
+        .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-51db2eb9009e"))?;
     let since = match access {
         Access::Everyday => jiff::Timestamp::MIN,
         Access::Sensitive => sessions::now().checked_sub(jiff::SignedDuration::from_secs(RECENT_SECONDS)).map_err(crate::error::internal)?,
@@ -231,7 +297,10 @@ pub async fn verify_password_on(
         return Ok(());
     }
     if supplied.len() > 1024 {
-        return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-6958aed8d429"));
+        return Err(crate::i18n::status(
+            tonic::Code::PermissionDenied,
+            "server-6958aed8d429",
+        ));
     }
     let hash: Option<String> = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
         .bind(actor.user)
@@ -239,13 +308,19 @@ pub async fn verify_password_on(
         .await
         .map_err(crate::error::internal)?;
     let Some(hash) = hash else {
-        return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-80e300a7a332"));
+        return Err(crate::i18n::status(
+            tonic::Code::PermissionDenied,
+            "server-80e300a7a332",
+        ));
     };
     if !crate::auth::identity::verify_password(supplied, &hash)
         .await
         .map_err(crate::error::internal)?
     {
-        return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-6958aed8d429"));
+        return Err(crate::i18n::status(
+            tonic::Code::PermissionDenied,
+            "server-6958aed8d429",
+        ));
     }
     sqlx::query("UPDATE connection_sessions SET password_verified_at = $2 WHERE id = $1")
         .bind(actor.session)
@@ -280,7 +355,10 @@ pub async fn ensure_removal(
     let policy = load(connection, user).await?;
     let remaining = policy.available.without(method);
     if !policy.login.satisfied(remaining) || !policy.sensitive.satisfied(remaining) {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-472b7db6d7a0"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-472b7db6d7a0",
+        ));
     }
     Ok(())
 }
@@ -354,7 +432,11 @@ mod tests {
         let empty = Rule::from_values(&[]).unwrap();
         let choice = Rule::from_values(&[vec![2]]).unwrap();
         assert!(empty.satisfied(Methods::default()));
-        assert!(Rule::parse(&empty.contract()).unwrap().satisfied(Methods::default()));
+        assert!(
+            Rule::parse(&empty.contract())
+                .unwrap()
+                .satisfied(Methods::default())
+        );
         assert!(empty.and(&empty).satisfied(Methods::default()));
         assert!(!empty.and(&choice).satisfied(Methods::default()));
         assert!(!choice.and(&empty).satisfied(Methods::default()));
@@ -364,7 +446,13 @@ mod tests {
     }
     #[test]
     fn invalid_empty_and_duplicate_groups_are_rejected() {
-        for values in [vec![vec![]], vec![vec![0]], vec![vec![99]], vec![vec![1, 1]], vec![vec![1, 3], vec![3, 1]]] {
+        for values in [
+            vec![vec![]],
+            vec![vec![0]],
+            vec![vec![99]],
+            vec![vec![1, 1]],
+            vec![vec![1, 3], vec![3, 1]],
+        ] {
             assert!(Rule::from_values(&values).is_err());
         }
     }
@@ -375,8 +463,14 @@ mod tests {
         let merged = left.and(&right);
         for available in 0..8 {
             let verified = Methods(available);
-            assert_eq!(merged.satisfied(verified), left.satisfied(verified) && right.satisfied(verified));
+            assert_eq!(
+                merged.satisfied(verified),
+                left.satisfied(verified) && right.satisfied(verified)
+            );
         }
-        assert_eq!(Rule::parse(&merged.contract()).unwrap().values(), merged.values());
+        assert_eq!(
+            Rule::parse(&merged.contract()).unwrap().values(),
+            merged.values()
+        );
     }
 }

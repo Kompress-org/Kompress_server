@@ -8,16 +8,19 @@ use super::*;
 use crate::catalog::shared::row_data::ColumnNames;
 
 use crate::modules::accounting::capability::AccountingCapability;
-use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
-use crate::modules::documents_typst::TypstCapability;
-use crate::modules::documents_text::TextCapability;
-use crate::modules::financial_reports_basic::ReportsCapability;
-use crate::modules::posting_templates::PostingTemplatesCapability;
 use crate::modules::bank_reconciliation::BankReconciliationCapability;
-use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
 use crate::modules::companies::CompaniesCapability;
+use crate::modules::documents_text::TextCapability;
+use crate::modules::documents_typst::TypstCapability;
+use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
+use crate::modules::financial_reports_basic::ReportsCapability;
 use crate::modules::inventory_valuation::InventoryValuationCapability;
+use crate::modules::posting_templates::PostingTemplatesCapability;
+use crate::modules::legal_archive::LegalArchiveCapability;
+use crate::modules::xml::XmlCapability;
+use crate::modules::einvoicing::EinvoicingCapability;
 use crate::modules::pricing::PricingCapability;
+use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
 
 use std::sync::Arc;
 
@@ -28,7 +31,9 @@ pub(crate) struct ValueBindings {
 
 impl ValueBindings {
     pub(crate) fn new(values: Vec<super::ModuleValueBinding>) -> Self {
-        Self { values: values.into() }
+        Self {
+            values: values.into(),
+        }
     }
 
     pub(crate) fn add_input_names(&self, names: &mut ColumnNames) -> Result<(), Status> {
@@ -39,7 +44,10 @@ impl ValueBindings {
     }
 
     pub(crate) fn import_bindings(&self) -> Vec<ImportBinding<'_>> {
-        self.values.iter().filter_map(ModuleValueBinding::import_binding).collect()
+        self.values
+            .iter()
+            .filter_map(ModuleValueBinding::import_binding)
+            .collect()
     }
 
     pub(crate) fn expose_name<'a>(&'a self, name: &'a str) -> &'a str {
@@ -110,6 +118,9 @@ pub(crate) enum ModuleValueBinding {
     DocumentsText(<TextCapability as Capability>::ValueBinding),
     FinancialReports(<ReportsCapability as Capability>::ValueBinding),
     PostingTemplates(<PostingTemplatesCapability as Capability>::ValueBinding),
+    LegalArchive(<LegalArchiveCapability as Capability>::ValueBinding),
+    Xml(<XmlCapability as Capability>::ValueBinding),
+    Einvoicing(<EinvoicingCapability as Capability>::ValueBinding),
     BankReconciliation(<BankReconciliationCapability as Capability>::ValueBinding),
     SingleEntryAccounting(<SingleEntryAccountingCapability as Capability>::ValueBinding),
     Companies(<CompaniesCapability as Capability>::ValueBinding),
@@ -126,6 +137,9 @@ impl ModuleValueBinding {
             Self::DocumentsText(module) => ValueBinding::add_input_names(module, names),
             Self::FinancialReports(module) => ValueBinding::add_input_names(module, names),
             Self::PostingTemplates(module) => ValueBinding::add_input_names(module, names),
+            Self::LegalArchive(module) => ValueBinding::add_input_names(module, names),
+            Self::Xml(module) => ValueBinding::add_input_names(module, names),
+            Self::Einvoicing(module) => ValueBinding::add_input_names(module, names),
             Self::BankReconciliation(module) => ValueBinding::add_input_names(module, names),
             Self::SingleEntryAccounting(module) => ValueBinding::add_input_names(module, names),
             Self::Companies(module) => ValueBinding::add_input_names(module, names),
@@ -142,6 +156,9 @@ impl ModuleValueBinding {
             Self::DocumentsText(module) => ValueBinding::import_binding(module),
             Self::FinancialReports(module) => ValueBinding::import_binding(module),
             Self::PostingTemplates(module) => ValueBinding::import_binding(module),
+            Self::LegalArchive(module) => ValueBinding::import_binding(module),
+            Self::Xml(module) => ValueBinding::import_binding(module),
+            Self::Einvoicing(module) => ValueBinding::import_binding(module),
             Self::BankReconciliation(module) => ValueBinding::import_binding(module),
             Self::SingleEntryAccounting(module) => ValueBinding::import_binding(module),
             Self::Companies(module) => ValueBinding::import_binding(module),
@@ -158,6 +175,9 @@ impl ModuleValueBinding {
             Self::DocumentsText(module) => ValueBinding::expose_name(module, name),
             Self::FinancialReports(module) => ValueBinding::expose_name(module, name),
             Self::PostingTemplates(module) => ValueBinding::expose_name(module, name),
+            Self::LegalArchive(module) => ValueBinding::expose_name(module, name),
+            Self::Xml(module) => ValueBinding::expose_name(module, name),
+            Self::Einvoicing(module) => ValueBinding::expose_name(module, name),
             Self::BankReconciliation(module) => ValueBinding::expose_name(module, name),
             Self::SingleEntryAccounting(module) => ValueBinding::expose_name(module, name),
             Self::Companies(module) => ValueBinding::expose_name(module, name),
@@ -190,6 +210,15 @@ impl ModuleValueBinding {
                 ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
             }
             Self::PostingTemplates(module) => {
+                ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
+            }
+            Self::LegalArchive(module) => {
+                ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
+            }
+            Self::Xml(module) => {
+                ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
+            }
+            Self::Einvoicing(module) => {
                 ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
             }
             Self::BankReconciliation(module) => {
@@ -233,6 +262,15 @@ impl ModuleValueBinding {
                 ValueBinding::expose_search_output(module, pool, profile_name, data).await
             }
             Self::PostingTemplates(module) => {
+                ValueBinding::expose_search_output(module, pool, profile_name, data).await
+            }
+            Self::LegalArchive(module) => {
+                ValueBinding::expose_search_output(module, pool, profile_name, data).await
+            }
+            Self::Xml(module) => {
+                ValueBinding::expose_search_output(module, pool, profile_name, data).await
+            }
+            Self::Einvoicing(module) => {
                 ValueBinding::expose_search_output(module, pool, profile_name, data).await
             }
             Self::BankReconciliation(module) => {
@@ -318,6 +356,39 @@ impl ModuleValueBinding {
                 .await
             }
             Self::PostingTemplates(module) => {
+                ValueBinding::decorate_read_response(
+                    module,
+                    pool,
+                    profile_name,
+                    table_definition_id,
+                    record_id,
+                    response,
+                )
+                .await
+            }
+            Self::LegalArchive(module) => {
+                ValueBinding::decorate_read_response(
+                    module,
+                    pool,
+                    profile_name,
+                    table_definition_id,
+                    record_id,
+                    response,
+                )
+                .await
+            }
+            Self::Xml(module) => {
+                ValueBinding::decorate_read_response(
+                    module,
+                    pool,
+                    profile_name,
+                    table_definition_id,
+                    record_id,
+                    response,
+                )
+                .await
+            }
+            Self::Einvoicing(module) => {
                 ValueBinding::decorate_read_response(
                     module,
                     pool,
@@ -393,11 +464,16 @@ impl CapabilityRegistry {
         connection: &mut PgConnection,
         table_definition_id: i64,
     ) -> Result<super::ValueBindings, Status> {
-        let selected = super::selection::for_table_on(&mut *connection, table_definition_id).await?;
+        let selected =
+            super::selection::for_table_on(&mut *connection, table_definition_id).await?;
         selected.validate()?;
         let mut values = Vec::new();
         for entry in &selected.entries {
-            values.extend(entry.value_bindings(connection, table_definition_id).await?);
+            values.extend(
+                entry
+                    .value_bindings(connection, table_definition_id)
+                    .await?,
+            );
         }
         Ok(super::ValueBindings::new(values))
     }
@@ -410,6 +486,7 @@ impl CapabilityRegistry {
         let mut connection = pool.acquire().await.map_err(|error| {
             crate::error::internal(format!("Failed to load value bindings: {error}"))
         })?;
-        self.value_bindings(&mut connection, table_definition_id).await
+        self.value_bindings(&mut connection, table_definition_id)
+            .await
     }
 }

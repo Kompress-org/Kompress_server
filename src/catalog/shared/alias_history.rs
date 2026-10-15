@@ -51,24 +51,30 @@ pub(crate) async fn record_alias_changes(
     }
 
     let actor_name = match context.actor_id {
-        Some(actor_id) => sqlx::query_scalar::<_, String>(
-            "SELECT username FROM users WHERE id = $1",
-        )
-        .bind(actor_id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to load alias audit actor: {error}")))?,
+        Some(actor_id) => {
+            sqlx::query_scalar::<_, String>("SELECT username FROM users WHERE id = $1")
+                .bind(actor_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(|error| {
+                    crate::error::internal(format!("Failed to load alias audit actor: {error}"))
+                })?
+        }
         None => None,
     };
     let change_set_id = Uuid::new_v4();
     for change in changes {
         if change.column_id <= 0 {
-            return Err(crate::error::internal("Alias history requires a positive column id"));
+            return Err(crate::error::internal(
+                "Alias history requires a positive column id",
+            ));
         }
         if change.kind == AliasKind::Column && change.option_value.is_some()
             || change.kind == AliasKind::Option && change.option_value.is_none()
         {
-            return Err(crate::error::internal("Alias history subject is inconsistent"));
+            return Err(crate::error::internal(
+                "Alias history subject is inconsistent",
+            ));
         }
         sqlx::query(
             r#"INSERT INTO alias_change_history (
@@ -91,7 +97,9 @@ pub(crate) async fn record_alias_changes(
         .bind(&actor_name)
         .execute(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to record alias history: {error}")))?;
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to record alias history: {error}"))
+        })?;
     }
     Ok(())
 }

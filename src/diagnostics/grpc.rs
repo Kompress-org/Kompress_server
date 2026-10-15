@@ -2,8 +2,8 @@ use common::proto::komp_ac::auth::{
     GetInternalErrorRequest, InternalError, InternalErrorSort, ListInternalErrorsRequest,
     ListInternalErrorsResponse,
 };
-use sqlx::{FromRow, PgPool, Postgres, QueryBuilder};
 use jiff::Timestamp;
+use sqlx::{FromRow, PgPool, Postgres, QueryBuilder};
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
@@ -70,11 +70,13 @@ pub async fn list_internal_errors(
         InternalErrorSort::Username => "error_entry.username",
         InternalErrorSort::GrpcMethod => "error_entry.grpc_method",
     });
-    query.push(if sort == InternalErrorSort::Unspecified || payload.descending {
-        " DESC"
-    } else {
-        " ASC"
-    });
+    query.push(
+        if sort == InternalErrorSort::Unspecified || payload.descending {
+            " DESC"
+        } else {
+            " ASC"
+        },
+    );
     query.push(", error_entry.reference_id ASC LIMIT ");
     query.push_bind(limit);
     query.push(" OFFSET ");
@@ -100,7 +102,10 @@ pub async fn get_internal_error(
     let reference_id = parse_uuid(&request.get_ref().reference_id, "reference_id")?
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-3addd497ef07"))?;
     if !rbac::may_lookup_internal_error(&role, reference_id)? {
-        return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-3d696ea95852"));
+        return Err(crate::i18n::status(
+            tonic::Code::PermissionDenied,
+            "server-3d696ea95852",
+        ));
     }
     let row = sqlx::query_as::<_, InternalErrorRow>(
         r#"SELECT error_entry.reference_id, error_entry.user_id, error_entry.username,
@@ -121,7 +126,10 @@ async fn authorize<T>(pool: &PgPool, request: &Request<T>) -> Result<(), Status>
     if rbac::is_structural(&role) {
         Ok(())
     } else {
-        Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-159db7fdb082"))
+        Err(crate::i18n::status(
+            tonic::Code::PermissionDenied,
+            "server-159db7fdb082",
+        ))
     }
 }
 
@@ -130,7 +138,10 @@ fn parse_filters(payload: &ListInternalErrorsRequest) -> Result<Filters, Status>
         && payload.occurred_to_unix_seconds != 0
         && payload.occurred_from_unix_seconds > payload.occurred_to_unix_seconds
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c9dc87f93f6e"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-c9dc87f93f6e",
+        ));
     }
     Ok(Filters {
         reference_id: parse_uuid(&payload.reference_id, "reference_id")?,
@@ -138,14 +149,22 @@ fn parse_filters(payload: &ListInternalErrorsRequest) -> Result<Filters, Status>
         username: payload.username.trim().to_string(),
         grpc_method: payload.grpc_method.trim().to_string(),
         occurred_from: (payload.occurred_from_unix_seconds != 0)
-            .then(|| Timestamp::from_second(payload.occurred_from_unix_seconds)
-                .map(jiff_sqlx::Timestamp::from)
-                .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-fdefae897a84")))
+            .then(|| {
+                Timestamp::from_second(payload.occurred_from_unix_seconds)
+                    .map(jiff_sqlx::Timestamp::from)
+                    .map_err(|_| {
+                        crate::i18n::status(tonic::Code::InvalidArgument, "server-fdefae897a84")
+                    })
+            })
             .transpose()?,
         occurred_to: (payload.occurred_to_unix_seconds != 0)
-            .then(|| Timestamp::from_second(payload.occurred_to_unix_seconds)
-                .map(jiff_sqlx::Timestamp::from)
-                .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-f8053ae5fa9a")))
+            .then(|| {
+                Timestamp::from_second(payload.occurred_to_unix_seconds)
+                    .map(jiff_sqlx::Timestamp::from)
+                    .map_err(|_| {
+                        crate::i18n::status(tonic::Code::InvalidArgument, "server-f8053ae5fa9a")
+                    })
+            })
             .transpose()?,
     })
 }
@@ -155,14 +174,20 @@ fn parse_uuid(value: &str, field: &str) -> Result<Option<Uuid>, Status> {
     if value.is_empty() {
         return Ok(None);
     }
-    Uuid::parse_str(value)
-        .map(Some)
-        .map_err(|_| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c747c8de4fdb", &[("v0", format!("{}", field))]))
+    Uuid::parse_str(value).map(Some).map_err(|_| {
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-c747c8de4fdb",
+            &[("v0", format!("{}", field))],
+        )
+    })
 }
 
 fn push_filters(query: &mut QueryBuilder<Postgres>, filters: &Filters) {
     if let Some(reference_id) = filters.reference_id {
-        query.push(" AND error_entry.reference_id = ").push_bind(reference_id);
+        query
+            .push(" AND error_entry.reference_id = ")
+            .push_bind(reference_id);
     }
     if let Some(user_id) = filters.user_id {
         query.push(" AND error_entry.user_id = ").push_bind(user_id);
@@ -183,14 +208,14 @@ fn push_filters(query: &mut QueryBuilder<Postgres>, filters: &Filters) {
             .push_bind(from);
     }
     if let Some(to) = filters.occurred_to {
-        query
-            .push(" AND error_entry.occurred_at <= ")
-            .push_bind(to);
+        query.push(" AND error_entry.occurred_at <= ").push_bind(to);
     }
 }
 
 fn database_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Failed to read internal error diagnostics: {error}"))
+    crate::error::internal(format!(
+        "Failed to read internal error diagnostics: {error}"
+    ))
 }
 
 impl From<InternalErrorRow> for InternalError {
@@ -215,17 +240,27 @@ mod tests {
     fn timestamp_filter_boundaries_are_validated_before_querying() {
         for value in [i64::MIN, i64::MAX] {
             for payload in [
-                ListInternalErrorsRequest { occurred_from_unix_seconds: value, ..Default::default() },
-                ListInternalErrorsRequest { occurred_to_unix_seconds: value, ..Default::default() },
+                ListInternalErrorsRequest {
+                    occurred_from_unix_seconds: value,
+                    ..Default::default()
+                },
+                ListInternalErrorsRequest {
+                    occurred_to_unix_seconds: value,
+                    ..Default::default()
+                },
             ] {
-                assert_eq!(parse_filters(&payload).unwrap_err().code(), tonic::Code::InvalidArgument);
+                assert_eq!(
+                    parse_filters(&payload).unwrap_err().code(),
+                    tonic::Code::InvalidArgument
+                );
             }
         }
         let filters = parse_filters(&ListInternalErrorsRequest {
             occurred_from_unix_seconds: -1,
             occurred_to_unix_seconds: 1,
             ..Default::default()
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(filters.occurred_from.unwrap().to_jiff().as_second(), -1);
         assert_eq!(filters.occurred_to.unwrap().to_jiff().as_second(), 1);
         let empty = parse_filters(&ListInternalErrorsRequest::default()).unwrap();
@@ -236,8 +271,12 @@ mod tests {
     fn diagnostic_output_preserves_milliseconds_before_the_epoch() {
         let timestamp: Timestamp = "1969-12-31T23:59:59.123456Z".parse().unwrap();
         let error = InternalError::from(InternalErrorRow {
-            reference_id: Uuid::nil(), user_id: None, username: None, grpc_method: None,
-            detail: String::new(), occurred_at: timestamp.into(),
+            reference_id: Uuid::nil(),
+            user_id: None,
+            username: None,
+            grpc_method: None,
+            detail: String::new(),
+            occurred_at: timestamp.into(),
         });
         assert_eq!(error.occurred_at_unix_milliseconds, -876);
     }

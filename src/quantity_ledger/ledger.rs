@@ -1,6 +1,6 @@
-use rust_decimal::Decimal;
 use crate::column_types::money_calculation::ExactDecimalArithmetic;
 use crate::column_types::stored_money::{read_money, read_optional_money};
+use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 
@@ -20,9 +20,9 @@ pub async fn post_quantity_entry(
     })?;
     let posted = post_quantity_entry_in_transaction(&mut tx, entry).await?;
 
-    tx.commit()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to commit quantity entry: {error}")))?;
+    tx.commit().await.map_err(|error| {
+        crate::error::internal(format!("Failed to commit quantity entry: {error}"))
+    })?;
     Ok(posted)
 }
 
@@ -38,7 +38,9 @@ pub(crate) async fn post_quantity_entry_in_transaction(
         .bind(lock_name)
         .execute(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to lock quantity ledger: {error}")))?;
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to lock quantity ledger: {error}"))
+        })?;
 
     let previous = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT quantity_type::SMALLINT AS quantity_type, unit, balance
@@ -54,15 +56,23 @@ pub(crate) async fn post_quantity_entry_in_transaction(
     .map_err(|error| crate::error::internal(format!("Failed to load current quantity: {error}")))?;
 
     let previous_balance = if let Some(previous) = previous {
-        let previous_type_code: i16 = previous
-            .try_get("quantity_type")
-            .map_err(|error| crate::error::internal(format!("Failed to read quantity type: {error}")))?;
+        let previous_type_code: i16 = previous.try_get("quantity_type").map_err(|error| {
+            crate::error::internal(format!("Failed to read quantity type: {error}"))
+        })?;
         let previous_type = QuantityType::from_code(previous_type_code)?;
-        let previous_unit: String = previous
-            .try_get("unit")
-            .map_err(|error| crate::error::internal(format!("Failed to read quantity unit: {error}")))?;
+        let previous_unit: String = previous.try_get("unit").map_err(|error| {
+            crate::error::internal(format!("Failed to read quantity unit: {error}"))
+        })?;
         if previous_type != entry.quantity_type || previous_unit != entry.unit {
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7791802b094e", &[("v0", format!("{}", entry.name)), ("v1", format!("{:?}", previous_type)), ("v2", format!("{}", previous_unit))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-7791802b094e",
+                &[
+                    ("v0", format!("{}", entry.name)),
+                    ("v1", format!("{:?}", previous_type)),
+                    ("v2", format!("{}", previous_unit)),
+                ],
+            ));
         }
         read_quantity_amount(&previous, "balance", previous_type, &previous_unit)?
     } else {
@@ -96,18 +106,25 @@ pub(crate) async fn post_quantity_entry_in_transaction(
 
 fn calculate_balance(previous: Decimal, entry: &PostQuantityEntry) -> Result<Decimal, Status> {
     if entry.quantity_type == QuantityType::Money {
-        let previous = crate::column_types::money::money_from_decimal(previous, &entry.unit).map_err(Status::invalid_argument)?;
-        let amount = crate::column_types::money::money_from_decimal(entry.change.amount(), &entry.unit).map_err(Status::invalid_argument)?;
+        let previous = crate::column_types::money::money_from_decimal(previous, &entry.unit)
+            .map_err(Status::invalid_argument)?;
+        let amount =
+            crate::column_types::money::money_from_decimal(entry.change.amount(), &entry.unit)
+                .map_err(Status::invalid_argument)?;
         let next = match entry.change {
             QuantityChange::Add(_) => crate::column_types::money::add_money(previous, amount),
-            QuantityChange::Subtract(_) => crate::column_types::money::subtract_money(previous, amount),
-        }.map_err(Status::out_of_range)?;
+            QuantityChange::Subtract(_) => {
+                crate::column_types::money::subtract_money(previous, amount)
+            }
+        }
+        .map_err(Status::out_of_range)?;
         return Ok(*next.amount());
     }
     match entry.change {
         QuantityChange::Add(amount) => previous.exact_add(amount),
         QuantityChange::Subtract(amount) => previous.exact_sub(amount),
-    }.ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-75167732b564"))
+    }
+    .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-75167732b564"))
 }
 
 pub(crate) async fn read_current_quantity_in_transaction(
@@ -121,7 +138,9 @@ pub(crate) async fn read_current_quantity_in_transaction(
          FROM {} WHERE name = $1 ORDER BY id DESC LIMIT 1", relation.table()
     )))
     .bind(name).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-    row.as_ref().map(|row| entry_from_row(relation.profile_name(), row)).transpose()
+    row.as_ref()
+        .map(|row| entry_from_row(relation.profile_name(), row))
+        .transpose()
 }
 
 pub async fn get_current_quantity(
@@ -130,7 +149,10 @@ pub async fn get_current_quantity(
     name: &str,
 ) -> Result<QuantityLedgerEntry, Status> {
     if name.is_empty() || name != name.trim() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d8ca2d39e605"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-d8ca2d39e605",
+        ));
     }
     let relation = resolve_quantity_ledger_relation(pool, profile_name).await?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -153,23 +175,24 @@ fn entry_from_row(
     profile_name: &str,
     row: &sqlx::postgres::PgRow,
 ) -> Result<QuantityLedgerEntry, Status> {
-    let stored_type: i16 = row
-        .try_get("quantity_type")
-        .map_err(|error| crate::error::internal(format!("Failed to read quantity type: {error}")))?;
+    let stored_type: i16 = row.try_get("quantity_type").map_err(|error| {
+        crate::error::internal(format!("Failed to read quantity type: {error}"))
+    })?;
     let quantity_type = QuantityType::from_code(stored_type)?;
-    let unit: String = row.try_get("unit")
-        .map_err(|error| crate::error::internal(format!("Failed to read quantity unit: {error}")))?;
+    let unit: String = row.try_get("unit").map_err(|error| {
+        crate::error::internal(format!("Failed to read quantity unit: {error}"))
+    })?;
     let subtract = read_optional_quantity_amount(row, "subtracted_amount", quantity_type, &unit)?;
     let add = read_optional_quantity_amount(row, "added_amount", quantity_type, &unit)?;
     let balance = read_quantity_amount(row, "balance", quantity_type, &unit)?;
     let entry = QuantityLedgerEntry {
-        id: row
-            .try_get("id")
-            .map_err(|error| crate::error::internal(format!("Failed to read quantity id: {error}")))?,
+        id: row.try_get("id").map_err(|error| {
+            crate::error::internal(format!("Failed to read quantity id: {error}"))
+        })?,
         profile_name: profile_name.to_string(),
-        name: row
-            .try_get("name")
-            .map_err(|error| crate::error::internal(format!("Failed to read quantity name: {error}")))?,
+        name: row.try_get("name").map_err(|error| {
+            crate::error::internal(format!("Failed to read quantity name: {error}"))
+        })?,
         quantity_type,
         unit,
         subtract,
@@ -186,7 +209,12 @@ fn entry_from_row(
     Ok(entry)
 }
 
-pub(super) fn read_quantity_amount(row: &sqlx::postgres::PgRow, column: &str, quantity_type: QuantityType, unit: &str) -> Result<Decimal, Status> {
+pub(super) fn read_quantity_amount(
+    row: &sqlx::postgres::PgRow,
+    column: &str,
+    quantity_type: QuantityType,
+    unit: &str,
+) -> Result<Decimal, Status> {
     if quantity_type == QuantityType::Money {
         return read_money(row, column, unit).map(|money| *money.amount());
     }
@@ -194,12 +222,19 @@ pub(super) fn read_quantity_amount(row: &sqlx::postgres::PgRow, column: &str, qu
         .map_err(|error| crate::error::internal(format!("Failed to read quantity amount: {error}")))
 }
 
-fn read_optional_quantity_amount(row: &sqlx::postgres::PgRow, column: &str, quantity_type: QuantityType, unit: &str) -> Result<Option<Decimal>, Status> {
+fn read_optional_quantity_amount(
+    row: &sqlx::postgres::PgRow,
+    column: &str,
+    quantity_type: QuantityType,
+    unit: &str,
+) -> Result<Option<Decimal>, Status> {
     if quantity_type == QuantityType::Money {
-        return read_optional_money(row, column, unit).map(|money| money.map(|money| *money.amount()));
+        return read_optional_money(row, column, unit)
+            .map(|money| money.map(|money| *money.amount()));
     }
-    crate::column_types::stored_decimal::read_optional(row, column)
-        .map_err(|error| crate::error::internal(format!("Failed to read optional quantity amount: {error}")))
+    crate::column_types::stored_decimal::read_optional(row, column).map_err(|error| {
+        crate::error::internal(format!("Failed to read optional quantity amount: {error}"))
+    })
 }
 
 #[cfg(test)]
@@ -209,19 +244,34 @@ mod tests {
     #[sqlx::test(migrations = false)]
     async fn quantity_storage_validates_money_units_including_null_changes(pool: sqlx::PgPool) {
         let row = sqlx::query("SELECT 1.25::numeric AS balance, NULL::numeric AS change")
-            .fetch_one(&pool).await.unwrap();
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert!(read_quantity_amount(&row, "balance", QuantityType::Money, "kg").is_err());
         assert!(read_optional_quantity_amount(&row, "change", QuantityType::Money, "kg").is_err());
-        assert_eq!(read_quantity_amount(&row, "balance", QuantityType::Decimal, "kg").unwrap(), Decimal::new(125, 2));
-        assert_eq!(read_quantity_amount(&row, "balance", QuantityType::Money, "EUR").unwrap(), Decimal::new(125, 2));
+        assert_eq!(
+            read_quantity_amount(&row, "balance", QuantityType::Decimal, "kg").unwrap(),
+            Decimal::new(125, 2)
+        );
+        assert_eq!(
+            read_quantity_amount(&row, "balance", QuantityType::Money, "EUR").unwrap(),
+            Decimal::new(125, 2)
+        );
     }
 }
 
-
 pub(crate) async fn contains_record_in_transaction(
-    tx: &mut Transaction<'_, Postgres>, profile_name: &str, id: i64,
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    id: i64,
 ) -> Result<bool, Status> {
     let relation = resolve_quantity_ledger_relation_in_transaction(tx, profile_name).await?;
-    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT EXISTS (SELECT 1 FROM {} WHERE id = $1)", relation.table())))
-        .bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM {} WHERE id = $1)",
+        relation.table()
+    )))
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)
 }

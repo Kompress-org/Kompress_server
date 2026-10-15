@@ -16,8 +16,16 @@ pub async fn provision_quantity_ledger_system_table(
         schema_id,
         profile_name,
         &ExposedTable::shared(QUANTITY_LEDGER_TABLE_NAME)
-            .columns(["name", "quantity_type", "unit", "subtracted_amount", "added_amount", "balance"])
+            .columns([
+                "name",
+                "quantity_type",
+                "unit",
+                "subtracted_amount",
+                "added_amount",
+                "balance",
+            ])
             .display_by("name"),
-    ).await?;
+    )
+    .await?;
     Ok(())
 }

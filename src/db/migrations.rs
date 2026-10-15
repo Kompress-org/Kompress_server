@@ -12,7 +12,9 @@ pub async fn migrate_modules(pool: &PgPool, module_ids: &[String]) -> Result<(),
         }
     }
     for (module_id, mut migrator) in crate::capabilities::registry().migrations() {
-        if !requested.remove(module_id) { continue; }
+        if !requested.remove(module_id) {
+            continue;
+        }
         migrator.dangerous_set_table_name(format!("public._sqlx_migrations_{module_id}"));
         let mut connection = pool.acquire().await?;
         // Migration errors or cancellation must not leave a session lock in the pool.
@@ -23,7 +25,11 @@ pub async fn migrate_modules(pool: &PgPool, module_ids: &[String]) -> Result<(),
 }
 
 pub(super) async fn migrate_available(pool: &PgPool) -> Result<(), MigrateError> {
-    let module_ids = crate::capabilities::registry().ids().into_iter().map(str::to_string).collect::<Vec<_>>();
+    let module_ids = crate::capabilities::registry()
+        .ids()
+        .into_iter()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
     migrate_modules(pool, &module_ids).await
 }
 
@@ -199,29 +205,52 @@ mod tests {
                 AND to_regclass('journal_line_corrections') IS NULL
                 AND to_regclass('public._sqlx_migrations_accounting') IS NULL
                 AND to_regprocedure('enforce_journal_entry_closed_state()') IS NULL",
-        ).fetch_one(&pool).await.unwrap();
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert!(absent);
         let db = crate::db::DatabaseContext::uncached(pool.clone());
-        crate::table_definition::post_table_definition(&db,
+        crate::table_definition::post_table_definition(
+            &db,
             common::proto::komp_ac::table_definition::PostTableDefinitionRequest {
-                profile_name: "ordinary".into(), table_name: "notes".into(),
+                profile_name: "ordinary".into(),
+                table_name: "notes".into(),
                 columns: vec![common::proto::komp_ac::table_definition::ColumnDefinition {
-                    name: "text".into(), field_type: "TEXT".into(), ..Default::default()
+                    name: "text".into(),
+                    field_type: "TEXT".into(),
+                    ..Default::default()
                 }],
-                row_display_columns: vec!["text".into()], ..Default::default()
+                row_display_columns: vec!["text".into()],
+                ..Default::default()
             },
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
         let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
-        crate::tables_data::post_table_data(&db,
+        crate::tables_data::post_table_data(
+            &db,
             common::proto::komp_ac::tables_data::PostTableDataRequest {
-                profile_name: "ordinary".into(), table_name: "notes".into(),
-                data: std::collections::HashMap::from([("text".into(), prost_types::Value {
-                    kind: Some(prost_types::value::Kind::StringValue("No accounting required".into())),
-                })]),
-            }, &indexer,
-        ).await.unwrap();
-        let core_versions: Vec<i64> = sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
-            .fetch_all(&pool).await.unwrap();
+                profile_name: "ordinary".into(),
+                table_name: "notes".into(),
+                data: std::collections::HashMap::from([(
+                    "text".into(),
+                    prost_types::Value {
+                        kind: Some(prost_types::value::Kind::StringValue(
+                            "No accounting required".into(),
+                        )),
+                    },
+                )]),
+            },
+            &indexer,
+        )
+        .await
+        .unwrap();
+        let core_versions: Vec<i64> =
+            sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
         let modules = ["accounting".into()];
         migrate_modules(&pool, &modules).await.unwrap();
         migrate_modules(&pool, &modules).await.unwrap();
@@ -232,17 +261,31 @@ mod tests {
                 AND to_regclass('journal_line_corrections') IS NOT NULL
                 AND to_regprocedure('enforce_journal_entry_closed_state()') IS NOT NULL
                 AND to_regclass('exchange_rate_import_batches') IS NULL",
-        ).fetch_one(&pool).await.unwrap();
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert!(installed);
         let selected = crate::capabilities::registry().selected(&modules).unwrap();
         let (_, migrator) = selected.migrations().next().unwrap();
         let versions: Vec<i64> = sqlx::query_scalar(
             "SELECT version FROM public._sqlx_migrations_accounting WHERE success ORDER BY version",
-        ).fetch_all(&pool).await.unwrap();
-        assert_eq!(versions, migrator.iter().map(|migration| migration.version).collect::<Vec<_>>());
-        let retained: Vec<i64> = sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
-            .fetch_all(&pool).await.unwrap();
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            versions,
+            migrator
+                .iter()
+                .map(|migration| migration.version)
+                .collect::<Vec<_>>()
+        );
+        let retained: Vec<i64> =
+            sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
         assert_eq!(retained, core_versions);
     }
-
 }

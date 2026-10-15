@@ -21,7 +21,10 @@ impl TableProvider for PostgresProvider {
         self.0.table_type()
     }
 
-    fn supports_filters_pushdown(&self, filters: &[&Expr]) -> Result<Vec<TableProviderFilterPushDown>> {
+    fn supports_filters_pushdown(
+        &self,
+        filters: &[&Expr],
+    ) -> Result<Vec<TableProviderFilterPushDown>> {
         self.0.supports_filters_pushdown(filters)
     }
 

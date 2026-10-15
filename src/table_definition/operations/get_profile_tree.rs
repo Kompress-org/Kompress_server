@@ -1,4 +1,7 @@
 // src/table_definition/operations/get_profile_tree.rs
+use crate::auth::rbac;
+use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
+use crate::table_definition::operations::get_table_catalog::{CatalogTable, order_tables};
 use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
@@ -6,9 +9,6 @@ use common::proto::komp_ac::{
         profile_tree_response::{Dependency, Profile},
     },
 };
-use crate::auth::rbac;
-use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
-use crate::table_definition::operations::get_table_catalog::{CatalogTable, order_tables};
 use sqlx::{PgPool, Row};
 use tonic::{Request, Response, Status};
 
@@ -29,10 +29,10 @@ pub async fn get_profile_tree(
     let schema_records = sqlx::query_as::<_, (i64, String)>(
         "SELECT id, name FROM schemas WHERE name <> $1 ORDER BY name",
     )
-        .bind(GLOBAL_SCHEMA_NAME)
-        .fetch_all(db_pool)
-        .await
-        .map_err(|e| crate::error::internal(format!("Failed to fetch schemas: {}", e)))?;
+    .bind(GLOBAL_SCHEMA_NAME)
+    .fetch_all(db_pool)
+    .await
+    .map_err(|e| crate::error::internal(format!("Failed to fetch schemas: {}", e)))?;
 
     for schema in schema_records {
         let tables = sqlx::query(
@@ -74,9 +74,9 @@ pub async fn get_profile_tree(
                 visible_tables.push(record);
                 continue;
             }
-            let table_id: i64 = record.try_get("table_id").map_err(|e| {
-                crate::error::internal(format!("Failed to read table id: {}", e))
-            })?;
+            let table_id: i64 = record
+                .try_get("table_id")
+                .map_err(|e| crate::error::internal(format!("Failed to read table id: {}", e)))?;
             if rbac::may_see_table_definition(db_pool, &role, table_id).await? {
                 visible_tables.push(record);
             }
@@ -90,12 +90,14 @@ pub async fn get_profile_tree(
         let mut proto_tables = visible_tables
             .into_iter()
             .map(|record| -> Result<CatalogTable, Status> {
-                let table_name: String = record
-                    .try_get("table_name")
-                    .map_err(|e| crate::error::internal(format!("Failed to read table name: {}", e)))?;
+                let table_name: String = record.try_get("table_name").map_err(|e| {
+                    crate::error::internal(format!("Failed to read table name: {}", e))
+                })?;
                 let dependencies = record
                     .try_get::<Option<serde_json::Value>, _>("dependencies")
-                    .map_err(|e| crate::error::internal(format!("Failed to read dependencies: {}", e)))?
+                    .map_err(|e| {
+                        crate::error::internal(format!("Failed to read dependencies: {}", e))
+                    })?
                     .map(serde_json::from_value::<Vec<serde_json::Value>>)
                     .transpose()
                     .map_err(|e| {
@@ -106,9 +108,9 @@ pub async fn get_profile_tree(
                     })?
                     .unwrap_or_default();
                 Ok(CatalogTable {
-                    id: record
-                        .try_get("table_id")
-                        .map_err(|e| crate::error::internal(format!("Failed to read table id: {}", e)))?,
+                    id: record.try_get("table_id").map_err(|e| {
+                        crate::error::internal(format!("Failed to read table id: {}", e))
+                    })?,
                     name: table_name,
                     depends_on: dependencies
                         .into_iter()
@@ -134,7 +136,8 @@ pub async fn get_profile_tree(
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        super::get_table_catalog::filter_column_visibility(db_pool, &schema.1, &mut proto_tables).await?;
+        super::get_table_catalog::filter_column_visibility(db_pool, &schema.1, &mut proto_tables)
+            .await?;
         order_tables(&mut proto_tables);
 
         profiles.push(Profile {

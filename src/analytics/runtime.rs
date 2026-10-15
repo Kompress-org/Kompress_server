@@ -81,7 +81,9 @@ impl AnalyticsRuntime {
         sql: &str,
         parameters: std::collections::HashMap<String, datafusion::scalar::ScalarValue>,
     ) -> Result<datafusion::arrow::datatypes::SchemaRef, AnalyticsError> {
-        self.engine.describe_query_with_parameters(profile_name, tables, sql, parameters).await
+        self.engine
+            .describe_query_with_parameters(profile_name, tables, sql, parameters)
+            .await
     }
 
     pub async fn execute_with_date_filter(
@@ -93,7 +95,16 @@ impl AnalyticsRuntime {
         parameters: std::collections::HashMap<String, datafusion::scalar::ScalarValue>,
         date_filter: Option<&crate::analytics::engine::ViewDateFilter>,
     ) -> Result<PreparedAnalyticsQuery, AnalyticsError> {
-        self.engine.prepare_query_with_date_filter(profile_name, tables, sql, requested_max_rows, parameters, date_filter).await
+        self.engine
+            .prepare_query_with_date_filter(
+                profile_name,
+                tables,
+                sql,
+                requested_max_rows,
+                parameters,
+                date_filter,
+            )
+            .await
     }
 
     pub async fn execute_with_parameters(
@@ -105,7 +116,13 @@ impl AnalyticsRuntime {
         parameters: std::collections::HashMap<String, datafusion::scalar::ScalarValue>,
     ) -> Result<PreparedAnalyticsQuery, AnalyticsError> {
         self.engine
-            .prepare_query_with_parameters(profile_name, tables, sql, requested_max_rows, parameters)
+            .prepare_query_with_parameters(
+                profile_name,
+                tables,
+                sql,
+                requested_max_rows,
+                parameters,
+            )
             .await
     }
 }

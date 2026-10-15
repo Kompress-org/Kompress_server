@@ -129,7 +129,9 @@ async fn existing_table(
         accounting_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
-        columns: vec![TableColumnDefinition { linked_value: None, required: false,
+        columns: vec![TableColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -233,7 +235,9 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
         accounting_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: category_table.clone(),
-        columns: vec![TableColumnDefinition { linked_value: None, required: false,
+        columns: vec![TableColumnDefinition {
+            linked_value: None,
+            required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -255,23 +259,27 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
         profile_name: profile_name.clone(),
         table_name: product_table.clone(),
         columns: vec![
-        TableColumnDefinition { linked_value: None, required: false,
-            name: category_table.to_string(),
-            field_type: format!("link({})", category_table),
-            rounding: 0,
-            quantity_ledger: false,
-            boolean_ledger: 0,
-            currency: String::new(),
-        },
-        TableColumnDefinition { linked_value: None, required: false,
-            quantity_ledger: false,
-            boolean_ledger: 0,
-            rounding: 0,
-            name: "name".into(),
-            field_type: "text".into(),
-            currency: String::new(),
-        },
-    ],
+            TableColumnDefinition {
+                linked_value: None,
+                required: false,
+                name: category_table.to_string(),
+                field_type: format!("link({})", category_table),
+                rounding: 0,
+                quantity_ledger: false,
+                boolean_ledger: 0,
+                currency: String::new(),
+            },
+            TableColumnDefinition {
+                linked_value: None,
+                required: false,
+                quantity_ledger: false,
+                boolean_ledger: 0,
+                rounding: 0,
+                name: "name".into(),
+                field_type: "text".into(),
+                currency: String::new(),
+            },
+        ],
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -293,7 +301,9 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_delete_table_data_success(#[future] existing_record: (DatabaseContext, String, String, i64)) {
+async fn test_delete_table_data_success(
+    #[future] existing_record: (DatabaseContext, String, String, i64),
+) {
     let (pool, profile_name, table_name, record_id) = existing_record.await;
     let request = DeleteTableDataRequest {
         profile_name: profile_name.clone(),
@@ -335,7 +345,9 @@ async fn test_delete_table_data_profile_not_found(#[future] pool: DatabaseContex
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_delete_table_data_table_not_found(#[future] existing_profile: (DatabaseContext, String, i64)) {
+async fn test_delete_table_data_table_not_found(
+    #[future] existing_profile: (DatabaseContext, String, i64),
+) {
     let (pool, profile_name, _) = existing_profile.await;
     let request = DeleteTableDataRequest {
         profile_name,

@@ -1,4 +1,3 @@
-use server::db::DatabaseContext;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
@@ -7,6 +6,7 @@ use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequ
 use prost_types::Value;
 use prost_types::value::Kind;
 use serial_test::serial;
+use server::db::DatabaseContext;
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
 use server::table_script::post_table_script;
@@ -49,7 +49,10 @@ async fn table_id(pool: &DatabaseContext, table: &str) -> i64 {
     .unwrap()
 }
 
-async fn setup_quantity_tables(pool: &DatabaseContext, indexer_tx: &mpsc::Sender<IndexCommand>) -> i64 {
+async fn setup_quantity_tables(
+    pool: &DatabaseContext,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+) -> i64 {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
@@ -59,7 +62,9 @@ async fn setup_quantity_tables(pool: &DatabaseContext, indexer_tx: &mpsc::Sender
             profile_name: PROFILE.to_string(),
             table_name: PRODUCT_TABLE.to_string(),
             columns: vec![
-                ColumnDefinition { linked_value: None, required: false,
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     name: "name".to_string(),
                     field_type: "text".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -67,7 +72,9 @@ async fn setup_quantity_tables(pool: &DatabaseContext, indexer_tx: &mpsc::Sender
                     boolean_ledger: 0,
                     currency: String::new(),
                 },
-                ColumnDefinition { linked_value: None, required: false,
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     name: "stock".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -88,15 +95,19 @@ async fn setup_quantity_tables(pool: &DatabaseContext, indexer_tx: &mpsc::Sender
             profile_name: PROFILE.to_string(),
             table_name: DELIVERY_TABLE.to_string(),
             columns: vec![
-            ColumnDefinition { linked_value: None, required: false,
-                name: PRODUCT_TABLE.to_string(),
-                field_type: format!("link({})", PRODUCT_TABLE),
-                rounding: 0,
-                quantity_ledger: false,
-                boolean_ledger: 0,
-                currency: String::new(),
-            },
-            ColumnDefinition { linked_value: None, required: false,
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
+                    name: PRODUCT_TABLE.to_string(),
+                    field_type: format!("link({})", PRODUCT_TABLE),
+                    rounding: 0,
+                    quantity_ledger: false,
+                    boolean_ledger: 0,
+                    currency: String::new(),
+                },
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     name: "quantity".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -104,7 +115,9 @@ async fn setup_quantity_tables(pool: &DatabaseContext, indexer_tx: &mpsc::Sender
                     boolean_ledger: 0,
                     currency: String::new(),
                 },
-                ColumnDefinition { linked_value: None, required: false,
+                ColumnDefinition {
+                    linked_value: None,
+                    required: false,
                     name: "processed".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -112,7 +125,7 @@ async fn setup_quantity_tables(pool: &DatabaseContext, indexer_tx: &mpsc::Sender
                     boolean_ledger: 0,
                     currency: String::new(),
                 },
-        ],
+            ],
             ..Default::default()
         },
     )
@@ -215,7 +228,9 @@ async fn assert_single_effect(pool: &DatabaseContext, product_id: i64, expected_
 
 #[sqlx::test]
 #[serial]
-async fn retry_after_lost_response_returns_original_result_without_duplicate_effect(pool: sqlx::PgPool) {
+async fn retry_after_lost_response_returns_original_result_without_duplicate_effect(
+    pool: sqlx::PgPool,
+) {
     let pool = DatabaseContext::uncached(pool);
     let indexer_tx = indexer_channel();
     let product_id = setup_quantity_tables(&pool, &indexer_tx).await;

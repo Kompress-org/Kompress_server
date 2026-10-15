@@ -25,7 +25,19 @@ pub(crate) enum EffectKind {
 }
 
 impl EffectKind {
-    pub const VALUES: &'static [&'static str] = &["receipt", "opening", "delivery", "customer_return", "supplier_return", "scrap", "count_surplus", "count_shortage", "value_change", "write_down", "write_down_reversal"];
+    pub const VALUES: &'static [&'static str] = &[
+        "receipt",
+        "opening",
+        "delivery",
+        "customer_return",
+        "supplier_return",
+        "scrap",
+        "count_surplus",
+        "count_shortage",
+        "value_change",
+        "write_down",
+        "write_down_reversal",
+    ];
 
     pub fn parse(value: &str) -> Result<Self, Status> {
         serde_json::from_value(serde_json::Value::String(value.into()))
@@ -34,10 +46,17 @@ impl EffectKind {
 
     pub fn storage(self) -> &'static str {
         match self {
-            Self::Receipt => "receipt", Self::Opening => "opening", Self::Delivery => "delivery",
-            Self::CustomerReturn => "customer_return", Self::SupplierReturn => "supplier_return", Self::Scrap => "scrap",
-            Self::CountSurplus => "count_surplus", Self::CountShortage => "count_shortage", Self::ValueChange => "value_change",
-            Self::WriteDown => "write_down", Self::WriteDownReversal => "write_down_reversal",
+            Self::Receipt => "receipt",
+            Self::Opening => "opening",
+            Self::Delivery => "delivery",
+            Self::CustomerReturn => "customer_return",
+            Self::SupplierReturn => "supplier_return",
+            Self::Scrap => "scrap",
+            Self::CountSurplus => "count_surplus",
+            Self::CountShortage => "count_shortage",
+            Self::ValueChange => "value_change",
+            Self::WriteDown => "write_down",
+            Self::WriteDownReversal => "write_down_reversal",
         }
     }
 }
@@ -79,7 +98,10 @@ pub(super) fn classify(event: &Event, replay: &ReplayResult) -> Result<Option<Ef
             ..
         } => EffectKind::Scrap,
         Movement::Issue { .. } => {
-            return Err(crate::i18n::status(tonic::Code::DataLoss, "server-6dde463bedb6"));
+            return Err(crate::i18n::status(
+                tonic::Code::DataLoss,
+                "server-6dde463bedb6",
+            ));
         }
         Movement::CustomerReturn { .. } => EffectKind::CustomerReturn,
         Movement::SupplierReturn { .. } => EffectKind::SupplierReturn,
@@ -115,7 +137,10 @@ pub(super) fn effects(
     replay: &ReplayResult,
 ) -> Result<BTreeMap<(EventId, EffectKind), FinancialEffect>, Status> {
     if events.len() != replay.value_effects.len() {
-        return Err(crate::i18n::status(tonic::Code::DataLoss, "server-1681718b4dc1"));
+        return Err(crate::i18n::status(
+            tonic::Code::DataLoss,
+            "server-1681718b4dc1",
+        ));
     }
     let mut result = BTreeMap::new();
     for event in events {
@@ -125,7 +150,10 @@ pub(super) fn effects(
             .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-94807693c13f"))?;
         let Some(kind) = classify(event, replay)? else {
             if !value.acquisition.is_zero() || !value.carrying.is_zero() {
-                return Err(crate::i18n::status(tonic::Code::DataLoss, "server-2079ead90711"));
+                return Err(crate::i18n::status(
+                    tonic::Code::DataLoss,
+                    "server-2079ead90711",
+                ));
             }
             continue;
         };
@@ -141,7 +169,10 @@ pub(super) fn effects(
             )
             .is_some()
         {
-            return Err(crate::i18n::status(tonic::Code::DataLoss, "server-f8d556d79bed"));
+            return Err(crate::i18n::status(
+                tonic::Code::DataLoss,
+                "server-f8d556d79bed",
+            ));
         }
     }
     Ok(result)
@@ -154,7 +185,10 @@ pub(super) fn changes(
     after: &ReplayResult,
 ) -> Result<Vec<EffectChange>, Status> {
     if before.pool != after.pool {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0c7110c39f3e"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-0c7110c39f3e",
+        ));
     }
     let before = effects(before_events, before)?;
     let after = effects(after_events, after)?;
@@ -194,11 +228,24 @@ pub(super) fn changes(
         }
         if let (Some(old), Some(new)) = (old, new) {
             if old.effective != new.effective {
-                changes.push(EffectChange { event, kind, before: Some(old.clone()), after: None,
-                    acquisition_delta: subtract_money(zero, old.acquisition).map_err(Status::out_of_range)?,
-                    carrying_delta: subtract_money(zero, old.carrying).map_err(Status::out_of_range)? });
-                changes.push(EffectChange { event, kind, before: None, after: Some(new.clone()),
-                    acquisition_delta: new.acquisition, carrying_delta: new.carrying });
+                changes.push(EffectChange {
+                    event,
+                    kind,
+                    before: Some(old.clone()),
+                    after: None,
+                    acquisition_delta: subtract_money(zero, old.acquisition)
+                        .map_err(Status::out_of_range)?,
+                    carrying_delta: subtract_money(zero, old.carrying)
+                        .map_err(Status::out_of_range)?,
+                });
+                changes.push(EffectChange {
+                    event,
+                    kind,
+                    before: None,
+                    after: Some(new.clone()),
+                    acquisition_delta: new.acquisition,
+                    carrying_delta: new.carrying,
+                });
                 continue;
             }
         }

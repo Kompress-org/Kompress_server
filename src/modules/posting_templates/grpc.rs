@@ -23,9 +23,20 @@ impl PostingTemplates for PostingTemplatesService {
     ) -> Result<Response<PostingTemplateDescription>, Status> {
         rbac::role_of(&self.db_pool, &request).await?;
         let input = request.get_ref();
-        let table = super::apply::target_table_name(&self.db_pool, &input.profile_name, input.template_id).await?;
-        authorize_table_action(&self.db_pool, &request, &input.profile_name, &table, action::INSERT).await?;
-        Ok(Response::new(super::apply::describe(&self.db_pool, request.into_inner()).await?))
+        let table =
+            super::apply::target_table_name(&self.db_pool, &input.profile_name, input.template_id)
+                .await?;
+        authorize_table_action(
+            &self.db_pool,
+            &request,
+            &input.profile_name,
+            &table,
+            action::INSERT,
+        )
+        .await?;
+        Ok(Response::new(
+            super::apply::describe(&self.db_pool, request.into_inner()).await?,
+        ))
     }
 
     async fn preview_posting_template(
@@ -34,9 +45,20 @@ impl PostingTemplates for PostingTemplatesService {
     ) -> Result<Response<PostingTemplatePreview>, Status> {
         rbac::role_of(&self.db_pool, &request).await?;
         let input = request.get_ref();
-        let table = super::apply::target_table_name(&self.db_pool, &input.profile_name, input.template_id).await?;
-        authorize_table_action(&self.db_pool, &request, &input.profile_name, &table, action::INSERT).await?;
-        Ok(Response::new(super::apply::preview(&self.db_pool, request.into_inner()).await?))
+        let table =
+            super::apply::target_table_name(&self.db_pool, &input.profile_name, input.template_id)
+                .await?;
+        authorize_table_action(
+            &self.db_pool,
+            &request,
+            &input.profile_name,
+            &table,
+            action::INSERT,
+        )
+        .await?;
+        Ok(Response::new(
+            super::apply::preview(&self.db_pool, request.into_inner()).await?,
+        ))
     }
 
     async fn apply_posting_template(
@@ -45,8 +67,17 @@ impl PostingTemplates for PostingTemplatesService {
     ) -> Result<Response<ApplyPostingTemplateResponse>, Status> {
         rbac::role_of(&self.db_pool, &request).await?;
         let input = request.get_ref();
-        let table = super::apply::target_table_name(&self.db_pool, &input.profile_name, input.template_id).await?;
-        let actor = authorize_table_action(&self.db_pool, &request, &input.profile_name, &table, action::INSERT).await?;
+        let table =
+            super::apply::target_table_name(&self.db_pool, &input.profile_name, input.template_id)
+                .await?;
+        let actor = authorize_table_action(
+            &self.db_pool,
+            &request,
+            &input.profile_name,
+            &table,
+            action::INSERT,
+        )
+        .await?;
         let idempotency_key = require_post_operation(&request, jiff::Timestamp::now())?;
         let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
         let writer = super::apply::Writer {
@@ -56,7 +87,13 @@ impl PostingTemplates for PostingTemplatesService {
             phone_country: Some(preferences.phone_country),
         };
         Ok(Response::new(
-            super::apply::apply(&self.db_pool, &self.indexer_tx, &writer, request.into_inner()).await?,
+            super::apply::apply(
+                &self.db_pool,
+                &self.indexer_tx,
+                &writer,
+                request.into_inner(),
+            )
+            .await?,
         ))
     }
 }

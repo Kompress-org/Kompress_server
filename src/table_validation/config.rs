@@ -54,7 +54,11 @@ pub fn apply_field_validation_patch(
     let mut seen = HashSet::new();
     for path in paths {
         if !seen.insert(path.as_str()) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-6ff3135c60f8", &[("v0", format!("{}", path))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-6ff3135c60f8",
+                &[("v0", format!("{}", path))],
+            ));
         }
         match path.as_str() {
             "limits" => current.limits = patch.limits.clone(),
@@ -69,10 +73,17 @@ pub fn apply_field_validation_patch(
             "required" => current.required = patch.required,
             "locked" => current.locked = patch.locked,
             "data_key" | "dataKey" => {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-774f49d5d32c"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-774f49d5d32c",
+                ));
             }
             _ => {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-ed539c36e5b2", &[("v0", format!("{}", path))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-ed539c36e5b2",
+                    &[("v0", format!("{}", path))],
+                ));
             }
         }
     }
@@ -90,11 +101,7 @@ pub fn default_field_validation(
     let intrinsic_options = crate::capabilities::registry().intrinsic_options(field_type);
     if let Some(options) = intrinsic_options {
         validation.allowed_values = Some(pb::AllowedValues {
-            values: options.values
-                .iter()
-                .copied()
-                .map(str::to_string)
-                .collect(),
+            values: options.values.iter().copied().map(str::to_string).collect(),
             allow_empty: !required,
             case_insensitive: options.case_insensitive,
         });
@@ -167,7 +174,12 @@ pub(crate) async fn validate_and_normalize_stored_field_validation(
     let exists = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2)",
     ).bind(table_id).bind(physical).fetch_one(connection).await.map_err(crate::error::internal)?;
-    if !exists { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c95d1633f233")); }
+    if !exists {
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-c95d1633f233",
+        ));
+    }
     validation.data_key = physical.to_owned();
     normalize_field_validation(&mut validation);
     validate_field_validation(&validation)?;
@@ -184,7 +196,11 @@ pub async fn validate_field_keys_exist(
 
     for data_key in data_keys {
         if !valid_columns.contains(&data_key) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-464e7c043501", &[("v0", format!("{}", data_key))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-464e7c043501",
+                &[("v0", format!("{}", data_key))],
+            ));
         }
     }
 
@@ -216,7 +232,11 @@ pub fn merge_reusable_validations(
         .collect::<Result<Vec<_>, _>>()?;
 
     let merged = ValidationSettings::merge_rules(settings.iter()).map_err(|e| {
-        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-b61f90b1fbeb", &[("detail0", format!("{}", e))])
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-b61f90b1fbeb",
+            &[("detail0", format!("{}", e))],
+        )
     })?;
 
     let validation_data_key = if data_key.trim().is_empty() {
@@ -239,8 +259,9 @@ pub fn merge_reusable_validations(
 pub fn serialize_field_validation(
     validation: &FieldValidation,
 ) -> Result<serde_json::Value, Status> {
-    serde_json::to_value(validation)
-        .map_err(|e| crate::error::internal(format!("Failed to serialize validation config: {}", e)))
+    serde_json::to_value(validation).map_err(|e| {
+        crate::error::internal(format!("Failed to serialize validation config: {}", e))
+    })
 }
 
 fn field_validation_to_settings(
@@ -373,7 +394,10 @@ fn proto_position_to_core(position: &pb::PatternPosition) -> Result<PositionRang
             .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-75ac8137e818"))?
         {
             PatternPositionKind::Unspecified => {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-cd7830cbf9fc"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-cd7830cbf9fc",
+                ));
             }
             PatternPositionKind::PatternPositionSingle => {
                 PositionRange::Single(position.single as usize)
@@ -434,37 +458,44 @@ fn core_position_to_proto(position: PositionRange) -> Result<pb::PatternPosition
 fn proto_constraint_to_core(
     constraint: &pb::CharacterConstraint,
 ) -> Result<CharacterFilterSettings, Status> {
-    Ok(match CharacterConstraintKind::try_from(constraint.kind)
-        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-0d4e926db2e8"))?
-    {
-        CharacterConstraintKind::Unspecified => {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-047db7d5db74"))
-        }
-        CharacterConstraintKind::CharacterConstraintAlphabetic => CharacterFilterSettings::Alphabetic,
-        CharacterConstraintKind::CharacterConstraintNumeric => CharacterFilterSettings::Numeric,
-        CharacterConstraintKind::CharacterConstraintAlphanumeric => {
-            CharacterFilterSettings::Alphanumeric
-        }
-        CharacterConstraintKind::CharacterConstraintExact => CharacterFilterSettings::Exact(
-            single_character(constraint.exact.as_deref().unwrap_or_default()).ok_or_else(|| {
-                crate::i18n::status(tonic::Code::InvalidArgument, "server-49a5d44dc135")
-            })?,
-        ),
-        CharacterConstraintKind::CharacterConstraintOneOf => CharacterFilterSettings::OneOf(
-            constraint
-                .one_of
-                .iter()
-                .map(|value| {
-                    single_character(value).ok_or_else(|| {
-                        crate::i18n::status(tonic::Code::InvalidArgument, "server-0270c002f7a0")
+    Ok(
+        match CharacterConstraintKind::try_from(constraint.kind)
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-0d4e926db2e8"))?
+        {
+            CharacterConstraintKind::Unspecified => {
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-047db7d5db74",
+                ));
+            }
+            CharacterConstraintKind::CharacterConstraintAlphabetic => {
+                CharacterFilterSettings::Alphabetic
+            }
+            CharacterConstraintKind::CharacterConstraintNumeric => CharacterFilterSettings::Numeric,
+            CharacterConstraintKind::CharacterConstraintAlphanumeric => {
+                CharacterFilterSettings::Alphanumeric
+            }
+            CharacterConstraintKind::CharacterConstraintExact => CharacterFilterSettings::Exact(
+                single_character(constraint.exact.as_deref().unwrap_or_default()).ok_or_else(
+                    || crate::i18n::status(tonic::Code::InvalidArgument, "server-49a5d44dc135"),
+                )?,
+            ),
+            CharacterConstraintKind::CharacterConstraintOneOf => CharacterFilterSettings::OneOf(
+                constraint
+                    .one_of
+                    .iter()
+                    .map(|value| {
+                        single_character(value).ok_or_else(|| {
+                            crate::i18n::status(tonic::Code::InvalidArgument, "server-0270c002f7a0")
+                        })
                     })
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-        CharacterConstraintKind::CharacterConstraintRegex => CharacterFilterSettings::Regex(
-            constraint.regex.clone().unwrap_or_default(),
-        ),
-    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            CharacterConstraintKind::CharacterConstraintRegex => {
+                CharacterFilterSettings::Regex(constraint.regex.clone().unwrap_or_default())
+            }
+        },
+    )
 }
 
 fn core_constraint_to_proto(
@@ -511,9 +542,8 @@ fn core_constraint_to_proto(
 }
 
 fn proto_mask_to_core(mask: &pb::DisplayMask) -> Result<CoreDisplayMask, Status> {
-    let input_char = single_character(&mask.input_char).ok_or_else(|| {
-        crate::i18n::status(tonic::Code::InvalidArgument, "server-e5cd41afe890")
-    })?;
+    let input_char = single_character(&mask.input_char)
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-e5cd41afe890"))?;
 
     let storage_mode = mask
         .storage_mode
@@ -525,8 +555,8 @@ fn proto_mask_to_core(mask: &pb::DisplayMask) -> Result<CoreDisplayMask, Status>
         MaskStorageMode::Raw => CoreMaskStorageMode::Raw,
         MaskStorageMode::Formatted => CoreMaskStorageMode::Formatted,
     };
-    let mut core = CoreDisplayMask::new(mask.pattern.clone(), input_char)
-        .with_storage_mode(core_storage_mode);
+    let mut core =
+        CoreDisplayMask::new(mask.pattern.clone(), input_char).with_storage_mode(core_storage_mode);
 
     if let Some(template_char) = mask.template_char.as_deref() {
         core = core.with_template(single_character(template_char).ok_or_else(|| {
@@ -618,7 +648,10 @@ fn normalize_field_validation(validation: &mut FieldValidation) {
 /// Structural validation of the canonical field-validation document.
 fn validate_field_validation(validation: &FieldValidation) -> Result<(), Status> {
     if validation.data_key.trim().is_empty() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f1aa9a7d6318"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-f1aa9a7d6318",
+        ));
     }
 
     if let Some(limits) = &validation.limits {
@@ -644,12 +677,18 @@ fn validate_character_limits(
     limits: &common::proto::komp_ac::table_validation::CharacterLimits,
 ) -> Result<(), Status> {
     if limits.max > 0 && limits.min > limits.max {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-cb0b2c388718"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-cb0b2c388718",
+        ));
     }
 
     if let Some(warn_at) = limits.warn_at {
         if limits.max > 0 && warn_at > limits.max {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6e643ce11870"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-6e643ce11870",
+            ));
         }
     }
 
@@ -666,7 +705,10 @@ fn validate_pattern_rules(
     pattern: &common::proto::komp_ac::table_validation::PatternRules,
 ) -> Result<(), Status> {
     if pattern.rules.is_empty() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ea0a91b4dcc3"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-ea0a91b4dcc3",
+        ));
     }
 
     for rule in &pattern.rules {
@@ -687,18 +729,27 @@ fn validate_pattern_position(
     match PatternPositionKind::try_from(position.kind)
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-75ac8137e818"))?
     {
-        PatternPositionKind::Unspecified => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-cd7830cbf9fc")),
+        PatternPositionKind::Unspecified => Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-cd7830cbf9fc",
+        )),
         PatternPositionKind::PatternPositionSingle => Ok(()),
         PatternPositionKind::PatternPositionRange => {
             if position.start > position.end {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-8cca913feaaf"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-8cca913feaaf",
+                ));
             }
             Ok(())
         }
         PatternPositionKind::PatternPositionFrom => Ok(()),
         PatternPositionKind::PatternPositionMultiple => {
             if position.positions.is_empty() {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a79eb9272866"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-a79eb9272866",
+                ));
             }
             Ok(())
         }
@@ -711,7 +762,10 @@ fn validate_character_constraint(
     match CharacterConstraintKind::try_from(constraint.kind)
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-0d4e926db2e8"))?
     {
-        CharacterConstraintKind::Unspecified => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-047db7d5db74")),
+        CharacterConstraintKind::Unspecified => Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-047db7d5db74",
+        )),
         CharacterConstraintKind::CharacterConstraintAlphabetic
         | CharacterConstraintKind::CharacterConstraintNumeric
         | CharacterConstraintKind::CharacterConstraintAlphanumeric => Ok(()),
@@ -721,7 +775,10 @@ fn validate_character_constraint(
         ),
         CharacterConstraintKind::CharacterConstraintOneOf => {
             if constraint.one_of.is_empty() {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-eed59e619d80"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-eed59e619d80",
+                ));
             }
 
             for value in &constraint.one_of {
@@ -739,11 +796,18 @@ fn validate_character_constraint(
             })?;
 
             if pattern.trim().is_empty() {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-676f32936a01"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-676f32936a01",
+                ));
             }
 
             Regex::new(pattern).map_err(|e| {
-                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-b6a63f117709", &[("detail0", format!("{}", e))])
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-b6a63f117709",
+                    &[("detail0", format!("{}", e))],
+                )
             })?;
 
             Ok(())
@@ -754,12 +818,14 @@ fn validate_character_constraint(
 fn validate_mask(
     mask: &common::proto::komp_ac::table_validation::DisplayMask,
 ) -> Result<(), Status> {
-    let input_char = single_character(&mask.input_char).ok_or_else(|| {
-        crate::i18n::status(tonic::Code::InvalidArgument, "server-e5cd41afe890")
-    })?;
+    let input_char = single_character(&mask.input_char)
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-e5cd41afe890"))?;
 
     if !mask.pattern.contains(input_char) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-470ad25b96ed"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-470ad25b96ed",
+        ));
     }
 
     if let Some(template_char) = mask.template_char.as_deref() {
@@ -770,8 +836,9 @@ fn validate_mask(
     }
 
     if let Some(storage_mode) = mask.storage_mode {
-        MaskStorageMode::try_from(storage_mode)
-            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-b0553d42a280"))?;
+        MaskStorageMode::try_from(storage_mode).map_err(|_| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-b0553d42a280")
+        })?;
     }
 
     Ok(())
@@ -781,7 +848,10 @@ fn validate_allowed_values(
     allowed_values: &common::proto::komp_ac::table_validation::AllowedValues,
 ) -> Result<(), Status> {
     if allowed_values.values.is_empty() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c74240b1e16e"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-c74240b1e16e",
+        ));
     }
 
     Ok(())
@@ -815,7 +885,11 @@ async fn validate_data_key_exists(
         return Ok(());
     }
 
-    Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-464e7c043501", &[("v0", format!("{}", data_key))]))
+    Err(crate::i18n::status_args(
+        tonic::Code::InvalidArgument,
+        "server-template-464e7c043501",
+        &[("v0", format!("{}", data_key))],
+    ))
 }
 
 async fn load_table_column_names(
@@ -882,18 +956,11 @@ mod tests {
         let mut patch = empty_field_validation("ignored".to_string());
         patch.required = true;
 
-        let updated = apply_field_validation_patch(
-            current,
-            patch,
-            &["required".to_string()],
-        )
-        .unwrap();
+        let updated =
+            apply_field_validation_patch(current, patch, &["required".to_string()]).unwrap();
 
         assert!(updated.required);
-        assert_eq!(
-            updated.allowed_values.unwrap().values,
-            ["draft", "posted"]
-        );
+        assert_eq!(updated.allowed_values.unwrap().values, ["draft", "posted"]);
     }
 
     #[test]

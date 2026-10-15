@@ -1,11 +1,12 @@
-use crate::capabilities::contracts::BlueprintActionKind;
 use super::{DocumentFormat, repo};
+use crate::capabilities::contracts::BlueprintActionKind;
 use crate::capabilities::contracts::ModuleColumnRole;
 use crate::capabilities::contracts::{
     BlueprintAction as ActionRecord, BlueprintApplyResult, BlueprintImportContext,
-    BlueprintImportPhase, BlueprintPlanContext, BlueprintSettings, BlueprintTableIds,
-    ProfileBlueprint, TableContract, BlueprintOperation, BlueprintStep,
+    BlueprintImportPhase, BlueprintOperation, BlueprintPlanContext, BlueprintSettings,
+    BlueprintStep, BlueprintTableIds, ProfileBlueprint, TableContract,
 };
+use crate::digest::sha256_hex;
 use crate::table_definition::operations::post_table_definition::{
     TableIdentifierKind, validate_table_identifier,
 };
@@ -18,11 +19,15 @@ pub(crate) struct DocumentBlueprint(pub DocumentFormat);
 
 impl DocumentBlueprint {
     fn decode(&self, settings: &BlueprintSettings) -> Result<DocumentContract, Status> {
-        let value = settings
-            .get(self.0.module_id())
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-2c34b174b6c2"))?;
+        let value = settings.get(self.0.module_id()).ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-2c34b174b6c2")
+        })?;
         serde_json::from_value(value.clone()).map_err(|error| {
-            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-b3309eb81145", &[("detail0", format!("{}", error))])
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-b3309eb81145",
+                &[("detail0", format!("{}", error))],
+            )
         })
     }
 }
@@ -45,8 +50,11 @@ impl ProfileBlueprint for DocumentBlueprint {
         for template in &contract.templates {
             self.0.fields(&template.source_code)?;
             self.0.validate_renderer(&template.renderer_version)?;
-            if digest(template.source_code.as_bytes()) != template.source_sha256 {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1cb0d6d73ecb"));
+            if sha256_hex(template.source_code.as_bytes()) != template.source_sha256 {
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-1cb0d6d73ecb",
+                ));
             }
         }
         Ok(())
@@ -72,13 +80,9 @@ impl ProfileBlueprint for DocumentBlueprint {
             .await
             .map_err(internal("Failed to resolve exported document profile"))?;
         self.0.require_on(&mut **tx, &profile).await?;
-        let (templates, enabled_templates, invoice_bindings) = load_template_contracts(
-            tx,
-            schema_id,
-            &table_ids.iter().copied().collect(),
-            self.0,
-        )
-        .await?;
+        let (templates, enabled_templates, invoice_bindings) =
+            load_template_contracts(tx, schema_id, &table_ids.iter().copied().collect(), self.0)
+                .await?;
         let value = serde_json::to_value(DocumentContract {
             templates,
             enabled_templates,
@@ -114,24 +118,56 @@ impl ProfileBlueprint for DocumentBlueprint {
     ) -> Result<Vec<BlueprintStep<DocumentOperation>>, Status> {
         let contract = self.decode(settings)?;
         validate_contract(&contract, context.tables, self.0)?;
-        let installed: bool = sqlx::query_scalar("SELECT to_regclass('document_templates') IS NOT NULL")
-            .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect document storage"))?;
-        let mut operations = vec![BlueprintStep::Execute(DocumentOperation::Initialize { format: self.0 })];
+        let installed: bool =
+            sqlx::query_scalar("SELECT to_regclass('document_templates') IS NOT NULL")
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(internal("Failed to inspect document storage"))?;
+        let mut operations = vec![BlueprintStep::Execute(DocumentOperation::Initialize {
+            format: self.0,
+        })];
         plan_templates(tx, &contract, &mut operations, self.0, installed).await?;
-        plan_document_configuration(tx, context.target_schema_id, context.target_profile_name, &contract, &mut operations, self.0).await?;
-        operations.push(BlueprintStep::Execute(DocumentOperation::Verify { format: self.0, contract }));
+        plan_document_configuration(
+            tx,
+            context.target_schema_id,
+            context.target_profile_name,
+            &contract,
+            &mut operations,
+            self.0,
+        )
+        .await?;
+        operations.push(BlueprintStep::Execute(DocumentOperation::Verify {
+            format: self.0,
+            contract,
+        }));
         Ok(operations)
     }
-
 }
 
 #[derive(Serialize)]
 pub(crate) enum DocumentOperation {
-    Initialize { format: DocumentFormat },
-    Template { format: DocumentFormat, template: TemplateContract, resolution: TemplateResolution },
-    Enable { format: DocumentFormat, template: TemplateContract, enabled: EnabledTemplateContract },
-    Bind { format: DocumentFormat, template: TemplateContract, binding: InvoiceBindingContract },
-    Verify { format: DocumentFormat, contract: DocumentContract },
+    Initialize {
+        format: DocumentFormat,
+    },
+    Template {
+        format: DocumentFormat,
+        template: TemplateContract,
+        resolution: TemplateResolution,
+    },
+    Enable {
+        format: DocumentFormat,
+        template: TemplateContract,
+        enabled: EnabledTemplateContract,
+    },
+    Bind {
+        format: DocumentFormat,
+        template: TemplateContract,
+        binding: InvoiceBindingContract,
+    },
+    Verify {
+        format: DocumentFormat,
+        contract: DocumentContract,
+    },
 }
 
 #[derive(Serialize)]
@@ -142,20 +178,60 @@ pub(crate) enum TemplateResolution {
 
 impl BlueprintOperation for DocumentOperation {
     fn phase(&self) -> BlueprintImportPhase {
-        match self { Self::Initialize { .. } => BlueprintImportPhase::BeforeTables, _ => BlueprintImportPhase::AfterTables }
+        match self {
+            Self::Initialize { .. } => BlueprintImportPhase::BeforeTables,
+            _ => BlueprintImportPhase::AfterTables,
+        }
     }
 
     fn action(&self) -> ActionRecord {
         match self {
-            Self::Initialize { format } => action(BlueprintActionKind::Add, format!("profile/{}/configuration-tables", format.module_id()), "ensure document configuration tables"),
-            Self::Template { template, resolution, .. } => action(match resolution { TemplateResolution::Create => BlueprintActionKind::Create, TemplateResolution::Reuse { .. } => BlueprintActionKind::Reuse }, format!("template/{}/{}", template.name, template.source_sha256), "immutable document template version"),
-            Self::Enable { enabled, .. } => action(BlueprintActionKind::Add, format!("profile/enabled-template/{}", enabled.template_name), crate::i18n::text_args("server-detail-53a72b2012c4", &[("v0", format!("{}", enabled.root_table))])),
-            Self::Bind { binding, .. } => action(BlueprintActionKind::Add, format!("profile/binding/{}/{}", binding.template_name, binding.field_path), format!("bind '{}.{}'", binding.table, binding.column)),
-            Self::Verify { format, .. } => action(BlueprintActionKind::Reuse, format!("profile/{}/verification", format.module_id()), "verify imported document configuration"),
+            Self::Initialize { format } => action(
+                BlueprintActionKind::Add,
+                format!("profile/{}/configuration-tables", format.module_id()),
+                "ensure document configuration tables",
+            ),
+            Self::Template {
+                template,
+                resolution,
+                ..
+            } => action(
+                match resolution {
+                    TemplateResolution::Create => BlueprintActionKind::Create,
+                    TemplateResolution::Reuse { .. } => BlueprintActionKind::Reuse,
+                },
+                format!("template/{}/{}", template.name, template.source_sha256),
+                "immutable document template version",
+            ),
+            Self::Enable { enabled, .. } => action(
+                BlueprintActionKind::Add,
+                format!("profile/enabled-template/{}", enabled.template_name),
+                crate::i18n::text_args(
+                    "server-detail-53a72b2012c4",
+                    &[("v0", format!("{}", enabled.root_table))],
+                ),
+            ),
+            Self::Bind { binding, .. } => action(
+                BlueprintActionKind::Add,
+                format!(
+                    "profile/binding/{}/{}",
+                    binding.template_name, binding.field_path
+                ),
+                format!("bind '{}.{}'", binding.table, binding.column),
+            ),
+            Self::Verify { format, .. } => action(
+                BlueprintActionKind::Reuse,
+                format!("profile/{}/verification", format.module_id()),
+                "verify imported document configuration",
+            ),
         }
     }
 
-    async fn execute(&self, tx: &mut Transaction<'_, Postgres>, context: &BlueprintImportContext<'_>) -> Result<BlueprintApplyResult, Status> {
+    async fn execute(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: &BlueprintImportContext<'_>,
+    ) -> Result<BlueprintApplyResult, Status> {
         match self {
             Self::Initialize { format } => {
                 crate::capabilities::runtime::configuration::activate_module(
@@ -166,38 +242,80 @@ impl BlueprintOperation for DocumentOperation {
                         global: false,
                     },
                     format.module_id(),
-                ).await?;
+                )
+                .await?;
                 let rows = sqlx::query_as::<_, (String, i64)>(
                     "SELECT definition.table_name, definition.id FROM table_definitions definition
                      JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
                      WHERE definition.schema_id = $1 AND binding.owner_module = $2 AND definition.deleted = FALSE",
                 ).bind(context.target_schema_id).bind(format.module_id()).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
                 return Ok(BlueprintApplyResult {
-                    table_ids: rows.into_iter().map(|(name, id)| ((false, name), id)).collect(), ..Default::default()
+                    table_ids: rows
+                        .into_iter()
+                        .map(|(name, id)| ((false, name), id))
+                        .collect(),
+                    ..Default::default()
                 });
             }
-            Self::Template { format, template, resolution } => return execute_template(tx, *format, template, resolution).await,
-            Self::Enable { format, template, enabled } => {
+            Self::Template {
+                format,
+                template,
+                resolution,
+            } => return execute_template(tx, *format, template, resolution).await,
+            Self::Enable {
+                format,
+                template,
+                enabled,
+            } => {
                 let ids = resolve_template_ids(tx, *format, template).await?;
-                apply_enabled_templates(tx, context.target_schema_id, std::slice::from_ref(enabled), context.table_ids, &ids).await?;
+                apply_enabled_templates(
+                    tx,
+                    context.target_schema_id,
+                    std::slice::from_ref(enabled),
+                    context.table_ids,
+                    &ids,
+                )
+                .await?;
             }
-            Self::Bind { format, template, binding } => {
+            Self::Bind {
+                format,
+                template,
+                binding,
+            } => {
                 let ids = resolve_template_ids(tx, *format, template).await?;
-                apply_invoice_bindings(tx, context.target_schema_id, std::slice::from_ref(binding), context.table_ids, &ids).await?;
+                apply_invoice_bindings(
+                    tx,
+                    context.target_schema_id,
+                    std::slice::from_ref(binding),
+                    context.table_ids,
+                    &ids,
+                )
+                .await?;
             }
             Self::Verify { format, contract } => {
                 super::tables::reindex_configuration(tx, context.target_profile_name).await?;
-                let create_ids = context.tables.iter().filter(|table| !table.global && table.create)
-                    .map(|table| context.table_id(table)).collect::<Result<HashSet<_>, _>>()?;
-                let (templates, enabled_templates, invoice_bindings) = load_template_contracts(
-                    tx, context.target_schema_id, &create_ids, *format,
-                ).await?;
-                let mut actual = DocumentContract { templates, enabled_templates, invoice_bindings };
+                let create_ids = context
+                    .tables
+                    .iter()
+                    .filter(|table| !table.global && table.create)
+                    .map(|table| context.table_id(table))
+                    .collect::<Result<HashSet<_>, _>>()?;
+                let (templates, enabled_templates, invoice_bindings) =
+                    load_template_contracts(tx, context.target_schema_id, &create_ids, *format)
+                        .await?;
+                let mut actual = DocumentContract {
+                    templates,
+                    enabled_templates,
+                    invoice_bindings,
+                };
                 let mut expected = contract.clone();
                 normalize_contract(&mut actual);
                 normalize_contract(&mut expected);
                 if actual != expected {
-                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-a15193dfc040"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::FailedPrecondition,
+                        "server-a15193dfc040",
+                    ));
                 }
             }
         }
@@ -271,7 +389,10 @@ fn validate_contract(
             || template.name.len() > 512
             || template.name != template.name.trim()
         {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-43f678edd921"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-43f678edd921",
+            ));
         }
         validate_table_identifier(
             &template.input_table_name,
@@ -279,11 +400,18 @@ fn validate_contract(
                 label: "Blueprint template input table",
             },
         )?;
-        if digest(template.source_code.as_bytes()) != template.source_sha256 {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-0204e47e00e7", &[("v0", format!("{}", template.name))]));
+        if sha256_hex(template.source_code.as_bytes()) != template.source_sha256 {
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-0204e47e00e7",
+                &[("v0", format!("{}", template.name))],
+            ));
         }
         if template.source_code.is_empty() || template.source_code.len() > 1024 * 1024 {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f7ca67248a79"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-f7ca67248a79",
+            ));
         }
         let fields = format.fields(&template.source_code)?;
         format.validate_renderer(&template.renderer_version)?;
@@ -291,7 +419,11 @@ fn validate_contract(
             common::alias::canonical_table_name(&template.name),
             template.source_sha256.clone(),
         )) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-747eb29bc215", &[("v0", format!("{}", template.name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-747eb29bc215",
+                &[("v0", format!("{}", template.name))],
+            ));
         }
         template_fields.insert(
             (
@@ -315,7 +447,11 @@ fn validate_contract(
             || (binding.source_global && binding.source_table.is_none())
             || binding.source_table.is_some() != binding.source_column.is_some()
         {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-b74a38e67fef", &[("v0", format!("{}", binding.field_path))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-b74a38e67fef",
+                &[("v0", format!("{}", binding.field_path))],
+            ));
         }
         let template_key = (
             common::alias::canonical_table_name(&binding.template_name),
@@ -325,12 +461,20 @@ fn validate_contract(
             .get(&template_key)
             .is_some_and(|fields| fields.contains(&binding.field_path))
         {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-fc9543550a0a", &[("v0", format!("{}", binding.field_path))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-fc9543550a0a",
+                &[("v0", format!("{}", binding.field_path))],
+            ));
         }
         if !binding_paths.insert((template_key.clone(), binding.field_path.clone()))
             || !binding_ordinals.insert((template_key.clone(), binding.ordinal))
         {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-9986537acf4c", &[("v0", format!("{}", binding.field_path))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-9986537acf4c",
+                &[("v0", format!("{}", binding.field_path))],
+            ));
         }
         let table = tables
             .iter()
@@ -340,14 +484,29 @@ fn validate_contract(
                         == common::alias::canonical_table_name(&binding.table)
             })
             .ok_or_else(|| {
-                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-059c4be568cd", &[("v0", format!("{}", binding.field_path)), ("v1", format!("{}", binding.table))])
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-059c4be568cd",
+                    &[
+                        ("v0", format!("{}", binding.field_path)),
+                        ("v1", format!("{}", binding.table)),
+                    ],
+                )
             })?;
         if !table
             .columns
             .iter()
             .any(|column| column.physical_name == binding.column)
         {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-89c93a7a99df", &[("v0", format!("{}", binding.field_path)), ("v1", format!("{}", binding.table)), ("v2", format!("{}", binding.column))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-89c93a7a99df",
+                &[
+                    ("v0", format!("{}", binding.field_path)),
+                    ("v1", format!("{}", binding.table)),
+                    ("v2", format!("{}", binding.column)),
+                ],
+            ));
         }
         if let (Some(source_table), Some(source_column)) =
             (&binding.source_table, &binding.source_column)
@@ -367,14 +526,29 @@ fn validate_contract(
                             == common::alias::canonical_table_name(source_table)
                 })
                 .ok_or_else(|| {
-                    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-3431531280b0", &[("v0", format!("{}", binding.field_path)), ("v1", format!("{}", source_table))])
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-3431531280b0",
+                        &[
+                            ("v0", format!("{}", binding.field_path)),
+                            ("v1", format!("{}", source_table)),
+                        ],
+                    )
                 })?;
             if !source
                 .columns
                 .iter()
                 .any(|column| column.physical_name == *source_column)
             {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-783c5df3e1d0", &[("v0", format!("{}", binding.field_path)), ("v1", format!("{}", source_table)), ("v2", format!("{}", source_column))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-783c5df3e1d0",
+                    &[
+                        ("v0", format!("{}", binding.field_path)),
+                        ("v1", format!("{}", source_table)),
+                        ("v2", format!("{}", source_column)),
+                    ],
+                ));
             }
             if !table.links.iter().any(|link| {
                 link.physical_column == binding.column
@@ -382,7 +556,11 @@ fn validate_contract(
                     && common::alias::canonical_table_name(&link.target_table)
                         == common::alias::canonical_table_name(source_table)
             }) {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-343fe01e1317", &[("v0", format!("{}", binding.field_path))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-343fe01e1317",
+                    &[("v0", format!("{}", binding.field_path))],
+                ));
             }
         }
         if let Some(role) = binding.module_role {
@@ -391,7 +569,11 @@ fn validate_contract(
             if expected_column.as_deref() != Some(binding.column.as_str())
                 || binding.source_table.is_some()
             {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-69acfb9a3634", &[("v0", format!("{}", binding.field_path))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-69acfb9a3634",
+                    &[("v0", format!("{}", binding.field_path))],
+                ));
             }
         }
     }
@@ -421,10 +603,18 @@ fn validate_contract(
                     && template.source_sha256 == key.1
             })
             .ok_or_else(|| {
-                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-88cede8029ac", &[("v0", format!("{}", enabled.template_name))])
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-88cede8029ac",
+                    &[("v0", format!("{}", enabled.template_name))],
+                )
             })?;
         if template.input_table_name != enabled.input_table_name {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-139fbbf17c24", &[("v0", format!("{}", enabled.template_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-139fbbf17c24",
+                &[("v0", format!("{}", enabled.template_name))],
+            ));
         }
         let root = tables
             .iter()
@@ -434,17 +624,32 @@ fn validate_contract(
                         == common::alias::canonical_table_name(&enabled.root_table)
             })
             .ok_or_else(|| {
-                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-7995fa69ab18", &[("v0", format!("{}", enabled.template_name)), ("v1", format!("{}", enabled.root_table))])
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-7995fa69ab18",
+                    &[
+                        ("v0", format!("{}", enabled.template_name)),
+                        ("v1", format!("{}", enabled.root_table)),
+                    ],
+                )
             })?;
         if !root.create
             || root.root_table.is_some()
             || common::alias::canonical_table_name(&root.name)
                 != common::alias::canonical_table_name(&enabled.input_table_name)
         {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-7b14c413eb53", &[("v0", format!("{}", enabled.template_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-7b14c413eb53",
+                &[("v0", format!("{}", enabled.template_name))],
+            ));
         }
         if !enabled_names.insert(key.clone()) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-e971e060b650", &[("v0", format!("{}", enabled.template_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-e971e060b650",
+                &[("v0", format!("{}", enabled.template_name))],
+            ));
         }
         for binding in blueprint.invoice_bindings.iter().filter(|binding| {
             common::alias::canonical_table_name(&binding.template_name) == key.0
@@ -470,7 +675,10 @@ fn validate_contract(
                 })
             };
             if !table.create || !in_family {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-190074930fde"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-190074930fde",
+                ));
             }
         }
         let declared = template_fields
@@ -481,14 +689,21 @@ fn validate_contract(
             .filter_map(|(binding_key, path)| (binding_key == &key).then_some(path))
             .collect::<HashSet<_>>();
         if declared.len() != bound.len() || !declared.iter().all(|path| bound.contains(path)) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-af794fb6a8bb", &[("v0", format!("{}", enabled.template_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-af794fb6a8bb",
+                &[("v0", format!("{}", enabled.template_name))],
+            ));
         }
     }
     if binding_paths
         .iter()
         .any(|(key, _)| !enabled_names.contains(key))
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-20808942782c"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-20808942782c",
+        ));
     }
     Ok(())
 }
@@ -512,8 +727,7 @@ async fn load_template_contracts(
     if !has_enabled_table {
         return Ok((Vec::new(), Vec::new(), Vec::new()));
     }
-    let query =
-        r#"SELECT template.template_name, template.input_table_name, version.source_code,
+    let query = r#"SELECT template.template_name, template.input_table_name, version.source_code,
                   version.source_sha256, version.renderer_version, root.table_name
            FROM enabled_document_templates enabled
            JOIN document_templates template ON template.id = enabled.template_id
@@ -589,20 +803,34 @@ async fn plan_templates(
             sqlx::query_as::<_, (i64, String)>(
                 "SELECT id, input_table_name FROM document_templates WHERE canonical_template_name = lower(btrim($1)) AND format = $2",
             ).bind(&template.name).bind(format).fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect destination template"))?
-        } else { None };
+        } else {
+            None
+        };
         let resolution = if let Some((template_id, input)) = existing {
             let version_id = sqlx::query_scalar::<_, i64>(
                 "SELECT id FROM document_template_versions WHERE template_id = $1 AND source_sha256 = $2 AND source_code = $3 AND renderer_version = $4 ORDER BY version LIMIT 1",
             ).bind(template_id).bind(&template.source_sha256).bind(&template.source_code).bind(&template.renderer_version)
                 .fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect destination template version"))?;
             if let Some(version_id) = version_id.filter(|_| input == template.input_table_name) {
-                TemplateResolution::Reuse { template_id, version_id }
+                TemplateResolution::Reuse {
+                    template_id,
+                    version_id,
+                }
             } else {
-                operations.push(BlueprintStep::Conflict { resource: format!("template/{}", template.name), detail: "input-table contract or tested source version differs".into() });
+                operations.push(BlueprintStep::Conflict {
+                    resource: format!("template/{}", template.name),
+                    detail: "input-table contract or tested source version differs".into(),
+                });
                 continue;
             }
-        } else { TemplateResolution::Create };
-        operations.push(BlueprintStep::Execute(DocumentOperation::Template { format, template: template.clone(), resolution }));
+        } else {
+            TemplateResolution::Create
+        };
+        operations.push(BlueprintStep::Execute(DocumentOperation::Template {
+            format,
+            template: template.clone(),
+            resolution,
+        }));
     }
     Ok(())
 }
@@ -620,19 +848,56 @@ async fn plan_document_configuration(
             "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND table_kind = 'system')",
         ).bind(schema_id).bind(crate::documents::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME)
             .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect destination enabled templates"))?
-    } else { false };
+    } else {
+        false
+    };
     let existing_bindings = if has_table {
-        let table_ids = sqlx::query_scalar::<_, i64>("SELECT id FROM table_definitions WHERE schema_id = $1 AND deleted = FALSE")
-            .bind(schema_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-        load_template_contracts(tx, schema_id.expect("existing profile"), &table_ids.into_iter().collect(), format).await?.2
-    } else { Vec::new() };
+        let table_ids = sqlx::query_scalar::<_, i64>(
+            "SELECT id FROM table_definitions WHERE schema_id = $1 AND deleted = FALSE",
+        )
+        .bind(schema_id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        load_template_contracts(
+            tx,
+            schema_id.expect("existing profile"),
+            &table_ids.into_iter().collect(),
+            format,
+        )
+        .await?
+        .2
+    } else {
+        Vec::new()
+    };
     for binding in &existing_bindings {
-        if blueprint.templates.iter().any(|template| template.name == binding.template_name) && !blueprint.invoice_bindings.contains(binding) {
-            operations.push(BlueprintStep::Conflict { resource: format!("profile/{target}/binding/{}/{}", binding.template_name, binding.field_path), detail: "existing document field binding differs".into() });
+        if blueprint
+            .templates
+            .iter()
+            .any(|template| template.name == binding.template_name)
+            && !blueprint.invoice_bindings.contains(binding)
+        {
+            operations.push(BlueprintStep::Conflict {
+                resource: format!(
+                    "profile/{target}/binding/{}/{}",
+                    binding.template_name, binding.field_path
+                ),
+                detail: "existing document field binding differs".into(),
+            });
         }
     }
-    let template = |name: &str, hash: &str| blueprint.templates.iter().find(|template| common::alias::canonical_table_name(&template.name) == common::alias::canonical_table_name(name) && template.source_sha256 == hash)
-        .cloned().ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-24ac6c3d3fe0"));
+    let template = |name: &str, hash: &str| {
+        blueprint
+            .templates
+            .iter()
+            .find(|template| {
+                common::alias::canonical_table_name(&template.name)
+                    == common::alias::canonical_table_name(name)
+                    && template.source_sha256 == hash
+            })
+            .cloned()
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-24ac6c3d3fe0"))
+    };
     for enabled in &blueprint.enabled_templates {
         let existing = if has_table {
             sqlx::query_as::<_, (String, String, String)>(
@@ -641,21 +906,53 @@ async fn plan_document_configuration(
                  JOIN document_template_versions version ON version.id = enabled.applied_template_version_id
                  WHERE enabled.schema_id = $2 AND lower(btrim(enabled.template_name)) = lower(btrim($1))",
             ).bind(&enabled.template_name).bind(schema_id).fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect enabled template collision"))?
-        } else { None };
-        let resource = format!("profile/{target}/enabled-template/{}", enabled.template_name);
-        if let Some((root, input, hash)) = existing {
-            operations.push(if root == enabled.root_table && input == enabled.input_table_name && hash == enabled.template_source_sha256 {
-                BlueprintStep::Reuse { resource, detail: "identical template version and table family are enabled".into() }
-            } else { BlueprintStep::Conflict { resource, detail: "enabled template version or table family differs".into() } });
         } else {
-            operations.push(BlueprintStep::Execute(DocumentOperation::Enable { format, template: template(&enabled.template_name, &enabled.template_source_sha256)?, enabled: enabled.clone() }));
+            None
+        };
+        let resource = format!(
+            "profile/{target}/enabled-template/{}",
+            enabled.template_name
+        );
+        if let Some((root, input, hash)) = existing {
+            operations.push(
+                if root == enabled.root_table
+                    && input == enabled.input_table_name
+                    && hash == enabled.template_source_sha256
+                {
+                    BlueprintStep::Reuse {
+                        resource,
+                        detail: "identical template version and table family are enabled".into(),
+                    }
+                } else {
+                    BlueprintStep::Conflict {
+                        resource,
+                        detail: "enabled template version or table family differs".into(),
+                    }
+                },
+            );
+        } else {
+            operations.push(BlueprintStep::Execute(DocumentOperation::Enable {
+                format,
+                template: template(&enabled.template_name, &enabled.template_source_sha256)?,
+                enabled: enabled.clone(),
+            }));
         }
     }
     for binding in &blueprint.invoice_bindings {
         if existing_bindings.contains(binding) {
-            operations.push(BlueprintStep::Reuse { resource: format!("profile/{target}/binding/{}/{}", binding.template_name, binding.field_path), detail: "identical document field binding exists".into() });
+            operations.push(BlueprintStep::Reuse {
+                resource: format!(
+                    "profile/{target}/binding/{}/{}",
+                    binding.template_name, binding.field_path
+                ),
+                detail: "identical document field binding exists".into(),
+            });
         } else {
-            operations.push(BlueprintStep::Execute(DocumentOperation::Bind { format, template: template(&binding.template_name, &binding.template_source_sha256)?, binding: binding.clone() }));
+            operations.push(BlueprintStep::Execute(DocumentOperation::Bind {
+                format,
+                template: template(&binding.template_name, &binding.template_source_sha256)?,
+                binding: binding.clone(),
+            }));
         }
     }
     Ok(())
@@ -668,12 +965,23 @@ async fn execute_template(
     resolution: &TemplateResolution,
 ) -> Result<BlueprintApplyResult, Status> {
     match resolution {
-        TemplateResolution::Reuse { template_id, version_id } => {
+        TemplateResolution::Reuse {
+            template_id,
+            version_id,
+        } => {
             let exists = sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS (SELECT 1 FROM document_template_versions WHERE id = $1 AND template_id = $2)",
             ).bind(version_id).bind(template_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-            if !exists { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-001174427539")); }
-            Ok(BlueprintApplyResult { templates_reused: 1, ..Default::default() })
+            if !exists {
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-001174427539",
+                ));
+            }
+            Ok(BlueprintApplyResult {
+                templates_reused: 1,
+                ..Default::default()
+            })
         }
         TemplateResolution::Create => {
             let template_id = sqlx::query_scalar::<_, i64>(
@@ -683,7 +991,10 @@ async fn execute_template(
                 "INSERT INTO document_template_versions (template_id, version, source_code, source_sha256, renderer_version, created_by) VALUES ($1, 1, $2, $3, $4, NULL)",
             ).bind(template_id).bind(&template.source_code).bind(&template.source_sha256).bind(&template.renderer_version)
                 .execute(&mut **tx).await.map_err(internal("Failed to create imported template version"))?;
-            Ok(BlueprintApplyResult { templates_created: 1, ..Default::default() })
+            Ok(BlueprintApplyResult {
+                templates_created: 1,
+                ..Default::default()
+            })
         }
     }
 }
@@ -702,7 +1013,13 @@ async fn resolve_template_ids(
     ).bind(&template.name).bind(format).bind(&template.source_sha256).bind(&template.source_code).bind(&template.renderer_version)
         .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-0f8363d78bcf"))?;
-    Ok(HashMap::from([((common::alias::canonical_table_name(&template.name), template.source_sha256.clone()), ids)]))
+    Ok(HashMap::from([(
+        (
+            common::alias::canonical_table_name(&template.name),
+            template.source_sha256.clone(),
+        ),
+        ids,
+    )]))
 }
 
 async fn apply_enabled_templates(
@@ -729,8 +1046,16 @@ async fn apply_enabled_templates(
                 ))
             })?;
         let root_id = table_id(table_ids, false, &enabled.root_table)?;
-        repo::ensure_enabled_template(tx, schema_id, template_id, version_id,
-            &enabled.template_name, &enabled.input_table_name, root_id).await?;
+        repo::ensure_enabled_template(
+            tx,
+            schema_id,
+            template_id,
+            version_id,
+            &enabled.template_name,
+            &enabled.input_table_name,
+            root_id,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -768,14 +1093,28 @@ async fn apply_invoice_bindings(
                 }
                 (None, None) => (None, None),
                 _ => {
-                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-2ad36f3d502c", &[("v0", format!("{}", binding.field_path))]));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-2ad36f3d502c",
+                        &[("v0", format!("{}", binding.field_path))],
+                    ));
                 }
             };
-        repo::store_template_binding(tx, repo::ResolvedTemplateBinding {
-            schema_id, version_id, field_path: &binding.field_path, ordinal: binding.ordinal,
-            table_id: target_table_id, column_id: target_column_id,
-            source_table_id, source_column_id, module_role: binding.module_role,
-        }).await?;
+        repo::store_template_binding(
+            tx,
+            repo::ResolvedTemplateBinding {
+                schema_id,
+                version_id,
+                field_path: &binding.field_path,
+                ordinal: binding.ordinal,
+                table_id: target_table_id,
+                column_id: target_column_id,
+                source_table_id,
+                source_column_id,
+                module_role: binding.module_role,
+            },
+        )
+        .await?;
     }
     Ok(())
 }
@@ -792,9 +1131,6 @@ async fn find_column_id(
         .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-d7c30389fe8b", &[("v0", format!("{}", physical_name))]))
 }
 
-fn digest(bytes: &[u8]) -> String {
-    repo::sha256_bytes(bytes)
-}
 fn internal(prefix: &'static str) -> impl FnOnce(sqlx::Error) -> Status {
     move |error| crate::error::internal(format!("{prefix}: {error}"))
 }
@@ -810,20 +1146,25 @@ fn action(
     }
 }
 fn validate_physical_identifier(value: &str, kind: &str) -> Result<(), Status> {
-    if value.is_empty()
-        || value.len() > 63
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-    {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-7d0b2b63e80c", &[("v0", format!("{}", kind)), ("v1", format!("{}", value))]));
+    if !crate::catalog::shared::object_naming::is_physical_identifier(value) {
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-7d0b2b63e80c",
+            &[("v0", format!("{}", kind)), ("v1", format!("{}", value))],
+        ));
     }
     Ok(())
 }
 fn table_id(ids: &BlueprintTableIds, global: bool, name: &str) -> Result<i64, Status> {
     ids.get(&(global, common::alias::canonical_table_name(name)))
         .copied()
-        .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-1e6c49bb64fb", &[("v0", format!("{}", name))]))
+        .ok_or_else(|| {
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-1e6c49bb64fb",
+                &[("v0", format!("{}", name))],
+            )
+        })
 }
 
 pub(crate) async fn copy_bindings(
@@ -873,13 +1214,23 @@ pub(crate) async fn copy_bindings(
         } else {
             (source_id, source_column_id)
         };
-        repo::store_template_binding(tx, repo::ResolvedTemplateBinding {
-            schema_id: context.target_schema_id, version_id,
-            field_path: &row.try_get::<String, _>("field_path").map_err(crate::error::internal)?,
-            ordinal: row.try_get("ordinal").map_err(crate::error::internal)?,
-            table_id: table, column_id: column, source_table_id: source_id, source_column_id,
-            module_role: row.try_get("module_role").map_err(crate::error::internal)?,
-        }).await?;
+        repo::store_template_binding(
+            tx,
+            repo::ResolvedTemplateBinding {
+                schema_id: context.target_schema_id,
+                version_id,
+                field_path: &row
+                    .try_get::<String, _>("field_path")
+                    .map_err(crate::error::internal)?,
+                ordinal: row.try_get("ordinal").map_err(crate::error::internal)?,
+                table_id: table,
+                column_id: column,
+                source_table_id: source_id,
+                source_column_id,
+                module_role: row.try_get("module_role").map_err(crate::error::internal)?,
+            },
+        )
+        .await?;
     }
     Ok(())
 }
@@ -895,7 +1246,6 @@ async fn copied_table_id(
         .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-31871f2ef07c", &[("v0", format!("{}", name))]))
 }
 
-
 #[cfg(test)]
 mod operation_tests {
     use super::*;
@@ -909,7 +1259,10 @@ mod operation_tests {
                 "source_column": null, "source_global": false, "module_role": format!("accounting:{role}"),
             });
             let binding: InvoiceBindingContract = serde_json::from_value(current.clone()).unwrap();
-            assert_eq!(binding.module_role, Some(ModuleColumnRole::new("accounting", role).unwrap()));
+            assert_eq!(
+                binding.module_role,
+                Some(ModuleColumnRole::new("accounting", role).unwrap())
+            );
             assert_eq!(serde_json::to_value(&binding).unwrap(), current);
             let mut legacy = current.clone();
             legacy.as_object_mut().unwrap().remove("module_role");
@@ -934,20 +1287,45 @@ mod operation_tests {
     #[test]
     fn reused_template_version_identity_is_part_of_the_serialized_operation() {
         let template = TemplateContract {
-            name: "Invoice".into(), input_table_name: "invoice".into(), source_code: "Invoice".into(),
-            source_sha256: digest(b"Invoice"), renderer_version: "test".into(),
+            name: "Invoice".into(),
+            input_table_name: "invoice".into(),
+            source_code: "Invoice".into(),
+            source_sha256: sha256_hex(b"Invoice"),
+            renderer_version: "test".into(),
         };
-        let operation = |version_id| BlueprintStep::Execute(DocumentOperation::Template {
-            format: DocumentFormat::PlainText, template: template.clone(),
-            resolution: TemplateResolution::Reuse { template_id: 10, version_id },
-        });
+        let operation = |version_id| {
+            BlueprintStep::Execute(DocumentOperation::Template {
+                format: DocumentFormat::PlainText,
+                template: template.clone(),
+                resolution: TemplateResolution::Reuse {
+                    template_id: 10,
+                    version_id,
+                },
+            })
+        };
         let first = operation(11);
         let replacement = operation(12);
-        assert_eq!(serde_json::to_value(first.action()).unwrap(), serde_json::to_value(replacement.action()).unwrap());
-        assert_ne!(serde_json::to_value(first).unwrap(), serde_json::to_value(replacement).unwrap());
-        let create = DocumentOperation::Template { format: DocumentFormat::PlainText, template, resolution: TemplateResolution::Create };
+        assert_eq!(
+            serde_json::to_value(first.action()).unwrap(),
+            serde_json::to_value(replacement.action()).unwrap()
+        );
+        assert_ne!(
+            serde_json::to_value(first).unwrap(),
+            serde_json::to_value(replacement).unwrap()
+        );
+        let create = DocumentOperation::Template {
+            format: DocumentFormat::PlainText,
+            template,
+            resolution: TemplateResolution::Create,
+        };
         assert_eq!(create.action().action, BlueprintActionKind::Create);
         assert!(create.phase() == BlueprintImportPhase::AfterTables);
-        assert!(DocumentOperation::Initialize { format: DocumentFormat::PlainText }.phase() == BlueprintImportPhase::BeforeTables);
+        assert!(
+            DocumentOperation::Initialize {
+                format: DocumentFormat::PlainText
+            }
+            .phase()
+                == BlueprintImportPhase::BeforeTables
+        );
     }
 }

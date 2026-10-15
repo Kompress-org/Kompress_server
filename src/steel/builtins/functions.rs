@@ -1,5 +1,5 @@
-use rust_decimal::Decimal;
 use crate::table_script::dependencies::AggregateOperation;
+use rust_decimal::Decimal;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -76,7 +76,9 @@ pub(crate) fn register(engine: &mut Engine) {
          column: String,
          anchor: String|
          -> Result<SteelVal, String> {
-            let operation = operation.parse::<AggregateOperation>().map_err(|error| error.to_string())?;
+            let operation = operation
+                .parse::<AggregateOperation>()
+                .map_err(|error| error.to_string())?;
             current_context()?
                 .steel_related_aggregate(operation, &table, &column, &anchor)
                 .map_err(|error| error.to_string())
@@ -208,9 +210,11 @@ impl ScriptValue {
         match self {
             Self::Plain(value) => Ok(SteelVal::StringV(value.into())),
             Self::Boolean(value) => Ok(SteelVal::BoolV(value)),
-            Self::Money(value) => SteelValue::new(crate::column_types::money::MoneyCalculation::from(value))
-                .into_steelval()
-                .map_err(|error| SteelVal::StringV(error.to_string().into())),
+            Self::Money(value) => {
+                SteelValue::new(crate::column_types::money::MoneyCalculation::from(value))
+                    .into_steelval()
+                    .map_err(|error| SteelVal::StringV(error.to_string().into()))
+            }
         }
     }
 }
@@ -232,7 +236,10 @@ impl SteelContext {
         }
     }
 
-    pub fn with_money_rounding(mut self, rounding: common::proto::komp_ac::table_definition::MoneyRounding) -> Self {
+    pub fn with_money_rounding(
+        mut self,
+        rounding: common::proto::komp_ac::table_definition::MoneyRounding,
+    ) -> Self {
         self.target_money_rounding = rounding;
         self
     }
@@ -250,7 +257,10 @@ impl SteelContext {
     ) -> Result<(), String> {
         let (amount, money_currency) = if let Ok(money) = ScriptMoney::from_steelval(value) {
             (
-                *money.inner().finish(common::proto::komp_ac::table_definition::MoneyRounding::None)?.amount(),
+                *money
+                    .inner()
+                    .finish(common::proto::komp_ac::table_definition::MoneyRounding::None)?
+                    .amount(),
                 Some(money.inner().currency().iso_alpha_code.to_string()),
             )
         } else {
@@ -258,13 +268,20 @@ impl SteelContext {
                 SteelVal::StringV(value) => value.to_string(),
                 SteelVal::IntV(value) => value.to_string(),
                 SteelVal::NumV(value) => {
-                    return Err(crate::i18n::text_args("server-template-516923af702d", &[("v0", format!("{:?}", value))]));
+                    return Err(crate::i18n::text_args(
+                        "server-template-516923af702d",
+                        &[("v0", format!("{:?}", value))],
+                    ));
                 }
                 _ => return Err("Quantity ledger amount must be numeric or money".to_string()),
             };
             (
-                parse_decimal_exact(&value)
-                    .map_err(|_| crate::i18n::text_args("server-detail-9ffc7dcf28d3", &[("v0", format!("{}", value))]))?,
+                parse_decimal_exact(&value).map_err(|_| {
+                    crate::i18n::text_args(
+                        "server-detail-9ffc7dcf28d3",
+                        &[("v0", format!("{}", value))],
+                    )
+                })?,
                 None,
             )
         };

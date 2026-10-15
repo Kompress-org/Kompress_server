@@ -49,55 +49,121 @@ pub(super) struct InventoryResult {
 
 impl InventoryResult {
     pub(super) fn between(
-        before_events: &[super::model::Event], before: &super::model::ReplayResult,
-        after_events: &[super::model::Event], after: &super::model::ReplayResult,
+        before_events: &[super::model::Event],
+        before: &super::model::ReplayResult,
+        after_events: &[super::model::Event],
+        after: &super::model::ReplayResult,
     ) -> Result<Vec<Self>, Status> {
         use rust_decimal::Decimal;
         use std::collections::BTreeMap;
         if before.pool != after.pool {
-            return Err(Status::invalid_argument("Inventory results must describe the same pool"));
+            return Err(Status::invalid_argument(
+                "Inventory results must describe the same pool",
+            ));
         }
         let mut changes = BTreeMap::new();
         let mut finality = BTreeMap::new();
-        for (events, replay, sign) in [(before_events, before, -Decimal::ONE), (after_events, after, Decimal::ONE)] {
+        for (events, replay, sign) in [
+            (before_events, before, -Decimal::ONE),
+            (after_events, after, Decimal::ONE),
+        ] {
             for event in events {
-                let Some(kind) = super::accounting_effects::classify(event, replay)? else { continue; };
-                let effect = replay.value_effects.get(&event.id)
+                let Some(kind) = super::accounting_effects::classify(event, replay)? else {
+                    continue;
+                };
+                let effect = replay
+                    .value_effects
+                    .get(&event.id)
                     .ok_or_else(|| Status::data_loss("Inventory event has no valuation result"))?;
-                let states = finality.entry((event.id, kind, event.order.time)).or_insert((None, None));
-                if sign.is_sign_negative() { states.0 = Some(effect.provisional); } else { states.1 = Some(effect.provisional); }
-                let quantity = replay.quantity_effects.get(&event.id).into_iter().flat_map(|locations| locations.values())
-                    .try_fold(Decimal::ZERO, |sum, value| super::allocation::add(sum, *value))?;
-                let change = changes.entry((event.id, kind, event.order.time)).or_insert(Self {
-                    event: event.id, kind, effective: event.order.time, quantity: Decimal::ZERO,
-                    acquisition: Decimal::ZERO, carrying: Decimal::ZERO, provisional: false,
-                });
-                let signed = |value: Decimal| value.checked_mul(sign).ok_or_else(|| Status::out_of_range("Inventory result overflow"));
+                let states = finality
+                    .entry((event.id, kind, event.order.time))
+                    .or_insert((None, None));
+                if sign.is_sign_negative() {
+                    states.0 = Some(effect.provisional);
+                } else {
+                    states.1 = Some(effect.provisional);
+                }
+                let quantity = replay
+                    .quantity_effects
+                    .get(&event.id)
+                    .into_iter()
+                    .flat_map(|locations| locations.values())
+                    .try_fold(Decimal::ZERO, |sum, value| {
+                        super::allocation::add(sum, *value)
+                    })?;
+                let change = changes
+                    .entry((event.id, kind, event.order.time))
+                    .or_insert(Self {
+                        event: event.id,
+                        kind,
+                        effective: event.order.time,
+                        quantity: Decimal::ZERO,
+                        acquisition: Decimal::ZERO,
+                        carrying: Decimal::ZERO,
+                        provisional: false,
+                    });
+                let signed = |value: Decimal| {
+                    value
+                        .checked_mul(sign)
+                        .ok_or_else(|| Status::out_of_range("Inventory result overflow"))
+                };
                 change.quantity = super::allocation::add(change.quantity, signed(quantity)?)?;
-                let acquisition = if sign.is_sign_negative() { effect.acquisition.negated() } else { effect.acquisition };
-                let carrying = if sign.is_sign_negative() { effect.carrying.negated() } else { effect.carrying };
-                change.acquisition = *crate::column_types::money::IsoMoney::from_decimal(change.acquisition, acquisition.currency())
-                    .add(acquisition).map_err(Status::out_of_range)?.amount();
-                change.carrying = *crate::column_types::money::IsoMoney::from_decimal(change.carrying, carrying.currency())
-                    .add(carrying).map_err(Status::out_of_range)?.amount();
+                let acquisition = if sign.is_sign_negative() {
+                    effect.acquisition.negated()
+                } else {
+                    effect.acquisition
+                };
+                let carrying = if sign.is_sign_negative() {
+                    effect.carrying.negated()
+                } else {
+                    effect.carrying
+                };
+                change.acquisition = *crate::column_types::money::IsoMoney::from_decimal(
+                    change.acquisition,
+                    acquisition.currency(),
+                )
+                .add(acquisition)
+                .map_err(Status::out_of_range)?
+                .amount();
+                change.carrying = *crate::column_types::money::IsoMoney::from_decimal(
+                    change.carrying,
+                    carrying.currency(),
+                )
+                .add(carrying)
+                .map_err(Status::out_of_range)?
+                .amount();
                 change.provisional = effect.provisional;
             }
         }
-        Ok(changes.into_iter().filter_map(|(key, change)| {
-            let (before, after) = finality[&key];
-            (!change.quantity.is_zero() || !change.acquisition.is_zero() || !change.carrying.is_zero()
-                || before.zip(after).is_some_and(|(before, after)| before != after)).then_some(change)
-        }).collect())
+        Ok(changes
+            .into_iter()
+            .filter_map(|(key, change)| {
+                let (before, after) = finality[&key];
+                (!change.quantity.is_zero()
+                    || !change.acquisition.is_zero()
+                    || !change.carrying.is_zero()
+                    || before
+                        .zip(after)
+                        .is_some_and(|(before, after)| before != after))
+                .then_some(change)
+            })
+            .collect())
     }
 
-    async fn persist(&self, tx: &mut Transaction<'_, Postgres>, publication: &InventoryResultPublication<'_>) -> Result<(), Status> {
+    async fn persist(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        publication: &InventoryResultPublication<'_>,
+    ) -> Result<(), Status> {
         let operation = publication.operation;
         let calculation = publication.calculation;
         let inputs = calculation.snapshot.inputs();
         let reason = publication.reason;
         let (date, instant) = match self.effective {
             super::model::EffectiveTime::Date(value) => (Some(jiff_sqlx::Date::from(value)), None),
-            super::model::EffectiveTime::Instant(value) => (None, Some(jiff_sqlx::Timestamp::from(value))),
+            super::model::EffectiveTime::Instant(value) => {
+                (None, Some(jiff_sqlx::Timestamp::from(value)))
+            }
         };
         let previous_result: Option<i64> = sqlx::query_scalar(
             "SELECT id FROM inventory_results WHERE schema_id = $1 AND pool_id = $2 AND event_id = $3 ORDER BY id DESC LIMIT 1",
@@ -116,7 +182,11 @@ impl InventoryResult {
             .bind(inputs.pool().currency.iso_alpha_code).bind(&inputs.pool().unit).bind(self.provisional)
             .bind(format!("inventory/{}/{}", calculation.id, self.event.0)).bind(reason).bind(operation.actor_id)
             .execute(&mut **tx).await.map_err(crate::error::internal)?.rows_affected();
-        if inserted != 1 { return Err(Status::data_loss("Inventory result source event is missing")); }
+        if inserted != 1 {
+            return Err(Status::data_loss(
+                "Inventory result source event is missing",
+            ));
+        }
         Ok(())
     }
 }
@@ -128,17 +198,38 @@ pub(super) struct InventoryResultPublication<'a> {
 }
 
 impl<'a> InventoryResultPublication<'a> {
-    pub(super) fn new(operation: super::calculation::Operation, calculation: &'a super::calculation::Calculation, reason: &'a str) -> Self {
-        Self { operation, calculation, reason }
+    pub(super) fn new(
+        operation: super::calculation::Operation,
+        calculation: &'a super::calculation::Calculation,
+        reason: &'a str,
+    ) -> Self {
+        Self {
+            operation,
+            calculation,
+            reason,
+        }
     }
 
     pub(super) async fn publish(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {
         let inputs = self.calculation.snapshot.inputs();
         let after = self.calculation.snapshot.verify()?;
         let previous = if let Some(id) = self.calculation.previous_id {
-            Some(super::calculation::load(&mut **tx, self.operation.schema_id, self.calculation.pool_id, id).await?)
-        } else { None };
-        let before_events = previous.as_ref().map(|value| value.snapshot.inputs().events()).unwrap_or(&[]);
+            Some(
+                super::calculation::load(
+                    &mut **tx,
+                    self.operation.schema_id,
+                    self.calculation.pool_id,
+                    id,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+        let before_events = previous
+            .as_ref()
+            .map(|value| value.snapshot.inputs().events())
+            .unwrap_or(&[]);
         let before = match &previous {
             Some(value) => value.snapshot.verify()?,
             None => super::engine::replay(inputs.pool(), &[], &[])?,
@@ -163,7 +254,11 @@ pub(super) struct InventoryResultBinding {
 }
 
 impl InventoryResultBinding {
-    async fn load(tx: &mut Transaction<'_, Postgres>, schema: i64, id: i64) -> Result<Self, Status> {
+    async fn load(
+        tx: &mut Transaction<'_, Postgres>,
+        schema: i64,
+        id: i64,
+    ) -> Result<Self, Status> {
         sqlx::query_as(
             "SELECT binding.id, binding.schema_id, binding.name, binding.source_table_id, binding.result_column_id,
                     binding.posting_column_id, result.physical_name AS result_column, posting.physical_name AS posting_column
@@ -174,7 +269,11 @@ impl InventoryResultBinding {
         ).bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)
     }
 
-    async fn for_table(tx: &mut Transaction<'_, Postgres>, schema: i64, table: i64) -> Result<Vec<Self>, Status> {
+    async fn for_table(
+        tx: &mut Transaction<'_, Postgres>,
+        schema: i64,
+        table: i64,
+    ) -> Result<Vec<Self>, Status> {
         sqlx::query_as(
             "SELECT binding.id, binding.schema_id, binding.name, binding.source_table_id, binding.result_column_id,
                     binding.posting_column_id, result.physical_name AS result_column, posting.physical_name AS posting_column
@@ -185,20 +284,35 @@ impl InventoryResultBinding {
         ).bind(schema).bind(table).fetch_all(&mut **tx).await.map_err(crate::error::internal)
     }
 
-    async fn require_unused(tx: &mut Transaction<'_, Postgres>, schema: i64, id: i64) -> Result<(), Status> {
+    async fn require_unused(
+        tx: &mut Transaction<'_, Postgres>,
+        schema: i64,
+        id: i64,
+    ) -> Result<(), Status> {
         let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_result_uses WHERE schema_id = $1 AND binding_id = $2)")
             .bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        if used { return Err(Status::failed_precondition("An inventory result mapping with recorded uses must be retained")); }
+        if used {
+            return Err(Status::failed_precondition(
+                "An inventory result mapping with recorded uses must be retained",
+            ));
+        }
         Ok(())
     }
 
     async fn validate(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {
-        if self.name.trim().is_empty() || self.name.len() > 2048 || self.name.chars().any(char::is_control) {
-            return Err(Status::invalid_argument("Name the inventory result mapping"));
+        if self.name.trim().is_empty()
+            || self.name.len() > 2048
+            || self.name.chars().any(char::is_control)
+        {
+            return Err(Status::invalid_argument(
+                "Name the inventory result mapping",
+            ));
         }
         let source = table_source::load(&mut **tx, self.source_table_id).await?;
         if source.schema_id != self.schema_id || source.storage.is_some() {
-            return Err(Status::invalid_argument("Inventory results must be mapped to a company table in this profile"));
+            return Err(Status::invalid_argument(
+                "Inventory results must be mapped to a company table in this profile",
+            ));
         }
         let valid: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM table_definition_columns result
@@ -209,47 +323,105 @@ impl InventoryResultBinding {
                      AND target.schema_id = $1 AND target.canonical_table_name = 'inventory_results' AND NOT target.deleted
                      AND LOWER(posting.field_type) = 'boolean')",
         ).bind(self.schema_id).bind(self.source_table_id).bind(self.result_column_id).bind(self.posting_column_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        if !valid { return Err(Status::invalid_argument("Select a link to inventory results and a Boolean posting column")); }
+        if !valid {
+            return Err(Status::invalid_argument(
+                "Select a link to inventory results and a Boolean posting column",
+            ));
+        }
         let duplicate: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM inventory_result_bindings WHERE schema_id = $1 AND source_table_id = $2 AND id <> $3 AND NOT deleted)",
         ).bind(self.schema_id).bind(self.source_table_id).bind(self.id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        if duplicate { return Err(Status::already_exists("This company table already consumes inventory results")); }
+        if duplicate {
+            return Err(Status::already_exists(
+                "This company table already consumes inventory results",
+            ));
+        }
         let posted: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM {} WHERE {} AND NOT deleted AND {} = TRUE)",
-            source.physical_relation(), source.scope_predicate(), table_source::quote(&self.posting_column),
-        ))).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        if posted { return Err(Status::failed_precondition("Configure inventory result consumption before posting company rows")); }
+            source.physical_relation(),
+            source.scope_predicate(),
+            table_source::quote(&self.posting_column),
+        )))
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        if posted {
+            return Err(Status::failed_precondition(
+                "Configure inventory result consumption before posting company rows",
+            ));
+        }
         Ok(())
     }
 
-    async fn consume(&self, tx: &mut Transaction<'_, Postgres>, phase: RowPhase, context: &RowContext<'_, ()>, record: i64) -> Result<(), Status> {
+    async fn consume(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        phase: RowPhase,
+        context: &RowContext<'_, ()>,
+        record: i64,
+    ) -> Result<(), Status> {
         let used: Option<i64> = sqlx::query_scalar("SELECT result_id FROM inventory_result_uses WHERE binding_id = $1 AND table_id = $2 AND record_id = $3")
             .bind(self.id).bind(context.table.table_definition_id).bind(record).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
         if context.mutation == RowMutation::Delete {
-            if used.is_some() { return Err(Status::failed_precondition("A consumed inventory result must be corrected through a new result and posting")); }
-            return Ok(());
-        }
-        if phase != RowPhase::AfterWrite { return Ok(()); }
-        let source = table_source::load(&mut **tx, context.table.table_definition_id).await?;
-        let (result, posted): (Option<i64>, Option<bool>) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT {}, {} FROM {} WHERE id = $1 AND {}",
-            table_source::quote(&self.result_column), table_source::quote(&self.posting_column), source.physical_relation(), source.scope_predicate(),
-        ))).bind(record).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        if let Some(original) = used {
-            if result != Some(original) || posted != Some(true) {
-                return Err(Status::failed_precondition("A posted inventory result reference and posting flag must be retained"));
+            if used.is_some() {
+                return Err(Status::failed_precondition(
+                    "A consumed inventory result must be corrected through a new result and posting",
+                ));
             }
             return Ok(());
         }
-        if posted != Some(true) { return Ok(()); }
-        let result = result.ok_or_else(|| Status::invalid_argument("Select an inventory result before posting"))?;
-        let valid: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_results WHERE schema_id = $1 AND id = $2)")
-            .bind(self.schema_id).bind(result).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        if !valid { return Err(Status::invalid_argument("Select an inventory result from this profile")); }
+        if phase != RowPhase::AfterWrite {
+            return Ok(());
+        }
+        let source = table_source::load(&mut **tx, context.table.table_definition_id).await?;
+        let (result, posted): (Option<i64>, Option<bool>) =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT {}, {} FROM {} WHERE id = $1 AND {}",
+                table_source::quote(&self.result_column),
+                table_source::quote(&self.posting_column),
+                source.physical_relation(),
+                source.scope_predicate(),
+            )))
+            .bind(record)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?;
+        if let Some(original) = used {
+            if result != Some(original) || posted != Some(true) {
+                return Err(Status::failed_precondition(
+                    "A posted inventory result reference and posting flag must be retained",
+                ));
+            }
+            return Ok(());
+        }
+        if posted != Some(true) {
+            return Ok(());
+        }
+        let result = result
+            .ok_or_else(|| Status::invalid_argument("Select an inventory result before posting"))?;
+        let valid: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM inventory_results WHERE schema_id = $1 AND id = $2)",
+        )
+        .bind(self.schema_id)
+        .bind(result)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        if !valid {
+            return Err(Status::invalid_argument(
+                "Select an inventory result from this profile",
+            ));
+        }
         let duplicate: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_result_uses WHERE binding_id = $1 AND result_id = $2)")
             .bind(self.id).bind(result).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        if duplicate { return Err(Status::already_exists("This inventory result was already posted through this mapping")); }
-        let actor = context.actor_id.ok_or_else(|| Status::unauthenticated("An inventory result posting needs an actor"))?;
+        if duplicate {
+            return Err(Status::already_exists(
+                "This inventory result was already posted through this mapping",
+            ));
+        }
+        let actor = context
+            .actor_id
+            .ok_or_else(|| Status::unauthenticated("An inventory result posting needs an actor"))?;
         sqlx::query("INSERT INTO inventory_result_uses (schema_id, binding_id, result_id, table_id, record_id, source_revision, actor_id) VALUES ($1, $2, $3, $4, $5, $6, $7)")
             .bind(self.schema_id).bind(self.id).bind(result).bind(context.table.table_definition_id).bind(record).bind(context.revision).bind(actor)
             .execute(&mut **tx).await.map_err(crate::error::internal)?;
@@ -258,24 +430,43 @@ impl InventoryResultBinding {
 }
 
 pub(super) async fn result_row(
-    tx: &mut Transaction<'_, Postgres>, phase: RowPhase, context: &RowContext<'_, ()>,
+    tx: &mut Transaction<'_, Postgres>,
+    phase: RowPhase,
+    context: &RowContext<'_, ()>,
 ) -> Result<(), Status> {
     let schema = context.table.schema_id;
-    if matches!(context.table.table_name, super::tables::RESULTS | super::tables::RESULT_USES) {
-        return Err(Status::failed_precondition("Inventory results and their recorded uses are immutable"));
+    if matches!(
+        context.table.table_name,
+        super::tables::RESULTS | super::tables::RESULT_USES
+    ) {
+        return Err(Status::failed_precondition(
+            "Inventory results and their recorded uses are immutable",
+        ));
     }
     if context.table.table_name == super::tables::RESULT_BINDINGS {
-        let Some(id) = context.record_id else { return Ok(()); };
+        let Some(id) = context.record_id else {
+            return Ok(());
+        };
         if phase == RowPhase::BeforeWrite {
             return InventoryResultBinding::require_unused(tx, schema, id).await;
         }
-        if context.mutation == RowMutation::Delete { return Ok(()); }
-        return InventoryResultBinding::load(tx, schema, id).await?.validate(tx).await;
+        if context.mutation == RowMutation::Delete {
+            return Ok(());
+        }
+        return InventoryResultBinding::load(tx, schema, id)
+            .await?
+            .validate(tx)
+            .await;
     }
-    let bindings = InventoryResultBinding::for_table(tx, schema, context.table.table_definition_id).await?;
-    if bindings.is_empty() { return Ok(()); }
+    let bindings =
+        InventoryResultBinding::for_table(tx, schema, context.table.table_definition_id).await?;
+    if bindings.is_empty() {
+        return Ok(());
+    }
     lock(tx, schema).await?;
-    let Some(record) = context.record_id else { return Ok(()); };
+    let Some(record) = context.record_id else {
+        return Ok(());
+    };
     for binding in bindings {
         binding.consume(tx, phase, context, record).await?;
     }

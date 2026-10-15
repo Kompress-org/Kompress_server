@@ -84,10 +84,7 @@ pub(crate) trait CurrencyConversion: Sync {
         currency: &'static iso::Currency,
         require_coverage: bool,
     ) -> Result<(), Status>;
-    async fn validate_source(
-        &self,
-        source_id: &str,
-    ) -> Result<(), Status>;
+    async fn validate_source(&self, source_id: &str) -> Result<(), Status>;
 }
 
 #[derive(Clone, Debug)]
@@ -146,16 +143,30 @@ async fn quote_with_provider(
     module_id: &'static str,
     provider: &impl CurrencyConversion,
 ) -> Result<ConversionResult, Status> {
-    if request.options.as_ref().is_some_and(|options| options.module_id != module_id) {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-6dbee4dab302", &[("v0", format!("{}", module_id))]));
+    if request
+        .options
+        .as_ref()
+        .is_some_and(|options| options.module_id != module_id)
+    {
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-6dbee4dab302",
+            &[("v0", format!("{}", module_id))],
+        ));
     }
     let quote = provider.quote(connection, request).await?;
     if quote.converted.currency() != request.target_currency {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-f9bef06768ea"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-f9bef06768ea",
+        ));
     }
     if crate::column_types::money::round_money(quote.converted, request.rounding) != quote.converted
     {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-34293b9b61a8"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-34293b9b61a8",
+        ));
     }
     if quote.details.target_units.is_some() != quote.details.source_units.is_some()
         || quote
@@ -167,7 +178,10 @@ async fn quote_with_provider(
             .source_units
             .is_some_and(|value| value <= Decimal::ZERO)
     {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-6d4523117770"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-6d4523117770",
+        ));
     }
     Ok(ConversionResult {
         original: request.original,
@@ -208,7 +222,10 @@ async fn convert_with_provider(
                 || target.row_revision <= 0
                 || target.column_physical_name.trim().is_empty()
             {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5f3dcd2fae19"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-5f3dcd2fae19",
+                ));
             }
             let exists = sqlx::query_scalar::<_, bool>(
                 r#"SELECT EXISTS (
@@ -228,19 +245,28 @@ async fn convert_with_provider(
             .await
             .map_err(db)?;
             if !exists {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-18a973c4c2c0"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-18a973c4c2c0",
+                ));
             }
         }
         ConversionTarget::Operation { name, reference } => {
             if name.trim().is_empty() || reference.trim().is_empty() {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e1ce28f24160"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-e1ce28f24160",
+                ));
             }
         }
     };
     let result = quote_with_provider(&mut **tx, request, module_id, provider).await?;
     let record = provider.record(tx, request, &context, &result).await?;
     if record.record_id <= 0 || record.table_definition_id <= 0 {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-3c3774e0f3f3"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-3c3774e0f3f3",
+        ));
     }
     Ok(ConversionReceipt {
         conversion: result,

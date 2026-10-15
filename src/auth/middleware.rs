@@ -113,40 +113,55 @@ where
                 Err(status) => return Ok(status.into_http()),
             };
             let user_id = verified.claims.sub;
-            if let Err(status) = require_enrollment(&pool, crate::ssh_auth::flows::Binding { user: user_id, session: verified.session_id.0, epoch: verified.claims.epoch }).await { return Ok(status.into_http()); }
+            if let Err(status) = require_enrollment(
+                &pool,
+                crate::ssh_auth::flows::Binding {
+                    user: user_id,
+                    session: verified.session_id.0,
+                    epoch: verified.claims.epoch,
+                },
+            )
+            .await
+            {
+                return Ok(status.into_http());
+            }
             let grpc_method = request.uri().path().to_string();
             request.extensions_mut().insert(verified.session_id);
             request.extensions_mut().insert(verified.claims);
-            crate::diagnostics::in_request(
-                user_id,
-                grpc_method,
-                ready.call(request),
-            )
-            .await
+            crate::diagnostics::in_request(user_id, grpc_method, ready.call(request)).await
         })
     }
 }
 
 /// Authenticates a request in place, for the calls that cannot sit behind
 /// [`AuthLayer`]. See the module header.
-pub async fn authenticate<T>(
-    pool: &PgPool,
-    request: &mut tonic::Request<T>,
-) -> Result<(), Status> {
+pub async fn authenticate<T>(pool: &PgPool, request: &mut tonic::Request<T>) -> Result<(), Status> {
     authenticate_for_setup(pool, request).await?;
     require_enrollment(pool, crate::ssh_auth::service::binding(request)?).await
 }
 
-pub async fn authenticate_for_setup<T>(pool: &PgPool, request: &mut tonic::Request<T>) -> Result<(), Status> {
+pub async fn authenticate_for_setup<T>(
+    pool: &PgPool,
+    request: &mut tonic::Request<T>,
+) -> Result<(), Status> {
     let verified = verify(pool, headers(request)).await?;
     request.extensions_mut().insert(verified.session_id);
     request.extensions_mut().insert(verified.claims);
     Ok(())
 }
 
-async fn require_enrollment(pool: &PgPool, actor: crate::ssh_auth::flows::Binding) -> Result<(), Status> {
+async fn require_enrollment(
+    pool: &PgPool,
+    actor: crate::ssh_auth::flows::Binding,
+) -> Result<(), Status> {
     let mut connection = pool.acquire().await.map_err(crate::error::internal)?;
-    crate::auth::security_policy::require_on(&mut connection, actor, crate::auth::security_policy::Access::Everyday, false).await
+    crate::auth::security_policy::require_on(
+        &mut connection,
+        actor,
+        crate::auth::security_policy::Access::Everyday,
+        false,
+    )
+    .await
 }
 
 fn headers<T>(request: &tonic::Request<T>) -> &http::HeaderMap {
@@ -162,8 +177,12 @@ async fn verify(pool: &PgPool, headers: &http::HeaderMap) -> Result<VerifiedUser
         .and_then(|value| value.strip_prefix("Bearer "))
         .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-455685cec4e2"))?;
 
-    let session = jwt::validate_session_token(token).map_err(|error| Status::unauthenticated(error.to_string()))?;
+    let session = jwt::validate_session_token(token)
+        .map_err(|error| Status::unauthenticated(error.to_string()))?;
     sessions::ensure_current_role(pool, &session.claims).await?;
     crate::connection_management::sessions::ensure_live(pool, &session).await?;
-    Ok(VerifiedUser { session_id: crate::connection_management::SessionId(session.sid), claims: session.claims })
+    Ok(VerifiedUser {
+        session_id: crate::connection_management::SessionId(session.sid),
+        claims: session.claims,
+    })
 }

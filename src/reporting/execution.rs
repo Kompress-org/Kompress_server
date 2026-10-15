@@ -11,17 +11,18 @@ use common::reporting::{self, enum_value};
 use datafusion::arrow::array::Array;
 use datafusion::arrow::datatypes::DataType;
 use datafusion::arrow::util::display::array_value_to_string;
-use datafusion::sql::parser::{DFParser, Statement};
-use datafusion::sql::sqlparser::ast::{Expr, Value, Visit, Visitor};
-use datafusion::sql::sqlparser::dialect::PostgreSqlDialect;
+use datafusion::sql::sqlparser::ast::{Expr, Query, Value, Visit, Visitor};
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Status;
 
-fn validate_sql(dataset: &ReportDatasetDefinition) -> Result<(), Status> {
-    crate::analytics::engine::validate_read_only_query(&dataset.sql).map_err(analytics_status)?;
+/// Checks the dataset query and returns its parsed tree for the other report
+/// checks to inspect.
+fn validate_sql(dataset: &ReportDatasetDefinition) -> Result<Box<Query>, Status> {
+    let query = crate::analytics::engine::validate_read_only_query(&dataset.sql)
+        .map_err(analytics_status)?;
     struct Parameters(HashSet<String>);
     impl Visitor for Parameters {
         type Break = ();
@@ -35,72 +36,149 @@ fn validate_sql(dataset: &ReportDatasetDefinition) -> Result<(), Status> {
         }
     }
     let mut found = Parameters(HashSet::new());
-    let statements = DFParser::parse_sql_with_dialect(&dataset.sql, &PostgreSqlDialect {})
-        .map_err(|error| Status::invalid_argument(error.to_string()))?;
-    for statement in statements {
-        if let Statement::Statement(statement) = statement {
-            let _ = statement.visit(&mut found);
-        }
-    }
+    let _ = query.visit(&mut found);
     let declared: HashSet<_> = dataset
         .parameters
         .iter()
         .map(|parameter| format!("${}", parameter.key))
         .collect();
     if found.0 != declared {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f1dda6b871b3"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-f1dda6b871b3",
+        ));
     }
-    Ok(())
+    Ok(query)
 }
 
-fn view_date_filter(dataset: &ReportDatasetDefinition, period: Option<&ReportViewPeriod>) -> Result<Option<crate::analytics::engine::ViewDateFilter>, Status> {
-    let Some(period) = period else { return Ok(None); };
-    let source = dataset.view_date.as_ref().ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-0dabbc5e33ac"))?;
+fn view_date_filter(
+    dataset: &ReportDatasetDefinition,
+    period: Option<&ReportViewPeriod>,
+) -> Result<Option<crate::analytics::engine::ViewDateFilter>, Status> {
+    let Some(period) = period else {
+        return Ok(None);
+    };
+    let source = dataset
+        .view_date
+        .as_ref()
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-0dabbc5e33ac"))?;
     let parse = |value: &str| -> Result<jiff::civil::Date, Status> {
-        let date: jiff::civil::Date = value.parse().map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-2f5001db28fe"))?;
-        if value.len() != 10 || date.to_string() != value { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2f5001db28fe")); }
+        let date: jiff::civil::Date = value.parse().map_err(|_| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-2f5001db28fe")
+        })?;
+        if value.len() != 10 || date.to_string() != value {
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-2f5001db28fe",
+            ));
+        }
         Ok(date)
     };
     let start = parse(&period.start)?;
     let end = parse(&period.end)?;
-    if start > end { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-23e9b0dc5bd2")); }
+    if start > end {
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-23e9b0dc5bd2",
+        ));
+    }
     let epoch = jiff::civil::date(1970, 1, 1);
-    let days = |date: jiff::civil::Date| date.since((jiff::Unit::Day, epoch))
-        .map(|span| span.get_days()).map_err(|error| Status::invalid_argument(error.to_string()));
-    Ok(Some(crate::analytics::engine::ViewDateFilter { table: source.table_name.clone(), column: source.column_name.clone(), start: days(start)?, end: days(end)? }))
+    let days = |date: jiff::civil::Date| {
+        date.since((jiff::Unit::Day, epoch))
+            .map(|span| span.get_days())
+            .map_err(|error| Status::invalid_argument(error.to_string()))
+    };
+    Ok(Some(crate::analytics::engine::ViewDateFilter {
+        table: source.table_name.clone(),
+        column: source.column_name.clone(),
+        start: days(start)?,
+        end: days(end)?,
+    }))
 }
 
-fn validate_view_date(dataset: &ReportDatasetDefinition, tables: &[crate::analytics::catalog::AnalyticsTableMetadata]) -> Result<(), Status> {
-    let Some(source) = &dataset.view_date else { return Ok(()); };
-    let column = tables.iter().find(|table| table.table_name == source.table_name)
-        .and_then(|table| table.columns.iter().find(|column| column.display_name == source.column_name))
-        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-34b08a15108a"))?;
+fn validate_view_date(
+    dataset: &ReportDatasetDefinition,
+    query: &Query,
+    tables: &[crate::analytics::catalog::AnalyticsTableMetadata],
+) -> Result<(), Status> {
+    let Some(source) = &dataset.view_date else {
+        return Ok(());
+    };
+    let column = tables
+        .iter()
+        .find(|table| table.table_name == source.table_name)
+        .and_then(|table| {
+            table
+                .columns
+                .iter()
+                .find(|column| column.display_name == source.column_name)
+        })
+        .ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-34b08a15108a")
+        })?;
     if !column.field_type.eq_ignore_ascii_case("date") {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-73ccd58fcdd7"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-73ccd58fcdd7",
+        ));
     }
-    struct References<'a> { table: &'a str, found: bool, shadowed: bool }
+    struct References<'a> {
+        table: &'a str,
+        found: bool,
+        shadowed: bool,
+    }
     impl Visitor for References<'_> {
         type Break = ();
-        fn pre_visit_relation(&mut self, relation: &datafusion::sql::sqlparser::ast::ObjectName) -> ControlFlow<()> {
-            if relation.0.last().and_then(|part| part.as_ident()).is_some_and(|name| {
-                if name.quote_style.is_some() { name.value == self.table } else { name.value.to_lowercase() == self.table }
-            }) { self.found = true; }
+        fn pre_visit_relation(
+            &mut self,
+            relation: &datafusion::sql::sqlparser::ast::ObjectName,
+        ) -> ControlFlow<()> {
+            if relation
+                .0
+                .last()
+                .and_then(|part| part.as_ident())
+                .is_some_and(|name| {
+                    if name.quote_style.is_some() {
+                        name.value == self.table
+                    } else {
+                        name.value.to_lowercase() == self.table
+                    }
+                })
+            {
+                self.found = true;
+            }
             ControlFlow::Continue(())
         }
-        fn pre_visit_query(&mut self, query: &datafusion::sql::sqlparser::ast::Query) -> ControlFlow<()> {
-            if query.with.as_ref().is_some_and(|with| with.cte_tables.iter().any(|cte| {
-                let name = &cte.alias.name;
-                if name.quote_style.is_some() { name.value == self.table } else { name.value.to_lowercase() == self.table }
-            })) { self.shadowed = true; }
+        fn pre_visit_query(
+            &mut self,
+            query: &datafusion::sql::sqlparser::ast::Query,
+        ) -> ControlFlow<()> {
+            if query.with.as_ref().is_some_and(|with| {
+                with.cte_tables.iter().any(|cte| {
+                    let name = &cte.alias.name;
+                    if name.quote_style.is_some() {
+                        name.value == self.table
+                    } else {
+                        name.value.to_lowercase() == self.table
+                    }
+                })
+            }) {
+                self.shadowed = true;
+            }
             ControlFlow::Continue(())
         }
     }
-    let mut references = References { table: &source.table_name, found: false, shadowed: false };
-    for statement in DFParser::parse_sql_with_dialect(&dataset.sql, &PostgreSqlDialect {}).map_err(|error| Status::invalid_argument(error.to_string()))? {
-        if let Statement::Statement(statement) = statement { let _ = statement.visit(&mut references); }
-    }
+    let mut references = References {
+        table: &source.table_name,
+        found: false,
+        shadowed: false,
+    };
+    let _ = query.visit(&mut references);
     if !references.found || references.shadowed {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-739a706cdc22"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-739a706cdc22",
+        ));
     }
     Ok(())
 }
@@ -110,19 +188,29 @@ fn check_schema(
     dataset: &ReportDatasetDefinition,
 ) -> Result<(), Status> {
     if schema.fields().len() != dataset.columns.len() {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-ca3cfe7a6d9c"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-ca3cfe7a6d9c",
+        ));
     }
     let mut names = HashSet::new();
     for field in schema.fields() {
         if !names.insert(field.name()) {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-c1b8383540dd"));
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-c1b8383540dd",
+            ));
         }
         let column = dataset
             .columns
             .iter()
             .find(|column| &column.key == field.name())
             .ok_or_else(|| {
-                crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-ff70b776b7cd", &[("v0", format!("{}", field.name()))])
+                crate::i18n::status_args(
+                    tonic::Code::FailedPrecondition,
+                    "server-template-ff70b776b7cd",
+                    &[("v0", format!("{}", field.name()))],
+                )
             })?;
         let kind: ReportDataType =
             enum_value(column.data_type, "column type").map_err(Status::failed_precondition)?;
@@ -147,7 +235,11 @@ fn check_schema(
             ReportDataType::Unspecified => false,
         };
         if !valid {
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-06fd2844bbea", &[("v0", format!("{}", column.key))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-06fd2844bbea",
+                &[("v0", format!("{}", column.key))],
+            ));
         }
     }
     Ok(())
@@ -170,14 +262,17 @@ fn bind_dataset(
 ) -> Result<HashMap<String, Parameter>, Status> {
     let mut bound = parameters::resolve(&dataset.parameters, &[], actor.today, true)?;
     for filter in &dashboard.filters {
-        let parameter = filter
-            .parameter
-            .as_ref()
-            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-f09ac7af0104"))?;
-        let value = values
-            .get(&parameter.key)
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-18a80064e159"))?;
-        if filter.targets.iter().any(|target| target.dataset_id == dataset_id) {
+        let parameter = filter.parameter.as_ref().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-f09ac7af0104")
+        })?;
+        let value = values.get(&parameter.key).ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-18a80064e159")
+        })?;
+        if filter
+            .targets
+            .iter()
+            .any(|target| target.dataset_id == dataset_id)
+        {
             parameters::validate_value(parameter, value, false)?;
         }
         for target in filter
@@ -189,15 +284,17 @@ fn bind_dataset(
                 .parameters
                 .iter()
                 .find(|parameter| parameter.key == target.parameter_key)
-                .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-9ac16a6874d0"))?;
+                .ok_or_else(|| {
+                    crate::i18n::status(tonic::Code::FailedPrecondition, "server-9ac16a6874d0")
+                })?;
             parameters::validate_value(declaration, value, false)?;
             bound.insert(target.parameter_key.clone(), value.clone());
         }
     }
     for declaration in &dataset.parameters {
-        let value = bound
-            .get(&declaration.key)
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-e6bc02ec8b96"))?;
+        let value = bound.get(&declaration.key).ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-e6bc02ec8b96")
+        })?;
         parameters::validate_value(declaration, value, false)?;
     }
     Ok(bound)
@@ -207,22 +304,44 @@ fn inline_report(
     definition: &ReportDefinition,
     purpose: ReportExecutionPurpose,
 ) -> Result<(ReportDefinition, Vec<ReportDatasetSnapshot>), Status> {
-    if !matches!(purpose, ReportExecutionPurpose::Preview | ReportExecutionPurpose::Export) {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d44b468a497a"));
+    if !matches!(
+        purpose,
+        ReportExecutionPurpose::Preview | ReportExecutionPurpose::Export
+    ) {
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-d44b468a497a",
+        ));
     }
     reporting::validate_draft(definition).map_err(Status::invalid_argument)?;
     let snapshots = match &definition.content {
         Some(report_definition::Content::Dashboard(dashboard)) => {
             if !dashboard.dataset_versions.is_empty() {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-01ef27431841"));
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-01ef27431841",
+                ));
             }
             let mut keys = HashSet::new();
-            if dashboard.queries.iter().any(|query| query.key.is_empty() || !keys.insert(query.key.as_str())) {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b21383104466"));
+            if dashboard
+                .queries
+                .iter()
+                .any(|query| query.key.is_empty() || !keys.insert(query.key.as_str()))
+            {
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-b21383104466",
+                ));
             }
-            dashboard.queries.iter().map(|query| ReportDatasetSnapshot {
-                dataset_id: query.key.clone(), version: 0, definition: query.definition.clone(),
-            }).collect()
+            dashboard
+                .queries
+                .iter()
+                .map(|query| ReportDatasetSnapshot {
+                    dataset_id: query.key.clone(),
+                    version: 0,
+                    definition: query.definition.clone(),
+                })
+                .collect()
         }
         _ => Vec::new(),
     };
@@ -240,7 +359,7 @@ impl ReportingServiceImpl {
         infer_columns: bool,
         view_period: Option<&ReportViewPeriod>,
     ) -> Result<PreparedAnalyticsQuery, Status> {
-        validate_sql(dataset)?;
+        let query = validate_sql(dataset)?;
         let readable = self
             .analytics
             .readable_catalog(&actor.role, profile)
@@ -266,7 +385,7 @@ impl ReportingServiceImpl {
         } else {
             readable
         };
-        validate_view_date(dataset, &tables)?;
+        validate_view_date(dataset, &query, &tables)?;
         let date_filter = view_date_filter(dataset, view_period)?;
         let prepared = self
             .analytics
@@ -281,7 +400,9 @@ impl ReportingServiceImpl {
             )
             .await
             .map_err(analytics_status)?;
-        if !infer_columns { check_schema(prepared.schema().as_ref(), dataset)?; }
+        if !infer_columns {
+            check_schema(prepared.schema().as_ref(), dataset)?;
+        }
         Ok(prepared)
     }
 
@@ -292,16 +413,33 @@ impl ReportingServiceImpl {
         dataset: &ReportDatasetDefinition,
     ) -> Result<(), Status> {
         let result = async {
-            validate_sql(dataset)?;
+            let query = validate_sql(dataset)?;
             let values = parameters::resolve(&dataset.parameters, &[], actor.today, true)?;
-            let tables = self.analytics.readable_catalog(&actor.role, profile).await?;
-            validate_view_date(dataset, &tables)?;
-            let schema = self.analytics.runtime.describe_with_parameters(
-                profile, &tables, &dataset.sql, parameters::sql_values(values)?,
-            ).await.map_err(analytics_status)?;
+            let tables = self
+                .analytics
+                .readable_catalog(&actor.role, profile)
+                .await?;
+            validate_view_date(dataset, &query, &tables)?;
+            let schema = self
+                .analytics
+                .runtime
+                .describe_with_parameters(
+                    profile,
+                    &tables,
+                    &dataset.sql,
+                    parameters::sql_values(values)?,
+                )
+                .await
+                .map_err(analytics_status)?;
             check_schema(schema.as_ref(), dataset)
-        }.await;
-        result.map_err(|error: Status| Status::new(error.code(), format!("SQL · {}: {}", dataset.title, error.message())))
+        }
+        .await;
+        result.map_err(|error: Status| {
+            Status::new(
+                error.code(),
+                format!("SQL · {}: {}", dataset.title, error.message()),
+            )
+        })
     }
 
     pub(super) async fn require_source_access(
@@ -317,21 +455,30 @@ impl ReportingServiceImpl {
             }
             Some(report_definition::Content::Dashboard(dashboard)) => {
                 // Planning uses only the caller's readable catalog and never scans rows.
-                reporting::validate_dashboard_datasets(dashboard, snapshots).map_err(Status::failed_precondition)?;
+                reporting::validate_dashboard_datasets(dashboard, snapshots)
+                    .map_err(Status::failed_precondition)?;
                 for snapshot in snapshots {
-                    let dataset = snapshot.definition.as_ref()
-                        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-074597cacb2d"))?;
-                    self.describe_dataset(actor, profile, dataset).await.map_err(|error| {
-                        match error.code() {
-                            tonic::Code::InvalidArgument | tonic::Code::FailedPrecondition | tonic::Code::PermissionDenied =>
-                                crate::i18n::status(tonic::Code::PermissionDenied, "server-5577f625eeab"),
-                            _ => error,
-                        }
+                    let dataset = snapshot.definition.as_ref().ok_or_else(|| {
+                        crate::i18n::status(tonic::Code::FailedPrecondition, "server-074597cacb2d")
                     })?;
+                    self.describe_dataset(actor, profile, dataset)
+                        .await
+                        .map_err(|error| match error.code() {
+                            tonic::Code::InvalidArgument
+                            | tonic::Code::FailedPrecondition
+                            | tonic::Code::PermissionDenied => crate::i18n::status(
+                                tonic::Code::PermissionDenied,
+                                "server-5577f625eeab",
+                            ),
+                            _ => error,
+                        })?;
                 }
                 Ok(())
             }
-            None => Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-509d45729b6c")),
+            None => Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-509d45729b6c",
+            )),
         }
     }
 
@@ -342,11 +489,9 @@ impl ReportingServiceImpl {
         definition: &ReportDefinition,
         snapshots: &[ReportDatasetSnapshot],
     ) -> Result<(), Status> {
-        match definition
-            .content
-            .as_ref()
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-2ae644f095a6"))?
-        {
+        match definition.content.as_ref().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-2ae644f095a6")
+        })? {
             report_definition::Content::Dataset(dataset) => {
                 self.describe_dataset(actor, profile, dataset).await?;
             }
@@ -355,9 +500,14 @@ impl ReportingServiceImpl {
                     let dataset = snapshot.definition.as_ref().ok_or_else(|| {
                         crate::i18n::status(tonic::Code::FailedPrecondition, "server-a1d0d6458915")
                     })?;
-                    self.describe_dataset(actor, profile, dataset).await.map_err(|error| {
-                        Status::new(error.code(), format!("Query '{}': {}", snapshot.dataset_id, error.message()))
-                    })?;
+                    self.describe_dataset(actor, profile, dataset)
+                        .await
+                        .map_err(|error| {
+                            Status::new(
+                                error.code(),
+                                format!("Query '{}': {}", snapshot.dataset_id, error.message()),
+                            )
+                        })?;
                 }
                 for panel in &dashboard.panels {
                     for action in &panel.actions {
@@ -371,7 +521,10 @@ impl ReportingServiceImpl {
                                 .await?
                                 .is_none()
                                 {
-                                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-af2eee551c9b"));
+                                    return Err(crate::i18n::status(
+                                        tonic::Code::InvalidArgument,
+                                        "server-af2eee551c9b",
+                                    ));
                                 }
                             }
                             Some(report_panel_action::Target::Dashboard(action)) => {
@@ -387,14 +540,20 @@ impl ReportingServiceImpl {
                                 let Some(report_definition::Content::Dashboard(target)) =
                                     target.definition.0.content
                                 else {
-                                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a22d8a8829c9"));
+                                    return Err(crate::i18n::status(
+                                        tonic::Code::InvalidArgument,
+                                        "server-a22d8a8829c9",
+                                    ));
                                 };
                                 let source = snapshots
                                     .iter()
                                     .find(|snapshot| snapshot.dataset_id == panel.dataset_id)
                                     .and_then(|snapshot| snapshot.definition.as_ref())
                                     .ok_or_else(|| {
-                                        crate::i18n::status(tonic::Code::InvalidArgument, "server-9f7f2da52f17")
+                                        crate::i18n::status(
+                                            tonic::Code::InvalidArgument,
+                                            "server-9f7f2da52f17",
+                                        )
                                     })?;
                                 for binding in &action.bindings {
                                     let field = source
@@ -402,7 +561,10 @@ impl ReportingServiceImpl {
                                         .iter()
                                         .find(|column| column.key == binding.column_key)
                                         .ok_or_else(|| {
-                                            crate::i18n::status(tonic::Code::InvalidArgument, "server-445c24ac6201")
+                                            crate::i18n::status(
+                                                tonic::Code::InvalidArgument,
+                                                "server-445c24ac6201",
+                                            )
                                         })?;
                                     if !target
                                         .filters
@@ -413,7 +575,10 @@ impl ReportingServiceImpl {
                                                 && parameter.data_type == field.data_type
                                         })
                                     {
-                                        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-67fcbfa0b300"));
+                                        return Err(crate::i18n::status(
+                                            tonic::Code::InvalidArgument,
+                                            "server-67fcbfa0b300",
+                                        ));
                                     }
                                 }
                             }
@@ -436,7 +601,11 @@ impl ReportingServiceImpl {
         dataset_id: &str,
     ) -> Result<(), Status> {
         for filter in &dashboard.filters {
-            if !filter.targets.iter().any(|target| target.dataset_id == dataset_id) {
+            if !filter
+                .targets
+                .iter()
+                .any(|target| target.dataset_id == dataset_id)
+            {
                 continue;
             }
             let Some(parameter) = &filter.parameter else {
@@ -445,9 +614,9 @@ impl ReportingServiceImpl {
             let Some(lookup) = &parameter.lookup else {
                 continue;
             };
-            let selected = values
-                .get(&parameter.key)
-                .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-771bef06f373"))?;
+            let selected = values.get(&parameter.key).ok_or_else(|| {
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-771bef06f373")
+            })?;
             if selected
                 .values
                 .iter()
@@ -459,7 +628,9 @@ impl ReportingServiceImpl {
                 .iter()
                 .find(|snapshot| snapshot.dataset_id == lookup.dataset_id)
                 .and_then(|snapshot| snapshot.definition.as_ref())
-                .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-29023ba4bf7e"))?;
+                .ok_or_else(|| {
+                    crate::i18n::status(tonic::Code::FailedPrecondition, "server-29023ba4bf7e")
+                })?;
             let bound = bind_dataset(&lookup.dataset_id, dataset, dashboard, values, actor)?;
             let mut query = self
                 .prepare_dataset(actor, profile, dataset, bound, false, false, None)
@@ -485,11 +656,17 @@ impl ReportingServiceImpl {
                         ReportDataType::Timestamp => report_scalar::Value::Timestamp(text),
                         ReportDataType::Boolean => {
                             report_scalar::Value::Boolean(text.parse().map_err(|_| {
-                                crate::i18n::status(tonic::Code::FailedPrecondition, "server-b6b92b502254")
+                                crate::i18n::status(
+                                    tonic::Code::FailedPrecondition,
+                                    "server-b6b92b502254",
+                                )
                             })?)
                         }
                         ReportDataType::Unspecified => {
-                            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-40bdaf61cf89"));
+                            return Err(crate::i18n::status(
+                                tonic::Code::FailedPrecondition,
+                                "server-40bdaf61cf89",
+                            ));
                         }
                     };
                     choices.push(parameters::parse_scalar(
@@ -499,14 +676,21 @@ impl ReportingServiceImpl {
                 }
             }
             if query.truncated() {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-a295f485d148"));
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-a295f485d148",
+                ));
             }
             if selected
                 .values
                 .iter()
                 .any(|value| !matches!(value, Scalar::Null) && !choices.contains(value))
             {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-b698b8191644", &[("v0", format!("{}", parameter.label))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-b698b8191644",
+                    &[("v0", format!("{}", parameter.label))],
+                ));
             }
         }
         Ok(())
@@ -517,10 +701,9 @@ impl ReportingServiceImpl {
         actor: &Actor,
         request: ExecuteReportDatasetRequest,
     ) -> Result<ReceiverStream<Result<AnalyticsResultBatch, Status>>, Status> {
-        let reference = request
-            .asset
-            .as_ref()
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8"))?;
+        let reference = request.asset.as_ref().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8")
+        })?;
         let purpose: ReportExecutionPurpose =
             enum_value(request.purpose, "execution purpose").map_err(Status::invalid_argument)?;
         let inline = request.definition.is_some();
@@ -531,25 +714,35 @@ impl ReportingServiceImpl {
             let result = if purpose == ReportExecutionPurpose::Preview {
                 actor.require_edit(&asset)?;
                 store::check_revision(&asset, request.version)?;
-                (asset.draft.0.clone(), self.snapshots(&reference.profile_name, &asset.draft, true).await?)
+                (
+                    asset.draft.0.clone(),
+                    self.snapshots(&reference.profile_name, &asset.draft, true)
+                        .await?,
+                )
             } else {
-                let version = self.published_report(actor, &reference.profile_name, &asset).await?;
+                let version = self
+                    .published_report(actor, &reference.profile_name, &asset)
+                    .await?;
                 if request.version != asset.published_version as u64 {
-                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-13af05cc1ea0"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::FailedPrecondition,
+                        "server-13af05cc1ea0",
+                    ));
                 }
                 (version.definition.0, version.datasets.0)
             };
             reporting::validate_definition(&result.0).map_err(Status::failed_precondition)?;
             result
         };
-        let (dataset, values) = match definition
-            .content
-            .as_ref()
-            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-509d45729b6c"))?
-        {
+        let (dataset, values) = match definition.content.as_ref().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-509d45729b6c")
+        })? {
             report_definition::Content::Dataset(dataset) => {
                 if !request.dataset_id.is_empty() && request.dataset_id != reference.asset_id {
-                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-8b1adf3507fa"));
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-8b1adf3507fa",
+                    ));
                 }
                 (
                     dataset,
@@ -567,9 +760,15 @@ impl ReportingServiceImpl {
                         crate::i18n::status(tonic::Code::PermissionDenied, "server-d470307fd580")
                     })?;
                 let parameters = dashboard_parameters(dashboard);
-                let values =
-                    parameters::resolve(&parameters, &request.filters, actor.today, true)?;
-                parameters::validate_period(dashboard, &values, dashboard.panels.iter().any(|panel| panel.dataset_id == request.dataset_id))?;
+                let values = parameters::resolve(&parameters, &request.filters, actor.today, true)?;
+                parameters::validate_period(
+                    dashboard,
+                    &values,
+                    dashboard
+                        .panels
+                        .iter()
+                        .any(|panel| panel.dataset_id == request.dataset_id),
+                )?;
                 self.validate_lookups(
                     actor,
                     &reference.profile_name,
@@ -609,15 +808,35 @@ mod tests {
     #[test]
     fn viewing_period_requires_opt_in_and_canonical_ordered_dates() {
         let mut dataset = ReportDatasetDefinition::default();
-        let range = ReportViewPeriod { start: "2024-02-29".into(), end: "2024-02-29".into() };
+        let range = ReportViewPeriod {
+            start: "2024-02-29".into(),
+            end: "2024-02-29".into(),
+        };
         assert!(view_date_filter(&dataset, None).unwrap().is_none());
         assert!(view_date_filter(&dataset, Some(&range)).is_err());
-        dataset.view_date = Some(ReportViewDate { table_name: "Invoices".into(), column_name: "Issued".into() });
+        dataset.view_date = Some(ReportViewDate {
+            table_name: "Invoices".into(),
+            column_name: "Issued".into(),
+        });
         let before = dataset.clone();
         let filter = view_date_filter(&dataset, Some(&range)).unwrap().unwrap();
         assert_eq!(filter.start, filter.end);
-        for (start, end) in [("2023-02-29", "2023-03-01"), ("29-02-2024", "2024-03-01"), ("2024-03-02", "2024-03-01"), ("", "2024-03-01")] {
-            assert!(view_date_filter(&dataset, Some(&ReportViewPeriod { start: start.into(), end: end.into() })).is_err());
+        for (start, end) in [
+            ("2023-02-29", "2023-03-01"),
+            ("29-02-2024", "2024-03-01"),
+            ("2024-03-02", "2024-03-01"),
+            ("", "2024-03-01"),
+        ] {
+            assert!(
+                view_date_filter(
+                    &dataset,
+                    Some(&ReportViewPeriod {
+                        start: start.into(),
+                        end: end.into()
+                    })
+                )
+                .is_err()
+            );
         }
         assert!(view_date_filter(&dataset, None).unwrap().is_none());
         assert_eq!(dataset, before);
@@ -626,21 +845,42 @@ mod tests {
     #[test]
     fn viewing_period_mapping_uses_accessible_date_aliases_and_referenced_tables() {
         use crate::analytics::catalog::{AnalyticsColumnMetadata, AnalyticsTableMetadata};
-        let mut dataset = ReportDatasetDefinition { sql: "SELECT SUM(1) FROM \"Invoices\"".into(),
-            view_date: Some(ReportViewDate { table_name: "Invoices".into(), column_name: "Issued".into() }), ..Default::default() };
-        let tables = [AnalyticsTableMetadata { id: 1, table_name: "Invoices".into(), physical_schema: "profile".into(), source: None, links: vec![],
-            columns: vec![AnalyticsColumnMetadata { physical_name: "1".into(), display_name: "Issued".into(), field_type: "DATE".into(),
-                rounding: common::money::MoneyRounding::None, currency: None, option_aliases: HashMap::new() }],
+        let view_date = |dataset: &ReportDatasetDefinition, tables: &[AnalyticsTableMetadata]| {
+            let query = validate_sql(dataset).unwrap();
+            validate_view_date(dataset, &query, tables)
+        };
+        let mut dataset = ReportDatasetDefinition {
+            sql: "SELECT SUM(1) FROM \"Invoices\"".into(),
+            view_date: Some(ReportViewDate {
+                table_name: "Invoices".into(),
+                column_name: "Issued".into(),
+            }),
+            ..Default::default()
+        };
+        let tables = [AnalyticsTableMetadata {
+            id: 1,
+            table_name: "Invoices".into(),
+            physical_schema: "profile".into(),
+            source: None,
+            links: vec![],
+            columns: vec![AnalyticsColumnMetadata {
+                physical_name: "1".into(),
+                display_name: "Issued".into(),
+                field_type: "DATE".into(),
+                rounding: common::money::MoneyRounding::None,
+                currency: None,
+                option_aliases: HashMap::new(),
+            }],
         }];
-        assert!(validate_view_date(&dataset, &tables).is_ok());
-        assert!(validate_view_date(&dataset, &[]).is_err());
+        assert!(view_date(&dataset, &tables).is_ok());
+        assert!(view_date(&dataset, &[]).is_err());
         dataset.view_date.as_mut().unwrap().column_name = "1".into();
-        assert!(validate_view_date(&dataset, &tables).is_err());
+        assert!(view_date(&dataset, &tables).is_err());
         dataset.view_date.as_mut().unwrap().column_name = "Issued".into();
         dataset.sql = "SELECT 1".into();
-        assert!(validate_view_date(&dataset, &tables).is_err());
+        assert!(view_date(&dataset, &tables).is_err());
         dataset.sql = "WITH \"Invoices\" AS (SELECT 1 AS x) SELECT * FROM \"Invoices\"".into();
-        assert!(validate_view_date(&dataset, &tables).is_err());
+        assert!(view_date(&dataset, &tables).is_err());
     }
 
     #[test]
@@ -664,23 +904,49 @@ mod tests {
 
     #[test]
     fn temporary_reports_use_inline_queries_and_explicit_execution_purposes() {
-        let mut definition = ReportDefinition { schema_version: 1, content: Some(report_definition::Content::Dashboard(
-            ReportDashboardDefinition { title: "Temporary".into(), queries: vec![ReportQuery { key: "totals".into(),
-                definition: Some(ReportDatasetDefinition { title: "Totals".into(), sql: "SELECT 1 AS total".into(), ..Default::default() }) }],
-                ..Default::default() }
-        )) };
-        for purpose in [ReportExecutionPurpose::Preview, ReportExecutionPurpose::Export] {
+        let mut definition = ReportDefinition {
+            schema_version: 1,
+            content: Some(report_definition::Content::Dashboard(
+                ReportDashboardDefinition {
+                    title: "Temporary".into(),
+                    queries: vec![ReportQuery {
+                        key: "totals".into(),
+                        definition: Some(ReportDatasetDefinition {
+                            title: "Totals".into(),
+                            sql: "SELECT 1 AS total".into(),
+                            ..Default::default()
+                        }),
+                    }],
+                    ..Default::default()
+                },
+            )),
+        };
+        for purpose in [
+            ReportExecutionPurpose::Preview,
+            ReportExecutionPurpose::Export,
+        ] {
             let (copy, snapshots) = inline_report(&definition, purpose).unwrap();
             assert_eq!(copy, definition);
             assert_eq!(snapshots[0].dataset_id, "totals");
             assert_eq!(snapshots[0].version, 0);
         }
-        for purpose in [ReportExecutionPurpose::View, ReportExecutionPurpose::Drill, ReportExecutionPurpose::Unspecified] {
-            assert_eq!(inline_report(&definition, purpose).unwrap_err().code(), tonic::Code::InvalidArgument);
+        for purpose in [
+            ReportExecutionPurpose::View,
+            ReportExecutionPurpose::Drill,
+            ReportExecutionPurpose::Unspecified,
+        ] {
+            assert_eq!(
+                inline_report(&definition, purpose).unwrap_err().code(),
+                tonic::Code::InvalidArgument
+            );
         }
-        let Some(report_definition::Content::Dashboard(dashboard)) = &mut definition.content else { unreachable!() };
-        dashboard.dataset_versions.push(ReportDatasetVersionRef { dataset_id: "private".into(), version: 1 });
+        let Some(report_definition::Content::Dashboard(dashboard)) = &mut definition.content else {
+            unreachable!()
+        };
+        dashboard.dataset_versions.push(ReportDatasetVersionRef {
+            dataset_id: "private".into(),
+            version: 1,
+        });
         assert!(inline_report(&definition, ReportExecutionPurpose::Preview).is_err());
     }
-
 }

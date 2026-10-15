@@ -2,11 +2,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::company_registry::{
-    RegistryClient, RegistryRecord, merge_suggestions, validate_key,
-};
+use common::company_registry::{RegistryClient, RegistryRecord, merge_suggestions, validate_key};
 use common::proto::komp_ac::companies::{companies_server::Companies, *};
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use tonic::{Request, Response, Status};
 
@@ -45,17 +42,15 @@ impl CompaniesService {
                 .recent
                 .lock()
                 .map_err(|_| crate::i18n::status(tonic::Code::Internal, "server-87bf7b6968b3"))?;
-            if let Some((_, record)) = recent
-                .iter()
-                .find(|(time, record)| record.key == *key && time.elapsed() < Duration::from_secs(120))
-            {
+            if let Some((_, record)) = recent.iter().find(|(time, record)| {
+                record.key == *key && time.elapsed() < Duration::from_secs(120)
+            }) {
                 return Ok(record.clone());
             }
         }
-        let _permit = self
-            .requests
-            .try_acquire()
-            .map_err(|_| crate::i18n::status(tonic::Code::ResourceExhausted, "server-4e34b4dc6267"))?;
+        let _permit = self.requests.try_acquire().map_err(|_| {
+            crate::i18n::status(tonic::Code::ResourceExhausted, "server-4e34b4dc6267")
+        })?;
         let record = self.registry.detail(key).await.map_err(|error| {
             tracing::warn!("Company registry detail lookup failed: {error}");
             crate::i18n::status(tonic::Code::Unavailable, "server-4c1f36d79936")
@@ -79,7 +74,8 @@ impl Companies for CompaniesService {
         &self,
         request: Request<SearchCompaniesRequest>,
     ) -> Result<Response<SearchCompaniesResponse>, Status> {
-        let directory = CompanyDirectory::parse(request.get_ref().directory).map_err(Status::invalid_argument)?;
+        let directory = CompanyDirectory::parse(request.get_ref().directory)
+            .map_err(Status::invalid_argument)?;
         let profile = &request.get_ref().profile_name;
         rbac::authorize(
             &self.pool,
@@ -182,11 +178,17 @@ impl Companies for CompaniesService {
         request: Request<SelectCompanyRequest>,
     ) -> Result<Response<SelectCompanyResponse>, Status> {
         let input = request.get_ref();
-        let directory = CompanyDirectory::parse(input.directory).map_err(Status::invalid_argument)?;
-        let key = input.key.as_ref().ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-8f7eac5cbfe8"))?;
+        let directory =
+            CompanyDirectory::parse(input.directory).map_err(Status::invalid_argument)?;
+        let key = input.key.as_ref().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-8f7eac5cbfe8")
+        })?;
         let source = validate_key(key).map_err(Status::invalid_argument)?;
         if !directory.allows(source) {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-15759205f153"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-15759205f153",
+            ));
         }
         rbac::authorize(
             &self.pool,
@@ -197,7 +199,9 @@ impl Companies for CompaniesService {
         .await?;
         let source_object = match source {
             CompanySource::Manual => table_object(&input.profile_name, directory.manual_table()),
-            CompanySource::SlovakRpo | CompanySource::CzechAres | CompanySource::Gleif => table_object("global", directory.registry_table()),
+            CompanySource::SlovakRpo | CompanySource::CzechAres | CompanySource::Gleif => {
+                table_object("global", directory.registry_table())
+            }
             CompanySource::Unspecified => unreachable!(),
         };
         rbac::authorize(&self.pool, &request, &source_object, action::READ).await?;
@@ -243,17 +247,14 @@ impl Companies for CompaniesService {
             ))).bind(source as i32).bind(&record.key.id).bind(&company.name).bind(&company.registration_number).bind(&company.country_code)
                 .bind(&company.address).bind(record.payload).execute(&mut *tx).await.map_err(db)?;
         }
-        let hash = format!(
-            "{:x}",
-            Sha256::digest(
-                serde_json::to_vec(&[
-                    &company.name,
-                    &company.registration_number,
-                    &company.country_code,
-                    &company.address,
-                ])
-                .map_err(crate::error::internal)?
-            )
+        let hash = crate::digest::sha256_hex(
+            &serde_json::to_vec(&[
+                &company.name,
+                &company.registration_number,
+                &company.country_code,
+                &company.address,
+            ])
+            .map_err(crate::error::internal)?,
         );
         let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "INSERT INTO {} (schema_id, source, source_id, name, registration_number, country_code, address, content_hash)

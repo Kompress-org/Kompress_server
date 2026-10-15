@@ -7,9 +7,8 @@
 use tonic::Status;
 
 use crate::auth::rbac::objects::{
-    DATA_ACTIONS, STRUCTURAL_ACTIONS, action, is_exchange_rate_object,
-    is_grantable_action, is_internal_error_object,
-    is_grantable_object,
+    DATA_ACTIONS, STRUCTURAL_ACTIONS, action, is_exchange_rate_object, is_grantable_action,
+    is_grantable_object, is_internal_error_object,
 };
 use crate::auth::rbac::roles::{RoleKind, outranks};
 
@@ -29,19 +28,37 @@ pub fn validate_grant_rules(
     action: &str,
 ) -> Result<(), Status> {
     if !is_grantable_action(object, action) {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-e8512c5c8d73", &[("v0", format!("{:?}", DATA_ACTIONS))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-e8512c5c8d73",
+            &[("v0", format!("{:?}", DATA_ACTIONS))],
+        ));
     }
     if !is_grantable_object(object) {
-        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-final-8a4483527f07", &[("v0", format!("{}", object))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-final-8a4483527f07",
+            &[("v0", format!("{}", object))],
+        ));
     }
     if is_internal_error_object(object) && target_kind == RoleKind::Structural {
-        return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-81d4b9c569ad"));
+        return Err(crate::i18n::status(
+            tonic::Code::PermissionDenied,
+            "server-81d4b9c569ad",
+        ));
     }
     if is_exchange_rate_object(object) && action != action::READ {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2767e5f83e15"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-2767e5f83e15",
+        ));
     }
     if !outranks(actor, target) {
-        return Err(crate::i18n::status_args(tonic::Code::PermissionDenied, "server-template-8afd32158894", &[("v0", format!("{}", actor)), ("v1", format!("{}", target))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::PermissionDenied,
+            "server-template-8afd32158894",
+            &[("v0", format!("{}", actor)), ("v1", format!("{}", target))],
+        ));
     }
     // A structural role may be handed what looks at data, what takes a copy
     // out, and the bulk load that fills a deployment -- but never the bare row
@@ -49,7 +66,14 @@ pub fn validate_grant_rules(
     // plane, and `insert` on its own is not grantable either: it arrives only
     // as the write an `import` grant carries, scoped to that grant's object.
     if target_kind == RoleKind::Structural && !STRUCTURAL_ACTIONS.contains(&action) {
-        return Err(crate::i18n::status_args(tonic::Code::PermissionDenied, "server-final-1f0054b41665", &[("v0", format!("{}", target)), ("v1", format!("{:?}", STRUCTURAL_ACTIONS))]));
+        return Err(crate::i18n::status_args(
+            tonic::Code::PermissionDenied,
+            "server-final-1f0054b41665",
+            &[
+                ("v0", format!("{}", target)),
+                ("v1", format!("{:?}", STRUCTURAL_ACTIONS)),
+            ],
+        ));
     }
     Ok(())
 }
@@ -57,7 +81,9 @@ pub fn validate_grant_rules(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::rbac::objects::{ALL_EXCHANGE_RATES, INTERNAL_ERROR_DETAILS, WRITE_ACTIONS, area};
+    use crate::auth::rbac::objects::{
+        ALL_EXCHANGE_RATES, INTERNAL_ERROR_DETAILS, WRITE_ACTIONS, area,
+    };
     use crate::auth::rbac::roles::{ADMIN, SUPERADMIN};
 
     #[test]
@@ -76,14 +102,9 @@ mod tests {
         // Including `insert`: a structural role only ever gets the insert an
         // import carries, never the row action by itself.
         for act in WRITE_ACTIONS {
-            let error = validate_grant_rules(
-                SUPERADMIN,
-                ADMIN,
-                RoleKind::Structural,
-                "data:acme/*",
-                act,
-            )
-            .expect_err("a structural role must never receive a bare row write");
+            let error =
+                validate_grant_rules(SUPERADMIN, ADMIN, RoleKind::Structural, "data:acme/*", act)
+                    .expect_err("a structural role must never receive a bare row write");
             assert_eq!(error.code(), tonic::Code::PermissionDenied, "{act}");
         }
     }
@@ -148,19 +169,19 @@ mod tests {
 
     #[test]
     fn structural_areas_and_unknown_actions_are_refused_as_grants() {
-        let error =
-            validate_grant_rules(SUPERADMIN, "clerk", RoleKind::Data, area::BACKUP, action::READ)
-                .expect_err("structural areas are not grantable");
-        assert_eq!(error.code(), tonic::Code::InvalidArgument);
-
         let error = validate_grant_rules(
             SUPERADMIN,
             "clerk",
             RoleKind::Data,
-            "data:acme/*",
-            "manage",
+            area::BACKUP,
+            action::READ,
         )
-        .expect_err("manage is not a data-plane action");
+        .expect_err("structural areas are not grantable");
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+
+        let error =
+            validate_grant_rules(SUPERADMIN, "clerk", RoleKind::Data, "data:acme/*", "manage")
+                .expect_err("manage is not a data-plane action");
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
     }
 
@@ -171,7 +192,14 @@ mod tests {
         assert!(!is_grantable_object("exchange-rates:Acme"));
 
         assert!(
-            validate_grant_rules(ADMIN, "clerk", RoleKind::Data, "exchange-rates:acme", action::READ).is_ok()
+            validate_grant_rules(
+                ADMIN,
+                "clerk",
+                RoleKind::Data,
+                "exchange-rates:acme",
+                action::READ
+            )
+            .is_ok()
         );
         for act in WRITE_ACTIONS {
             let error =
@@ -208,16 +236,65 @@ mod tests {
     #[test]
     fn diagnostic_restrictions_cannot_change_other_permissions_or_admin_access() {
         let object = crate::auth::rbac::objects::internal_error_object(uuid::Uuid::new_v4());
-        assert!(validate_grant_rules(ADMIN, "accountant", RoleKind::Data, &object, action::DENY_READ).is_ok());
+        assert!(
+            validate_grant_rules(
+                ADMIN,
+                "accountant",
+                RoleKind::Data,
+                &object,
+                action::DENY_READ
+            )
+            .is_ok()
+        );
         for object in ["data:*", "journal:*", "exchange-rates:*", "struct:role"] {
-            assert!(validate_grant_rules(ADMIN, "accountant", RoleKind::Data, object, action::DENY_READ).is_err());
+            assert!(
+                validate_grant_rules(
+                    ADMIN,
+                    "accountant",
+                    RoleKind::Data,
+                    object,
+                    action::DENY_READ
+                )
+                .is_err()
+            );
         }
-        assert!(validate_grant_rules(SUPERADMIN, ADMIN, RoleKind::Structural, INTERNAL_ERROR_DETAILS, action::DENY_READ).is_err());
-        assert!(validate_grant_rules("accountant", "support", RoleKind::Data, INTERNAL_ERROR_DETAILS, action::DENY_READ).is_err());
-        for reference in ["not-a-uuid", "*", "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", "aaaaaaaaaaaa4aaa8aaaaaaaaaaaaaaa"] {
+        assert!(
+            validate_grant_rules(
+                SUPERADMIN,
+                ADMIN,
+                RoleKind::Structural,
+                INTERNAL_ERROR_DETAILS,
+                action::DENY_READ
+            )
+            .is_err()
+        );
+        assert!(
+            validate_grant_rules(
+                "accountant",
+                "support",
+                RoleKind::Data,
+                INTERNAL_ERROR_DETAILS,
+                action::DENY_READ
+            )
+            .is_err()
+        );
+        for reference in [
+            "not-a-uuid",
+            "*",
+            "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA",
+            "aaaaaaaaaaaa4aaa8aaaaaaaaaaaaaaa",
+        ] {
             let object = format!("{INTERNAL_ERROR_DETAILS}/{reference}");
-            assert!(validate_grant_rules(ADMIN, "accountant", RoleKind::Data, &object, action::DENY_READ).is_err());
+            assert!(
+                validate_grant_rules(
+                    ADMIN,
+                    "accountant",
+                    RoleKind::Data,
+                    &object,
+                    action::DENY_READ
+                )
+                .is_err()
+            );
         }
     }
-
 }

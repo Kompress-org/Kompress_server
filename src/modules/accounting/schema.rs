@@ -62,12 +62,15 @@ pub(crate) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::generated("accounting_table_ref"),
     ColumnTypeSpec::generated("accounting_column_ref"),
     ColumnTypeSpec::generated("inventory_account_ref").requiring_modules(&["inventory_valuation"]),
-    ColumnTypeSpec::generated("inventory_accounting_effect").requiring_modules(&["inventory_valuation"]),
-    ColumnTypeSpec::generated("inventory_recognition_trigger").requiring_modules(&["inventory_valuation"]),
+    ColumnTypeSpec::generated("inventory_accounting_effect")
+        .requiring_modules(&["inventory_valuation"]),
+    ColumnTypeSpec::generated("inventory_recognition_trigger")
+        .requiring_modules(&["inventory_valuation"]),
     ColumnTypeSpec::declarable(ACCOUNT_FIELD_TYPE).creation_only(),
     ColumnTypeSpec::declarable("account_currency").requiring_modules(&["exchange_rates"]),
     ColumnTypeSpec::generated("account_revaluation_mode").requiring_modules(&["exchange_rates"]),
-    ColumnTypeSpec::generated("account_revaluation_adjustment").requiring_modules(&["exchange_rates"]),
+    ColumnTypeSpec::generated("account_revaluation_adjustment")
+        .requiring_modules(&["exchange_rates"]),
     ColumnTypeSpec::generated("account_revaluation_gain").requiring_modules(&["exchange_rates"]),
     ColumnTypeSpec::generated("account_revaluation_loss").requiring_modules(&["exchange_rates"]),
     ColumnTypeSpec::generated("account_revaluation_policy").requiring_modules(&["exchange_rates"]),
@@ -81,7 +84,9 @@ pub(crate) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::generated(super::periods::balance_carry_forward::CARRY_FORWARD_GROUP_BY_TYPE),
     ColumnTypeSpec::generated(super::periods::balance_carry_forward::CARRY_FORWARD_TAKE_TYPE),
     ColumnTypeSpec::generated(super::periods::balance_carry_forward::CARRY_FORWARD_WHEN_TYPE),
-    ColumnTypeSpec::generated(super::periods::balance_carry_forward::CARRY_FORWARD_TARGET_MODE_TYPE),
+    ColumnTypeSpec::generated(
+        super::periods::balance_carry_forward::CARRY_FORWARD_TARGET_MODE_TYPE,
+    ),
     ColumnTypeSpec::generated(super::periods::balance_carry_forward::CARRY_FORWARD_ATTRIBUTE_TYPE),
     ColumnTypeSpec::generated(super::periods::balance_carry_forward::CARRY_FORWARD_OPERATOR_TYPE),
 ];
@@ -92,7 +97,10 @@ pub(crate) fn validate_declarations(columns: &[ColumnDefinition]) -> Result<(), 
             .iter()
             .any(|column| column.field_type.eq_ignore_ascii_case("account_currency"))
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a1295c9e266f"));
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-a1295c9e266f",
+        ));
     }
     Ok(())
 }
@@ -110,7 +118,10 @@ pub(crate) fn expand_column(
     let mut expanded = Vec::new();
     if field_type == ACCOUNTING_FIELD_TYPE {
         if source_name != ACCOUNTING_FIELD_TYPE {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b4f815b7807e"));
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-b4f815b7807e",
+            ));
         }
         for (generated_name, companion_type, rounding) in [
             (ACCOUNTING_NAME_COLUMN, "text", MoneyRounding::None.into()),
@@ -136,7 +147,11 @@ pub(crate) fn expand_column(
             if requested_names.contains(&canonical_alias(name))
                 || !generated_names.insert(canonical_alias(name))
             {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-34c320955266", &[("v0", format!("{}", name))]));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-34c320955266",
+                    &[("v0", format!("{}", name))],
+                ));
             }
             // ACCOUNTING records its own relationships in
             // `table_accounting_definitions`, by physical column, so its
@@ -168,7 +183,14 @@ pub(crate) fn expand_column(
         if requested_names.contains(&canonical_alias(&name))
             || !generated_names.insert(canonical_alias(&name))
         {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-8dfc565f2696", &[("v0", format!("{}", name)), ("v1", format!("{}", source_name))]));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-8dfc565f2696",
+                &[
+                    ("v0", format!("{}", name)),
+                    ("v1", format!("{}", source_name)),
+                ],
+            ));
         }
         expanded.push(ExpandedColumn::declared(column.clone()));
         expanded.push(ExpandedColumn::declared(ColumnDefinition {
