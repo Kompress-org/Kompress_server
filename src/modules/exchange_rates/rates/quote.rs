@@ -90,9 +90,6 @@ mod tests {
         let accounting = quote.convert(foreign).unwrap().finish(common::proto::komp_ac::table_definition::MoneyRounding::None).unwrap();
 
         assert_eq!(accounting.currency().iso_alpha_code, "EUR");
-        let rate = rusty_money::Money::from_decimal(dec!(1), rusty_money::iso::EUR).div(dec!(24.153)).unwrap();
-        let rate = rusty_money::ExchangeRate::new(rusty_money::iso::CZK, rusty_money::iso::EUR, *rate.amount()).unwrap();
-        let expected = rate.convert(&rusty_money::Money::from_decimal(dec!(2415.30), rusty_money::iso::CZK)).unwrap();
-        assert_eq!(*accounting.amount(), *expected.amount());
+        assert_eq!(*accounting.amount(), dec!(100));
     }
 }

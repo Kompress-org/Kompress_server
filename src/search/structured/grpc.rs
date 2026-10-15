@@ -266,7 +266,7 @@ fn row_json_without_internal_columns(
     internal_columns: &std::collections::HashSet<String>,
 ) -> String {
     if internal_columns.is_empty() {
-        return "to_jsonb(t)".to_string();
+        return crate::catalog::shared::table_source::exact_row_json("to_jsonb(t)");
     }
     let mut columns = internal_columns.iter().collect::<Vec<_>>();
     columns.sort();
@@ -275,7 +275,7 @@ fn row_json_without_internal_columns(
         .map(|column| format!("'{}'", column.replace('\'', "''")))
         .collect::<Vec<_>>()
         .join(", ");
-    format!("to_jsonb(t) - ARRAY[{literals}]::TEXT[]")
+    crate::catalog::shared::table_source::exact_row_json(&format!("to_jsonb(t) - ARRAY[{literals}]::TEXT[]"))
 }
 
 fn build_filter_condition(

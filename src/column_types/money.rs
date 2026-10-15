@@ -1,6 +1,6 @@
 use common::proto::komp_ac::table_definition::MoneyRounding;
 use rust_decimal::Decimal;
-use rusty_money::{Exchange, ExchangeRate, Money, Round, iso};
+use rusty_money::{Money, Round, iso};
 use tonic::Status;
 
 /// The canonical decimal parser and currency validator live in `common` so the
@@ -11,8 +11,28 @@ pub use common::money::require_iso_currency_code;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IsoMoney(Money<'static, iso::Currency>);
 
-pub type IsoExchange = Exchange<'static, iso::Currency>;
-pub type IsoExchangeRate = ExchangeRate<'static, iso::Currency>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IsoExchangeRate {
+    from: &'static iso::Currency,
+    to: &'static iso::Currency,
+    rate: Decimal,
+}
+impl IsoExchangeRate {
+    pub fn new(from: &'static iso::Currency, to: &'static iso::Currency, rate: Decimal) -> Result<Self, String> {
+        if from == to || rate <= Decimal::ZERO { return Err("Invalid exchange currencies or rate".into()); }
+        Ok(Self { from, to, rate })
+    }
+}
+
+#[derive(Default)]
+pub struct IsoExchange(std::collections::BTreeMap<(&'static str, &'static str), IsoExchangeRate>);
+impl IsoExchange {
+    pub fn new() -> Self { Self::default() }
+    pub fn set_rate(&mut self, rate: &IsoExchangeRate) { self.0.insert((rate.from.iso_alpha_code, rate.to.iso_alpha_code), *rate); }
+    pub fn get_rate(&self, from: &iso::Currency, to: &iso::Currency) -> Option<IsoExchangeRate> {
+        self.0.get(&(from.iso_alpha_code, to.iso_alpha_code)).copied()
+    }
+}
 
 impl IsoMoney {
     pub fn from_decimal(amount: Decimal, currency: &'static iso::Currency) -> Self {
@@ -30,38 +50,48 @@ impl IsoMoney {
         Self(self.0.round(digits, strategy))
     }
     pub fn add(&self, other: Self) -> Result<Self, String> {
-        self.0.add(other.0).map(Self).map_err(|error| error.to_string())
+        MoneyCalculation::from(*self).add(other.into())?.finish(MoneyRounding::None)
     }
     pub fn sub(&self, other: Self) -> Result<Self, String> {
-        self.0.sub(other.0).map(Self).map_err(|error| error.to_string())
+        MoneyCalculation::from(*self).sub(other.into())?.finish(MoneyRounding::None)
     }
     pub fn mul(&self, scalar: Decimal) -> Result<Self, String> {
-        self.0.mul(scalar).map(Self).map_err(|error| error.to_string())
+        MoneyCalculation::from(*self).mul(scalar)?.finish(MoneyRounding::None)
     }
     pub fn div(&self, scalar: Decimal) -> Result<Self, String> {
-        self.0.div(scalar).map(Self).map_err(|error| error.to_string())
+        MoneyCalculation::from(*self).div(scalar)?.finish(MoneyRounding::None)
     }
     pub fn compare(&self, other: &Self) -> Result<std::cmp::Ordering, String> {
         self.0.compare(&other.0).map_err(|error| error.to_string())
     }
 
     pub fn split(&self, count: u32) -> Result<Vec<Self>, String> {
-        self.0.split(count).map(|parts| parts.into_iter().map(Self).collect())
-            .map_err(|error| error.to_string())
+        if count == 0 || count > 1_000_000 { return Err("Invalid money split count".into()); }
+        self.allocate(vec![1; count as usize])
     }
 
     pub fn allocate(&self, shares: Vec<u32>) -> Result<Vec<Self>, String> {
-        self.0.allocate(shares).map(|parts| parts.into_iter().map(Self).collect())
-            .map_err(|error| error.to_string())
+        if shares.is_empty() || shares.len() > 1_000_000 { return Err("Invalid money allocation count".into()); }
+        self.allocate_decimal(&shares.into_iter().map(Decimal::from).collect::<Vec<_>>())
     }
 
-    /// Applies a native decimal exchange rate without implicit currency rounding.
+    pub fn allocate_decimal(&self, shares: &[Decimal]) -> Result<Vec<Self>, String> {
+        if shares.is_empty() || shares.len() > 1_000_000 { return Err("Invalid money allocation count".into()); }
+        self.allocate_ratios(&shares.iter().map(|value| super::money_calculation::MoneyRatio::from_decimal(*value)).collect::<Vec<_>>())
+    }
+
+    pub(crate) fn allocate_ratios(&self, shares: &[super::money_calculation::MoneyRatio]) -> Result<Vec<Self>, String> {
+        super::money_calculation::allocate(*self, shares)
+    }
+
     pub fn convert_with_rate(&self, rate: &IsoExchangeRate) -> Result<Self, String> {
-        rate.convert(&self.0).map(Self).map_err(|error| error.to_string())
+        MoneyCalculation::convert(*self, rate.from, rate.to, rate.rate, Decimal::ONE)?.finish(MoneyRounding::None)
     }
 
     pub fn exchange_to(&self, target: &'static iso::Currency, exchange: &IsoExchange) -> Result<Self, String> {
-        self.0.exchange_to(target, exchange).map(Self).map_err(|error| error.to_string())
+        if self.currency() == target { return Ok(*self); }
+        let rate = exchange.get_rate(self.currency(), target).ok_or("Missing direct exchange rate")?;
+        self.convert_with_rate(&rate)
     }
 
     pub fn eq(&self, other: &Self) -> Result<bool, String> { self.0.eq(&other.0).map_err(|e| e.to_string()) }
@@ -185,8 +215,8 @@ mod tests {
     }
 
     #[test]
-    fn native_money_allocation_follows_currency_flooring_and_invalid_weights() {
-        for (currency, amount, floored) in [
+    fn money_allocation_rejects_fractional_minor_units_and_invalid_weights() {
+        for (currency, amount, _) in [
             ("EUR", dec!(0.015), dec!(0.01)),
             ("EUR", dec!(-0.015), dec!(-0.02)),
             ("JPY", dec!(0.5), dec!(0)),
@@ -195,9 +225,8 @@ mod tests {
             ("KWD", dec!(-0.0005), dec!(-0.001)),
         ] {
             let money = money_from_decimal(amount, currency).unwrap();
-            for parts in [money.split(2).unwrap(), money.allocate(vec![1, 1]).unwrap()] {
-                assert_eq!(parts.iter().map(|part| *part.amount()).sum::<Decimal>(), floored);
-            }
+            assert!(money.split(2).is_err());
+            assert!(money.allocate(vec![1, 1]).is_err());
         }
         let cent = money_from_decimal(dec!(0.01), "EUR").unwrap();
         assert!(cent.split(0).is_err());
@@ -387,10 +416,9 @@ mod tests {
     }
 
     #[test]
-    fn repeating_division_uses_native_decimal_precision_and_explicit_currency_rounding() {
+    fn repeating_division_requires_an_explicit_rounding_boundary() {
         let ten = IsoMoney::from_decimal(dec!(10), iso::EUR);
-        let native = Money::from_decimal(dec!(10), iso::EUR).div(dec!(3)).unwrap();
-        assert_eq!(*divide_money(ten, dec!(3)).unwrap().amount(), *native.amount());
+        assert!(divide_money(ten, dec!(3)).is_err());
         let result = MoneyCalculation::from(ten).div(dec!(3)).unwrap()
             .finish(MoneyRounding::HalfUp).unwrap();
         assert_eq!(*result.amount(), dec!(3.33));

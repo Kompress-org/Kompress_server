@@ -4,7 +4,7 @@ use rust_decimal::Decimal;
 use tonic::Status;
 
 use crate::column_types::money::{parse_decimal_exact, require_iso_currency_code};
-use crate::column_types::money::{IsoExchangeRate, IsoMoney, money_from_decimal, round_money};
+use crate::column_types::money::{IsoMoney, MoneyCalculation, money_from_decimal, round_money};
 use crate::column_types::money_calculation::exact_add;
 
 pub(super) trait StoredChoice: Sized + Copy {
@@ -128,9 +128,8 @@ pub(super) fn converted(amount: Decimal, currency: &str, rate: Decimal) -> Resul
         if rate != Decimal::ONE { return Err(Status::invalid_argument("The exchange rate for EUR must be one")); }
         source
     } else {
-        let rate = IsoExchangeRate::new(source.currency(), rusty_money::iso::EUR, rate)
-            .map_err(|error| Status::invalid_argument(error.to_string()))?;
-        source.convert_with_rate(&rate).map_err(Status::out_of_range)?
+        MoneyCalculation::convert(source, source.currency(), rusty_money::iso::EUR, rate, Decimal::ONE)
+            .and_then(|value| value.finish(common::money::MoneyRounding::HalfUp)).map_err(Status::out_of_range)?
     };
     Ok(*round_money(converted, common::proto::komp_ac::table_definition::MoneyRounding::HalfUp).amount())
 }

@@ -162,15 +162,12 @@ mod tests {
 
     #[test]
     fn money_arithmetic_reports_invalid_results_without_panicking() {
-        assert!(
-            money_add(
-                script_money(Decimal::MAX, "EUR"),
-                script_money(Decimal::ONE, "EUR"),
-            )
-            .is_err()
-        );
-        assert!(money_mul(script_money(Decimal::MAX, "EUR"), "2".to_string()).is_err());
-        assert!(money_div(script_money(Decimal::MAX, "EUR"), "0.1".to_string()).is_err());
+        let large = money_add(script_money(Decimal::MAX, "EUR"), script_money(Decimal::ONE, "EUR")).unwrap();
+        assert!(money_amount(large, "EUR".to_owned()).is_err());
+        let large = money_mul(script_money(Decimal::MAX, "EUR"), "2".to_owned()).unwrap();
+        assert!(money_amount(large, "EUR".to_owned()).is_err());
+        let large = money_div(script_money(Decimal::MAX, "EUR"), "0.1".to_owned()).unwrap();
+        assert!(money_amount(large, "EUR".to_owned()).is_err());
         assert!(money_div(script_money(dec!(10), "EUR"), "0".to_string()).is_err());
     }
 

@@ -219,8 +219,9 @@ fn difference(due: Decimal, paid: Option<Decimal>, method: PaymentMethod, increm
         || !paid.eq(&paid.round(2, rusty_money::Round::HalfUp)).map_err(Status::invalid_argument)? {
         return Err(Status::invalid_argument("Cash settlement amounts must be whole cents"));
     }
-    let rounded = due.div(increment).map_err(Status::out_of_range)?
-        .round(0, rusty_money::Round::HalfUp).mul(increment).map_err(Status::out_of_range)?;
+    let rounded = crate::column_types::money::MoneyCalculation::from(due).div(increment)
+        .and_then(|value| value.round_digits(0)).and_then(|value| value.mul(increment))
+        .and_then(|value| value.finish(common::money::MoneyRounding::None)).map_err(Status::out_of_range)?;
     let adjustment = rounded.sub(due).map_err(Status::out_of_range)?;
     if !paid.eq(&rounded).map_err(Status::out_of_range)? || adjustment.is_zero() { return Ok(None); }
     Ok(Some(*adjustment.amount()))

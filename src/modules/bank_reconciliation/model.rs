@@ -199,10 +199,8 @@ mod tests {
         assert!(sum("EUR", [Decimal::MAX, Decimal::ONE]).is_err());
         assert!(sum("AAA", [Decimal::ONE]).is_err());
         assert!(subtract("AAA", Decimal::ONE, Decimal::ZERO).is_err());
-        let maximum = rusty_money::Money::from_decimal(Decimal::MAX, rusty_money::iso::EUR);
-        let fraction = rusty_money::Money::from_decimal(decimal("0.1").unwrap(), rusty_money::iso::EUR);
-        assert_eq!(sum("EUR", [Decimal::MAX, *fraction.amount()]).unwrap(), *maximum.add(fraction).unwrap().amount());
-        assert_eq!(subtract("EUR", Decimal::MAX, *fraction.amount()).unwrap(), *maximum.sub(fraction).unwrap().amount());
+        assert!(sum("EUR", [Decimal::MAX, decimal("0.1").unwrap()]).is_err());
+        assert!(subtract("EUR", Decimal::MAX, decimal("0.1").unwrap()).is_err());
         assert_eq!(
             sum("EUR", [decimal("7922816251426433759354395033.5").unwrap(); 2]).unwrap(),
             decimal("15845632502852867518708790067").unwrap()

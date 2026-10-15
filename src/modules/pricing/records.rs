@@ -18,22 +18,23 @@ pub(super) async fn read(
     let source = table_source::load(&mut *connection, table_id).await?;
     let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut *connection, table_id, &[])
         .await.map_err(crate::error::internal)?;
+    let extra = crate::tables_data::source_extra_columns(&mut *connection, table_id).await?;
     let query = format!(
-        "SELECT {}, archive.snapshot AS archived_snapshot, current_row.version AS current_version
+        "SELECT {}, {} AS archived_snapshot, current_row.version AS current_version
          FROM {} current_row
          LEFT JOIN table_row_archives archive ON archive.table_definition_id = $1
            AND archive.source_row_id = current_row.id AND archive.version_number = $3
          WHERE current_row.id = $2
            AND (($3::BIGINT IS NULL AND current_row.deleted = FALSE)
                 OR ($3 IS NOT NULL AND (current_row.version = $3 OR archive.id IS NOT NULL)))",
-        crate::tables_data::source_string_select(&columns, "current_row"), source.read_sql(),
+        crate::tables_data::source_string_select(&columns, &extra, "current_row"), table_source::exact_row_json("archive.snapshot"), source.read_sql(),
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(query)).bind(table_id).bind(row_id).bind(version)
         .fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-67e319aa1d49"))?;
     let current_version: i64 = row.try_get("current_version").map_err(crate::error::internal)?;
     let values = if version.is_none_or(|version| version == current_version) {
-        let row = crate::tables_data::source_row_strings(&row, &columns)?;
+        let row = crate::tables_data::source_row_strings(&row, &columns, &extra)?;
         if row.get("deleted").is_some_and(|value| value == "true") {
             return Err(crate::i18n::status(tonic::Code::NotFound, "server-2f259ec72964"));
         }

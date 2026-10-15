@@ -502,7 +502,7 @@ pub(super) async fn history(
     let schema = profile(&mut connection, &input.profile_name).await?;
     let rows = sqlx::query(
         "SELECT decision.id, decision.binding_id, binding.price_column_id, decision.sale_revision,
-                decision.origin, decision.accepted_amount::TEXT, decision.currency, decision.reason,
+                decision.origin, decision.accepted_amount, decision.currency, decision.reason,
                 decision.evidence, decision.created_at, decision.selected_by::TEXT
          FROM pricing_decisions decision
          JOIN pricing_bindings binding ON binding.id = decision.binding_id AND binding.schema_id = decision.schema_id
@@ -528,6 +528,7 @@ pub(super) async fn history(
             model::PriceOrigin::Manual => api::PriceOrigin::Manual,
             model::PriceOrigin::Retained => api::PriceOrigin::Retained,
         };
+        let accepted = crate::column_types::stored_money::read_money_pair(&row, "accepted_amount", "currency")?;
         decisions.push(api::PricingDecision {
             id: row.try_get("id").map_err(crate::error::internal)?,
             binding_id: row.try_get("binding_id").map_err(crate::error::internal)?,
@@ -539,10 +540,8 @@ pub(super) async fn history(
                 .map_err(crate::error::internal)?,
             origin: origin as i32,
             accepted_price: Some(api::MoneyAmount {
-                amount: row
-                    .try_get("accepted_amount")
-                    .map_err(crate::error::internal)?,
-                currency: row.try_get("currency").map_err(crate::error::internal)?,
+                amount: accepted.amount().to_string(),
+                currency: accepted.currency().iso_alpha_code.to_owned(),
             }),
             suggested_price: suggested_money(&evidence.quote),
             reason: row

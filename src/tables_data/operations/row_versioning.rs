@@ -50,17 +50,23 @@ pub async fn archive_table_data(
     let scope = source.scope_predicate();
     let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut *tx, target.table_definition_id, &[])
         .await.map_err(row_error)?;
-    let typed_fields = crate::tables_data::source_string_select(&columns, "current_row");
-    let mut json_fields = vec!["'id', current_row.id".to_owned(), "'deleted', current_row.deleted".to_owned(),
-        "'row_revision', current_row.row_revision".to_owned(), "'version', current_row.version".to_owned()];
+    let extra = crate::tables_data::source_extra_columns(&mut *tx, target.table_definition_id).await?;
+    let typed_fields = crate::tables_data::source_string_select(&columns, &extra, "current_row");
+    let mut json_fields = vec!["('id', to_jsonb(current_row.id))".to_owned(), "('deleted', to_jsonb(current_row.deleted))".to_owned(),
+        "('row_revision', to_jsonb(current_row.row_revision))".to_owned(), "('version', to_jsonb(current_row.version))".to_owned()];
     for column in &columns {
         if common::system_column::is_internal_column(&column.physical_name)
             || crate::column_types::temporal::TemporalType::parse(&column.field_type).is_ok() { continue; }
-        json_fields.push(format!("'{}', current_row.{}", column.physical_name.replace("'", "''"), quote(&column.physical_name)));
+        let numeric = crate::table_definition::models::map_field_type(&column.field_type)?.starts_with("NUMERIC");
+        json_fields.push(format!("('{}', to_jsonb(current_row.{}{}))", column.physical_name.replace("'", "''"), quote(&column.physical_name),
+            if numeric { "::TEXT" } else { "" }));
+    }
+    for name in &extra {
+        json_fields.push(format!("('{}', to_jsonb(current_row.{}))", name.replace("'", "''"), quote(name)));
     }
     let json_fields = json_fields.join(", ");
     let snapshot_sql = format!(
-        "SELECT jsonb_build_object({json_fields}) AS snapshot, {typed_fields} FROM {qualified_table} current_row \
+        "SELECT (SELECT jsonb_object_agg(value.name, value.data) FROM (VALUES {json_fields}) AS value(name, data)) AS snapshot, {typed_fields} FROM {qualified_table} current_row \
          WHERE id = $1 AND deleted = FALSE AND {scope} FOR UPDATE"
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(snapshot_sql))
@@ -75,11 +81,12 @@ pub async fn archive_table_data(
     }
     let version = row.try_get::<String, _>("version").map_err(row_error)?.parse::<i64>().map_err(crate::error::internal)?;
     let mut snapshot: Value = row.try_get("snapshot").map_err(row_error)?;
-    let typed = crate::tables_data::source_row_strings(&row, &columns)?;
+    let typed = crate::tables_data::source_row_strings(&row, &columns, &extra)?;
     let values = snapshot.as_object_mut().ok_or_else(|| crate::error::internal("Archive snapshot is not a row"))?;
     for column in &columns {
-        if crate::column_types::temporal::TemporalType::parse(&column.field_type).is_ok() {
-            let text = typed.get(&column.physical_name).ok_or_else(|| crate::error::internal("Missing archived temporal column"))?;
+        if crate::column_types::temporal::TemporalType::parse(&column.field_type).is_ok()
+            || crate::table_definition::models::map_field_type(&column.field_type)?.starts_with("NUMERIC") {
+            let text = typed.get(&column.physical_name).ok_or_else(|| crate::error::internal("Missing archived typed column"))?;
             values.insert(column.physical_name.clone(), if text.is_empty() { Value::Null } else { Value::String(text.clone()) });
         }
     }

@@ -146,3 +146,10 @@ impl TableSource {
 pub(crate) fn quote(identifier: &str) -> String {
     format!("\"{}\"", identifier.replace('"', "\"\""))
 }
+
+
+/// Preserve exact top-level JSON numbers before serde_json can decode them as floats.
+pub(crate) fn exact_row_json(expression: &str) -> String {
+    format!("(SELECT jsonb_object_agg(field.key, CASE WHEN jsonb_typeof(field.value) = 'number' \
+             THEN to_jsonb(field.value::TEXT) ELSE field.value END) FROM jsonb_each({expression}) field)")
+}

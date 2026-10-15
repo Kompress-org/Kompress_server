@@ -30,7 +30,7 @@ pub(crate) async fn read_column_quantity(
         &[(physical.to_owned(), crate::tables_data::SourceFieldKind::Text)]).await?;
     if source.deleted { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9fd825e876b5")); }
     match source.fields.get(physical).and_then(|value| value.as_ref()) {
-        Some(crate::tables_data::SourceFieldValue::Text(value)) => value.parse::<rust_decimal::Decimal>()
+        Some(crate::tables_data::SourceFieldValue::Text(value)) => crate::column_types::money::parse_decimal_exact(value)
             .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-186d41addc8e")),
         _ => Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-6a051de8e9ba")),
     }

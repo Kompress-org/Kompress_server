@@ -93,3 +93,63 @@ Using your existing server package/features/profile/target configuration, run:
 
 The arithmetic stress oracle now uses integer coefficients rather than comparing
 against the same Decimal arithmetic implementation under test.
+
+
+## Centralization audit — 2026-10-12
+
+The central `IsoMoney` operations now finish through the rational calculation
+core with no implicit rounding. `MoneyCalculation` retains exact intermediate
+fractions, including direct quote ratios, until the explicit finish boundary.
+Currency checks also apply when comparing fractions. Native exchange-rate
+objects no longer provide an alternate arithmetic implementation.
+
+Allocation accepts exact Decimal or rational weights. It requires whole currency
+minor units, apportions those units using integer arithmetic and distributes the
+remaining units in stable input order. Negative allocations preserve the sign
+and the original total. Fractional minor units and unrepresentable results fail
+explicitly. Allocation is limited to one million recipients. Inventory and
+carry-forward no longer rescale weights or squeeze them into u32 values.
+
+Carry-forward shares remain exact even for fixed fractions such as 1/3.
+Their private storage column is now TEXT, preserving a canonical decimal when
+representable or a numerator/denominator otherwise. The API's existing share
+string carries that exact representation; the GUI displays it as text.
+The accounting module migration converts existing numeric shares to text.
+
+Carry-forward numeric reads use the strict decoder, and denomination quantities
+use the paired money reader. Pricing history reads validate amount and currency
+together. E-shop and quantity-column parsing use the shared exact parser.
+
+Automatic single-entry closing valuation uses the central conversion result,
+including its selected rounding, instead of reconstructing an approximate rate.
+An exactly representable scalar rate is retained in its existing field; otherwise
+that field is absent and the exact provider units remain in the structured
+evidence. Closing checks reconstruct the value from those units through the
+same core. Manual rates also use the rational conversion and one final rounding.
+
+Typed source-row reads preserve internal link-version columns. Numeric archive
+fields are serialized as strings after strict decoding. Pricing archive reads
+and live/archived search JSON convert top-level numeric values to exact strings
+in PostgreSQL before serde_json sees them, preventing a float conversion at that
+boundary. Nested application JSON remains application data, not typed money.
+
+The source audit covered posting, financial reports, account tracking, quantity
+ledger contributions, script inputs/outputs and aggregates, pricing, bank
+reconciliation, single-entry accounting, FX, inventory valuation, allocation,
+archives and search. Generic quantity and FX-unit scalars remain Decimal; their
+presence alone is not a monetary bypass. Ad-hoc analytics remains outside the
+money contract, as previously requested.
+
+Six new artifact-free architecture tests pass via
+`python3 tests/money_architecture.py`. They guard native money ownership, direct
+numeric decoding, exact parsing, shared currency lookup and rescaling boundaries.
+These source guards are deliberately narrower than a proof of correctness.
+
+Rust builds/tests and database migrations have not been run: the repository
+forbids uncertain cache reuse. Using the existing cached configuration, verify
+`column_types::money`, `column_types::money_calculation`, `stored_decimal`,
+`stored_money`, script money, direct quotes, account tracking, journal balance,
+carry-forward, inventory allocation, cash rounding and single-entry closing.
+Include archive/link-version and structured/full-text search regressions with
+amounts beyond f64 precision. Apply and verify both new migrations in the normal
+migration lifecycle, including profiles without the accounting module.
