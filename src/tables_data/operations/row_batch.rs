@@ -6,6 +6,9 @@ use uuid::Uuid;
 
 use crate::capabilities::RowOptions;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
+use crate::tables_data::retry::{
+    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
+};
 
 use super::delete_table_data::delete_row_in_transaction;
 use super::link_display::LinkDisplayCache;
@@ -14,9 +17,10 @@ use super::put_table_data::update_row_in_transaction;
 
 /// Record writes that commit together in one serializable transaction. Each
 /// write takes the ordinary table-data path and row hooks with the batch's
-/// module options. `commit` runs the modules' `rows_written` checks for those
-/// options, commits and then notifies the search indexer. Dropping the batch
-/// rolls every write back.
+/// module options. `run` drives the batch: it runs the modules' `rows_written`
+/// checks for those options, commits, notifies the search indexer and retries
+/// the whole attempt on serialization conflicts. A failed attempt rolls every
+/// write back.
 pub(crate) struct RowBatch<'a> {
     pool: &'a PgPool,
     indexer: &'a mpsc::Sender<IndexCommand>,
@@ -27,7 +31,42 @@ pub(crate) struct RowBatch<'a> {
 }
 
 impl<'a> RowBatch<'a> {
-    pub(crate) async fn begin(
+    /// Runs `work` in a fresh batch and commits it, retrying on serialization
+    /// conflicts. Every attempt gets new options from `options`, so state the
+    /// row hooks collect never carries into a retry; `options` must build new
+    /// values and never return clones of existing ones. `work` runs again on
+    /// each attempt, so it must keep its effects inside the batch transaction.
+    pub(crate) async fn run<T>(
+        pool: &'a PgPool,
+        indexer: &'a mpsc::Sender<IndexCommand>,
+        options: impl Fn() -> RowOptions,
+        mut work: impl AsyncFnMut(&mut RowBatch<'a>) -> Result<T, Status>,
+    ) -> Result<T, Status> {
+        for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
+            let result = async {
+                let mut batch = Self::begin(pool, indexer, options()).await?;
+                let value = work(&mut batch).await?;
+                batch.commit().await?;
+                Ok(value)
+            }
+            .await;
+            match result {
+                Err(status)
+                    if attempt < TRANSACTION_MAX_ATTEMPTS
+                        && is_retryable_transaction_failure(&status) =>
+                {
+                    tracing::warn!(attempt, "Retrying row batch transaction");
+                    wait_before_transaction_retry(attempt).await;
+                }
+                result => return result,
+            }
+        }
+        Err(crate::error::internal(
+            "Serializable row batch retry loop exhausted",
+        ))
+    }
+
+    async fn begin(
         pool: &'a PgPool,
         indexer: &'a mpsc::Sender<IndexCommand>,
         options: RowOptions,
@@ -126,7 +165,7 @@ impl<'a> RowBatch<'a> {
         Ok(())
     }
 
-    pub(crate) async fn commit(mut self) -> Result<(), Status> {
+    async fn commit(mut self) -> Result<(), Status> {
         self.options.values().rows_written(&mut self.tx).await?;
         self.tx.commit().await.map_err(crate::error::internal)?;
         for command in self.written {

@@ -16,9 +16,6 @@ use crate::tables_data::grpc::UserTablePreferences;
 use crate::tables_data::operations::computed_value::ComputedValues;
 use crate::tables_data::operations::post_table_data::{IncomingRow, TransactionalInsert};
 use crate::tables_data::operations::row_batch::RowBatch;
-use crate::tables_data::retry::{
-    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
-};
 use tonic::Status;
 
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
@@ -27,7 +24,13 @@ use super::{bindings, model, storage, tables};
 
 /// Row options of the bank editor's save. Row hooks only record the bindings
 /// such writes touch, and `rows_written` checks, revises and audits each of
-/// them once before commit. Create one per transaction attempt.
+/// them once before commit. `RowBatch::run` creates one per attempt.
+///
+/// Unlike other module options, this one changes during the write, so it must
+/// never be reused across attempts. If another module starts using
+/// `RowBatch`, replace it by passing the written rows to `rows_written`. Those
+/// rows must then also carry the previous binding of a moved source, which
+/// today only the source hook sees.
 #[derive(Default)]
 pub(crate) struct Deferred {
     bindings: Mutex<BTreeMap<(i64, i64), Uuid>>,
@@ -448,6 +451,7 @@ async fn source_record(
     ]).await
 }
 
+/// Saves the binding and its sources in one batch and returns the binding id.
 pub(super) async fn save_batch(
     pool: &PgPool,
     indexer: &mpsc::Sender<IndexCommand>,
@@ -456,41 +460,27 @@ pub(super) async fn save_batch(
     actor: Uuid,
     draft: api::Binding,
     affected_profiles: &[String],
-) -> Result<api::Binding, Status> {
+) -> Result<i64, Status> {
     validate_batch_sources(&draft)?;
     let preferences = crate::tables_data::grpc::load_user_table_preferences(pool, actor).await?;
-    for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
-        let result = save_batch_attempt(
-            pool, indexer, profile, role, actor, &draft, affected_profiles, &preferences,
-        ).await;
-        match result {
-            Err(status)
-                if attempt < TRANSACTION_MAX_ATTEMPTS
-                    && is_retryable_transaction_failure(&status) =>
-            {
-                tracing::warn!(attempt, "Retrying bank configuration transaction");
-                wait_before_transaction_retry(attempt).await;
-            }
-            result => return result,
-        }
-    }
-    Err(crate::error::internal(
-        "Serializable bank configuration retry loop exhausted",
-    ))
+    RowBatch::run(pool, indexer, batch_options, async |batch| {
+        save_batch_attempt(
+            pool, batch, profile, role, actor, &draft, affected_profiles, &preferences,
+        ).await
+    }).await
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn save_batch_attempt(
     pool: &PgPool,
-    indexer: &mpsc::Sender<IndexCommand>,
+    batch: &mut RowBatch<'_>,
     profile: &str,
     role: &str,
     actor: Uuid,
     draft: &api::Binding,
     affected_profiles: &[String],
     preferences: &UserTablePreferences,
-) -> Result<api::Binding, Status> {
-    let mut batch = RowBatch::begin(pool, indexer, batch_options()).await?;
+) -> Result<i64, Status> {
     let schema = storage::profile(batch.connection(), profile).await?;
     storage::lock(batch.connection(), schema).await?;
     let previous = if draft.id.is_empty() {
@@ -581,10 +571,7 @@ async fn save_batch_attempt(
     // read every table the binding uses.
     let saved = storage::binding(batch.connection(), schema, &id.to_string()).await?;
     bindings::authorize_tables(batch.connection(), schema, role, &saved).await?;
-    batch.commit().await?;
-    // The commit checks and revises the binding, so it is read afterwards.
-    let mut connection = pool.acquire().await.map_err(crate::error::internal)?;
-    storage::binding(&mut connection, schema, &id.to_string()).await
+    Ok(id)
 }
 
 

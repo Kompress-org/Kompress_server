@@ -94,7 +94,7 @@ impl BankReconciliation for BankReconciliationService {
     async fn save_configuration(
         &self,
         request: Request<api::SaveConfigurationRequest>,
-    ) -> Result<Response<api::Binding>, Status> {
+    ) -> Result<Response<api::SaveConfigurationResponse>, Status> {
         let input = request.get_ref();
         let binding = input.binding.as_ref().ok_or_else(|| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-a2821cd70cb9")
@@ -108,11 +108,11 @@ impl BankReconciliation for BankReconciliationService {
                 &self.db_pool, &role, &input.profile_name, "bank_binding_sources", action,
             ).await?;
         }
-        let result = configuration::save_batch(
+        let id = configuration::save_batch(
             &self.db_pool, &self.indexer_tx, &input.profile_name, &role, actor,
             binding.clone(), &input.expected_affected_profiles,
         ).await?;
-        Ok(Response::new(result))
+        Ok(Response::new(api::SaveConfigurationResponse { binding_id: id.to_string() }))
     }
 
     async fn get_workspace(

@@ -26,8 +26,10 @@ use crate::modules::xml::XmlCapability;
 
 use std::sync::Arc;
 
-/// Immutable options can be shared across transaction retries. The fingerprint
-/// participates in the record operation's idempotency hash.
+/// Module options of a record write. Clones share the module values. Most are
+/// fixed settings, but the bank's `Deferred` collects state while the rows are
+/// written, so options are built fresh for every transaction attempt. The
+/// fingerprint participates in the record operation's idempotency hash.
 #[derive(Clone, Debug)]
 pub(crate) struct RowOptions {
     values: Arc<super::ModuleRowOptions>,
