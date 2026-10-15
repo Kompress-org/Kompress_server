@@ -100,9 +100,9 @@ impl ConnectionManagement for ConnectionManagementService {
                             device_label: label,
                             kind,
                             client_version: version,
-                            created_at_unix_seconds: created.to_jiff().as_second(),
-                            last_activity_at_unix_seconds: activity.to_jiff().as_second(),
-                            expires_at_unix_seconds: expires.to_jiff().as_second(),
+                            created_at: created.to_jiff().to_string(),
+                            last_activity_at: activity.to_jiff().to_string(),
+                            expires_at: expires.to_jiff().to_string(),
                             current: id == session,
                             revoked,
                         }

@@ -134,9 +134,10 @@ async fn authorize<T>(pool: &PgPool, request: &Request<T>) -> Result<(), Status>
 }
 
 fn parse_filters(payload: &ListInternalErrorsRequest) -> Result<Filters, Status> {
-    if payload.occurred_from_unix_seconds != 0
-        && payload.occurred_to_unix_seconds != 0
-        && payload.occurred_from_unix_seconds > payload.occurred_to_unix_seconds
+    let occurred_from = parse_timestamp(&payload.occurred_from, "server-fdefae897a84")?;
+    let occurred_to = parse_timestamp(&payload.occurred_to, "server-f8053ae5fa9a")?;
+    if let (Some(from), Some(to)) = (occurred_from, occurred_to)
+        && from > to
     {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
@@ -148,25 +149,23 @@ fn parse_filters(payload: &ListInternalErrorsRequest) -> Result<Filters, Status>
         user_id: parse_uuid(&payload.user_id, "user_id")?,
         username: payload.username.trim().to_string(),
         grpc_method: payload.grpc_method.trim().to_string(),
-        occurred_from: (payload.occurred_from_unix_seconds != 0)
-            .then(|| {
-                Timestamp::from_second(payload.occurred_from_unix_seconds)
-                    .map(jiff_sqlx::Timestamp::from)
-                    .map_err(|_| {
-                        crate::i18n::status(tonic::Code::InvalidArgument, "server-fdefae897a84")
-                    })
-            })
-            .transpose()?,
-        occurred_to: (payload.occurred_to_unix_seconds != 0)
-            .then(|| {
-                Timestamp::from_second(payload.occurred_to_unix_seconds)
-                    .map(jiff_sqlx::Timestamp::from)
-                    .map_err(|_| {
-                        crate::i18n::status(tonic::Code::InvalidArgument, "server-f8053ae5fa9a")
-                    })
-            })
-            .transpose()?,
+        occurred_from: occurred_from.map(jiff_sqlx::Timestamp::from),
+        occurred_to: occurred_to.map(jiff_sqlx::Timestamp::from),
     })
+}
+
+fn parse_timestamp(
+    value: &Option<String>,
+    invalid: &'static str,
+) -> Result<Option<Timestamp>, Status> {
+    value
+        .as_deref()
+        .map(|value| {
+            value
+                .parse::<Timestamp>()
+                .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, invalid))
+        })
+        .transpose()
 }
 
 fn parse_uuid(value: &str, field: &str) -> Result<Option<Uuid>, Status> {
@@ -220,14 +219,13 @@ fn database_error(error: sqlx::Error) -> Status {
 
 impl From<InternalErrorRow> for InternalError {
     fn from(row: InternalErrorRow) -> Self {
-        let occurred_at_unix_milliseconds = row.occurred_at.to_jiff().as_millisecond();
         Self {
             reference_id: row.reference_id.to_string(),
             user_id: row.user_id.map_or_else(String::new, |id| id.to_string()),
             username: row.username.unwrap_or_default(),
             grpc_method: row.grpc_method.unwrap_or_default(),
             detail: row.detail,
-            occurred_at_unix_milliseconds,
+            occurred_at: row.occurred_at.to_jiff().to_string(),
         }
     }
 }
@@ -238,14 +236,14 @@ mod tests {
 
     #[test]
     fn timestamp_filter_boundaries_are_validated_before_querying() {
-        for value in [i64::MIN, i64::MAX] {
+        for value in ["", "1700000000", "2026-10-15", "2026-10-15T12:00:00"] {
             for payload in [
                 ListInternalErrorsRequest {
-                    occurred_from_unix_seconds: value,
+                    occurred_from: Some(value.to_string()),
                     ..Default::default()
                 },
                 ListInternalErrorsRequest {
-                    occurred_to_unix_seconds: value,
+                    occurred_to: Some(value.to_string()),
                     ..Default::default()
                 },
             ] {
@@ -256,19 +254,25 @@ mod tests {
             }
         }
         let filters = parse_filters(&ListInternalErrorsRequest {
-            occurred_from_unix_seconds: -1,
-            occurred_to_unix_seconds: 1,
+            occurred_from: Some("1969-12-31T23:59:59Z".to_string()),
+            occurred_to: Some("1970-01-01T01:00:01+01:00".to_string()),
             ..Default::default()
         })
         .unwrap();
         assert_eq!(filters.occurred_from.unwrap().to_jiff().as_second(), -1);
         assert_eq!(filters.occurred_to.unwrap().to_jiff().as_second(), 1);
+        let reversed = parse_filters(&ListInternalErrorsRequest {
+            occurred_from: Some("1970-01-01T00:00:01Z".to_string()),
+            occurred_to: Some("1970-01-01T00:00:00Z".to_string()),
+            ..Default::default()
+        });
+        assert_eq!(reversed.unwrap_err().code(), tonic::Code::InvalidArgument);
         let empty = parse_filters(&ListInternalErrorsRequest::default()).unwrap();
         assert!(empty.occurred_from.is_none() && empty.occurred_to.is_none());
     }
 
     #[test]
-    fn diagnostic_output_preserves_milliseconds_before_the_epoch() {
+    fn diagnostic_output_preserves_subseconds_before_the_epoch() {
         let timestamp: Timestamp = "1969-12-31T23:59:59.123456Z".parse().unwrap();
         let error = InternalError::from(InternalErrorRow {
             reference_id: Uuid::nil(),
@@ -278,6 +282,6 @@ mod tests {
             detail: String::new(),
             occurred_at: timestamp.into(),
         });
-        assert_eq!(error.occurred_at_unix_milliseconds, -876);
+        assert_eq!(error.occurred_at, "1969-12-31T23:59:59.123456Z");
     }
 }

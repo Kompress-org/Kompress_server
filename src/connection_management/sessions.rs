@@ -117,8 +117,7 @@ pub(crate) async fn issue_on(
         ACCESS_SECONDS,
     )?;
     credentials.idle_timeout_seconds = policy.idle;
-    credentials.idle_expires_at_unix_seconds =
-        policy.idle_deadline(created)?.map(|time| time.as_second());
+    credentials.idle_expires_at = policy.idle_deadline(created)?.map(|time| time.to_string());
     credentials.persistent = client.remember;
     credentials.requires_security_setup = true;
     let inserted = sqlx::query(
@@ -156,8 +155,8 @@ fn credentials(
         server_id: server.to_string(),
         access_token,
         refresh_token: refresh,
-        access_expires_at_unix_seconds: access_expires.as_second(),
-        session_expires_at_unix_seconds: expires.as_second(),
+        access_expires_at: access_expires.to_string(),
+        session_expires_at: expires.to_string(),
         ..Default::default()
     })
 }
@@ -322,9 +321,9 @@ pub async fn refresh(
         ACCESS_SECONDS,
     )?;
     response.idle_timeout_seconds = policy.idle;
-    response.idle_expires_at_unix_seconds = policy
+    response.idle_expires_at = policy
         .idle_deadline(row.last_activity_at.to_jiff())?
-        .map(|time| time.as_second());
+        .map(|time| time.to_string());
     response.persistent = row.persistent;
     response.requires_security_setup = requires_security_setup(&mut tx, user, id, epoch).await?;
     sqlx::query("INSERT INTO connection_refresh_history (token_hash, session_id) VALUES ($1, $2)")

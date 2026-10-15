@@ -7,6 +7,10 @@ use sqlx::{
 };
 use uuid::Uuid;
 
+fn at(value: &str) -> jiff::Timestamp {
+    value.parse().unwrap()
+}
+
 // This fixture connects only to the active configured database. All relations
 // are temporary and the search path excludes application schemas. No database
 // is created, no migrations are applied, and closing the pool drops the fixture.
@@ -97,7 +101,7 @@ async fn rotation_detects_replay_and_does_not_revoke_another_device() {
         .await
         .unwrap();
     assert_ne!(next.refresh_token, first.refresh_token);
-    assert!(next.session_expires_at_unix_seconds >= first.session_expires_at_unix_seconds);
+    assert!(at(&next.session_expires_at) >= at(&first.session_expires_at));
     assert!(
         sessions::refresh(&pool, id, server, &first.refresh_token)
             .await
@@ -241,18 +245,18 @@ async fn refresh_slides_unused_expiry_without_resetting_user_idle_time() {
         ..Default::default()
     };
     let issued = sessions::issue(&pool, user, 0, Some(device)).await.unwrap();
-    assert!(
-        issued.session_expires_at_unix_seconds <= sessions::after(2592000).unwrap().as_second()
-    );
+    assert!(at(&issued.session_expires_at) <= sessions::after(2592000).unwrap());
     assert!(issued.persistent);
     assert_eq!(issued.idle_timeout_seconds, Some(1800));
     let id = Uuid::parse_str(&issued.session_id).unwrap();
     let activity = sessions::now()
         .checked_sub(jiff::SignedDuration::from_secs(60))
         .unwrap();
-    let previous_expiry = issued.session_expires_at_unix_seconds - 120;
+    let previous_expiry = at(&issued.session_expires_at)
+        .checked_sub(jiff::SignedDuration::from_secs(120))
+        .unwrap();
     sqlx::query("UPDATE connection_sessions SET last_activity_at = $2, created_at = created_at - INTERVAL '120 seconds', last_refresh_at = last_refresh_at - INTERVAL '120 seconds', expires_at = $3 WHERE id = $1")
-        .bind(id).bind(activity.to_sqlx()).bind(jiff::Timestamp::from_second(previous_expiry).unwrap().to_sqlx()).execute(&pool).await.unwrap();
+        .bind(id).bind(activity.to_sqlx()).bind(previous_expiry.to_sqlx()).execute(&pool).await.unwrap();
     let next = sessions::refresh(
         &pool,
         id,
@@ -261,9 +265,9 @@ async fn refresh_slides_unused_expiry_without_resetting_user_idle_time() {
     )
     .await
     .unwrap();
-    assert!(next.session_expires_at_unix_seconds > previous_expiry);
+    assert!(at(&next.session_expires_at) > previous_expiry);
     assert_eq!(
-        next.idle_expires_at_unix_seconds,
+        next.idle_expires_at.as_deref().map(|time| at(time).as_second()),
         Some(
             activity
                 .checked_add(jiff::SignedDuration::from_secs(i64::from(

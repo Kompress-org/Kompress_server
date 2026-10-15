@@ -171,7 +171,9 @@ pub async fn login(
     Ok(Response::new(LoginResponse {
         access_token: token,
         token_type: "Bearer".to_string(),
-        expires_in: jiff::Timestamp::from_second(session.access_expires_at_unix_seconds)
+        expires_in: session
+            .access_expires_at
+            .parse::<jiff::Timestamp>()
             .map_err(crate::error::internal)?
             .duration_since(crate::connection_management::sessions::now())
             .as_secs()

@@ -536,7 +536,7 @@ impl BackupService for BackupServiceImpl {
             .map(|archive| DatabaseDumpInfo {
                 file_name: archive.file_name,
                 size_bytes: i64::try_from(archive.size_bytes).unwrap_or(i64::MAX),
-                modified_at_unix_seconds: archive.modified_at_unix_seconds,
+                modified_at: archive.modified_at.map(|time| time.to_string()),
                 readable: archive.readable,
                 permissions: archive.permissions,
                 owner: archive.owner,
@@ -643,8 +643,8 @@ impl BackupServiceImpl {
             status: OperationStatus::Running as i32,
             message: message.to_string(),
             output: String::new(),
-            started_at_unix_seconds: unix_seconds(),
-            finished_at_unix_seconds: 0,
+            started_at: jiff::Timestamp::now().to_string(),
+            finished_at: None,
             artifact_path: String::new(),
             artifact_sha256: String::new(),
         };
@@ -702,7 +702,7 @@ impl BackupServiceImpl {
             };
             let mut operations = state.operations.lock().await;
             if let Some(operation) = operations.get_mut(&operation_id) {
-                operation.finished_at_unix_seconds = unix_seconds();
+                operation.finished_at = Some(jiff::Timestamp::now().to_string());
                 match outcome {
                     Ok(outcome) if outcome.success => {
                         operation.status = OperationStatus::Succeeded as i32;
@@ -779,8 +779,4 @@ async fn run_pgbackrest(
     process::run(binary, args, &[("PGPASSWORD", password)])
         .await
         .map_err(crate::error::internal)
-}
-
-fn unix_seconds() -> i64 {
-    jiff::Timestamp::now().as_second()
 }

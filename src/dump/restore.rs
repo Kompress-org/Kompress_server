@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 pub struct DumpArchive {
     pub file_name: String,
     pub size_bytes: u64,
-    pub modified_at_unix_seconds: i64,
+    pub modified_at: Option<jiff::Timestamp>,
     pub readable: bool,
     pub permissions: String,
     pub owner: String,
@@ -59,15 +59,14 @@ pub async fn list_archives(config: &DumpConfig) -> Result<Vec<DumpArchive>, Stri
                 ],
             )
         })?;
-        let modified_at_unix_seconds = metadata
+        let modified_at = metadata
             .modified()
             .ok()
-            .and_then(|modified| jiff::Timestamp::try_from(modified).ok())
-            .map_or(0, |timestamp| timestamp.as_second());
+            .and_then(|modified| jiff::Timestamp::try_from(modified).ok());
         archives.push(DumpArchive {
             file_name,
             size_bytes: metadata.len(),
-            modified_at_unix_seconds,
+            modified_at,
             readable: tokio::fs::File::open(entry.path()).await.is_ok(),
             permissions: format!("{:04o}", metadata.permissions().mode() & 0o7777),
             owner: format!("uid {} / gid {}", metadata.uid(), metadata.gid()),
@@ -75,8 +74,8 @@ pub async fn list_archives(config: &DumpConfig) -> Result<Vec<DumpArchive>, Stri
     }
     archives.sort_by(|left, right| {
         right
-            .modified_at_unix_seconds
-            .cmp(&left.modified_at_unix_seconds)
+            .modified_at
+            .cmp(&left.modified_at)
             .then_with(|| left.file_name.cmp(&right.file_name))
     });
     Ok(archives)

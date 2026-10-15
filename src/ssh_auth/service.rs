@@ -342,19 +342,12 @@ impl SshAuth {
             keys: rows
                 .into_iter()
                 .map(
-                    |(
-                        id,
-                        label,
-                        fingerprint,
-                        created_at_unix_seconds,
-                        last_used_at_unix_seconds,
-                    )| KeyInfo {
+                    |(id, label, fingerprint, created_at, last_used_at)| KeyInfo {
                         id: id.to_string(),
                         label,
                         fingerprint,
-                        created_at_unix_seconds: created_at_unix_seconds.to_jiff().as_second(),
-                        last_used_at_unix_seconds: last_used_at_unix_seconds
-                            .map(|time| time.to_jiff().as_second()),
+                        created_at: created_at.to_jiff().to_string(),
+                        last_used_at: last_used_at.map(|time| time.to_jiff().to_string()),
                     },
                 )
                 .collect(),
