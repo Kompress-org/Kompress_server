@@ -150,7 +150,10 @@ pub(crate) struct Channel {
 }
 
 fn names(secrets: &BTreeMap<String, String>) -> std::collections::HashMap<String, String> {
-    secrets.keys().map(|name| (name.clone(), String::new())).collect()
+    secrets
+        .keys()
+        .map(|name| (name.clone(), String::new()))
+        .collect()
 }
 
 impl Channel {
@@ -192,19 +195,21 @@ async fn find_mapping_id(
     schema_id: i64,
     mapping: &str,
 ) -> Result<i64, Status> {
-    sqlx::query_scalar("SELECT id FROM xml_mappings WHERE schema_id = $1 AND lower(name) = lower($2)")
-        .bind(schema_id)
-        .bind(mapping.trim())
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(crate::error::internal)?
-        .ok_or_else(|| {
-            crate::i18n::status_args(
-                tonic::Code::NotFound,
-                "server-template-c84d1f7a2b63",
-                &[("v0", mapping.to_string())],
-            )
-        })
+    sqlx::query_scalar(
+        "SELECT id FROM xml_mappings WHERE schema_id = $1 AND lower(name) = lower($2)",
+    )
+    .bind(schema_id)
+    .bind(mapping.trim())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?
+    .ok_or_else(|| {
+        crate::i18n::status_args(
+            tonic::Code::NotFound,
+            "server-template-c84d1f7a2b63",
+            &[("v0", mapping.to_string())],
+        )
+    })
 }
 
 /// `scheme:value`, as Peppol names a participant (`0245:2020123456`).
@@ -442,7 +447,9 @@ impl DeliveryStatus {
             "rejected" => Ok(Self::Rejected),
             "failed" => Ok(Self::Failed),
             "unconfirmed" => Ok(Self::Unconfirmed),
-            other => Err(crate::error::internal(format!("unknown delivery status '{other}'"))),
+            other => Err(crate::error::internal(format!(
+                "unknown delivery status '{other}'"
+            ))),
         }
     }
 
@@ -666,7 +673,8 @@ pub(crate) async fn settle_received(
     Ok(())
 }
 
-const RECEIVED_COLUMNS: &str = "id, provider_document_id, metadata, xml_sha256, octet_length(xml)::BIGINT AS xml_bytes,
+const RECEIVED_COLUMNS: &str =
+    "id, provider_document_id, metadata, xml_sha256, octet_length(xml)::BIGINT AS xml_bytes,
      import_id, record_id, import_error, archive_id, received_at, settled_at IS NOT NULL AS settled,
      (SELECT kept.problem_count FROM xml_imports kept WHERE kept.id = import_id) AS problem_count";
 
@@ -717,7 +725,10 @@ pub(crate) async fn received_page(
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
-    Ok(rows.iter().map(|row| received_document(channel, row)).collect())
+    Ok(rows
+        .iter()
+        .map(|row| received_document(channel, row))
+        .collect())
 }
 
 /// One received document and its XML.

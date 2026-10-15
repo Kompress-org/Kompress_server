@@ -35,8 +35,15 @@ impl ValueBalance {
             self.remaining
         } else {
             let weights = vec![quantity, subtract(self.original_quantity, quantity)?];
-            let first = self.original.allocate_decimal(&weights).map_err(Status::out_of_range)?[0];
-            if first.lte(&self.remaining).map_err(Status::out_of_range)? { first } else { self.remaining }
+            let first = self
+                .original
+                .allocate_decimal(&weights)
+                .map_err(Status::out_of_range)?[0];
+            if first.lte(&self.remaining).map_err(Status::out_of_range)? {
+                first
+            } else {
+                self.remaining
+            }
         })
     }
 

@@ -126,18 +126,33 @@ pub(crate) async fn read_source_record(
     })
 }
 
-
-pub(crate) fn source_string_select(columns: &[crate::catalog::shared::column_mapping::TableColumnMapping], extra: &[String], alias: &str) -> String {
-    let mut fields = vec![format!("{alias}.id::TEXT AS id"), format!("{alias}.deleted::TEXT AS deleted"),
-        format!("{alias}.row_revision::TEXT AS row_revision"), format!("{alias}.version::TEXT AS version"),
-        format!("{alias}.created_at AS created_at")];
+pub(crate) fn source_string_select(
+    columns: &[crate::catalog::shared::column_mapping::TableColumnMapping],
+    extra: &[String],
+    alias: &str,
+) -> String {
+    let mut fields = vec![
+        format!("{alias}.id::TEXT AS id"),
+        format!("{alias}.deleted::TEXT AS deleted"),
+        format!("{alias}.row_revision::TEXT AS row_revision"),
+        format!("{alias}.version::TEXT AS version"),
+        format!("{alias}.created_at AS created_at"),
+    ];
     for column in columns {
-        if common::system_column::is_internal_column(&column.physical_name) { continue; }
+        if common::system_column::is_internal_column(&column.physical_name) {
+            continue;
+        }
         let name = crate::catalog::shared::table_source::quote(&column.physical_name);
-        fields.push(if crate::column_types::temporal::TemporalType::parse(&column.field_type).is_ok()
-            || crate::table_definition::models::map_field_type(&column.field_type).is_ok_and(|kind| kind.starts_with("NUMERIC")) {
-            format!("{alias}.{name} AS {name}")
-        } else { format!("{alias}.{name}::TEXT AS {name}") });
+        fields.push(
+            if crate::column_types::temporal::TemporalType::parse(&column.field_type).is_ok()
+                || crate::table_definition::models::map_field_type(&column.field_type)
+                    .is_ok_and(|kind| kind.starts_with("NUMERIC"))
+            {
+                format!("{alias}.{name} AS {name}")
+            } else {
+                format!("{alias}.{name}::TEXT AS {name}")
+            },
+        );
     }
     for physical in extra {
         let name = crate::catalog::shared::table_source::quote(physical);
@@ -146,65 +161,131 @@ pub(crate) fn source_string_select(columns: &[crate::catalog::shared::column_map
     fields.join(", ")
 }
 
-pub(crate) fn source_row_strings(row: &sqlx::postgres::PgRow, columns: &[crate::catalog::shared::column_mapping::TableColumnMapping], extra: &[String])
-    -> Result<crate::catalog::shared::row_data::PhysicalRow<String>, tonic::Status> {
+pub(crate) fn source_row_strings(
+    row: &sqlx::postgres::PgRow,
+    columns: &[crate::catalog::shared::column_mapping::TableColumnMapping],
+    extra: &[String],
+) -> Result<crate::catalog::shared::row_data::PhysicalRow<String>, tonic::Status> {
     use crate::column_types::temporal::InstantText;
     use sqlx::Row;
     let mut values = std::collections::HashMap::new();
     for name in ["id", "deleted", "row_revision", "version"] {
-        values.insert(name.to_owned(), row.try_get::<String, _>(name).map_err(crate::error::internal)?);
+        values.insert(
+            name.to_owned(),
+            row.try_get::<String, _>(name)
+                .map_err(crate::error::internal)?,
+        );
     }
-    values.insert("created_at".to_owned(), crate::column_types::temporal::read_temporal_text(row, "created_at",
-        crate::column_types::temporal::TemporalType::parse("instant")?, InstantText::Canonical)?);
+    values.insert(
+        "created_at".to_owned(),
+        crate::column_types::temporal::read_temporal_text(
+            row,
+            "created_at",
+            crate::column_types::temporal::TemporalType::parse("instant")?,
+            InstantText::Canonical,
+        )?,
+    );
     for column in columns {
-        if common::system_column::is_internal_column(&column.physical_name) { continue; }
-        let text = if let Ok(kind) = crate::column_types::temporal::TemporalType::parse(&column.field_type) {
-            crate::column_types::temporal::read_temporal_text(row, &column.physical_name, kind, InstantText::Canonical)?
-        } else if crate::table_definition::models::map_field_type(&column.field_type)?.starts_with("NUMERIC") {
-            let amount = crate::column_types::stored_decimal::read_optional(row, &column.physical_name).map_err(crate::error::internal)?;
+        if common::system_column::is_internal_column(&column.physical_name) {
+            continue;
+        }
+        let text = if let Ok(kind) =
+            crate::column_types::temporal::TemporalType::parse(&column.field_type)
+        {
+            crate::column_types::temporal::read_temporal_text(
+                row,
+                &column.physical_name,
+                kind,
+                InstantText::Canonical,
+            )?
+        } else if crate::table_definition::models::map_field_type(&column.field_type)?
+            .starts_with("NUMERIC")
+        {
+            let amount =
+                crate::column_types::stored_decimal::read_optional(row, &column.physical_name)
+                    .map_err(crate::error::internal)?;
             if column.field_type.eq_ignore_ascii_case("money") {
-                if let Some(currency) = column.currency.as_deref().filter(|currency| !currency.is_empty()) {
-                    crate::column_types::money::require_iso_currency_code(currency).map_err(crate::error::internal)?;
+                if let Some(currency) = column
+                    .currency
+                    .as_deref()
+                    .filter(|currency| !currency.is_empty())
+                {
+                    crate::column_types::money::require_iso_currency_code(currency)
+                        .map_err(crate::error::internal)?;
                 }
             }
             amount.map(|value| value.to_string()).unwrap_or_default()
-        } else { row.try_get::<Option<String>, _>(column.physical_name.as_str()).map_err(crate::error::internal)?.unwrap_or_default() };
+        } else {
+            row.try_get::<Option<String>, _>(column.physical_name.as_str())
+                .map_err(crate::error::internal)?
+                .unwrap_or_default()
+        };
         values.insert(column.physical_name.clone(), text);
     }
     for name in extra {
-        values.insert(name.clone(), row.try_get::<Option<String>, _>(name.as_str()).map_err(crate::error::internal)?.unwrap_or_default());
+        values.insert(
+            name.clone(),
+            row.try_get::<Option<String>, _>(name.as_str())
+                .map_err(crate::error::internal)?
+                .unwrap_or_default(),
+        );
     }
-    Ok(crate::catalog::shared::row_data::PhysicalRow::from_storage(values))
+    Ok(crate::catalog::shared::row_data::PhysicalRow::from_storage(
+        values,
+    ))
 }
 
-
-pub(crate) async fn source_extra_columns(connection: &mut sqlx::PgConnection, table_id: i64) -> Result<Vec<String>, tonic::Status> {
-    let mut names = crate::catalog::shared::column_mapping::load_internal_column_names(connection, table_id)
-        .await.map_err(crate::error::internal)?.into_iter().filter(|name|
-            !common::system_column::is_internal_column(name)).collect::<Vec<_>>();
+pub(crate) async fn source_extra_columns(
+    connection: &mut sqlx::PgConnection,
+    table_id: i64,
+) -> Result<Vec<String>, tonic::Status> {
+    let mut names =
+        crate::catalog::shared::column_mapping::load_internal_column_names(connection, table_id)
+            .await
+            .map_err(crate::error::internal)?
+            .into_iter()
+            .filter(|name| !common::system_column::is_internal_column(name))
+            .collect::<Vec<_>>();
     names.sort();
     Ok(names)
 }
-
 
 #[cfg(test)]
 mod exact_source_boundary_tests {
     use super::*;
     use crate::catalog::shared::column_mapping::TableColumnMapping;
-    use sqlx::{Row, postgres::{PgConnectOptions, PgPoolOptions}};
+    use sqlx::{
+        Row,
+        postgres::{PgConnectOptions, PgPoolOptions},
+    };
 
     async fn active_pool() -> sqlx::PgPool {
-        let config = crate::db::DatabaseConfig::from_env().expect("Load the active .env before running source-boundary tests");
-        let options = PgConnectOptions::new().host(&config.host).port(config.port)
-            .username(&config.username).password(&config.password).database(&config.database_name);
-        PgPoolOptions::new().max_connections(1).connect_with(options).await.unwrap()
+        let config = crate::db::DatabaseConfig::from_env()
+            .expect("Load the active .env before running source-boundary tests");
+        let options = PgConnectOptions::new()
+            .host(&config.host)
+            .port(config.port)
+            .username(&config.username)
+            .password(&config.password)
+            .database(&config.database_name);
+        PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap()
     }
 
     fn column(physical: &str, field_type: &str, currency: Option<&str>) -> TableColumnMapping {
         TableColumnMapping {
-            id: 1, ordinal: 1, physical_name: physical.into(), display_name: "Renamed alias".into(), field_type: field_type.into(),
-            rounding: common::money::MoneyRounding::None, currency: currency.map(str::to_owned),
-            generated_from_physical_column: None, generated_role: None,
+            id: 1,
+            ordinal: 1,
+            physical_name: physical.into(),
+            display_name: "Renamed alias".into(),
+            field_type: field_type.into(),
+            rounding: common::money::MoneyRounding::None,
+            currency: currency.map(str::to_owned),
+            generated_from_physical_column: None,
+            generated_role: None,
         }
     }
 
@@ -231,8 +312,12 @@ mod exact_source_boundary_tests {
     async fn row_json_numbers_reach_serde_as_exact_strings() {
         let pool = active_pool().await;
         let expression = crate::catalog::shared::table_source::exact_row_json(
-            r#"'{"amount":9007199254740993.01,"zero":0,"absent":null,"nested":{"value":2}}'::JSONB"#);
-        let row = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT {expression} AS data"))).fetch_one(&pool).await.unwrap();
+            r#"'{"amount":9007199254740993.01,"zero":0,"absent":null,"nested":{"value":2}}'::JSONB"#,
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT {expression} AS data")))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         let value: serde_json::Value = row.try_get("data").unwrap();
         assert_eq!(value["amount"], "9007199254740993.01");
         assert_eq!(value["zero"], "0");

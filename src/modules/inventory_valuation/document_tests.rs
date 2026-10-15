@@ -1232,13 +1232,17 @@ async fn binding_writes_require_read_access_to_mapped_tables(pool: PgPool) {
             .unwrap();
     }
     crate::auth::rbac::reload(&pool).await.unwrap();
-    let denied = rename_binding(&pool, actor.actor_id, binding).await.unwrap_err();
+    let denied = rename_binding(&pool, actor.actor_id, binding)
+        .await
+        .unwrap_err();
     assert_eq!(denied.code(), tonic::Code::PermissionDenied);
 
     sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ($1, 'data:inventory_first/items', 'read')")
         .bind(actor.role).execute(&pool).await.unwrap();
     crate::auth::rbac::reload(&pool).await.unwrap();
-    rename_binding(&pool, actor.actor_id, binding).await.unwrap();
+    rename_binding(&pool, actor.actor_id, binding)
+        .await
+        .unwrap();
 }
 
 async fn rename_binding(

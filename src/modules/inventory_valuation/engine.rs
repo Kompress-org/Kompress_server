@@ -5,9 +5,7 @@ use tonic::Status;
 
 use crate::column_types::money::{IsoMoney, add_money, subtract_money};
 
-use super::allocation::{
-    CostBalance, CostSlice, add, positive, subtract, validate_amount,
-};
+use super::allocation::{CostBalance, CostSlice, add, positive, subtract, validate_amount};
 use super::model::*;
 
 pub(super) const CALCULATION_POLICY_VERSION: u32 = 2;
@@ -685,7 +683,10 @@ impl Replay<'_> {
                 ));
             }
         }
-        let allocated = amount.abs().allocate_decimal(&weights).map_err(Status::out_of_range)?;
+        let allocated = amount
+            .abs()
+            .allocate_decimal(&weights)
+            .map_err(Status::out_of_range)?;
         let mut layers = Vec::new();
         for (index, magnitude) in selected.into_iter().zip(allocated) {
             if magnitude.is_zero() {

@@ -1,5 +1,5 @@
-use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::catalog::shared::row_data::PhysicalRow;
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::steel::{ScriptValue, aggregate_dependency_value};
 use crate::table_script::dependencies::{
     AggregateOperation, DependencyKind, RelationshipHop, ScriptDependencyContext,
@@ -394,7 +394,12 @@ async fn hydrate_column_values(
                     .transpose()?
                     .unwrap_or_default()
             } else if let Ok(temporal_type) = TemporalType::parse(&column.field_type) {
-                read_temporal_text(&row, value_name.as_str(), temporal_type, InstantText::Canonical)?
+                read_temporal_text(
+                    &row,
+                    value_name.as_str(),
+                    temporal_type,
+                    InstantText::Canonical,
+                )?
             } else {
                 row.try_get::<String, _>(value_name.as_str())
                     .map_err(|error| {

@@ -1,5 +1,5 @@
-use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::catalog::shared::row_data::PhysicalRow;
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use std::collections::HashMap;
 
 use common::proto::komp_ac::table_definition::{BooleanLedgerOperator, ColumnDefinition};

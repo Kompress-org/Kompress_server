@@ -28,7 +28,10 @@ pub(crate) async fn insert(connection: &mut PgConnection, entry: NewEntry) -> Re
         return Err(invalid_entry("the record needs a title"));
     }
     let media_type = entry.media_type.trim().to_ascii_lowercase();
-    if media_type.split_once('/').is_none_or(|(kind, sub)| kind.is_empty() || sub.is_empty()) {
+    if media_type
+        .split_once('/')
+        .is_none_or(|(kind, sub)| kind.is_empty() || sub.is_empty())
+    {
         return Err(invalid_entry(format!("'{media_type}' is not a media type")));
     }
     if entry.content.is_empty() {
@@ -69,7 +72,11 @@ const COLUMNS: &str = "entry.id, entry.kind, entry.title, entry.media_type, entr
     entry.byte_size, entry.search_text, entry.source_record_id, entry.metadata, entry.archived_by,
     entry.archived_at, source.table_name AS source_table";
 
-fn decode(row: &sqlx::postgres::PgRow, profile: &str, content: Vec<u8>) -> Result<api::Entry, Status> {
+fn decode(
+    row: &sqlx::postgres::PgRow,
+    profile: &str,
+    content: Vec<u8>,
+) -> Result<api::Entry, Status> {
     let get = |error: sqlx::Error| crate::error::internal(error);
     let kind: String = row.try_get("kind").map_err(get)?;
     let source_table: Option<String> = row.try_get("source_table").map_err(get)?;

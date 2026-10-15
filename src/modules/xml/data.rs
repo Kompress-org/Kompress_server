@@ -187,14 +187,23 @@ impl Loader<'_> {
             if child_scope.parent != Some(scope) || !child_scope.direction.exports() {
                 continue;
             }
-            let link = child_scope.link.as_deref().expect("a child scope has a link");
+            let link = child_scope
+                .link
+                .as_deref()
+                .expect("a child scope has a link");
             let rows = self
                 .reader(connection, child_scope.table_id)
                 .await?
                 .rows(connection, link, &ids)
                 .await?;
-            let parents = rows.iter().map(|(parent, _, _)| *parent).collect::<Vec<_>>();
-            let rows = rows.into_iter().map(|(_, id, values)| (id, values)).collect();
+            let parents = rows
+                .iter()
+                .map(|(parent, _, _)| *parent)
+                .collect::<Vec<_>>();
+            let rows = rows
+                .into_iter()
+                .map(|(_, id, values)| (id, values))
+                .collect();
             // Recursion needs the indirection of a box.
             let children = Box::pin(self.records(connection, child, rows)).await?;
             let position = ids

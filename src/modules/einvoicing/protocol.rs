@@ -42,7 +42,9 @@ impl Protocol {
         match value {
             "http_post" => Ok(Self::HttpPost),
             "sapi_sk" => Ok(Self::SapiSk),
-            other => Err(crate::error::internal(format!("unknown channel protocol '{other}'"))),
+            other => Err(crate::error::internal(format!(
+                "unknown channel protocol '{other}'"
+            ))),
         }
     }
 

@@ -417,14 +417,24 @@ pub(super) async fn read_record(
     table_id: i64,
     id: i64,
 ) -> Result<PhysicalRow<String>, Status> {
-    let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut *connection, table_id, &[])
-        .await.map_err(crate::error::internal)?;
+    let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
+        &mut *connection,
+        table_id,
+        &[],
+    )
+    .await
+    .map_err(crate::error::internal)?;
     let extra = crate::tables_data::source_extra_columns(&mut *connection, table_id).await?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {} FROM {} record WHERE record.id = $1 AND record.deleted = FALSE",
-        crate::tables_data::source_string_select(&columns, &extra, "record"), table.read_sql(),
-    ))).bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-3e7e31878638"))?;
+        crate::tables_data::source_string_select(&columns, &extra, "record"),
+        table.read_sql(),
+    )))
+    .bind(id)
+    .fetch_optional(connection)
+    .await
+    .map_err(crate::error::internal)?
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-3e7e31878638"))?;
     crate::tables_data::source_row_strings(&row, &columns, &extra)
 }
 
@@ -550,12 +560,19 @@ pub(super) async fn records(
         || "$1::TEXT IS NOT NULL".into(),
         |account| format!("record.{}::TEXT = $1", quote(&account.physical)),
     );
-    let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut *connection, source.table_id, &[])
-        .await.map_err(crate::error::internal)?;
+    let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
+        &mut *connection,
+        source.table_id,
+        &[],
+    )
+    .await
+    .map_err(crate::error::internal)?;
     let extra = crate::tables_data::source_extra_columns(&mut *connection, source.table_id).await?;
     let sql = format!(
         "SELECT {} FROM {} record WHERE record.deleted = FALSE AND {} ORDER BY record.id LIMIT 100001",
-        crate::tables_data::source_string_select(&columns, &extra, "record"), source.table.read_sql(), condition,
+        crate::tables_data::source_string_select(&columns, &extra, "record"),
+        source.table.read_sql(),
+        condition,
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(&source.account_value)
@@ -578,8 +595,8 @@ pub(super) async fn records(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use super::*;
+    use std::collections::HashMap;
 
     fn column(id: i64, physical: &str, kind: &str) -> Column {
         Column {

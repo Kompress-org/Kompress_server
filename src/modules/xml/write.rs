@@ -75,7 +75,9 @@ pub(crate) fn render(template: &Template, record: &Record) -> Result<String, Sta
             };
             (name, uri.clone())
         });
-    root.attributes = declarations.chain(std::mem::take(&mut root.attributes)).collect();
+    root.attributes = declarations
+        .chain(std::mem::take(&mut root.attributes))
+        .collect();
 
     let mut writer = Writer::new_with_indent(Vec::new(), b' ', 2);
     writer

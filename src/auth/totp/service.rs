@@ -1,4 +1,3 @@
-use jiff_sqlx::ToSqlx;
 use super::crypto;
 use crate::auth::security_policy::{self, Access, Methods, Rule};
 use crate::connection_management::policy::Policy;
@@ -15,6 +14,7 @@ use common::proto::komp_ac::{
     auth::{second_factor_proof::Value, two_factor_auth_server::TwoFactorAuth, *},
     connection_management::ClientInfo,
 };
+use jiff_sqlx::ToSqlx;
 use sqlx::{PgConnection, PgPool};
 use subtle::ConstantTimeEq;
 use tonic::{Request, Response, Status};
@@ -103,8 +103,14 @@ async fn verify_supplied(
     Ok(used_recovery)
 }
 fn available(state: &Factor) -> Result<(), Status> {
-    if state.blocked_until.is_some_and(|until| until.to_jiff() > sessions::now()) {
-        return Err(crate::i18n::status(tonic::Code::ResourceExhausted, "server-19c0f8b190c7"));
+    if state
+        .blocked_until
+        .is_some_and(|until| until.to_jiff() > sessions::now())
+    {
+        return Err(crate::i18n::status(
+            tonic::Code::ResourceExhausted,
+            "server-19c0f8b190c7",
+        ));
     }
     Ok(())
 }
@@ -182,11 +188,13 @@ async fn verify(
             unreachable!()
         }
     };
-    sqlx::query("UPDATE auth_totp SET failed_attempts = 0, blocked_until = NULL WHERE user_id = $1")
-        .bind(user)
-        .execute(connection)
-        .await
-        .map_err(crate::error::internal)?;
+    sqlx::query(
+        "UPDATE auth_totp SET failed_attempts = 0, blocked_until = NULL WHERE user_id = $1",
+    )
+    .bind(user)
+    .execute(connection)
+    .await
+    .map_err(crate::error::internal)?;
     Ok(recovery)
 }
 
@@ -273,7 +281,12 @@ async fn use_recovery_session(
 ) -> Result<bool, Status> {
     let consumed = sqlx::query("UPDATE connection_sessions SET recovery_code_grant_expires = NULL WHERE id = $1 AND user_id = $2 AND recovery_code_grant_expires > $3")
         .bind(actor.session).bind(actor.user).bind(sessions::now().to_sqlx()).execute(connection).await.map_err(crate::error::internal)?;
-    if consumed.rows_affected() != 1 { return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-41ed685347eb")); }
+    if consumed.rows_affected() != 1 {
+        return Err(crate::i18n::status(
+            tonic::Code::PermissionDenied,
+            "server-41ed685347eb",
+        ));
+    }
     Ok(false)
 }
 
@@ -333,8 +346,14 @@ impl TwoFactorService {
             crypto::recovery_codes()?
         };
         if body.use_recovery_session || used_recovery || body_had_proof {
-            sqlx::query("UPDATE connection_sessions SET second_factor_verified_at = $2 WHERE id = $1")
-                .bind(actor.session).bind(sessions::now().to_sqlx()).execute(&mut *tx).await.map_err(crate::error::internal)?;
+            sqlx::query(
+                "UPDATE connection_sessions SET second_factor_verified_at = $2 WHERE id = $1",
+            )
+            .bind(actor.session)
+            .bind(sessions::now().to_sqlx())
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::error::internal)?;
         }
         security_policy::require_on(&mut tx, actor, Access::Sensitive, false).await?;
         if operation == Management::Disable {
@@ -675,7 +694,9 @@ impl TwoFactorAuth for TwoFactorService {
         if state.secret.is_some()
             || state.pending_session != Some(actor.session)
             || state.pending_epoch != Some(actor.epoch)
-            || state.pending_expires.is_none_or(|v| v.to_jiff() <= sessions::now())
+            || state
+                .pending_expires
+                .is_none_or(|v| v.to_jiff() <= sessions::now())
         {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,

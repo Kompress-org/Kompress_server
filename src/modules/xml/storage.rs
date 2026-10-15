@@ -80,12 +80,13 @@ impl Catalog {
         connection: &mut PgConnection,
         id: i64,
     ) -> Result<ColumnRef, Status> {
-        let table_id: i64 =
-            sqlx::query_scalar("SELECT table_definition_id FROM table_definition_columns WHERE id = $1")
-                .bind(id)
-                .fetch_one(&mut *connection)
-                .await
-                .map_err(crate::error::internal)?;
+        let table_id: i64 = sqlx::query_scalar(
+            "SELECT table_definition_id FROM table_definition_columns WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(crate::error::internal)?;
         let info = self.table(connection, table_id).await?;
         info.columns
             .values()
@@ -117,11 +118,18 @@ async fn load_table(connection: &mut PgConnection, id: i64) -> Result<TableInfo,
     let mut names = ColumnNames::default();
     let mut columns = HashMap::new();
     for row in rows {
-        let physical: String = row.try_get("physical_name").map_err(crate::error::internal)?;
-        let alias: String = row.try_get("display_name").map_err(crate::error::internal)?;
-        let linked: Option<i64> = row.try_get("linked_table_id").map_err(crate::error::internal)?;
-        let linked_name: Option<String> =
-            row.try_get("linked_table_name").map_err(crate::error::internal)?;
+        let physical: String = row
+            .try_get("physical_name")
+            .map_err(crate::error::internal)?;
+        let alias: String = row
+            .try_get("display_name")
+            .map_err(crate::error::internal)?;
+        let linked: Option<i64> = row
+            .try_get("linked_table_id")
+            .map_err(crate::error::internal)?;
+        let linked_name: Option<String> = row
+            .try_get("linked_table_name")
+            .map_err(crate::error::internal)?;
         names.insert(&alias, &physical)?;
         columns.insert(
             physical.clone(),
@@ -130,7 +138,9 @@ async fn load_table(connection: &mut PgConnection, id: i64) -> Result<TableInfo,
                 table_id: id,
                 physical,
                 name: alias,
-                links_to: linked.zip(linked_name).map(|(id, name)| TableRef { id, name }),
+                links_to: linked
+                    .zip(linked_name)
+                    .map(|(id, name)| TableRef { id, name }),
             },
         );
     }
@@ -153,12 +163,21 @@ pub(crate) async fn resolve(
     proto: &api::XmlMapping,
 ) -> Result<(Mapping, Template), Status> {
     let name = non_empty(&proto.name).ok_or_else(|| invalid_mapping("the mapping has no name"))?;
-    let table = catalog.table_by_name(connection, &proto.table_name).await?.table.clone();
+    let table = catalog
+        .table_by_name(connection, &proto.table_name)
+        .await?
+        .table
+        .clone();
     let root = Name::parse(proto.root_element.trim()).map_err(invalid_mapping)?;
     let namespaces = proto
         .namespaces
         .iter()
-        .map(|namespace| (namespace.prefix.trim().to_string(), namespace.uri.trim().to_string()))
+        .map(|namespace| {
+            (
+                namespace.prefix.trim().to_string(),
+                namespace.uri.trim().to_string(),
+            )
+        })
         .collect::<Vec<_>>();
 
     let paths = proto
@@ -211,7 +230,10 @@ pub(crate) async fn resolve(
             let target = via.links_to.clone().ok_or_else(|| {
                 invalid_mapping(format!("'{path}': column '{}' is not a link", via.name))
             })?;
-            let column = catalog.table(connection, target.id).await?.column(&column)?;
+            let column = catalog
+                .table(connection, target.id)
+                .await?
+                .column(&column)?;
             Source::Linked {
                 via,
                 column,
@@ -365,8 +387,11 @@ pub(crate) async fn load(
     })?;
     let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
     let table_id: i64 = row.try_get("table_id").map_err(crate::error::internal)?;
-    let root: String = row.try_get("root_element").map_err(crate::error::internal)?;
-    let namespaces: serde_json::Value = row.try_get("namespaces").map_err(crate::error::internal)?;
+    let root: String = row
+        .try_get("root_element")
+        .map_err(crate::error::internal)?;
+    let namespaces: serde_json::Value =
+        row.try_get("namespaces").map_err(crate::error::internal)?;
     let nodes = sqlx::query(
         "SELECT path, column_id, via_column_id, repeat_table_id, value, direction
          FROM xml_mapping_nodes WHERE mapping_id = $1 ORDER BY ordinal",
@@ -386,8 +411,12 @@ pub(crate) async fn load(
     for node in nodes {
         let path: String = node.try_get("path").map_err(crate::error::internal)?;
         let column: Option<i64> = node.try_get("column_id").map_err(crate::error::internal)?;
-        let via: Option<i64> = node.try_get("via_column_id").map_err(crate::error::internal)?;
-        let repeat: Option<i64> = node.try_get("repeat_table_id").map_err(crate::error::internal)?;
+        let via: Option<i64> = node
+            .try_get("via_column_id")
+            .map_err(crate::error::internal)?;
+        let repeat: Option<i64> = node
+            .try_get("repeat_table_id")
+            .map_err(crate::error::internal)?;
         let value: Option<String> = node.try_get("value").map_err(crate::error::internal)?;
         let direction: Direction = node.try_get("direction").map_err(crate::error::internal)?;
         let source = match (column, via, repeat) {
@@ -405,7 +434,11 @@ pub(crate) async fn load(
                 default: value,
             },
             (None, None, None) => Source::Constant(value.unwrap_or_default()),
-            _ => return Err(crate::error::internal("Stored XML mapping node is inconsistent")),
+            _ => {
+                return Err(crate::error::internal(
+                    "Stored XML mapping node is inconsistent",
+                ));
+            }
         };
         mapping.nodes.push(Node {
             path: Path::parse(&path).map_err(crate::error::internal)?,
@@ -436,7 +469,9 @@ pub(crate) async fn list(
             Ok(api::XmlMappingSummary {
                 name: row.try_get("name").map_err(crate::error::internal)?,
                 table_name: row.try_get("table_name").map_err(crate::error::internal)?,
-                root_element: row.try_get("root_element").map_err(crate::error::internal)?,
+                root_element: row
+                    .try_get("root_element")
+                    .map_err(crate::error::internal)?,
             })
         })
         .collect()
@@ -447,18 +482,19 @@ pub(crate) async fn delete(
     schema_id: i64,
     name: &str,
 ) -> Result<(), Status> {
-    let deleted = sqlx::query("DELETE FROM xml_mappings WHERE schema_id = $1 AND lower(name) = lower($2)")
-        .bind(schema_id)
-        .bind(name.trim())
-        .execute(&mut *connection)
-        .await
-        .map_err(|error| match &error {
-            // Another module (a document exchange channel) still uses it.
-            sqlx::Error::Database(database) if database.is_foreign_key_violation() => {
-                crate::i18n::status(tonic::Code::FailedPrecondition, "server-9c4e1a7d3b82")
-            }
-            _ => crate::error::internal(error),
-        })?;
+    let deleted =
+        sqlx::query("DELETE FROM xml_mappings WHERE schema_id = $1 AND lower(name) = lower($2)")
+            .bind(schema_id)
+            .bind(name.trim())
+            .execute(&mut *connection)
+            .await
+            .map_err(|error| match &error {
+                // Another module (a document exchange channel) still uses it.
+                sqlx::Error::Database(database) if database.is_foreign_key_violation() => {
+                    crate::i18n::status(tonic::Code::FailedPrecondition, "server-9c4e1a7d3b82")
+                }
+                _ => crate::error::internal(error),
+            })?;
     if deleted.rows_affected() == 0 {
         return Err(crate::i18n::status_args(
             tonic::Code::NotFound,

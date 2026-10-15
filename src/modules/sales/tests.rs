@@ -86,7 +86,9 @@ fn sales_setup_is_exposed_as_catalog_tables_with_typed_fields() {
 }
 
 #[sqlx::test(migrations = false)]
-async fn ordinary_record_writes_enforce_agreement_and_deleting_setup_releases_data(pool: sqlx::PgPool) {
+async fn ordinary_record_writes_enforce_agreement_and_deleting_setup_releases_data(
+    pool: sqlx::PgPool,
+) {
     exercise_sales_customer_and_total(pool, true).await;
 }
 

@@ -48,7 +48,10 @@ pub(crate) async fn put_format(
 
 pub(crate) async fn get_format(db: &DatabaseContext, name: &str) -> Result<api::Format, Status> {
     let mut connection = db.acquire().await.map_err(crate::error::internal)?;
-    Ok(storage::load_format(&mut connection, name).await?.1.to_proto())
+    Ok(storage::load_format(&mut connection, name)
+        .await?
+        .1
+        .to_proto())
 }
 
 pub(crate) async fn list_formats(db: &DatabaseContext) -> Result<Vec<api::Format>, Status> {
@@ -130,7 +133,12 @@ impl Prepared {
     fn response(&self) -> api::CheckDocumentResponse {
         api::CheckDocumentResponse {
             xml: self.xml.clone(),
-            issues: self.checked.issues.iter().map(|issue| issue.to_proto()).collect(),
+            issues: self
+                .checked
+                .issues
+                .iter()
+                .map(|issue| issue.to_proto())
+                .collect(),
             due_date: self
                 .checked
                 .due_date
@@ -316,10 +324,18 @@ fn ready(channel: &Channel) -> Result<(), Status> {
 /// The channel's SAPI-SK access point, once everything it needs is set.
 fn sapi_of(channel: &Channel) -> Result<Sapi<'_>, Status> {
     ready(channel)?;
-    if let Some((name, _)) = channel.credentials.iter().find(|(_, value)| value.is_empty()) {
+    if let Some((name, _)) = channel
+        .credentials
+        .iter()
+        .find(|(_, value)| value.is_empty())
+    {
         return Err(credential_missing(name));
     }
-    Ok(Sapi::new(&channel.endpoint, &channel.credentials, &channel.headers))
+    Ok(Sapi::new(
+        &channel.endpoint,
+        &channel.credentials,
+        &channel.headers,
+    ))
 }
 
 async fn load_channel(
@@ -395,7 +411,9 @@ pub(crate) async fn receive_documents(
         )));
     }
     if channel.participant_id.is_empty() {
-        return Err(invalid_channel("receiving needs the channel's participant id"));
+        return Err(invalid_channel(
+            "receiving needs the channel's participant id",
+        ));
     }
     let sapi = sapi_of(&channel)?;
     let inbox = Inbox {
@@ -409,7 +427,10 @@ pub(crate) async fn receive_documents(
         sapi,
         archive: request.archive,
     };
-    let waiting = sapi.waiting(&channel.participant_id).await.map_err(provider_failed)?;
+    let waiting = sapi
+        .waiting(&channel.participant_id)
+        .await
+        .map_err(provider_failed)?;
     let mut response = api::ReceiveDocumentsResponse::default();
     for id in waiting {
         let failed = |error: String| api::ReceiveFailure {
@@ -488,7 +509,9 @@ impl Inbox<'_> {
                     xml: &xml,
                     archive: self.archive,
                 };
-                storage::keep_received(&mut connection, received).await.map_err(message)?;
+                storage::keep_received(&mut connection, received)
+                    .await
+                    .map_err(message)?;
                 drop(connection);
                 // A receive running at the same time may have kept it first.
                 match self.progress(id).await.map_err(message)? {
@@ -651,7 +674,10 @@ pub(crate) async fn list_received(
     tx.rollback().await.map_err(crate::error::internal)?;
     let next_before_id = if documents.len() as i64 > limit {
         documents.truncate(limit as usize);
-        documents.last().map(|document| document.id).unwrap_or_default()
+        documents
+            .last()
+            .map(|document| document.id)
+            .unwrap_or_default()
     } else {
         0
     };

@@ -12,17 +12,17 @@ use crate::modules::bank_reconciliation::BankReconciliationCapability;
 use crate::modules::companies::CompaniesCapability;
 use crate::modules::documents_text::TextCapability;
 use crate::modules::documents_typst::TypstCapability;
+use crate::modules::einvoicing::EinvoicingCapability;
 use crate::modules::eshop::EshopCapability;
 use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
 use crate::modules::financial_reports_basic::ReportsCapability;
 use crate::modules::inventory_valuation::InventoryValuationCapability;
-use crate::modules::posting_templates::PostingTemplatesCapability;
 use crate::modules::legal_archive::LegalArchiveCapability;
-use crate::modules::xml::XmlCapability;
-use crate::modules::einvoicing::EinvoicingCapability;
+use crate::modules::posting_templates::PostingTemplatesCapability;
 use crate::modules::pricing::PricingCapability;
 use crate::modules::sales::SalesCapability;
 use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
+use crate::modules::xml::XmlCapability;
 
 use std::sync::Arc;
 
@@ -257,10 +257,7 @@ pub(crate) enum ModuleWriteOutput {
         LegalArchiveCapability,
         <LegalArchiveCapability as Capability>::WriteOutput,
     ),
-    Xml(
-        XmlCapability,
-        <XmlCapability as Capability>::WriteOutput,
-    ),
+    Xml(XmlCapability, <XmlCapability as Capability>::WriteOutput),
     Einvoicing(
         EinvoicingCapability,
         <EinvoicingCapability as Capability>::WriteOutput,
@@ -416,9 +413,7 @@ impl ModuleDefinition {
             Self::LegalArchive(module, state) => {
                 Capability::column_policy(module, column, state.as_ref())
             }
-            Self::Xml(module, state) => {
-                Capability::column_policy(module, column, state.as_ref())
-            }
+            Self::Xml(module, state) => Capability::column_policy(module, column, state.as_ref()),
             Self::Einvoicing(module, state) => {
                 Capability::column_policy(module, column, state.as_ref())
             }
@@ -526,9 +521,7 @@ impl ModuleWriteState {
             Self::LegalArchive(module, state) => {
                 Capability::storage_error(module, error, state.as_ref())
             }
-            Self::Xml(module, state) => {
-                Capability::storage_error(module, error, state.as_ref())
-            }
+            Self::Xml(module, state) => Capability::storage_error(module, error, state.as_ref()),
             Self::Einvoicing(module, state) => {
                 Capability::storage_error(module, error, state.as_ref())
             }
@@ -577,9 +570,7 @@ impl ModuleWriteOutput {
             Self::LegalArchive(module, state) => {
                 Capability::decorate_response(module, state, response)
             }
-            Self::Xml(module, state) => {
-                Capability::decorate_response(module, state, response)
-            }
+            Self::Xml(module, state) => Capability::decorate_response(module, state, response),
             Self::Einvoicing(module, state) => {
                 Capability::decorate_response(module, state, response)
             }

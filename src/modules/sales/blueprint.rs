@@ -191,9 +191,11 @@ async fn apply(
             line_link_column_ids: Vec::new(),
         };
         for line in &value.lines {
-            binding
-                .line_link_column_ids
-                .push(resolve(tx, profile, &line.table, &line.parent_column).await?.1);
+            binding.line_link_column_ids.push(
+                resolve(tx, profile, &line.table, &line.parent_column)
+                    .await?
+                    .1,
+            );
         }
         binding.line_link_column_ids.sort_unstable();
         let existing = storage::bindings(&mut **tx, schema)

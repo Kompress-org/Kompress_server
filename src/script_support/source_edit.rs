@@ -28,7 +28,10 @@ impl fmt::Display for SourceEditError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::OutOfRange { start, end } => {
-                write!(formatter, "Script edit {start}..{end} is outside the source")
+                write!(
+                    formatter,
+                    "Script edit {start}..{end} is outside the source"
+                )
             }
             Self::Overlap {
                 start,
@@ -84,13 +87,21 @@ mod tests {
 
     #[test]
     fn no_edits_preserve_the_source() {
-        assert_eq!(apply_edits("(+ a b) ; ž", Vec::new()).unwrap(), "(+ a b) ; ž");
+        assert_eq!(
+            apply_edits("(+ a b) ; ž", Vec::new()).unwrap(),
+            "(+ a b) ; ž"
+        );
     }
 
     #[test]
     fn edits_apply_in_source_order_including_adjacent_ones() {
         let source = "(+ a b)";
-        let edits = vec![edit(5, 6, "y"), edit(1, 2, "add"), edit(3, 4, "x"), edit(4, 5, "")];
+        let edits = vec![
+            edit(5, 6, "y"),
+            edit(1, 2, "add"),
+            edit(3, 4, "x"),
+            edit(4, 5, ""),
+        ];
         assert_eq!(apply_edits(source, edits).unwrap(), "(add xy)");
     }
 

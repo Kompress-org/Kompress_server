@@ -56,8 +56,11 @@ type Link = (&'static str, &'static str, &'static str);
 
 const IN_INVOICE: Option<Link> = Some(("invoice_id", "invoice_version", INVOICES));
 const IN_LINE: Option<Link> = Some(("line_id", "line_version", "received_invoice_lines"));
-const IN_TAX_TOTAL: Option<Link> =
-    Some(("tax_total_id", "tax_total_version", "received_invoice_tax_totals"));
+const IN_TAX_TOTAL: Option<Link> = Some((
+    "tax_total_id",
+    "tax_total_version",
+    "received_invoice_tax_totals",
+));
 
 const TABLES: &[(&str, &str, Option<Link>)] = &[
     (INVOICES, "number", None),
@@ -155,9 +158,7 @@ fn rename_columns(mapping: &mut xml_api::XmlMapping, names: &Names) {
         }
         let table = repeats
             .iter()
-            .filter(|(path, _)| {
-                node.path == *path || node.path.starts_with(&format!("{path}/"))
-            })
+            .filter(|(path, _)| node.path == *path || node.path.starts_with(&format!("{path}/")))
             .max_by_key(|(path, _)| path.len())
             .map_or(mapping.table_name.as_str(), |(_, table)| table.as_str());
         if let Some(shown) = names.get(&(table.to_string(), node.column.clone())) {
@@ -266,24 +267,62 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
         node("cbc:BuyerReference", "buyer_reference"),
         node("cac:InvoicePeriod/cbc:StartDate", "period_start"),
         node("cac:InvoicePeriod/cbc:EndDate", "period_end"),
-        node("cac:InvoicePeriod/cbc:DescriptionCode", "vat_point_date_code"),
+        node(
+            "cac:InvoicePeriod/cbc:DescriptionCode",
+            "vat_point_date_code",
+        ),
         node("cac:OrderReference/cbc:ID", "order_reference"),
-        node("cac:OrderReference/cbc:SalesOrderID", "sales_order_reference"),
-        repeat("cac:BillingReference", "received_invoice_references", "invoice_id"),
+        node(
+            "cac:OrderReference/cbc:SalesOrderID",
+            "sales_order_reference",
+        ),
+        repeat(
+            "cac:BillingReference",
+            "received_invoice_references",
+            "invoice_id",
+        ),
         node(&preceding("cbc:ID"), "invoice_number"),
         node(&preceding("cbc:IssueDate"), "issue_date"),
-        node("cac:DespatchDocumentReference/cbc:ID", "despatch_advice_reference"),
-        node("cac:ReceiptDocumentReference/cbc:ID", "receiving_advice_reference"),
-        node("cac:OriginatorDocumentReference/cbc:ID", "tender_or_lot_reference"),
+        node(
+            "cac:DespatchDocumentReference/cbc:ID",
+            "despatch_advice_reference",
+        ),
+        node(
+            "cac:ReceiptDocumentReference/cbc:ID",
+            "receiving_advice_reference",
+        ),
+        node(
+            "cac:OriginatorDocumentReference/cbc:ID",
+            "tender_or_lot_reference",
+        ),
         node("cac:ContractDocumentReference/cbc:ID", "contract_reference"),
-        repeat("cac:AdditionalDocumentReference", "received_invoice_documents", "invoice_id"),
+        repeat(
+            "cac:AdditionalDocumentReference",
+            "received_invoice_documents",
+            "invoice_id",
+        ),
         node("cac:AdditionalDocumentReference/cbc:ID", "document_id"),
-        node("cac:AdditionalDocumentReference/cbc:ID/@schemeID", "document_id_scheme"),
-        node("cac:AdditionalDocumentReference/cbc:DocumentTypeCode", "type_code"),
-        node("cac:AdditionalDocumentReference/cbc:DocumentDescription", "description"),
+        node(
+            "cac:AdditionalDocumentReference/cbc:ID/@schemeID",
+            "document_id_scheme",
+        ),
+        node(
+            "cac:AdditionalDocumentReference/cbc:DocumentTypeCode",
+            "type_code",
+        ),
+        node(
+            "cac:AdditionalDocumentReference/cbc:DocumentDescription",
+            "description",
+        ),
         node(&attachment("cbc:EmbeddedDocumentBinaryObject"), "content"),
-        node(&attachment("cbc:EmbeddedDocumentBinaryObject/@mimeCode"), "mime_type"),
-        node(&attachment("cbc:EmbeddedDocumentBinaryObject/@filename"), "file_name"),
+        node(
+            &attachment("cbc:EmbeddedDocumentBinaryObject/@mimeCode"),
+            "mime_type",
+        ),
+        node(
+            &attachment("cbc:EmbeddedDocumentBinaryObject/@filename"),
+            "file_name",
+        ),
         node(&attachment("cac:ExternalReference/cbc:URI"), "uri"),
         node("cac:ProjectReference/cbc:ID", "project_reference"),
     ]);
@@ -291,24 +330,50 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
     let seller = |rest: &str| format!("cac:AccountingSupplierParty/cac:Party/{rest}");
     nodes.extend([
         node(&seller("cbc:EndpointID"), "seller_electronic_address"),
-        node(&seller("cbc:EndpointID/@schemeID"), "seller_electronic_address_scheme"),
-        repeat(&seller("cac:PartyIdentification"), "received_invoice_seller_ids", "invoice_id"),
+        node(
+            &seller("cbc:EndpointID/@schemeID"),
+            "seller_electronic_address_scheme",
+        ),
+        repeat(
+            &seller("cac:PartyIdentification"),
+            "received_invoice_seller_ids",
+            "invoice_id",
+        ),
         node(&seller("cac:PartyIdentification/cbc:ID"), "identifier"),
-        node(&seller("cac:PartyIdentification/cbc:ID/@schemeID"), "scheme"),
+        node(
+            &seller("cac:PartyIdentification/cbc:ID/@schemeID"),
+            "scheme",
+        ),
         node(&seller("cac:PartyName/cbc:Name"), "seller_trading_name"),
     ]);
     nodes.extend(address(&seller("cac:PostalAddress"), "seller"));
     nodes.extend([
-        repeat(&seller("cac:PartyTaxScheme"), "received_invoice_seller_tax_ids", "invoice_id"),
+        repeat(
+            &seller("cac:PartyTaxScheme"),
+            "received_invoice_seller_tax_ids",
+            "invoice_id",
+        ),
         node(&seller("cac:PartyTaxScheme/cbc:CompanyID"), "tax_id"),
-        node(&seller("cac:PartyTaxScheme/cac:TaxScheme/cbc:ID"), "tax_scheme"),
-        node(&seller("cac:PartyLegalEntity/cbc:RegistrationName"), "seller_name"),
-        node(&seller("cac:PartyLegalEntity/cbc:CompanyID"), "seller_registration_id"),
+        node(
+            &seller("cac:PartyTaxScheme/cac:TaxScheme/cbc:ID"),
+            "tax_scheme",
+        ),
+        node(
+            &seller("cac:PartyLegalEntity/cbc:RegistrationName"),
+            "seller_name",
+        ),
+        node(
+            &seller("cac:PartyLegalEntity/cbc:CompanyID"),
+            "seller_registration_id",
+        ),
         node(
             &seller("cac:PartyLegalEntity/cbc:CompanyID/@schemeID"),
             "seller_registration_id_scheme",
         ),
-        node(&seller("cac:PartyLegalEntity/cbc:CompanyLegalForm"), "seller_legal_information"),
+        node(
+            &seller("cac:PartyLegalEntity/cbc:CompanyLegalForm"),
+            "seller_legal_information",
+        ),
         node(&seller("cac:Contact/cbc:Name"), "seller_contact"),
         node(&seller("cac:Contact/cbc:Telephone"), "seller_phone"),
         node(&seller("cac:Contact/cbc:ElectronicMail"), "seller_email"),
@@ -317,9 +382,15 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
     let buyer = |rest: &str| format!("cac:AccountingCustomerParty/cac:Party/{rest}");
     nodes.extend([
         node(&buyer("cbc:EndpointID"), "buyer_electronic_address"),
-        node(&buyer("cbc:EndpointID/@schemeID"), "buyer_electronic_address_scheme"),
+        node(
+            &buyer("cbc:EndpointID/@schemeID"),
+            "buyer_electronic_address_scheme",
+        ),
         node(&buyer("cac:PartyIdentification/cbc:ID"), "buyer_identifier"),
-        node(&buyer("cac:PartyIdentification/cbc:ID/@schemeID"), "buyer_identifier_scheme"),
+        node(
+            &buyer("cac:PartyIdentification/cbc:ID/@schemeID"),
+            "buyer_identifier_scheme",
+        ),
         node(&buyer("cac:PartyName/cbc:Name"), "buyer_trading_name"),
     ]);
     nodes.extend(address(&buyer("cac:PostalAddress"), "buyer"));
@@ -327,8 +398,14 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
     nodes.extend([
         node(&buyer("cac:PartyTaxScheme/cbc:CompanyID"), "buyer_vat_id"),
         constant(&buyer("cac:PartyTaxScheme/cac:TaxScheme/cbc:ID"), "VAT"),
-        node(&buyer("cac:PartyLegalEntity/cbc:RegistrationName"), "buyer_name"),
-        node(&buyer("cac:PartyLegalEntity/cbc:CompanyID"), "buyer_registration_id"),
+        node(
+            &buyer("cac:PartyLegalEntity/cbc:RegistrationName"),
+            "buyer_name",
+        ),
+        node(
+            &buyer("cac:PartyLegalEntity/cbc:CompanyID"),
+            "buyer_registration_id",
+        ),
         node(
             &buyer("cac:PartyLegalEntity/cbc:CompanyID/@schemeID"),
             "buyer_registration_id_scheme",
@@ -337,9 +414,15 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
         node(&buyer("cac:Contact/cbc:Telephone"), "buyer_phone"),
         node(&buyer("cac:Contact/cbc:ElectronicMail"), "buyer_email"),
         node(&payee("cac:PartyIdentification/cbc:ID"), "payee_identifier"),
-        node(&payee("cac:PartyIdentification/cbc:ID/@schemeID"), "payee_identifier_scheme"),
+        node(
+            &payee("cac:PartyIdentification/cbc:ID/@schemeID"),
+            "payee_identifier_scheme",
+        ),
         node(&payee("cac:PartyName/cbc:Name"), "payee_name"),
-        node(&payee("cac:PartyLegalEntity/cbc:CompanyID"), "payee_registration_id"),
+        node(
+            &payee("cac:PartyLegalEntity/cbc:CompanyID"),
+            "payee_registration_id",
+        ),
         node(
             &payee("cac:PartyLegalEntity/cbc:CompanyID/@schemeID"),
             "payee_registration_id_scheme",
@@ -347,12 +430,24 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
     ]);
 
     let representative = |rest: &str| format!("cac:TaxRepresentativeParty/{rest}");
-    nodes.push(node(&representative("cac:PartyName/cbc:Name"), "tax_representative_name"));
-    nodes.extend(address(&representative("cac:PostalAddress"), "tax_representative"));
+    nodes.push(node(
+        &representative("cac:PartyName/cbc:Name"),
+        "tax_representative_name",
+    ));
+    nodes.extend(address(
+        &representative("cac:PostalAddress"),
+        "tax_representative",
+    ));
     let location = |rest: &str| format!("cac:Delivery/cac:DeliveryLocation/{rest}");
     nodes.extend([
-        node(&representative("cac:PartyTaxScheme/cbc:CompanyID"), "tax_representative_vat_id"),
-        constant(&representative("cac:PartyTaxScheme/cac:TaxScheme/cbc:ID"), "VAT"),
+        node(
+            &representative("cac:PartyTaxScheme/cbc:CompanyID"),
+            "tax_representative_vat_id",
+        ),
+        constant(
+            &representative("cac:PartyTaxScheme/cac:TaxScheme/cbc:ID"),
+            "VAT",
+        ),
         node("cac:Delivery/cbc:ActualDeliveryDate", "delivery_date"),
         node(&location("cbc:ID"), "delivery_location_id"),
         node(&location("cbc:ID/@schemeID"), "delivery_location_id_scheme"),
@@ -361,8 +456,15 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
 
     let payment = |rest: &str| format!("cac:PaymentMeans/{rest}");
     nodes.extend([
-        node("cac:Delivery/cac:DeliveryParty/cac:PartyName/cbc:Name", "delivery_party_name"),
-        repeat("cac:PaymentMeans", "received_invoice_payments", "invoice_id"),
+        node(
+            "cac:Delivery/cac:DeliveryParty/cac:PartyName/cbc:Name",
+            "delivery_party_name",
+        ),
+        repeat(
+            "cac:PaymentMeans",
+            "received_invoice_payments",
+            "invoice_id",
+        ),
         node(&payment("cbc:PaymentMeansCode"), "means_code"),
         node(&payment("cbc:PaymentMeansCode/@name"), "means_name"),
     ]);
@@ -371,11 +473,20 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
     }
     nodes.extend([
         node(&payment("cbc:PaymentID"), "payment_id"),
-        node(&payment("cac:CardAccount/cbc:PrimaryAccountNumberID"), "card_number"),
+        node(
+            &payment("cac:CardAccount/cbc:PrimaryAccountNumberID"),
+            "card_number",
+        ),
         node(&payment("cac:CardAccount/cbc:NetworkID"), "card_network"),
         node(&payment("cac:CardAccount/cbc:HolderName"), "card_holder"),
-        node(&payment("cac:PayeeFinancialAccount/cbc:ID"), "account_number"),
-        node(&payment("cac:PayeeFinancialAccount/cbc:Name"), "account_name"),
+        node(
+            &payment("cac:PayeeFinancialAccount/cbc:ID"),
+            "account_number",
+        ),
+        node(
+            &payment("cac:PayeeFinancialAccount/cbc:Name"),
+            "account_name",
+        ),
         node(
             &payment("cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID"),
             "bank",
@@ -386,7 +497,11 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
             "debited_account",
         ),
         node("cac:PaymentTerms/cbc:Note", "payment_terms"),
-        repeat("cac:AllowanceCharge", "received_invoice_charges", "invoice_id"),
+        repeat(
+            "cac:AllowanceCharge",
+            "received_invoice_charges",
+            "invoice_id",
+        ),
     ]);
     nodes.extend(charge("cac:AllowanceCharge", true));
 
@@ -395,15 +510,25 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
         repeat("cac:TaxTotal", "received_invoice_tax_totals", "invoice_id"),
         node("cac:TaxTotal/cbc:TaxAmount", "tax_amount"),
         node("cac:TaxTotal/cbc:TaxAmount/@currencyID", "currency"),
-        repeat("cac:TaxTotal/cac:TaxSubtotal", "received_invoice_vat", "tax_total_id"),
+        repeat(
+            "cac:TaxTotal/cac:TaxSubtotal",
+            "received_invoice_vat",
+            "tax_total_id",
+        ),
         node(&subtotal("cbc:TaxableAmount"), "taxable_amount"),
         node(&subtotal("cbc:TaxableAmount/@currencyID"), "currency"),
         node(&subtotal("cbc:TaxAmount"), "tax_amount"),
         node(&subtotal("cbc:TaxAmount/@currencyID"), "currency"),
         node(&subtotal("cac:TaxCategory/cbc:ID"), "vat_category"),
         node(&subtotal("cac:TaxCategory/cbc:Percent"), "vat_rate"),
-        node(&subtotal("cac:TaxCategory/cbc:TaxExemptionReasonCode"), "exemption_reason_code"),
-        node(&subtotal("cac:TaxCategory/cbc:TaxExemptionReason"), "exemption_reason"),
+        node(
+            &subtotal("cac:TaxCategory/cbc:TaxExemptionReasonCode"),
+            "exemption_reason_code",
+        ),
+        node(
+            &subtotal("cac:TaxCategory/cbc:TaxExemptionReason"),
+            "exemption_reason",
+        ),
         constant(&subtotal("cac:TaxCategory/cac:TaxScheme/cbc:ID"), "VAT"),
     ]);
     for (place, column) in [
@@ -440,30 +565,75 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
         node(&line("cbc:AccountingCost"), "buyer_accounting_reference"),
         node(&line("cac:InvoicePeriod/cbc:StartDate"), "period_start"),
         node(&line("cac:InvoicePeriod/cbc:EndDate"), "period_end"),
-        node(&line("cac:OrderLineReference/cbc:LineID"), "order_line_reference"),
+        node(
+            &line("cac:OrderLineReference/cbc:LineID"),
+            "order_line_reference",
+        ),
         node(&line("cac:DocumentReference/cbc:ID"), "object_id"),
-        node(&line("cac:DocumentReference/cbc:ID/@schemeID"), "object_id_scheme"),
-        node(&line("cac:DocumentReference/cbc:DocumentTypeCode"), "object_type_code"),
-        repeat(&line("cac:AllowanceCharge"), "received_invoice_line_charges", "line_id"),
+        node(
+            &line("cac:DocumentReference/cbc:ID/@schemeID"),
+            "object_id_scheme",
+        ),
+        node(
+            &line("cac:DocumentReference/cbc:DocumentTypeCode"),
+            "object_type_code",
+        ),
+        repeat(
+            &line("cac:AllowanceCharge"),
+            "received_invoice_line_charges",
+            "line_id",
+        ),
     ]);
     nodes.extend(charge(&line("cac:AllowanceCharge"), false));
     let classification = |rest: &str| item(&format!("cac:CommodityClassification/{rest}"));
     nodes.extend([
         node(&item("cbc:Description"), "description"),
         node(&item("cbc:Name"), "item"),
-        node(&item("cac:BuyersItemIdentification/cbc:ID"), "buyer_item_id"),
-        node(&item("cac:SellersItemIdentification/cbc:ID"), "seller_item_id"),
-        node(&item("cac:StandardItemIdentification/cbc:ID"), "standard_item_id"),
-        node(&item("cac:StandardItemIdentification/cbc:ID/@schemeID"), "standard_item_id_scheme"),
-        node(&item("cac:OriginCountry/cbc:IdentificationCode"), "origin_country"),
-        repeat(&item("cac:CommodityClassification"), "received_invoice_line_classes", "line_id"),
+        node(
+            &item("cac:BuyersItemIdentification/cbc:ID"),
+            "buyer_item_id",
+        ),
+        node(
+            &item("cac:SellersItemIdentification/cbc:ID"),
+            "seller_item_id",
+        ),
+        node(
+            &item("cac:StandardItemIdentification/cbc:ID"),
+            "standard_item_id",
+        ),
+        node(
+            &item("cac:StandardItemIdentification/cbc:ID/@schemeID"),
+            "standard_item_id_scheme",
+        ),
+        node(
+            &item("cac:OriginCountry/cbc:IdentificationCode"),
+            "origin_country",
+        ),
+        repeat(
+            &item("cac:CommodityClassification"),
+            "received_invoice_line_classes",
+            "line_id",
+        ),
         node(&classification("cbc:ItemClassificationCode"), "code"),
-        node(&classification("cbc:ItemClassificationCode/@listID"), "scheme"),
-        node(&classification("cbc:ItemClassificationCode/@listVersionID"), "scheme_version"),
+        node(
+            &classification("cbc:ItemClassificationCode/@listID"),
+            "scheme",
+        ),
+        node(
+            &classification("cbc:ItemClassificationCode/@listVersionID"),
+            "scheme_version",
+        ),
         node(&item("cac:ClassifiedTaxCategory/cbc:ID"), "vat_category"),
         node(&item("cac:ClassifiedTaxCategory/cbc:Percent"), "vat_rate"),
-        constant(&item("cac:ClassifiedTaxCategory/cac:TaxScheme/cbc:ID"), "VAT"),
-        repeat(&item("cac:AdditionalItemProperty"), "received_invoice_line_properties", "line_id"),
+        constant(
+            &item("cac:ClassifiedTaxCategory/cac:TaxScheme/cbc:ID"),
+            "VAT",
+        ),
+        repeat(
+            &item("cac:AdditionalItemProperty"),
+            "received_invoice_line_properties",
+            "line_id",
+        ),
         node(&item("cac:AdditionalItemProperty/cbc:Name"), "name"),
         node(&item("cac:AdditionalItemProperty/cbc:Value"), "value"),
         node(&price("cbc:PriceAmount"), "price"),
@@ -472,9 +642,15 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
         node(&price("cbc:BaseQuantity/@unitCode"), "base_quantity_unit"),
         constant(&price("cac:AllowanceCharge/cbc:ChargeIndicator"), "false"),
         node(&price("cac:AllowanceCharge/cbc:Amount"), "price_discount"),
-        node(&price("cac:AllowanceCharge/cbc:Amount/@currencyID"), "currency"),
+        node(
+            &price("cac:AllowanceCharge/cbc:Amount/@currencyID"),
+            "currency",
+        ),
         node(&price("cac:AllowanceCharge/cbc:BaseAmount"), "gross_price"),
-        node(&price("cac:AllowanceCharge/cbc:BaseAmount/@currencyID"), "currency"),
+        node(
+            &price("cac:AllowanceCharge/cbc:BaseAmount/@currencyID"),
+            "currency",
+        ),
     ]);
 
     let (name, root, namespace) = if credit {

@@ -550,7 +550,11 @@ pub(super) async fn history(
             model::PriceOrigin::Manual => api::PriceOrigin::Manual,
             model::PriceOrigin::Retained => api::PriceOrigin::Retained,
         };
-        let accepted = crate::column_types::stored_money::read_money_pair(&row, "accepted_amount", "currency")?;
+        let accepted = crate::column_types::stored_money::read_money_pair(
+            &row,
+            "accepted_amount",
+            "currency",
+        )?;
         decisions.push(api::PricingDecision {
             id: row.try_get("id").map_err(crate::error::internal)?,
             binding_id: row.try_get("binding_id").map_err(crate::error::internal)?,

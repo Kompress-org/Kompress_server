@@ -321,9 +321,12 @@ fn difference(
             "Cash settlement amounts must be whole cents",
         ));
     }
-    let rounded = crate::column_types::money::MoneyCalculation::from(due).div(increment)
-        .and_then(|value| value.round_digits(0)).and_then(|value| value.mul(increment))
-        .and_then(|value| value.finish(common::money::MoneyRounding::None)).map_err(Status::out_of_range)?;
+    let rounded = crate::column_types::money::MoneyCalculation::from(due)
+        .div(increment)
+        .and_then(|value| value.round_digits(0))
+        .and_then(|value| value.mul(increment))
+        .and_then(|value| value.finish(common::money::MoneyRounding::None))
+        .map_err(Status::out_of_range)?;
     let adjustment = rounded.sub(due).map_err(Status::out_of_range)?;
     if !paid.eq(&rounded).map_err(Status::out_of_range)? || adjustment.is_zero() {
         return Ok(None);

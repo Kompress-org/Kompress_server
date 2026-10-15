@@ -1,4 +1,3 @@
-use jiff_sqlx::ToSqlx;
 use crate::{
     connection_management::sessions,
     ssh_auth::{flows::Binding, service::binding},
@@ -6,6 +5,7 @@ use crate::{
 use common::proto::komp_ac::auth::{
     AuthenticationGroup, AuthenticationMethod as Method, AuthenticationPolicy, SecuritySettings,
 };
+use jiff_sqlx::ToSqlx;
 use sqlx::{PgConnection, PgPool};
 use tonic::{Request, Status};
 use uuid::Uuid;
@@ -237,7 +237,9 @@ pub async fn verified(
         .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-51db2eb9009e"))?;
     let since = match access {
         Access::Everyday => jiff::Timestamp::MIN,
-        Access::Sensitive => sessions::now().checked_sub(jiff::SignedDuration::from_secs(RECENT_SECONDS)).map_err(crate::error::internal)?,
+        Access::Sensitive => sessions::now()
+            .checked_sub(jiff::SignedDuration::from_secs(RECENT_SECONDS))
+            .map_err(crate::error::internal)?,
     };
     let mut verified = Methods::default();
     for (time, method) in [

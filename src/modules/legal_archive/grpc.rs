@@ -80,7 +80,10 @@ impl LegalArchive for LegalArchiveService {
         ))
     }
 
-    async fn store_xml(&self, request: Request<StoreXmlRequest>) -> Result<Response<Entry>, Status> {
+    async fn store_xml(
+        &self,
+        request: Request<StoreXmlRequest>,
+    ) -> Result<Response<Entry>, Status> {
         let input = request.get_ref();
         let actor = self
             .authorize(&request, &input.profile_name, action::INSERT)
@@ -106,7 +109,10 @@ impl LegalArchive for LegalArchiveService {
         ))
     }
 
-    async fn get_entry(&self, request: Request<GetEntryRequest>) -> Result<Response<Entry>, Status> {
+    async fn get_entry(
+        &self,
+        request: Request<GetEntryRequest>,
+    ) -> Result<Response<Entry>, Status> {
         let input = request.get_ref();
         self.authorize(&request, &input.profile_name, action::READ)
             .await?;

@@ -66,8 +66,7 @@ impl EinvoicingService {
         tables: BTreeSet<&str>,
     ) -> Result<(), Status> {
         for table in tables {
-            authorize_table_action(&self.db_pool, request, profile, table, action::IMPORT)
-                .await?;
+            authorize_table_action(&self.db_pool, request, profile, table, action::IMPORT).await?;
         }
         Ok(())
     }
@@ -79,8 +78,14 @@ impl EinvoicingService {
         profile: &str,
         action: &str,
     ) -> Result<Uuid, Status> {
-        authorize_table_action(&self.db_pool, request, profile, super::RECEIVED_TABLE, action)
-            .await
+        authorize_table_action(
+            &self.db_pool,
+            request,
+            profile,
+            super::RECEIVED_TABLE,
+            action,
+        )
+        .await
     }
 }
 
@@ -92,7 +97,9 @@ impl Einvoicing for EinvoicingService {
     ) -> Result<Response<Format>, Status> {
         self.require_superadmin(&request).await?;
         let format = request.into_inner().format.unwrap_or_default();
-        Ok(Response::new(service::put_format(&self.db_pool, format).await?))
+        Ok(Response::new(
+            service::put_format(&self.db_pool, format).await?,
+        ))
     }
 
     async fn get_format(
@@ -130,7 +137,9 @@ impl Einvoicing for EinvoicingService {
     ) -> Result<Response<Channel>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let channel = request.into_inner().channel.unwrap_or_default();
-        Ok(Response::new(service::put_channel(&self.db_pool, channel).await?))
+        Ok(Response::new(
+            service::put_channel(&self.db_pool, channel).await?,
+        ))
     }
 
     async fn list_channels(
@@ -250,7 +259,10 @@ impl Einvoicing for EinvoicingService {
             .await?;
             for (position, template) in templates.into_iter().enumerate() {
                 let tables = template.write_tables();
-                match self.authorize_import(&request, &input.profile_name, tables).await {
+                match self
+                    .authorize_import(&request, &input.profile_name, tables)
+                    .await
+                {
                     Ok(()) => {
                         importable.insert(template.name.clone());
                     }
@@ -308,7 +320,9 @@ impl Einvoicing for EinvoicingService {
         let input = request.get_ref();
         self.authorize_inbox(&request, &input.profile_name, action::READ)
             .await?;
-        Ok(Response::new(service::get_received(&self.db_pool, input).await?))
+        Ok(Response::new(
+            service::get_received(&self.db_pool, input).await?,
+        ))
     }
 
     async fn list_providers(

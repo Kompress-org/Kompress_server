@@ -1,4 +1,3 @@
-use jiff_sqlx::ToSqlx;
 use super::{SshAuth, flows::Binding, service::binding};
 use crate::{
     auth::{jwt, middleware::authenticate_for_setup as authenticate},
@@ -11,6 +10,7 @@ use common::{
     },
     ssh_auth,
 };
+use jiff_sqlx::ToSqlx;
 use sqlx::{
     PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
@@ -124,8 +124,16 @@ async fn first_password_requires_recent_ssh_login_when_key_is_configured() {
     );
     let session = f.login().await;
     sqlx::query("UPDATE connection_sessions SET ssh_verified_at = $2 WHERE id = $1")
-        .bind(Uuid::parse_str(&session.session_id).unwrap()).bind(sessions::now().checked_sub(jiff::SignedDuration::from_secs(301)).unwrap().to_sqlx())
-        .execute(f.pool()).await.unwrap();
+        .bind(Uuid::parse_str(&session.session_id).unwrap())
+        .bind(
+            sessions::now()
+                .checked_sub(jiff::SignedDuration::from_secs(301))
+                .unwrap()
+                .to_sqlx(),
+        )
+        .execute(f.pool())
+        .await
+        .unwrap();
     let change = authenticated(f.pool(), &session.access_token, body()).await;
     assert_eq!(
         crate::auth::handlers::password::change_password(f.pool(), change)
@@ -485,8 +493,24 @@ async fn removal_revokes_key_sessions_including_renewed_tokens_and_pending_login
 async fn epoch_identity_corruption_and_session_revocation_fail_closed() {
     let f = Fixture::new().await;
     let (registration, binding) = f.start_registration(PASSWORD).await.unwrap();
-    sqlx::query("UPDATE connection_sessions SET revoked_at = $1 WHERE id = $2").bind(sessions::now().to_sqlx()).bind(binding.session).execute(f.pool()).await.unwrap();
-    assert!(f.service.finish(FinishRequest { signature: f.signature(&registration), id: registration.id }, Some(binding)).await.is_err());
+    sqlx::query("UPDATE connection_sessions SET revoked_at = $1 WHERE id = $2")
+        .bind(sessions::now().to_sqlx())
+        .bind(binding.session)
+        .execute(f.pool())
+        .await
+        .unwrap();
+    assert!(
+        f.service
+            .finish(
+                FinishRequest {
+                    signature: f.signature(&registration),
+                    id: registration.id
+                },
+                Some(binding)
+            )
+            .await
+            .is_err()
+    );
     // A separate newly issued password session can register the key.
     let session = sessions::issue(f.pool(), f.user, 0, Some(client()))
         .await

@@ -42,7 +42,11 @@ pub(crate) fn truncate(mut text: String) -> String {
 
 /// Posts `xml`. Every answer is an outcome; only the caller decides what a
 /// failed delivery means.
-pub(crate) async fn post(endpoint: &str, headers: &BTreeMap<String, String>, xml: String) -> Outcome {
+pub(crate) async fn post(
+    endpoint: &str,
+    headers: &BTreeMap<String, String>,
+    xml: String,
+) -> Outcome {
     let mut request = client()
         .post(endpoint)
         .header(reqwest::header::CONTENT_TYPE, "application/xml");

@@ -16,10 +16,14 @@ pub fn start_cleanup(pool: PgPool) -> Cleanup {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
-            let cutoff = match super::sessions::now().checked_sub(jiff::SignedDuration::from_hours(168)) {
-                Ok(cutoff) => cutoff,
-                Err(error) => { tracing::error!(%error, "Invalid session cleanup cutoff"); continue; }
-            };
+            let cutoff =
+                match super::sessions::now().checked_sub(jiff::SignedDuration::from_hours(168)) {
+                    Ok(cutoff) => cutoff,
+                    Err(error) => {
+                        tracing::error!(%error, "Invalid session cleanup cutoff");
+                        continue;
+                    }
+                };
             let result = sqlx::query(
                 "DELETE FROM connection_sessions WHERE id IN (
                  SELECT s.id FROM connection_sessions s JOIN users u ON u.id = s.user_id
@@ -28,11 +32,14 @@ pub fn start_cleanup(pool: PgPool) -> Cleanup {
                     OR (s.epoch <> u.token_epoch AND s.last_activity_at < $1)
                  ORDER BY s.expires_at LIMIT 1000)")
                 .bind(cutoff.to_sqlx()).execute(&pool).await;
-            if let Err(error) = result { tracing::error!(%error, "Connection session cleanup failed"); }
+            if let Err(error) = result {
+                tracing::error!(%error, "Connection session cleanup failed");
+            }
             let result = sqlx::query("DELETE FROM auth_totp_challenges WHERE token_hash IN (SELECT token_hash FROM auth_totp_challenges WHERE expires_at <= $1 ORDER BY expires_at LIMIT 1000)")
                 .bind(super::sessions::now().to_sqlx()).execute(&pool).await;
-            if let Err(error) = result { tracing::error!(%error, "Authenticator challenge cleanup failed"); }
-
+            if let Err(error) = result {
+                tracing::error!(%error, "Authenticator challenge cleanup failed");
+            }
         }
     }))
 }
@@ -57,7 +64,10 @@ pub async fn reset_identity(pool: &PgPool, expected: Uuid) -> Result<Uuid, Statu
         ));
     }
     sqlx::query("UPDATE connection_sessions SET revoked_at = COALESCE(revoked_at, $1)")
-        .bind(super::sessions::now().to_sqlx()).execute(&mut *tx).await.map_err(crate::error::internal)?;
+        .bind(super::sessions::now().to_sqlx())
+        .execute(&mut *tx)
+        .await
+        .map_err(crate::error::internal)?;
     tx.commit().await.map_err(crate::error::internal)?;
     Ok(next)
 }

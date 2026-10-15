@@ -122,15 +122,11 @@ impl Inference {
         };
         // An unprefixed attribute has no namespace, so an attribute never
         // takes the empty prefix, even where elements do.
-        if let Some(prefix) = self
-            .prefixes
-            .get(uri)
-            .and_then(|prefixes| {
-                prefixes
-                    .iter()
-                    .find(|prefix| !(attribute && prefix.is_empty()))
-            })
-        {
+        if let Some(prefix) = self.prefixes.get(uri).and_then(|prefixes| {
+            prefixes
+                .iter()
+                .find(|prefix| !(attribute && prefix.is_empty()))
+        }) {
             return Ok(Name::new(prefix, &name.local));
         }
         let taken = |prefix: &str| {
@@ -143,13 +139,21 @@ impl Inference {
             name.prefix.clone()
         };
         if taken(&prefix) {
-            let base = if prefix.is_empty() { "ns" } else { prefix.as_str() }.to_string();
+            let base = if prefix.is_empty() {
+                "ns"
+            } else {
+                prefix.as_str()
+            }
+            .to_string();
             prefix = (1..)
                 .map(|counter| format!("{base}{counter}"))
                 .find(|candidate| !taken(candidate))
                 .expect("an unbounded counter finds a free prefix");
         }
-        self.prefixes.entry(uri.clone()).or_default().push(prefix.clone());
+        self.prefixes
+            .entry(uri.clone())
+            .or_default()
+            .push(prefix.clone());
         self.namespaces.push((prefix.clone(), uri.clone()));
         Ok(Name::new(&prefix, &name.local))
     }
@@ -164,9 +168,12 @@ impl Inference {
         let mut cursor = 0;
         for (name, _) in &element.attributes {
             let name = self.name(name, true)?;
-            cursor = place(&mut shape.attributes, cursor, |known| *known == name, || {
-                name.clone()
-            }) + 1;
+            cursor = place(
+                &mut shape.attributes,
+                cursor,
+                |known| *known == name,
+                || name.clone(),
+            ) + 1;
         }
         shape.leaf |= !element.has_element_children();
         let mut groups: Vec<(Name, Vec<&XmlElement>)> = Vec::new();
@@ -379,7 +386,9 @@ pub(crate) fn infer(
                     .unwrap_or(0)
             });
         let name = match (parent, scope.path.last()) {
-            (Some(parent), Some(step)) => table_name(&tables[parent].name, &step.name.local, &tables),
+            (Some(parent), Some(step)) => {
+                table_name(&tables[parent].name, &step.name.local, &tables)
+            }
             _ => table.to_string(),
         };
         tables.push(InferredTable {
@@ -419,7 +428,11 @@ pub(crate) fn infer(
             .last()
             .map(|step| step.name.local.clone())
             .unwrap_or_else(|| root.local.clone());
-        let names = column_names(&relative, &scope_local, tables[table_index].link_column.as_deref());
+        let names = column_names(
+            &relative,
+            &scope_local,
+            tables[table_index].link_column.as_deref(),
+        );
         for ((position, _), name) in fields.iter().zip(names) {
             names_by_field.insert(*position, name);
         }

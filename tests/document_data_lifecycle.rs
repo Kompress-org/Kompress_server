@@ -9,8 +9,8 @@ use serde_json::json;
 use server::documents::{
     DocumentDataSnapshotInput, DocumentFormat, DocumentState, DocumentTemplateVersionInput,
     FinalizeDocumentInput, GeneratedDocumentInput, finalize_document, generate_document,
-    get_latest_snapshot_for_run, get_snapshot_version_for_run,
-    list_enabled_document_templates, register_document_template_version, save_snapshot_version,
+    get_latest_snapshot_for_run, get_snapshot_version_for_run, list_enabled_document_templates,
+    register_document_template_version, save_snapshot_version,
 };
 use server::table_definition::{apply_invoice_template_table, post_table_definition};
 
@@ -1535,8 +1535,12 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
 
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
-    test_support::enable_profile_modules(&pool, &profile_name, &["documents_text", "legal_archive"])
-        .await;
+    test_support::enable_profile_modules(
+        &pool,
+        &profile_name,
+        &["documents_text", "legal_archive"],
+    )
+    .await;
     let template_name = format!("invoice_{}", uuid::Uuid::new_v4().simple());
     let input = DocumentTemplateVersionInput {
         template_name: template_name.clone(),
@@ -1725,8 +1729,12 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
     );
 
     let other_profile = unique_profile_name();
-    test_support::enable_profile_modules(&pool, &other_profile, &["documents_typst", "legal_archive"])
-        .await;
+    test_support::enable_profile_modules(
+        &pool,
+        &other_profile,
+        &["documents_typst", "legal_archive"],
+    )
+    .await;
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {

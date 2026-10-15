@@ -80,14 +80,18 @@ fn to_proto(row: &sqlx::postgres::PgRow) -> Result<api::XmlImport, Status> {
     let outcome: Outcome = row.try_get("outcome").map_err(crate::error::internal)?;
     let problems: sqlx::types::Json<Vec<Misfit>> =
         row.try_get("problems").map_err(crate::error::internal)?;
-    let problem_count: i32 = row.try_get("problem_count").map_err(crate::error::internal)?;
+    let problem_count: i32 = row
+        .try_get("problem_count")
+        .map_err(crate::error::internal)?;
     let imported_at: jiff_sqlx::Timestamp =
         row.try_get("imported_at").map_err(crate::error::internal)?;
     let revised_at: Option<jiff_sqlx::Timestamp> =
         row.try_get("revised_at").map_err(crate::error::internal)?;
     Ok(api::XmlImport {
         id: row.try_get("id").map_err(crate::error::internal)?,
-        mapping_name: row.try_get("mapping_name").map_err(crate::error::internal)?,
+        mapping_name: row
+            .try_get("mapping_name")
+            .map_err(crate::error::internal)?,
         table_name: row.try_get("table_name").map_err(crate::error::internal)?,
         outcome: outcome.to_proto() as i32,
         record_id: row.try_get("record_id").map_err(crate::error::internal)?,

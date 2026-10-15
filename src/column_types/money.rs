@@ -18,8 +18,14 @@ pub struct IsoExchangeRate {
     rate: Decimal,
 }
 impl IsoExchangeRate {
-    pub fn new(from: &'static iso::Currency, to: &'static iso::Currency, rate: Decimal) -> Result<Self, String> {
-        if from == to || rate <= Decimal::ZERO { return Err("Invalid exchange currencies or rate".into()); }
+    pub fn new(
+        from: &'static iso::Currency,
+        to: &'static iso::Currency,
+        rate: Decimal,
+    ) -> Result<Self, String> {
+        if from == to || rate <= Decimal::ZERO {
+            return Err("Invalid exchange currencies or rate".into());
+        }
         Ok(Self { from, to, rate })
     }
 }
@@ -27,10 +33,17 @@ impl IsoExchangeRate {
 #[derive(Default)]
 pub struct IsoExchange(std::collections::BTreeMap<(&'static str, &'static str), IsoExchangeRate>);
 impl IsoExchange {
-    pub fn new() -> Self { Self::default() }
-    pub fn set_rate(&mut self, rate: &IsoExchangeRate) { self.0.insert((rate.from.iso_alpha_code, rate.to.iso_alpha_code), *rate); }
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn set_rate(&mut self, rate: &IsoExchangeRate) {
+        self.0
+            .insert((rate.from.iso_alpha_code, rate.to.iso_alpha_code), *rate);
+    }
     pub fn get_rate(&self, from: &iso::Currency, to: &iso::Currency) -> Option<IsoExchangeRate> {
-        self.0.get(&(from.iso_alpha_code, to.iso_alpha_code)).copied()
+        self.0
+            .get(&(from.iso_alpha_code, to.iso_alpha_code))
+            .copied()
     }
 }
 
@@ -64,47 +77,78 @@ impl IsoMoney {
         Self(self.0.round(digits, strategy))
     }
     pub fn add(&self, other: Self) -> Result<Self, String> {
-        MoneyCalculation::from(*self).add(other.into())?.finish(MoneyRounding::None)
+        MoneyCalculation::from(*self)
+            .add(other.into())?
+            .finish(MoneyRounding::None)
     }
     pub fn sub(&self, other: Self) -> Result<Self, String> {
-        MoneyCalculation::from(*self).sub(other.into())?.finish(MoneyRounding::None)
+        MoneyCalculation::from(*self)
+            .sub(other.into())?
+            .finish(MoneyRounding::None)
     }
     pub fn mul(&self, scalar: Decimal) -> Result<Self, String> {
-        MoneyCalculation::from(*self).mul(scalar)?.finish(MoneyRounding::None)
+        MoneyCalculation::from(*self)
+            .mul(scalar)?
+            .finish(MoneyRounding::None)
     }
     pub fn div(&self, scalar: Decimal) -> Result<Self, String> {
-        MoneyCalculation::from(*self).div(scalar)?.finish(MoneyRounding::None)
+        MoneyCalculation::from(*self)
+            .div(scalar)?
+            .finish(MoneyRounding::None)
     }
     pub fn compare(&self, other: &Self) -> Result<std::cmp::Ordering, String> {
         self.0.compare(&other.0).map_err(|error| error.to_string())
     }
 
     pub fn split(&self, count: u32) -> Result<Vec<Self>, String> {
-        if count == 0 || count > 1_000_000 { return Err("Invalid money split count".into()); }
+        if count == 0 || count > 1_000_000 {
+            return Err("Invalid money split count".into());
+        }
         self.allocate(vec![1; count as usize])
     }
 
     pub fn allocate(&self, shares: Vec<u32>) -> Result<Vec<Self>, String> {
-        if shares.is_empty() || shares.len() > 1_000_000 { return Err("Invalid money allocation count".into()); }
+        if shares.is_empty() || shares.len() > 1_000_000 {
+            return Err("Invalid money allocation count".into());
+        }
         self.allocate_decimal(&shares.into_iter().map(Decimal::from).collect::<Vec<_>>())
     }
 
     pub fn allocate_decimal(&self, shares: &[Decimal]) -> Result<Vec<Self>, String> {
-        if shares.is_empty() || shares.len() > 1_000_000 { return Err("Invalid money allocation count".into()); }
-        self.allocate_ratios(&shares.iter().map(|value| super::money_calculation::MoneyRatio::from_decimal(*value)).collect::<Vec<_>>())
+        if shares.is_empty() || shares.len() > 1_000_000 {
+            return Err("Invalid money allocation count".into());
+        }
+        self.allocate_ratios(
+            &shares
+                .iter()
+                .map(|value| super::money_calculation::MoneyRatio::from_decimal(*value))
+                .collect::<Vec<_>>(),
+        )
     }
 
-    pub(crate) fn allocate_ratios(&self, shares: &[super::money_calculation::MoneyRatio]) -> Result<Vec<Self>, String> {
+    pub(crate) fn allocate_ratios(
+        &self,
+        shares: &[super::money_calculation::MoneyRatio],
+    ) -> Result<Vec<Self>, String> {
         super::money_calculation::allocate(*self, shares)
     }
 
     pub fn convert_with_rate(&self, rate: &IsoExchangeRate) -> Result<Self, String> {
-        MoneyCalculation::convert(*self, rate.from, rate.to, rate.rate, Decimal::ONE)?.finish(MoneyRounding::None)
+        MoneyCalculation::convert(*self, rate.from, rate.to, rate.rate, Decimal::ONE)?
+            .finish(MoneyRounding::None)
     }
 
-    pub fn exchange_to(&self, target: &'static iso::Currency, exchange: &IsoExchange) -> Result<Self, String> {
-        if self.currency() == target { return Ok(*self); }
-        let rate = exchange.get_rate(self.currency(), target).ok_or("Missing direct exchange rate")?;
+    pub fn exchange_to(
+        &self,
+        target: &'static iso::Currency,
+        exchange: &IsoExchange,
+    ) -> Result<Self, String> {
+        if self.currency() == target {
+            return Ok(*self);
+        }
+        let rate = exchange
+            .get_rate(self.currency(), target)
+            .ok_or("Missing direct exchange rate")?;
         self.convert_with_rate(&rate)
     }
 
@@ -508,8 +552,11 @@ mod tests {
     fn repeating_division_requires_an_explicit_rounding_boundary() {
         let ten = IsoMoney::from_decimal(dec!(10), iso::EUR);
         assert!(divide_money(ten, dec!(3)).is_err());
-        let result = MoneyCalculation::from(ten).div(dec!(3)).unwrap()
-            .finish(MoneyRounding::HalfUp).unwrap();
+        let result = MoneyCalculation::from(ten)
+            .div(dec!(3))
+            .unwrap()
+            .finish(MoneyRounding::HalfUp)
+            .unwrap();
         assert_eq!(*result.amount(), dec!(3.33));
     }
 

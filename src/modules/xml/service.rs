@@ -154,10 +154,7 @@ pub(crate) async fn export(
     render(template, &record)
 }
 
-fn imported(
-    template: &Template,
-    inserted: &data::Inserted,
-) -> api::ImportedXmlRecord {
+fn imported(template: &Template, inserted: &data::Inserted) -> api::ImportedXmlRecord {
     api::ImportedXmlRecord {
         record_id: inserted.record_id,
         tables: inserted
@@ -249,12 +246,7 @@ pub(crate) async fn import_kept_on(
     };
     let no_misfits = Misfits::default();
     let (outcome, record_id, misfits, error) = match &attempt {
-        Ok((inserted, misfits)) => (
-            Outcome::of(misfits),
-            Some(inserted.record_id),
-            misfits,
-            "",
-        ),
+        Ok((inserted, misfits)) => (Outcome::of(misfits), Some(inserted.record_id), misfits, ""),
         Err(status) => (Outcome::Rejected, None, &no_misfits, status.message()),
     };
     let import_id = imports::keep(

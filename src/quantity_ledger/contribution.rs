@@ -1,5 +1,5 @@
-use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::catalog::shared::row_data::PhysicalRow;
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use std::collections::HashMap;
 
 use crate::column_types::money_calculation::ExactDecimalArithmetic;

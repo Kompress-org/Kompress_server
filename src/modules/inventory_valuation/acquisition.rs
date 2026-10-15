@@ -87,7 +87,10 @@ pub(super) fn allocate_charge(
                 .copied()
                 .filter(|weight| *weight > Decimal::ZERO)
                 .collect::<Vec<_>>();
-            let allocated = amount.abs().allocate_decimal(&positive_weights).map_err(Status::out_of_range)?;
+            let allocated = amount
+                .abs()
+                .allocate_decimal(&positive_weights)
+                .map_err(Status::out_of_range)?;
             let mut allocated = allocated.into_iter();
             weights
                 .iter()

@@ -128,12 +128,31 @@ impl ConnectionManagement for ConnectionManagementService {
                 .map_err(crate::error::internal)?
                 .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-0969eab86273"))?;
         let role = self.authorize_user(&request, user).await?;
-        let updated = sqlx::query("UPDATE connection_sessions s SET revoked_at = COALESCE(s.revoked_at, $3)
-            FROM users u WHERE s.id = $1 AND s.user_id = u.id AND u.role = $2")
-            .bind(id).bind(role).bind(sessions::now().to_sqlx()).execute(&self.pool).await.map_err(crate::error::internal)?;
-        if updated.rows_affected() != 1 { return Err(crate::i18n::status(tonic::Code::Aborted, "server-2b4f83676d79")); }
-        audit::succeeded(&self.pool, AuthEvent::DeviceSessionRevoked,
-            AuthEventRecord::new().actor(actor, rbac::role_of(&self.pool, &request).await?).subject_user(user, "").detail(id.to_string())).await;
+        let updated = sqlx::query(
+            "UPDATE connection_sessions s SET revoked_at = COALESCE(s.revoked_at, $3)
+            FROM users u WHERE s.id = $1 AND s.user_id = u.id AND u.role = $2",
+        )
+        .bind(id)
+        .bind(role)
+        .bind(sessions::now().to_sqlx())
+        .execute(&self.pool)
+        .await
+        .map_err(crate::error::internal)?;
+        if updated.rows_affected() != 1 {
+            return Err(crate::i18n::status(
+                tonic::Code::Aborted,
+                "server-2b4f83676d79",
+            ));
+        }
+        audit::succeeded(
+            &self.pool,
+            AuthEvent::DeviceSessionRevoked,
+            AuthEventRecord::new()
+                .actor(actor, rbac::role_of(&self.pool, &request).await?)
+                .subject_user(user, "")
+                .detail(id.to_string()),
+        )
+        .await;
         Ok(Response::new(SessionOperationResponse {}))
     }
 
@@ -159,9 +178,15 @@ impl ConnectionManagement for ConnectionManagementService {
         mut request: Request<TouchSessionRequest>,
     ) -> Result<Response<SessionOperationResponse>, Status> {
         crate::auth::middleware::authenticate_for_setup(&self.pool, &mut request).await?;
-        sqlx::query("UPDATE connection_sessions SET last_activity_at = $2
-            WHERE id = $1 AND last_activity_at < $2 - INTERVAL '15 seconds' AND revoked_at IS NULL")
-            .bind(current(&request)?).bind(sessions::now().to_sqlx()).execute(&self.pool).await.map_err(crate::error::internal)?;
+        sqlx::query(
+            "UPDATE connection_sessions SET last_activity_at = $2
+            WHERE id = $1 AND last_activity_at < $2 - INTERVAL '15 seconds' AND revoked_at IS NULL",
+        )
+        .bind(current(&request)?)
+        .bind(sessions::now().to_sqlx())
+        .execute(&self.pool)
+        .await
+        .map_err(crate::error::internal)?;
         Ok(Response::new(SessionOperationResponse {}))
     }
 }

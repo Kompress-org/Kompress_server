@@ -308,8 +308,13 @@ pub(super) async fn current_record(
             .await
             .map_err(crate::error::internal)?;
     }
-    let row =
-        bindings::read_record(connection, &source.table, source.table_id, model::id(&reference.row_id)?).await?;
+    let row = bindings::read_record(
+        connection,
+        &source.table,
+        source.table_id,
+        model::id(&reference.row_id)?,
+    )
+    .await?;
     bindings::record(&source, binding, &row)
 }
 

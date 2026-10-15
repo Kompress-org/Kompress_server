@@ -1,5 +1,5 @@
-use jiff_sqlx::ToSqlx;
 use common::proto::komp_ac::connection_management::{ClientInfo, ClientKind, SessionCredentials};
+use jiff_sqlx::ToSqlx;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use tonic::Status;
@@ -11,12 +11,18 @@ use crate::auth::{
     jwt,
 };
 
-pub fn now() -> jiff::Timestamp { jiff::Timestamp::now() }
+pub fn now() -> jiff::Timestamp {
+    jiff::Timestamp::now()
+}
 
 pub(crate) fn after(seconds: i64) -> Result<jiff::Timestamp, Status> {
-    now().checked_add(jiff::SignedDuration::from_secs(seconds)).map_err(internal)
+    now()
+        .checked_add(jiff::SignedDuration::from_secs(seconds))
+        .map_err(internal)
 }
-fn internal(error: impl std::fmt::Display) -> Status { crate::error::internal(error) }
+fn internal(error: impl std::fmt::Display) -> Status {
+    crate::error::internal(error)
+}
 
 pub async fn server_id(pool: &PgPool) -> Result<Uuid, Status> {
     sqlx::query_scalar("SELECT instance_id FROM server_identity WHERE singleton")
@@ -111,7 +117,8 @@ pub(crate) async fn issue_on(
         ACCESS_SECONDS,
     )?;
     credentials.idle_timeout_seconds = policy.idle;
-    credentials.idle_expires_at_unix_seconds = policy.idle_deadline(created)?.map(|time| time.as_second());
+    credentials.idle_expires_at_unix_seconds =
+        policy.idle_deadline(created)?.map(|time| time.as_second());
     credentials.persistent = client.remember;
     credentials.requires_security_setup = true;
     let inserted = sqlx::query(
@@ -132,12 +139,25 @@ pub(crate) async fn issue_on(
     Ok(credentials)
 }
 
-fn credentials(user: Uuid, epoch: i32, id: Uuid, server: Uuid, refresh: String, expires: jiff::Timestamp, access_seconds: i64) -> Result<SessionCredentials, Status> {
+fn credentials(
+    user: Uuid,
+    epoch: i32,
+    id: Uuid,
+    server: Uuid,
+    refresh: String,
+    expires: jiff::Timestamp,
+    access_seconds: i64,
+) -> Result<SessionCredentials, Status> {
     let access_expires = after(access_seconds)?.min(expires);
-    let access_token = jwt::generate_token(user, epoch, id, server, access_expires.as_second()).map_err(internal)?;
+    let access_token = jwt::generate_token(user, epoch, id, server, access_expires.as_second())
+        .map_err(internal)?;
     Ok(SessionCredentials {
-        session_id: id.to_string(), server_id: server.to_string(), access_token, refresh_token: refresh,
-        access_expires_at_unix_seconds: access_expires.as_second(), session_expires_at_unix_seconds: expires.as_second(),
+        session_id: id.to_string(),
+        server_id: server.to_string(),
+        access_token,
+        refresh_token: refresh,
+        access_expires_at_unix_seconds: access_expires.as_second(),
+        session_expires_at_unix_seconds: expires.as_second(),
         ..Default::default()
     })
 }
@@ -160,7 +180,9 @@ impl Session {
         Ok(self.revoked_at.is_none()
             && self.expires_at.to_jiff() > now()
             && policy.deadline(self.created_at.to_jiff(), self.last_refresh_at.to_jiff())? > now()
-            && policy.idle_deadline(self.last_activity_at.to_jiff())?.is_none_or(|deadline| deadline > now())
+            && policy
+                .idle_deadline(self.last_activity_at.to_jiff())?
+                .is_none_or(|deadline| deadline > now())
             && (!self.persistent || policy.allow_persistent))
     }
 }
@@ -195,7 +217,8 @@ pub(crate) async fn authenticated_on(
     sqlx::query("UPDATE connection_sessions SET password_verified_at = CASE WHEN $2::uuid IS NULL AND EXISTS (SELECT 1 FROM users WHERE id = $4 AND password_hash IS NOT NULL) THEN $3 ELSE NULL END,
         ssh_verified_at = CASE WHEN $2::uuid IS NOT NULL THEN $3 ELSE NULL END, verified_ssh_key_id = $2 WHERE id = $1")
         .bind(id).bind(ssh_key).bind(now().to_sqlx()).bind(user).execute(&mut *connection).await.map_err(internal)?;
-    credentials.requires_security_setup = requires_security_setup(connection, user, id, epoch).await?;
+    credentials.requires_security_setup =
+        requires_security_setup(connection, user, id, epoch).await?;
     Ok(())
 }
 
@@ -209,8 +232,15 @@ pub async fn ensure_live(pool: &PgPool, claims: &jwt::SessionClaims) -> Result<(
          WHERE s.id = $1 AND s.user_id = $2 AND s.server_id = $3 AND s.epoch = $4")
         .bind(claims.sid).bind(claims.claims.sub).bind(claims.aud).bind(claims.claims.epoch)
         .fetch_optional(&mut *connection).await.map_err(internal)?;
-    if !row.map(|session| session.live(policy)).transpose()?.unwrap_or(false) {
-        return Err(crate::i18n::status(tonic::Code::Unauthenticated, "server-51db2eb9009e"));
+    if !row
+        .map(|session| session.live(policy))
+        .transpose()?
+        .unwrap_or(false)
+    {
+        return Err(crate::i18n::status(
+            tonic::Code::Unauthenticated,
+            "server-51db2eb9009e",
+        ));
     }
     Ok(())
 }
@@ -246,7 +276,11 @@ pub async fn refresh(
             .bind(id).bind(&hash).fetch_one(&mut *tx).await.map_err(internal)?;
         if consumed {
             sqlx::query("UPDATE connection_sessions SET revoked_at = $2 WHERE id = $1")
-                .bind(id).bind(now().to_sqlx()).execute(&mut *tx).await.map_err(internal)?;
+                .bind(id)
+                .bind(now().to_sqlx())
+                .execute(&mut *tx)
+                .await
+                .map_err(internal)?;
             tx.commit().await.map_err(internal)?;
             audit::record(
                 pool,
@@ -263,17 +297,34 @@ pub async fn refresh(
             "server-cc65f1434cd5",
         ));
     }
-    let current_epoch: Option<i32> = sqlx::query_scalar("SELECT token_epoch FROM users WHERE id = $1")
-        .bind(user).fetch_optional(&mut *tx).await.map_err(internal)?;
+    let current_epoch: Option<i32> =
+        sqlx::query_scalar("SELECT token_epoch FROM users WHERE id = $1")
+            .bind(user)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(internal)?;
     if !row.live(policy)? || row.server_id != server || current_epoch != Some(epoch) {
-        return Err(crate::i18n::status(tonic::Code::Unauthenticated, "server-51db2eb9009e"));
+        return Err(crate::i18n::status(
+            tonic::Code::Unauthenticated,
+            "server-51db2eb9009e",
+        ));
     }
     let next = secret();
     let refreshed = now();
     let expires = policy.deadline(row.created_at.to_jiff(), refreshed)?;
-    let mut response = credentials(user, epoch, id, server, next.clone(), expires, ACCESS_SECONDS)?;
+    let mut response = credentials(
+        user,
+        epoch,
+        id,
+        server,
+        next.clone(),
+        expires,
+        ACCESS_SECONDS,
+    )?;
     response.idle_timeout_seconds = policy.idle;
-    response.idle_expires_at_unix_seconds = policy.idle_deadline(row.last_activity_at.to_jiff())?.map(|time| time.as_second());
+    response.idle_expires_at_unix_seconds = policy
+        .idle_deadline(row.last_activity_at.to_jiff())?
+        .map(|time| time.as_second());
     response.persistent = row.persistent;
     response.requires_security_setup = requires_security_setup(&mut tx, user, id, epoch).await?;
     sqlx::query("INSERT INTO connection_refresh_history (token_hash, session_id) VALUES ($1, $2)")

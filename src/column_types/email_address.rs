@@ -12,7 +12,11 @@ pub fn validate_email_address_values(
     validate_string_values(
         data,
         logical_types,
-        |field_type| field_type.eq_ignore_ascii_case("email_address").then_some(()),
+        |field_type| {
+            field_type
+                .eq_ignore_ascii_case("email_address")
+                .then_some(())
+        },
         |(), column_name, email_address| {
             if EmailAddress::is_valid(email_address) {
                 Ok(())

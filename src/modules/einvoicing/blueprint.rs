@@ -172,7 +172,9 @@ impl PortableChannel {
             && self.headers == other.headers
             && self.protocol == other.protocol
             && self.participant_id == other.participant_id
-            && self.inbound_mapping.eq_ignore_ascii_case(&other.inbound_mapping)
+            && self
+                .inbound_mapping
+                .eq_ignore_ascii_case(&other.inbound_mapping)
     }
 }
 
@@ -204,10 +206,7 @@ fn decode(settings: &BlueprintSettings) -> Result<Configuration, Status> {
 }
 
 /// The profile's channels with the formats they use.
-async fn capture(
-    connection: &mut PgConnection,
-    schema_id: i64,
-) -> Result<Configuration, Status> {
+async fn capture(connection: &mut PgConnection, schema_id: i64) -> Result<Configuration, Status> {
     let channels = storage::list_channels(&mut *connection, schema_id).await?;
     let mut formats: Vec<PortableFormat> = Vec::new();
     for channel in &channels {
@@ -357,7 +356,10 @@ impl BlueprintOperation for EinvoicingOperation {
             Self::Format(format) => BlueprintAction {
                 action: BlueprintActionKind::Create,
                 resource: format!("einvoicing/format/{}", format.name),
-                detail: format!("Create the document format with {} rules", format.rules.len()),
+                detail: format!(
+                    "Create the document format with {} rules",
+                    format.rules.len()
+                ),
             },
             Self::Channel(channel) => BlueprintAction {
                 action: BlueprintActionKind::Create,
@@ -397,7 +399,14 @@ impl BlueprintOperation for EinvoicingOperation {
                     .iter()
                     .map(|name| (name.clone(), String::new()))
                     .collect();
-                save_channel(tx, context.target_schema_id, channel, headers, BTreeMap::new()).await?
+                save_channel(
+                    tx,
+                    context.target_schema_id,
+                    channel,
+                    headers,
+                    BTreeMap::new(),
+                )
+                .await?
             }
         }
         Ok(BlueprintApplyResult::default())

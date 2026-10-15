@@ -68,7 +68,12 @@ fn authenticator(secret: &[u8]) -> Builder {
         .with_secret(secret)
 }
 
-pub fn verify(secret: &[u8], supplied: &str, now: jiff::Timestamp, last_step: i64) -> Result<Option<i64>, Status> {
+pub fn verify(
+    secret: &[u8],
+    supplied: &str,
+    now: jiff::Timestamp,
+    last_step: i64,
+) -> Result<Option<i64>, Status> {
     let Ok(now) = u64::try_from(now.as_second()) else {
         return Ok(None);
     };
@@ -164,24 +169,96 @@ mod tests {
                 expected
             );
             assert_eq!(
-                verify(b"12345678901234567890", expected, jiff::Timestamp::from_second(time).unwrap(), -1).unwrap(),
+                verify(
+                    b"12345678901234567890",
+                    expected,
+                    jiff::Timestamp::from_second(time).unwrap(),
+                    -1
+                )
+                .unwrap(),
                 Some(time / 30)
             );
-            assert!(verify(b"12345678901234567890", expected, jiff::Timestamp::from_second(time).unwrap(), time / 30).unwrap().is_none());
+            assert!(
+                verify(
+                    b"12345678901234567890",
+                    expected,
+                    jiff::Timestamp::from_second(time).unwrap(),
+                    time / 30
+                )
+                .unwrap()
+                .is_none()
+            );
         }
     }
     #[test]
     fn window_and_input_are_bounded() {
         let secret = b"12345678901234567890";
-        let code = authenticator(secret).build().unwrap().generate(300).to_string();
-        assert_eq!(verify(secret, &code, jiff::Timestamp::from_second(270).unwrap(), -1).unwrap(), Some(10));
-        assert_eq!(verify(secret, &code, jiff::Timestamp::from_second(330).unwrap(), -1).unwrap(), Some(10));
-        assert!(verify(secret, &code, jiff::Timestamp::from_second(240).unwrap(), -1).unwrap().is_none());
-        assert!(verify(secret, &code, jiff::Timestamp::from_second(360).unwrap(), -1).unwrap().is_none());
-        assert!(verify(secret, &code, jiff::Timestamp::from_second(270).unwrap(), 10).unwrap().is_none());
-        assert!(verify(secret, &code, jiff::Timestamp::from_second(-1).unwrap(), -1).unwrap().is_none());
+        let code = authenticator(secret)
+            .build()
+            .unwrap()
+            .generate(300)
+            .to_string();
+        assert_eq!(
+            verify(
+                secret,
+                &code,
+                jiff::Timestamp::from_second(270).unwrap(),
+                -1
+            )
+            .unwrap(),
+            Some(10)
+        );
+        assert_eq!(
+            verify(
+                secret,
+                &code,
+                jiff::Timestamp::from_second(330).unwrap(),
+                -1
+            )
+            .unwrap(),
+            Some(10)
+        );
+        assert!(
+            verify(
+                secret,
+                &code,
+                jiff::Timestamp::from_second(240).unwrap(),
+                -1
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            verify(
+                secret,
+                &code,
+                jiff::Timestamp::from_second(360).unwrap(),
+                -1
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            verify(
+                secret,
+                &code,
+                jiff::Timestamp::from_second(270).unwrap(),
+                10
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            verify(secret, &code, jiff::Timestamp::from_second(-1).unwrap(), -1)
+                .unwrap()
+                .is_none()
+        );
         for value in ["", "12345", "1234567", "１２３４５６", " 287082", "+12345"] {
-            assert!(verify(secret, value, jiff::Timestamp::from_second(59).unwrap(), -1).unwrap().is_none());
+            assert!(
+                verify(secret, value, jiff::Timestamp::from_second(59).unwrap(), -1)
+                    .unwrap()
+                    .is_none()
+            );
         }
     }
     #[test]
@@ -206,8 +283,26 @@ mod tests {
                 .starts_with(b"\x89PNG\r\n\x1a\n")
         );
         let code = parsed.generate(59).to_string();
-        assert_eq!(verify(secret.as_bytes(), &code, jiff::Timestamp::from_second(59).unwrap(), -1).unwrap(), Some(1));
-        assert!(verify(secret.as_bytes(), &code, jiff::Timestamp::from_second(59).unwrap(), 1).unwrap().is_none());
+        assert_eq!(
+            verify(
+                secret.as_bytes(),
+                &code,
+                jiff::Timestamp::from_second(59).unwrap(),
+                -1
+            )
+            .unwrap(),
+            Some(1)
+        );
+        assert!(
+            verify(
+                secret.as_bytes(),
+                &code,
+                jiff::Timestamp::from_second(59).unwrap(),
+                1
+            )
+            .unwrap()
+            .is_none()
+        );
     }
     #[test]
     fn provisioning_accepts_usernames_with_colons() {
@@ -222,8 +317,22 @@ mod tests {
             assert_eq!(parsed.account_name(), label);
             assert_eq!(parsed.secret().as_bytes(), secret);
             assert_eq!(parsed.secret().to_base32(), encoded);
-            assert!(data_encoding::BASE64.decode(qr.as_bytes()).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
-            assert_eq!(verify(secret, &parsed.generate(59).to_string(), jiff::Timestamp::from_second(59).unwrap(), -1).unwrap(), Some(1));
+            assert!(
+                data_encoding::BASE64
+                    .decode(qr.as_bytes())
+                    .unwrap()
+                    .starts_with(b"\x89PNG\r\n\x1a\n")
+            );
+            assert_eq!(
+                verify(
+                    secret,
+                    &parsed.generate(59).to_string(),
+                    jiff::Timestamp::from_second(59).unwrap(),
+                    -1
+                )
+                .unwrap(),
+                Some(1)
+            );
         }
     }
     #[test]

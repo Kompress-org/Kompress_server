@@ -512,7 +512,12 @@ async fn changing_a_password_keeps_the_current_session_and_revokes_other_devices
         .bind(token_hash)
         .bind(pending_user)
         .bind(server_id)
-        .bind(jiff::Timestamp::now().checked_add(jiff::SignedDuration::from_secs(300)).unwrap().to_sqlx())
+        .bind(
+            jiff::Timestamp::now()
+                .checked_add(jiff::SignedDuration::from_secs(300))
+                .unwrap()
+                .to_sqlx(),
+        )
         .execute(&pool)
         .await
         .unwrap();

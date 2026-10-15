@@ -188,7 +188,9 @@ pub(crate) fn parse(input: &str) -> Result<XmlElement, Status> {
             Event::Start(ref tag) | Event::Empty(ref tag) => {
                 count += 1;
                 if stack.len() >= MAX_DEPTH || count > MAX_ELEMENTS {
-                    return Err(invalid_document("the document is nested too deeply or too large"));
+                    return Err(invalid_document(
+                        "the document is nested too deeply or too large",
+                    ));
                 }
                 let element = start(&reader, element_namespace, tag)?;
                 if matches!(event, Event::Empty(_)) {
@@ -247,8 +249,7 @@ pub(crate) fn parse(input: &str) -> Result<XmlElement, Status> {
             Event::DocType(_) => return Err(invalid_document("DOCTYPE is not accepted")),
             Event::Decl(declaration) => {
                 if let Some(encoding) = declaration.encoding() {
-                    let encoding =
-                        encoding.map_err(|error| invalid_document(error.to_string()))?;
+                    let encoding = encoding.map_err(|error| invalid_document(error.to_string()))?;
                     if !encoding.eq_ignore_ascii_case(b"UTF-8") {
                         return Err(invalid_document("only UTF-8 documents are accepted"));
                     }

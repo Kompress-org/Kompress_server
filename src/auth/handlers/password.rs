@@ -1,10 +1,10 @@
-use jiff_sqlx::ToSqlx;
 use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
 use crate::auth::identity::hash_password;
 use crate::auth::rbac;
 use common::proto::komp_ac::auth::{
     ChangePasswordRequest, PasswordOperationResponse, ResetUserPasswordRequest,
 };
+use jiff_sqlx::ToSqlx;
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
@@ -82,7 +82,11 @@ pub async fn change_password(
         .await
         .map_err(database_error)?;
     sqlx::query("UPDATE connection_sessions SET password_verified_at = $2 WHERE id = $1")
-        .bind(session_id).bind(crate::connection_management::sessions::now().to_sqlx()).execute(&mut *transaction).await.map_err(database_error)?;
+        .bind(session_id)
+        .bind(crate::connection_management::sessions::now().to_sqlx())
+        .execute(&mut *transaction)
+        .await
+        .map_err(database_error)?;
     transaction.commit().await.map_err(database_error)?;
 
     audit::succeeded(

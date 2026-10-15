@@ -188,7 +188,11 @@ mod tests {
 
     #[test]
     fn money_arithmetic_reports_invalid_results_without_panicking() {
-        let large = money_add(script_money(Decimal::MAX, "EUR"), script_money(Decimal::ONE, "EUR")).unwrap();
+        let large = money_add(
+            script_money(Decimal::MAX, "EUR"),
+            script_money(Decimal::ONE, "EUR"),
+        )
+        .unwrap();
         assert!(money_amount(large, "EUR".to_owned()).is_err());
         let large = money_mul(script_money(Decimal::MAX, "EUR"), "2".to_owned()).unwrap();
         assert!(money_amount(large, "EUR".to_owned()).is_err());

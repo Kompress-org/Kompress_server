@@ -398,7 +398,10 @@ fn index_result_columns(temporal_columns: &[IndexedTemporalColumn], include_id: 
     if include_id {
         result_columns.push("id".to_string());
     }
-    result_columns.push(format!("{} AS data", crate::catalog::shared::table_source::exact_row_json("to_jsonb(t)")));
+    result_columns.push(format!(
+        "{} AS data",
+        crate::catalog::shared::table_source::exact_row_json("to_jsonb(t)")
+    ));
     result_columns.push("t.created_at AS __system_created_at".to_string());
     for column in temporal_columns {
         result_columns.push(format!(

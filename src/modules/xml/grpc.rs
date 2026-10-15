@@ -31,9 +31,8 @@ impl XmlService {
         rbac::role_of(&self.db_pool, request).await?;
         let mut actor = None;
         for table in tables {
-            actor = Some(
-                authorize_table_action(&self.db_pool, request, profile, table, action).await?,
-            );
+            actor =
+                Some(authorize_table_action(&self.db_pool, request, profile, table, action).await?);
         }
         actor.ok_or_else(|| crate::error::internal("XML mapping has no tables"))
     }
@@ -67,8 +66,13 @@ impl Xml for XmlService {
         // A mapping shows the columns of its tables, so it takes reading them.
         let input = request.get_ref();
         let template = service::template(&self.db_pool, &input.profile_name, &input.name).await?;
-        self.authorize_tables(&request, &input.profile_name, template.read_tables(), action::READ)
-            .await?;
+        self.authorize_tables(
+            &request,
+            &input.profile_name,
+            template.read_tables(),
+            action::READ,
+        )
+        .await?;
         Ok(Response::new(
             service::get_mapping(&self.db_pool, &input.profile_name, &input.name).await?,
         ))
@@ -117,10 +121,20 @@ impl Xml for XmlService {
         let input = request.get_ref();
         let template =
             service::template(&self.db_pool, &input.profile_name, &input.mapping_name).await?;
-        self.authorize_tables(&request, &input.profile_name, template.read_tables(), action::READ)
-            .await?;
-        let xml =
-            service::export(&self.db_pool, &input.profile_name, &template, input.record_id).await?;
+        self.authorize_tables(
+            &request,
+            &input.profile_name,
+            template.read_tables(),
+            action::READ,
+        )
+        .await?;
+        let xml = service::export(
+            &self.db_pool,
+            &input.profile_name,
+            &template,
+            input.record_id,
+        )
+        .await?;
         Ok(Response::new(ExportXmlResponse { xml }))
     }
 
@@ -163,7 +177,9 @@ impl Xml for XmlService {
             .extensions()
             .get::<crate::auth::jwt::Claims>()
             .map(|claims| claims.sub)
-            .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?;
+            .ok_or_else(|| {
+                crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635")
+            })?;
         let writer = self.writer(actor).await?;
         let input = request.get_ref();
         let plan = service::plan_tables(input)?;
@@ -196,7 +212,9 @@ impl Xml for XmlService {
             action::READ,
         )
         .await?;
-        Ok(Response::new(service::list_imports(&self.db_pool, input).await?))
+        Ok(Response::new(
+            service::list_imports(&self.db_pool, input).await?,
+        ))
     }
 
     async fn get_xml_import(
@@ -206,8 +224,14 @@ impl Xml for XmlService {
         let input = request.get_ref();
         let table =
             service::import_table_name(&self.db_pool, &input.profile_name, input.id).await?;
-        authorize_table_action(&self.db_pool, &request, &input.profile_name, &table, action::READ)
-            .await?;
+        authorize_table_action(
+            &self.db_pool,
+            &request,
+            &input.profile_name,
+            &table,
+            action::READ,
+        )
+        .await?;
         Ok(Response::new(
             service::get_import(&self.db_pool, &input.profile_name, input.id).await?,
         ))

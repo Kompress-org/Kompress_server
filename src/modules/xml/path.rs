@@ -177,7 +177,9 @@ impl Namespaces {
         let mut namespaces = HashMap::new();
         for (prefix, uri) in declared {
             if !prefix.is_empty() && !is_ncname(prefix) {
-                return Err(format!("namespace prefix '{prefix}' is not a valid XML name"));
+                return Err(format!(
+                    "namespace prefix '{prefix}' is not a valid XML name"
+                ));
             }
             if uri.trim().is_empty() {
                 return Err(format!("namespace '{prefix}' has no URI"));

@@ -1,7 +1,8 @@
-pub(crate) use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use crate::catalog::shared::row_data::PhysicalRow;
+pub(crate) use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use crate::column_types::temporal::{
-    InstantText, SqlxTemporalValue, TemporalType, add_null_for_sqlx, read_for_sqlx, read_temporal_text,
+    InstantText, SqlxTemporalValue, TemporalType, add_null_for_sqlx, read_for_sqlx,
+    read_temporal_text,
 };
 use prost_types::{Value as ProtoValue, value::Kind};
 use sqlx::{Arguments, Postgres, Row, Transaction};
@@ -730,11 +731,9 @@ mod tests {
         ] {
             let temporal_type = TemporalType::parse(kind).unwrap();
             let temporal_value = read_for_sqlx(&row, name, temporal_type).unwrap();
-            let value = temporal_value
-                .as_ref()
-                .map(|_| {
-                    read_temporal_text(&row, name, temporal_type, InstantText::Canonical).unwrap()
-                });
+            let value = temporal_value.as_ref().map(|_| {
+                read_temporal_text(&row, name, temporal_type, InstantText::Canonical).unwrap()
+            });
             ProjectionWrite {
                 output_physical_name: name.into(),
                 sql_type: map_field_type(kind).unwrap(),

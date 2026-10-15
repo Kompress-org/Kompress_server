@@ -294,7 +294,9 @@ fn row_json_without_internal_columns(
         .map(|column| format!("'{}'", column.replace('\'', "''")))
         .collect::<Vec<_>>()
         .join(", ");
-    crate::catalog::shared::table_source::exact_row_json(&format!("to_jsonb(t) - ARRAY[{literals}]::TEXT[]"))
+    crate::catalog::shared::table_source::exact_row_json(&format!(
+        "to_jsonb(t) - ARRAY[{literals}]::TEXT[]"
+    ))
 }
 
 fn build_filter_condition(

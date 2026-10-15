@@ -81,16 +81,37 @@ impl Policy {
         }
     }
 
-    pub fn deadline(self, authenticated: jiff::Timestamp, refreshed: jiff::Timestamp) -> Result<jiff::Timestamp, Status> {
-        let unused = refreshed.checked_add(jiff::SignedDuration::from_secs(i64::from(self.refresh_unused)))
+    pub fn deadline(
+        self,
+        authenticated: jiff::Timestamp,
+        refreshed: jiff::Timestamp,
+    ) -> Result<jiff::Timestamp, Status> {
+        let unused = refreshed
+            .checked_add(jiff::SignedDuration::from_secs(i64::from(
+                self.refresh_unused,
+            )))
             .map_err(crate::error::internal)?;
-        self.reauthenticate.map(|seconds| authenticated.checked_add(jiff::SignedDuration::from_secs(i64::from(seconds)))
-            .map(|deadline| unused.min(deadline)).map_err(crate::error::internal)).unwrap_or(Ok(unused))
+        self.reauthenticate
+            .map(|seconds| {
+                authenticated
+                    .checked_add(jiff::SignedDuration::from_secs(i64::from(seconds)))
+                    .map(|deadline| unused.min(deadline))
+                    .map_err(crate::error::internal)
+            })
+            .unwrap_or(Ok(unused))
     }
 
-    pub fn idle_deadline(self, activity: jiff::Timestamp) -> Result<Option<jiff::Timestamp>, Status> {
-        self.idle.map(|seconds| activity.checked_add(jiff::SignedDuration::from_secs(i64::from(seconds)))
-            .map_err(crate::error::internal)).transpose()
+    pub fn idle_deadline(
+        self,
+        activity: jiff::Timestamp,
+    ) -> Result<Option<jiff::Timestamp>, Status> {
+        self.idle
+            .map(|seconds| {
+                activity
+                    .checked_add(jiff::SignedDuration::from_secs(i64::from(seconds)))
+                    .map_err(crate::error::internal)
+            })
+            .transpose()
     }
 }
 
@@ -111,18 +132,31 @@ mod tests {
     fn renewal_extends_unused_expiry_but_not_required_reauthentication() {
         let mut policy = policy();
         let timestamp = |seconds| jiff::Timestamp::from_second(seconds).unwrap();
-        assert_eq!(policy.deadline(timestamp(100), timestamp(200)).unwrap(), timestamp(200 + 2592000));
+        assert_eq!(
+            policy.deadline(timestamp(100), timestamp(200)).unwrap(),
+            timestamp(200 + 2592000)
+        );
         assert_eq!(policy.idle_deadline(timestamp(100)).unwrap(), None);
         policy.reauthenticate = Some(3600);
-        assert_eq!(policy.deadline(timestamp(100), timestamp(2000)).unwrap(), timestamp(3700));
+        assert_eq!(
+            policy.deadline(timestamp(100), timestamp(2000)).unwrap(),
+            timestamp(3700)
+        );
         policy.idle = Some(300);
-        assert_eq!(policy.idle_deadline(timestamp(100)).unwrap(), Some(timestamp(400)));
+        assert_eq!(
+            policy.idle_deadline(timestamp(100)).unwrap(),
+            Some(timestamp(400))
+        );
     }
 
     #[test]
     fn deadlines_reject_timestamp_overflow() {
         let mut policy = policy();
-        assert!(policy.deadline(jiff::Timestamp::MAX, jiff::Timestamp::MAX).is_err());
+        assert!(
+            policy
+                .deadline(jiff::Timestamp::MAX, jiff::Timestamp::MAX)
+                .is_err()
+        );
         policy.idle = Some(1);
         assert!(policy.idle_deadline(jiff::Timestamp::MAX).is_err());
     }

@@ -100,7 +100,8 @@ fn portions(values: Vec<api::CostPortion>) -> Result<Vec<CostPortion>, Status> {
     values
         .into_iter()
         .map(|value| {
-            let currency = require_iso_currency_code(&value.currency).map_err(Status::invalid_argument)?;
+            let currency =
+                require_iso_currency_code(&value.currency).map_err(Status::invalid_argument)?;
             let finality = match api::Finality::try_from(value.finality) {
                 Ok(api::Finality::Final)
                     if value.estimate_reason.is_empty() && value.estimated_on.is_empty() =>
