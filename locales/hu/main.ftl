@@ -140,7 +140,7 @@ server-5741d19c09e3 = A forrásszámla-kapcsolatnak a bankszámlatáblára vagy 
 server-b3843be09a5e = A fizetési és főkönyvi források bankszámlakapcsolatot igényelnek
 server-d47f0ffc227f = Adjon meg legfeljebb 200 karakteres hozzárendelésnevet
 server-60873cd259c1 = Válasszon bankot
-server-69714da7f7ef = Állítson be 1–32 fizetési, számla- vagy főkönyvi forrást
+server-69714da7f7ef = Legfeljebb 32 fizetési, számla- vagy főkönyvi forrást állítson be
 server-475b6b333a73 = A kapcsolt főkönyvi számlának kapcsolatoszlopnak kell lennie
 server-d8dbdff634e7 = Forrástábla párosítási típusonként csak egyszer rendelhető hozzá
 server-ff31575a98ef = A bankszámla azonossága megváltozott; ellenőrizze a hozzárendelést
@@ -2606,3 +2606,7 @@ server-template-2a9d6f4c8e17 = Érvénytelen archív bejegyzés: { $v0 }
 server-3e8b1d7f2c64 = Az archivált bejegyzés nem létezik
 server-1c7e4b9a2f85 = A törvényes archívum egy adott profilhoz tartozik
 server-8f2a6c1e9d53 = A profil archivált bejegyzéseket őriz, ezért nem törölhető
+
+server-bank-configuration-source-count = Állítson be 1–32 fizetési, számla- vagy főkönyvi forrást
+server-bank-repeated-source = Egy banki forrás többször szerepel
+server-bank-new-binding-source-identity = Új banki beállítás nem használhat meglévő forrássorokat

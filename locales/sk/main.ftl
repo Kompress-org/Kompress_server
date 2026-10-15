@@ -140,7 +140,7 @@ server-5741d19c09e3 = Odkaz zdrojového účtu musí smerovať na tabuľku banko
 server-b3843be09a5e = Zdroje platieb a hlavnej knihy vyžadujú odkaz na bankový účet
 server-d47f0ffc227f = Zadajte názov väzby s dĺžkou najviac 200 znakov
 server-60873cd259c1 = Vyberte banku
-server-69714da7f7ef = Nastavte 1 až 32 zdrojov platieb, faktúr alebo hlavnej knihy
+server-69714da7f7ef = Nastavte najviac 32 zdrojov platieb, faktúr alebo hlavnej knihy
 server-475b6b333a73 = Prepojený účet hlavnej knihy musí byť stĺpec odkazu
 server-d8dbdff634e7 = Zdrojovú tabuľku možno pre každý druh párovania priradiť iba raz
 server-ff31575a98ef = Identita bankového účtu sa zmenila; skontrolujte väzbu
@@ -2606,3 +2606,7 @@ server-template-2a9d6f4c8e17 = Neplatný archívny záznam: { $v0 }
 server-3e8b1d7f2c64 = Archivovaný záznam neexistuje
 server-1c7e4b9a2f85 = Zákonný archív patrí samostatnému profilu
 server-8f2a6c1e9d53 = Profil uchováva archivované záznamy a nemožno ho odstrániť
+
+server-bank-configuration-source-count = Nastavte 1 až 32 zdrojov platieb, faktúr alebo hlavnej knihy
+server-bank-repeated-source = Bankový zdroj je uvedený viackrát
+server-bank-new-binding-source-identity = Nové bankové nastavenie nemôže používať existujúce riadky zdrojov

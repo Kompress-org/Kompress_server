@@ -201,7 +201,7 @@ pub(crate) struct UserTablePreferences {
 }
 
 pub(crate) async fn load_user_table_preferences(
-    db_pool: &DatabaseContext,
+    db_pool: &sqlx::PgPool,
     user_id: Uuid,
 ) -> Result<UserTablePreferences, Status> {
     let preferences = sqlx::query_as::<_, (String, String)>(

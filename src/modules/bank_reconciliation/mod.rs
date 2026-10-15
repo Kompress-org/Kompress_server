@@ -29,7 +29,7 @@ impl Capability for BankReconciliationCapability {
     type DefinitionState = ();
     type WriteState = ();
     type WriteOutput = ();
-    type RowOptions = ();
+    type RowOptions = configuration::WriteMode;
     type ValueBinding = ();
     type IndexProjection = ();
     type PublicProjection = ();
@@ -129,6 +129,15 @@ impl Capability for BankReconciliationCapability {
                 "server-00725f9887a2",
             ));
         }
+        let columns: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = ANY($2)",
+        )
+        .bind(table_id)
+        .bind(physicals)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        cleanup_deleted_references(&mut **tx, &columns, None).await?;
         Ok(())
     }
 
@@ -163,8 +172,9 @@ impl Capability for BankReconciliationCapability {
         if phase == DefinitionPhase::BeforeDelete
             && let Some(table_id) = table.table_definition_id
         {
-            let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM bank_bindings WHERE account_table_id = $1)
-                OR EXISTS (SELECT 1 FROM bank_binding_sources WHERE table_id = $1)
+            let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM bank_bindings WHERE account_table_id = $1 AND NOT deleted)
+                OR EXISTS (SELECT 1 FROM bank_binding_sources source JOIN bank_bindings binding ON binding.id = source.binding_id
+                    WHERE source.table_id = $1 AND NOT source.deleted AND NOT binding.deleted)
                 OR EXISTS (SELECT 1 FROM bank_allocations WHERE table_id = $1)")
                 .bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if used || !referenced_columns(&mut **tx, table_id).await?.is_empty() {
@@ -173,6 +183,14 @@ impl Capability for BankReconciliationCapability {
                     "server-51272349adcc",
                 ));
             }
+            let columns: Vec<i64> = sqlx::query_scalar(
+                "SELECT id FROM table_definition_columns WHERE table_definition_id = $1",
+            )
+            .bind(table_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?;
+            cleanup_deleted_references(&mut **tx, &columns, Some(table_id)).await?;
         }
         Ok(())
     }
@@ -181,7 +199,7 @@ impl Capability for BankReconciliationCapability {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         phase: RowPhase,
-        context: &RowContext<'_, ()>,
+        context: &RowContext<'_, configuration::WriteMode>,
     ) -> Result<Option<()>, Status> {
         match common::alias::canonical_table_name(context.table.table_name).as_str() {
             tables::BINDINGS => {
@@ -286,10 +304,11 @@ async fn referenced_columns(
         "SELECT column_meta.id FROM table_definition_columns column_meta
          WHERE column_meta.table_definition_id = $1
            AND (EXISTS (
-               SELECT 1 FROM bank_bindings binding WHERE column_meta.id = ANY(ARRAY[
+               SELECT 1 FROM bank_bindings binding WHERE NOT binding.deleted AND column_meta.id = ANY(ARRAY[
                    binding.iban_column_id, binding.currency_column_id, binding.account_link_column_id])
            ) OR EXISTS (
-               SELECT 1 FROM bank_binding_sources source WHERE column_meta.id = ANY(ARRAY[
+               SELECT 1 FROM bank_binding_sources source JOIN bank_bindings binding ON binding.id = source.binding_id
+               WHERE NOT source.deleted AND NOT binding.deleted AND column_meta.id = ANY(ARRAY[
                    source.amount_column_id, source.credit_column_id, source.date_column_id,
                    source.reference_column_id, source.counterparty_column_id,
                    source.account_column_id, source.currency_column_id])
@@ -299,4 +318,41 @@ async fn referenced_columns(
     .fetch_all(connection)
     .await
     .map_err(crate::error::internal)
+}
+
+
+async fn cleanup_deleted_references(
+    connection: &mut sqlx::PgConnection,
+    columns: &[i64],
+    table: Option<i64>,
+) -> Result<(), Status> {
+    sqlx::query(
+        "DELETE FROM bank_binding_sources source WHERE source.deleted AND (
+             source.table_id = $2
+             OR $1 && ARRAY[source.amount_column_id, source.credit_column_id, source.date_column_id,
+                            source.reference_column_id, source.counterparty_column_id,
+                            source.account_column_id, source.currency_column_id]
+             OR EXISTS (
+                 SELECT 1 FROM bank_bindings binding WHERE binding.id = source.binding_id AND binding.deleted
+                   AND (binding.account_table_id = $2
+                        OR $1 && ARRAY[binding.iban_column_id, binding.currency_column_id, binding.account_link_column_id])
+             ))",
+    )
+    .bind(columns)
+    .bind(table)
+    .execute(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
+    sqlx::query(
+        "DELETE FROM bank_bindings binding WHERE binding.deleted
+           AND (binding.account_table_id = $2
+                OR $1 && ARRAY[binding.iban_column_id, binding.currency_column_id, binding.account_link_column_id])
+           AND NOT EXISTS (SELECT 1 FROM bank_binding_sources source WHERE source.binding_id = binding.id)",
+    )
+    .bind(columns)
+    .bind(table)
+    .execute(connection)
+    .await
+    .map_err(crate::error::internal)?;
+    Ok(())
 }

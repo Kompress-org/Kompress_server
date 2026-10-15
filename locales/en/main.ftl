@@ -140,7 +140,7 @@ server-5741d19c09e3 = Source account link must target the bank account table or 
 server-b3843be09a5e = Payment and ledger sources require a bank-account link
 server-d47f0ffc227f = Give the binding a name of at most 200 characters
 server-60873cd259c1 = Select a bank
-server-69714da7f7ef = Configure between 1 and 32 payment, invoice, or ledger sources
+server-69714da7f7ef = Configure at most 32 payment, invoice, or ledger sources
 server-475b6b333a73 = Linked ledger account must be a link column
 server-d8dbdff634e7 = A source table may only be mapped once for each matching kind
 server-ff31575a98ef = Bank-account identity changed; review the binding
@@ -2606,3 +2606,7 @@ server-template-2a9d6f4c8e17 = Invalid archive record: { $v0 }
 server-3e8b1d7f2c64 = The archived record does not exist
 server-1c7e4b9a2f85 = The legal archive belongs to an individual profile
 server-8f2a6c1e9d53 = This profile keeps archived records and cannot be deleted
+
+server-bank-configuration-source-count = Configure between 1 and 32 payment, invoice, or ledger sources
+server-bank-repeated-source = A bank source appears more than once
+server-bank-new-binding-source-identity = A new bank binding cannot reuse existing source rows

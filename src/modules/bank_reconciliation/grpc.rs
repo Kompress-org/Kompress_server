@@ -5,12 +5,13 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::{bindings, imports, matching, model, reconciliation, review, storage};
+use super::{bindings, configuration, imports, matching, model, reconciliation, review, storage};
 use crate::auth::rbac::{self, action};
 
 #[derive(Clone)]
 pub struct BankReconciliationService {
     pub db_pool: PgPool,
+    pub indexer_tx: tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
 }
 
 impl BankReconciliationService {
@@ -87,6 +88,30 @@ impl BankReconciliation for BankReconciliationService {
         let (mut tx, schema) = self.begin(&input.profile_name).await?;
         let result = review::resolve(&mut tx, schema, &role, actor, input).await?;
         tx.commit().await.map_err(crate::error::internal)?;
+        Ok(Response::new(result))
+    }
+
+    async fn save_configuration(
+        &self,
+        request: Request<api::SaveConfigurationRequest>,
+    ) -> Result<Response<api::Binding>, Status> {
+        let input = request.get_ref();
+        let binding = input.binding.as_ref().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-a2821cd70cb9")
+        })?;
+        let action = if binding.id.is_empty() { action::INSERT } else { action::UPDATE };
+        let (role, actor) = self.authorize(
+            &request, &input.profile_name, "bank_bindings", action,
+        ).await?;
+        for action in [action::INSERT, action::UPDATE, action::DELETE] {
+            rbac::authorize_table_for_role(
+                &self.db_pool, &role, &input.profile_name, "bank_binding_sources", action,
+            ).await?;
+        }
+        let result = configuration::save_batch(
+            &self.db_pool, &self.indexer_tx, &input.profile_name, &role, actor,
+            binding.clone(), &input.expected_affected_profiles,
+        ).await?;
         Ok(Response::new(result))
     }
 

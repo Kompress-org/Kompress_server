@@ -213,7 +213,7 @@ pub async fn run_server(
             crate::modules::inventory_valuation::grpc::InventoryValuationService { db_pool: db_pool.clone() })
             .max_decoding_message_size(TABLES_DATA_MAX_DECODING_MESSAGE_SIZE)))
         .add_service(auth_layer.wrap(common::proto::komp_ac::bank_reconciliation::bank_reconciliation_server::BankReconciliationServer::new(
-            crate::modules::bank_reconciliation::grpc::BankReconciliationService { db_pool: db_pool.clone() })
+            crate::modules::bank_reconciliation::grpc::BankReconciliationService { db_pool: db_pool.clone(), indexer_tx: indexer_tx.clone() })
             .max_decoding_message_size(9 * 1024 * 1024).max_encoding_message_size(16 * 1024 * 1024)))
         .add_service(auth_layer.wrap(common::proto::komp_ac::single_entry_accounting::single_entry_accounting_server::SingleEntryAccountingServer::new(
             crate::modules::single_entry_accounting::grpc::SingleEntryAccountingService { db_pool: db_pool.clone() })

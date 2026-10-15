@@ -4,7 +4,9 @@ use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
 use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, DeleteTableDataResponse};
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction};
+
+use super::post_table_data::TransactionScope;
 use tokio::sync::mpsc;
 use tonic::Status; // Import schema qualifier
 use tracing::warn;
@@ -39,11 +41,39 @@ pub async fn delete_table_data(
     ))
 }
 
+pub(crate) async fn delete_row_in_transaction(
+    db_pool: &PgPool,
+    transaction: &mut Transaction<'_, Postgres>,
+    request: DeleteTableDataRequest,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    actor: uuid::Uuid,
+    options: crate::capabilities::RowOptions,
+) -> Result<DeleteTableDataResponse, Status> {
+    delete_table_data_attempt_with_transaction(
+        db_pool, request, indexer_tx, Some(actor), Some(transaction), Some(options),
+    )
+    .await
+}
+
 async fn delete_table_data_attempt(
     db_pool: &PgPool,
     request: DeleteTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     actor_id: Option<uuid::Uuid>,
+) -> Result<DeleteTableDataResponse, Status> {
+    delete_table_data_attempt_with_transaction(
+        db_pool, request, indexer_tx, actor_id, None, None,
+    )
+    .await
+}
+
+async fn delete_table_data_attempt_with_transaction(
+    db_pool: &PgPool,
+    request: DeleteTableDataRequest,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    actor_id: Option<uuid::Uuid>,
+    external_transaction: Option<&mut Transaction<'_, Postgres>>,
+    capability_options: Option<crate::capabilities::RowOptions>,
 ) -> Result<DeleteTableDataResponse, Status> {
     if request.record_id <= 0 {
         return Err(crate::i18n::status(
@@ -68,19 +98,26 @@ async fn delete_table_data_attempt(
     )
     .await?;
 
-    let mut tx = db_pool.begin().await.map_err(|error| {
-        crate::error::internal(format!("Failed to start delete transaction: {}", error))
-    })?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to isolate delete transaction: {}", error))
-        })?;
+    let owns_transaction = external_transaction.is_none();
+    let mut transaction = match external_transaction {
+        Some(transaction) => TransactionScope::Borrowed(transaction),
+        None => TransactionScope::Owned(db_pool.begin().await.map_err(|error| {
+            crate::error::internal(format!("Failed to start delete transaction: {}", error))
+        })?),
+    };
+    let mut tx = transaction.as_mut();
+    if owns_transaction {
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to isolate delete transaction: {}", error))
+            })?;
+    }
     // Verify table exists in profile
-    reject_system_table_rows_by_id(&mut *tx, resolved.table_definition_id).await?;
+    reject_system_table_rows_by_id(&mut **tx, resolved.table_definition_id).await?;
     let source =
-        crate::catalog::shared::table_source::load(&mut *tx, resolved.table_definition_id).await?;
+        crate::catalog::shared::table_source::load(&mut **tx, resolved.table_definition_id).await?;
     // Qualify table name with schema
     let qualified_table = source.physical_relation();
     let scope = source.scope_predicate();
@@ -97,7 +134,7 @@ async fn delete_table_data_attempt(
     );
     let previous_row = sqlx::query(sqlx::AssertSqlSafe(context_query))
         .bind(request.record_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(|error| {
             if error.as_database_error().is_some_and(|db_error| {
@@ -172,7 +209,7 @@ async fn delete_table_data_attempt(
         actor_id,
         previous: None,
         changes: None,
-        options: None,
+        options: capability_options.as_ref().map(|options| options.values()),
     };
     crate::capabilities::registry()
         .row(
@@ -207,7 +244,7 @@ async fn delete_table_data_attempt(
 
     let result = sqlx::query(sqlx::AssertSqlSafe(query))
         .bind(request.record_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await;
 
     let rows_affected = match result {
@@ -255,10 +292,12 @@ async fn delete_table_data_attempt(
             ))
         })?;
     }
-    tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit delete transaction: {}", error))
-    })?;
-    if success {
+    if let TransactionScope::Owned(tx) = transaction {
+        tx.commit().await.map_err(|error| {
+            crate::error::internal(format!("Failed to commit delete transaction: {}", error))
+        })?;
+    }
+    if success && owns_transaction {
         let command = IndexCommand::Delete(IndexCommandData {
             profile_name: request.profile_name.clone(),
             table_name: request.table_name.clone(),

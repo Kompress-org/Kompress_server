@@ -47,13 +47,13 @@ use super::{
 };
 use super::{computed_value_mismatch_status, row_id_conflict_status};
 
-enum TransactionScope<'pool, 'borrow> {
+pub(crate) enum TransactionScope<'pool, 'borrow> {
     Owned(Transaction<'pool, Postgres>),
     Borrowed(&'borrow mut Transaction<'pool, Postgres>),
 }
 
 impl<'pool, 'borrow> TransactionScope<'pool, 'borrow> {
-    fn as_mut(&mut self) -> &mut Transaction<'pool, Postgres> {
+    pub(crate) fn as_mut(&mut self) -> &mut Transaction<'pool, Postgres> {
         match self {
             Self::Owned(transaction) => transaction,
             Self::Borrowed(transaction) => transaction,
@@ -337,6 +337,20 @@ pub(crate) async fn insert_row_in_transaction(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     link_display_cache: &mut LinkDisplayCache,
 ) -> Result<PostTableDataResponse, Status> {
+    insert_row_in_transaction_with_options(
+        db_pool, transaction, insert, indexer_tx, link_display_cache, None,
+    )
+    .await
+}
+
+pub(crate) async fn insert_row_in_transaction_with_options(
+    db_pool: &PgPool,
+    transaction: &mut Transaction<'_, Postgres>,
+    insert: TransactionalInsert,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    link_display_cache: &mut LinkDisplayCache,
+    options: Option<crate::capabilities::RowOptions>,
+) -> Result<PostTableDataResponse, Status> {
     post_table_data_attempt(
         db_pool,
         insert.profile_name,
@@ -346,7 +360,7 @@ pub(crate) async fn insert_row_in_transaction(
         false,
         &insert.user_timezone,
         insert.phone_country.as_deref(),
-        None,
+        options,
         Some(insert.actor),
         None,
         Some(link_display_cache),

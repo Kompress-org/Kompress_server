@@ -606,6 +606,7 @@ impl ModuleWriteOutput {
 pub(crate) struct ModuleRowOptions {
     pub(crate) accounting: Option<Arc<<AccountingCapability as Capability>::RowOptions>>,
     pub(crate) pricing: Option<Arc<<PricingCapability as Capability>::RowOptions>>,
+    pub(crate) bank_reconciliation: Option<Arc<<BankReconciliationCapability as Capability>::RowOptions>>,
 }
 
 impl ModuleRowOptions {
@@ -616,6 +617,9 @@ impl ModuleRowOptions {
         }
         if self.pricing.is_some() {
             modules.push(PricingCapability.id());
+        }
+        if self.bank_reconciliation.is_some() {
+            modules.push(BankReconciliationCapability.id());
         }
         modules
     }

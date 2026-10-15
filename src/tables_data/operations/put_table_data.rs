@@ -5,7 +5,9 @@ use crate::table_script::dependencies::DependencyKind;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{PutTableDataRequest, PutTableDataResponse};
 use sqlx::postgres::PgArguments;
-use sqlx::{Arguments, PgPool, Row};
+use sqlx::{Arguments, PgPool, Postgres, Row, Transaction};
+
+use super::post_table_data::TransactionScope;
 use tonic::Status;
 use uuid::Uuid;
 
@@ -250,7 +252,47 @@ async fn put_table_data_retrying(
     ))
 }
 
+pub(crate) async fn update_row_in_transaction(
+    db_pool: &PgPool,
+    transaction: &mut Transaction<'_, Postgres>,
+    request: PutTableDataRequest,
+    actor: Uuid,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    user_timezone: &str,
+    phone_country: Option<&str>,
+    confirmed: bool,
+    affected_profiles: &[String],
+    options: crate::capabilities::RowOptions,
+) -> Result<PutTableDataResponse, Status> {
+    put_table_data_attempt_with_transaction(
+        db_pool, request, indexer_tx, user_timezone, phone_country,
+        confirmed, affected_profiles, Some(options), Some(actor),
+        ComputedValues::Supplied, Some(transaction),
+    )
+    .await
+}
+
 async fn put_table_data_attempt(
+    db_pool: &PgPool,
+    request: PutTableDataRequest,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    user_timezone: &str,
+    phone_country: Option<&str>,
+    confirmed: bool,
+    expected_affected_profiles: &[String],
+    capability_options: Option<crate::capabilities::RowOptions>,
+    selected_by_user_id: Option<Uuid>,
+    computed: ComputedValues,
+) -> Result<PutTableDataResponse, Status> {
+    put_table_data_attempt_with_transaction(
+        db_pool, request, indexer_tx, user_timezone, phone_country,
+        confirmed, expected_affected_profiles, capability_options,
+        selected_by_user_id, computed, None,
+    )
+    .await
+}
+
+async fn put_table_data_attempt_with_transaction(
     db_pool: &PgPool,
     mut request: PutTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
@@ -261,6 +303,7 @@ async fn put_table_data_attempt(
     capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
     computed: ComputedValues,
+    external_transaction: Option<&mut Transaction<'_, Postgres>>,
 ) -> Result<PutTableDataResponse, Status> {
     let profile_name = request.profile_name;
     let table_name = request.table_name;
@@ -419,15 +462,22 @@ async fn put_table_data_attempt(
     let validations = load_runtime_validations(db_pool, table_def.id).await?;
     validate_put_input(&validations, &column_types, &data)?;
 
-    let mut tx = db_pool.begin().await.map_err(|error| {
-        crate::error::internal(format!("Failed to start data transaction: {}", error))
-    })?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to isolate data transaction: {}", error))
-        })?;
+    let owns_transaction = external_transaction.is_none();
+    let mut transaction = match external_transaction {
+        Some(transaction) => TransactionScope::Borrowed(transaction),
+        None => TransactionScope::Owned(db_pool.begin().await.map_err(|error| {
+            crate::error::internal(format!("Failed to start data transaction: {}", error))
+        })?),
+    };
+    let mut tx = transaction.as_mut();
+    if owns_transaction {
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to isolate data transaction: {}", error))
+            })?;
+    }
     let scripts = sqlx::query_as::<_, ScriptValidationRecord>(
         r#"SELECT script.id, target_column.physical_name AS target_column, script.script
            FROM table_scripts script
@@ -437,7 +487,7 @@ async fn put_table_data_attempt(
            WHERE script.table_definitions_id = $1"#,
     )
     .bind(table_def.id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to fetch scripts: {}", e)))?;
 
@@ -482,7 +532,7 @@ async fn put_table_data_attempt(
                WHERE sd.script_id = ANY($1)"#,
             &script_ids
         )
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await
         .map_err(|e| {
             crate::error::internal(format!("Failed to fetch script dependencies: {}", e))
@@ -553,7 +603,7 @@ async fn put_table_data_attempt(
 
     let current_row = sqlx::query(sqlx::AssertSqlSafe(select_sql))
         .bind(record_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to fetch current row state: {}", e)))?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674"))?;
@@ -1216,7 +1266,7 @@ async fn put_table_data_attempt(
         .map_err(|e| crate::error::internal(format!("Failed to add record_id parameter: {}", e)))?;
 
     let result = sqlx::query_scalar_with::<_, i64, _>(sqlx::AssertSqlSafe(sql), params)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await;
 
     let updated_id = match result {
@@ -1292,7 +1342,7 @@ async fn put_table_data_attempt(
             .bind(physical_column)
             .bind(raw_value)
             .bind(source_timezone)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(|error| {
                 crate::error::internal(format!("Failed to store raw temporal value: {}", error))
@@ -1304,7 +1354,7 @@ async fn put_table_data_attempt(
             .bind(table_def.id)
             .bind(updated_id)
             .bind(physical_column)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(|error| crate::error::internal(format!("Failed to clear raw temporal value: {}", error)))?;
         }
@@ -1316,7 +1366,7 @@ async fn put_table_data_attempt(
     );
     let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
         .bind(updated_id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(|error| {
             crate::error::internal(format!("Failed to read updated row revision: {}", error))
@@ -1348,9 +1398,11 @@ async fn put_table_data_attempt(
     .map_err(|error| {
         crate::error::internal(format!("Failed to persist search indexing job: {error}"))
     })?;
-    tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit data transaction: {}", error))
-    })?;
+    if let TransactionScope::Owned(tx) = transaction {
+        tx.commit().await.map_err(|error| {
+            crate::error::internal(format!("Failed to commit data transaction: {}", error))
+        })?;
+    }
     // Queue record for search index update
     let command = IndexCommand::AddOrUpdate(IndexCommandData {
         profile_name: profile_name.clone(),
@@ -1358,7 +1410,9 @@ async fn put_table_data_attempt(
         row_id: updated_id,
     });
 
-    notify_indexer(indexer_tx, command);
+    if owns_transaction {
+        notify_indexer(indexer_tx, command);
+    }
 
     let mut response = PutTableDataResponse {
         success: true,
