@@ -10,12 +10,12 @@ use serde::Serialize;
 use crate::modules::accounting::capability::AccountingCapability;
 use crate::modules::documents_text::TextCapability;
 use crate::modules::documents_typst::TypstCapability;
+use crate::modules::einvoicing::EinvoicingCapability;
 use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
 use crate::modules::pricing::PricingCapability;
-use crate::modules::xml::XmlCapability;
-use crate::modules::einvoicing::EinvoicingCapability;
 use crate::modules::sales::SalesCapability;
 use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
+use crate::modules::xml::XmlCapability;
 
 pub(crate) enum ModuleBlueprint {
     Accounting(<AccountingCapability as Capability>::ProfileBlueprint),
@@ -318,9 +318,7 @@ impl ModuleBlueprint {
             Self::Pricing(module) => {
                 ProfileBlueprint::export(module, tx, schema_id, table_ids).await
             }
-            Self::Xml(module) => {
-                ProfileBlueprint::export(module, tx, schema_id, table_ids).await
-            }
+            Self::Xml(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
             Self::Einvoicing(module) => {
                 ProfileBlueprint::export(module, tx, schema_id, table_ids).await
             }
@@ -416,9 +414,7 @@ impl ModuleBlueprint {
             Self::Pricing(module) => {
                 ModuleImportPlan::Pricing(module.plan(tx, context, settings).await?)
             }
-            Self::Xml(module) => {
-                ModuleImportPlan::Xml(module.plan(tx, context, settings).await?)
-            }
+            Self::Xml(module) => ModuleImportPlan::Xml(module.plan(tx, context, settings).await?),
             Self::Einvoicing(module) => {
                 ModuleImportPlan::Einvoicing(module.plan(tx, context, settings).await?)
             }

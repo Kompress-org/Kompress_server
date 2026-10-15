@@ -35,24 +35,9 @@ impl ValueBalance {
             self.remaining
         } else {
             let weights = vec![quantity, subtract(self.original_quantity, quantity)?];
-            let scale = weights
-                .iter()
-                .map(|value| value.normalize().scale())
-                .max()
-                .unwrap_or(0);
-            let weights = weights
-                .into_iter()
-                .map(|value| {
-                    let mut value = value.normalize();
-                    value.rescale(scale);
-                    u32::try_from(value.mantissa()).map_err(|_| {
-                        Status::out_of_range("Allocation weight exceeds rusty-money u32 range")
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
             let first = self
                 .original
-                .allocate(weights)
+                .allocate_decimal(&weights)
                 .map_err(Status::out_of_range)?[0];
             if first.lte(&self.remaining).map_err(Status::out_of_range)? {
                 first

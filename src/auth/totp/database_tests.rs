@@ -6,6 +6,7 @@ use crate::{
 use common::proto::komp_ac::auth::{
     second_factor_proof::Value, two_factor_auth_server::TwoFactorAuth, *,
 };
+use jiff_sqlx::ToSqlx;
 use sqlx::{
     PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
@@ -46,6 +47,7 @@ async fn fixture() -> (TwoFactorService, Uuid, String) {
         include_str!("../../../migrations/20260924020000_create_totp.sql"),
         include_str!("../../../migrations/20260924040000_create_security_policy.sql"),
         include_str!("../../../migrations/20260809182252_create_auth_events.sql"),
+        include_str!("../../../migrations/20261012100000_auth_timestamps.sql"),
     ] {
         let schema = migration.replace("CREATE TABLE", "CREATE TEMP TABLE");
         sqlx::raw_sql(sqlx::AssertSqlSafe(schema))
@@ -174,7 +176,12 @@ async fn first_password_requires_recent_totp_when_enabled() {
     service.verify_sensitive_action(verification).await.unwrap();
     sqlx::query("UPDATE connection_sessions SET second_factor_verified_at = $2 WHERE user_id = $1")
         .bind(user)
-        .bind(sessions::now() - 301)
+        .bind(
+            sessions::now()
+                .checked_sub(jiff::SignedDuration::from_secs(301))
+                .unwrap()
+                .to_sqlx(),
+        )
         .execute(&service.pool)
         .await
         .unwrap();
@@ -188,7 +195,7 @@ async fn first_password_requires_recent_totp_when_enabled() {
     );
     sqlx::query("UPDATE connection_sessions SET second_factor_verified_at = $2 WHERE user_id = $1")
         .bind(user)
-        .bind(sessions::now())
+        .bind(sessions::now().to_sqlx())
         .execute(&service.pool)
         .await
         .unwrap();
@@ -505,7 +512,12 @@ async fn stricter_rules_require_existing_verification_and_configured_methods() {
     assert_eq!(count, 0);
     sqlx::query("UPDATE connection_sessions SET password_verified_at = $2 WHERE user_id = $1")
         .bind(user)
-        .bind(sessions::now() - 301)
+        .bind(
+            sessions::now()
+                .checked_sub(jiff::SignedDuration::from_secs(301))
+                .unwrap()
+                .to_sqlx(),
+        )
         .execute(&service.pool)
         .await
         .unwrap();
@@ -717,10 +729,12 @@ async fn changed_epoch_and_expiry_reject_pending_primary_authentication() {
             .await
             .is_err()
     );
-    sqlx::query("UPDATE auth_totp_challenges SET expires_at = 0")
-        .execute(&service.pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE auth_totp_challenges SET expires_at = TIMESTAMPTZ '1970-01-01 00:00:00+00'",
+    )
+    .execute(&service.pool)
+    .await
+    .unwrap();
     assert!(
         service
             .complete_login(recovery(&pending.token, &code))
@@ -779,7 +793,12 @@ async fn recovery_login_can_persist_but_sensitive_actions_require_recent_verific
         .await
         .unwrap();
     sqlx::query("UPDATE connection_sessions SET second_factor_verified_at = $1 WHERE id = $2")
-        .bind(sessions::now() - 301)
+        .bind(
+            sessions::now()
+                .checked_sub(jiff::SignedDuration::from_secs(301))
+                .unwrap()
+                .to_sqlx(),
+        )
         .bind(Uuid::parse_str(&session.session_id).unwrap())
         .execute(&service.pool)
         .await
@@ -1065,7 +1084,12 @@ async fn last_recovery_code_can_replace_codes_once_with_password_but_cannot_disa
     );
     sqlx::query("UPDATE connection_sessions SET recovery_code_grant_expires = $2 WHERE id = $1")
         .bind(Uuid::parse_str(&session.session_id).unwrap())
-        .bind(sessions::now() - 1)
+        .bind(
+            sessions::now()
+                .checked_sub(jiff::SignedDuration::from_secs(1))
+                .unwrap()
+                .to_sqlx(),
+        )
         .execute(&service.pool)
         .await
         .unwrap();
@@ -1077,7 +1101,12 @@ async fn last_recovery_code_can_replace_codes_once_with_password_but_cannot_disa
     );
     sqlx::query("UPDATE connection_sessions SET recovery_code_grant_expires = $2 WHERE id = $1")
         .bind(Uuid::parse_str(&session.session_id).unwrap())
-        .bind(sessions::now() + 300)
+        .bind(
+            sessions::now()
+                .checked_add(jiff::SignedDuration::from_secs(300))
+                .unwrap()
+                .to_sqlx(),
+        )
         .execute(&service.pool)
         .await
         .unwrap();

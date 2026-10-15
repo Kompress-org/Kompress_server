@@ -22,7 +22,11 @@ const KNOWN: &[Known] = &[
         endpoint: "https://www.sapi-sk.sk/sapi",
         documentation_url: "https://www.sapi-sk.sk",
         description: "The public test service of the standard. Accepts any document and lists sample received ones; nothing reaches the Peppol network.",
-        test: Some(("demo_swagger_client", "demo_secret_swagger_12345", "0245:1234567890")),
+        test: Some((
+            "demo_swagger_client",
+            "demo_secret_swagger_12345",
+            "0245:1234567890",
+        )),
     },
     Known {
         name: "eFaktura.sk",

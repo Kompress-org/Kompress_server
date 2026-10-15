@@ -72,7 +72,10 @@ fn rules_check_every_occurrence_and_the_deadline() {
         ]
     );
     let late = issues(&format, DOCUMENT, date(2027, 1, 21));
-    assert_eq!(late.last().unwrap(), &(Severity::Warning, "cbc:Delivered".to_string()));
+    assert_eq!(
+        late.last().unwrap(),
+        &(Severity::Warning, "cbc:Delivered".to_string())
+    );
 
     let empty = r#"<Invoice xmlns="urn:inv"/>"#;
     assert_eq!(
@@ -90,11 +93,17 @@ fn rules_check_every_occurrence_and_the_deadline() {
 #[test]
 fn formats_that_cannot_check_anything_are_rejected() {
     let mut useless = small_format();
-    useless.rules.push(rule("cbc:Note", false, &[], api::Severity::Error));
+    useless
+        .rules
+        .push(rule("cbc:Note", false, &[], api::Severity::Error));
     let mut no_severity = small_format();
-    no_severity.rules.push(rule("cbc:Note", true, &[], api::Severity::Unspecified));
+    no_severity
+        .rules
+        .push(rule("cbc:Note", true, &[], api::Severity::Unspecified));
     let mut undeclared = small_format();
-    undeclared.rules.push(rule("x:Note", true, &[], api::Severity::Error));
+    undeclared
+        .rules
+        .push(rule("x:Note", true, &[], api::Severity::Error));
     let mut negative = small_format();
     negative.deadline_days = -1;
     for format in [useless, no_severity, undeclared, negative] {
@@ -105,7 +114,7 @@ fn formats_that_cannot_check_anything_are_rejected() {
 }
 
 mod database {
-    use std::collections::HashMap;
+    use std::collections::{BTreeSet, HashMap};
     use std::sync::{Arc, Mutex};
 
     use common::proto::komp_ac::einvoicing as api;
@@ -174,15 +183,40 @@ mod database {
         let path = |rest: &str| format!("cac:{element}/cac:Party/{rest}");
         vec![
             linked(&path("cbc:EndpointID"), via, "Electronic address", ""),
-            linked(&path("cbc:EndpointID/@schemeID"), via, "Electronic address scheme", "0245"),
+            linked(
+                &path("cbc:EndpointID/@schemeID"),
+                via,
+                "Electronic address scheme",
+                "0245",
+            ),
             linked(&path("cac:PostalAddress/cbc:StreetName"), via, "Street", ""),
             linked(&path("cac:PostalAddress/cbc:CityName"), via, "City", ""),
-            linked(&path("cac:PostalAddress/cbc:PostalZone"), via, "Postal code", ""),
-            linked(&path("cac:PostalAddress/cac:Country/cbc:IdentificationCode"), via, "Country", ""),
+            linked(
+                &path("cac:PostalAddress/cbc:PostalZone"),
+                via,
+                "Postal code",
+                "",
+            ),
+            linked(
+                &path("cac:PostalAddress/cac:Country/cbc:IdentificationCode"),
+                via,
+                "Country",
+                "",
+            ),
             linked(&path("cac:PartyTaxScheme/cbc:CompanyID"), via, "VAT ID", ""),
             constant(&path("cac:PartyTaxScheme/cac:TaxScheme/cbc:ID"), "VAT"),
-            linked(&path("cac:PartyLegalEntity/cbc:RegistrationName"), via, "Name", ""),
-            linked(&path("cac:PartyLegalEntity/cbc:CompanyID"), via, "Registration ID", ""),
+            linked(
+                &path("cac:PartyLegalEntity/cbc:RegistrationName"),
+                via,
+                "Name",
+                "",
+            ),
+            linked(
+                &path("cac:PartyLegalEntity/cbc:CompanyID"),
+                via,
+                "Registration ID",
+                "",
+            ),
         ]
     }
 
@@ -196,7 +230,12 @@ mod database {
     fn line_amount(path: &str, column: &str) -> [xml_api::XmlMappingNode; 2] {
         [
             node(path, column),
-            linked(&format!("{path}/@currencyID"), "Invoice", "Currency code", "EUR"),
+            linked(
+                &format!("{path}/@currencyID"),
+                "Invoice",
+                "Currency code",
+                "EUR",
+            ),
         ]
     }
 
@@ -206,7 +245,10 @@ mod database {
                 "cbc:CustomizationID",
                 "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0",
             ),
-            constant("cbc:ProfileID", "urn:fdc:peppol.eu:2017:poacc:billing:01:1.0"),
+            constant(
+                "cbc:ProfileID",
+                "urn:fdc:peppol.eu:2017:poacc:billing:01:1.0",
+            ),
             node("cbc:ID", "Number"),
             node("cbc:IssueDate", "Issue date"),
             node("cbc:DueDate", "Due date"),
@@ -219,37 +261,91 @@ mod database {
         nodes.extend(party("AccountingCustomerParty", "Buyer"));
         nodes.extend([
             node("cac:Delivery/cbc:ActualDeliveryDate", "Delivery date"),
-            with_default("cac:PaymentMeans/cbc:PaymentMeansCode", "Payment means", "30"),
+            with_default(
+                "cac:PaymentMeans/cbc:PaymentMeansCode",
+                "Payment means",
+                "30",
+            ),
             node("cac:PaymentMeans/cbc:PaymentID", "Payment ID"),
             node("cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:ID", "IBAN"),
         ]);
         nodes.extend(amount("cac:TaxTotal/cbc:TaxAmount", "Tax total"));
-        nodes.push(repeat("cac:TaxTotal/cac:TaxSubtotal", "einvoice_vat", "Invoice"));
-        nodes.extend(line_amount("cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount", "Taxable amount"));
-        nodes.extend(line_amount("cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount", "Tax amount"));
+        nodes.push(repeat(
+            "cac:TaxTotal/cac:TaxSubtotal",
+            "einvoice_vat",
+            "Invoice",
+        ));
+        nodes.extend(line_amount(
+            "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount",
+            "Taxable amount",
+        ));
+        nodes.extend(line_amount(
+            "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount",
+            "Tax amount",
+        ));
         nodes.extend([
-            node("cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID", "VAT category"),
-            node("cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:Percent", "VAT rate"),
-            constant("cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cac:TaxScheme/cbc:ID", "VAT"),
+            node(
+                "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
+                "VAT category",
+            ),
+            node(
+                "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:Percent",
+                "VAT rate",
+            ),
+            constant(
+                "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cac:TaxScheme/cbc:ID",
+                "VAT",
+            ),
         ]);
-        nodes.extend(amount("cac:LegalMonetaryTotal/cbc:LineExtensionAmount", "Line total"));
-        nodes.extend(amount("cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount", "Tax exclusive total"));
-        nodes.extend(amount("cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount", "Tax inclusive total"));
-        nodes.extend(amount("cac:LegalMonetaryTotal/cbc:PayableAmount", "Payable amount"));
+        nodes.extend(amount(
+            "cac:LegalMonetaryTotal/cbc:LineExtensionAmount",
+            "Line total",
+        ));
+        nodes.extend(amount(
+            "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount",
+            "Tax exclusive total",
+        ));
+        nodes.extend(amount(
+            "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount",
+            "Tax inclusive total",
+        ));
+        nodes.extend(amount(
+            "cac:LegalMonetaryTotal/cbc:PayableAmount",
+            "Payable amount",
+        ));
         nodes.extend([
             repeat("cac:InvoiceLine", "einvoice_lines", "Invoice"),
             node("cac:InvoiceLine/cbc:ID", "Line ID"),
             node("cac:InvoiceLine/cbc:InvoicedQuantity", "Quantity"),
-            with_default("cac:InvoiceLine/cbc:InvoicedQuantity/@unitCode", "Unit", "C62"),
+            with_default(
+                "cac:InvoiceLine/cbc:InvoicedQuantity/@unitCode",
+                "Unit",
+                "C62",
+            ),
         ]);
-        nodes.extend(line_amount("cac:InvoiceLine/cbc:LineExtensionAmount", "Line amount"));
+        nodes.extend(line_amount(
+            "cac:InvoiceLine/cbc:LineExtensionAmount",
+            "Line amount",
+        ));
         nodes.extend([
             node("cac:InvoiceLine/cac:Item/cbc:Name", "Item"),
-            node("cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID", "VAT category"),
-            node("cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:Percent", "VAT rate"),
-            constant("cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cac:TaxScheme/cbc:ID", "VAT"),
+            node(
+                "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
+                "VAT category",
+            ),
+            node(
+                "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:Percent",
+                "VAT rate",
+            ),
+            constant(
+                "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cac:TaxScheme/cbc:ID",
+                "VAT",
+            ),
         ]);
-        nodes.extend(line_amount("cac:InvoiceLine/cac:Price/cbc:PriceAmount", "Unit price"));
+        nodes.extend(line_amount(
+            "cac:InvoiceLine/cac:Price/cbc:PriceAmount",
+            "Unit price",
+        ));
         xml_api::XmlMapping {
             profile_name: profile.into(),
             name: MAPPING.into(),
@@ -280,7 +376,12 @@ mod database {
             required("cbc:ID"),
             required("cbc:IssueDate"),
             required("cbc:InvoiceTypeCode"),
-            super::rule("cbc:InvoiceTypeCode", false, &["380", "383", "384", "386", "389"], Warning),
+            super::rule(
+                "cbc:InvoiceTypeCode",
+                false,
+                &["380", "383", "384", "386", "389"],
+                Warning,
+            ),
             required("cbc:DocumentCurrencyCode"),
             api::Rule {
                 message: "Peppol needs a buyer reference or an order reference".into(),
@@ -299,7 +400,12 @@ mod database {
             }
             rules.push(api::Rule {
                 message: "Slovak participants are addressed by DIČ under scheme 0245".into(),
-                ..super::rule(&format!("cac:{party}/cac:Party/cbc:EndpointID/@schemeID"), false, &["0245"], Warning)
+                ..super::rule(
+                    &format!("cac:{party}/cac:Party/cbc:EndpointID/@schemeID"),
+                    false,
+                    &["0245"],
+                    Warning,
+                )
             });
         }
         for place in [
@@ -324,8 +430,18 @@ mod database {
             rules.push(required(place));
         }
         let categories = ["S", "Z", "E", "AE", "K", "G", "O", "L", "M"];
-        rules.push(super::rule("cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID", false, &categories, Error));
-        rules.push(super::rule("cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID", false, &categories, Error));
+        rules.push(super::rule(
+            "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
+            false,
+            &categories,
+            Error,
+        ));
+        rules.push(super::rule(
+            "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
+            false,
+            &categories,
+            Error,
+        ));
         api::Format {
             name: FORMAT.into(),
             description: "Peppol BIS Billing 3.0 invoice as the Slovak eFaktúra requires it. \
@@ -491,7 +607,10 @@ mod database {
         exported["source_profile"] = "sk_efaktura".into();
         if std::env::var_os("UPDATE_EINVOICING_PRESETS").is_some() {
             std::fs::write(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/src/modules/einvoicing/presets/sk_efaktura_peppol_bis3.json"),
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/src/modules/einvoicing/presets/sk_efaktura_peppol_bis3.json"
+                ),
                 format!("{}\n", serde_json::to_string_pretty(&exported).unwrap()),
             )
             .unwrap();
@@ -501,7 +620,12 @@ mod database {
         assert_eq!(exported, bundled);
     }
 
-    async fn insert(db: &DatabaseContext, profile: &str, table: &str, values: &[(&str, &str)]) -> i64 {
+    async fn insert(
+        db: &DatabaseContext,
+        profile: &str,
+        table: &str,
+        values: &[(&str, &str)],
+    ) -> i64 {
         let (indexer, _receiver) = mpsc::channel(64);
         crate::tables_data::post_table_data(
             db,
@@ -709,13 +833,33 @@ mod database {
         let seller = insert_party(
             db,
             profile,
-            ["Dodávateľ s.r.o.", "12345678", "2020123456", "SK2020123456", "Hlavná 1", "Bratislava", "81101", "SK", seller],
+            [
+                "Dodávateľ s.r.o.",
+                "12345678",
+                "2020123456",
+                "SK2020123456",
+                "Hlavná 1",
+                "Bratislava",
+                "81101",
+                "SK",
+                seller,
+            ],
         )
         .await;
         let buyer = insert_party(
             db,
             profile,
-            ["Odberateľ a.s.", "87654321", "2020654321", "", "Dlhá 2", "Košice", "04001", "SK", "2020654321"],
+            [
+                "Odberateľ a.s.",
+                "87654321",
+                "2020654321",
+                "",
+                "Dlhá 2",
+                "Košice",
+                "04001",
+                "SK",
+                "2020654321",
+            ],
         )
         .await;
         let invoice = insert(
@@ -827,14 +971,20 @@ mod database {
         };
         service::put_channel(
             &db,
-            configure(&url, HashMap::from([("Authorization".into(), "Bearer secret".into())])),
+            configure(
+                &url,
+                HashMap::from([("Authorization".into(), "Bearer secret".into())]),
+            ),
         )
         .await
         .unwrap();
         // Clients send empty values to keep the stored secret, and never see it.
         let listed = service::put_channel(
             &db,
-            configure(&url, HashMap::from([("authorization".into(), String::new())])),
+            configure(
+                &url,
+                HashMap::from([("authorization".into(), String::new())]),
+            ),
         )
         .await
         .unwrap();
@@ -847,10 +997,16 @@ mod database {
         assert_eq!(delivery.status, api::DeliveryStatus::Accepted as i32);
         assert_eq!(delivery.http_status, 202);
         assert_eq!(delivery.response, "202 Accepted");
-        assert_eq!(delivery.document_sha256, crate::digest::sha256_hex(EXPECTED.as_bytes()));
+        assert_eq!(
+            delivery.document_sha256,
+            crate::digest::sha256_hex(EXPECTED.as_bytes())
+        );
         let request = request.await.unwrap();
         assert!(request.starts_with("POST /documents HTTP/1.1"), "{request}");
-        assert!(request.contains("authorization: Bearer secret"), "{request}");
+        assert!(
+            request.contains("authorization: Bearer secret"),
+            "{request}"
+        );
         assert!(request.ends_with(EXPECTED), "{request}");
 
         // A second send needs an explicit resend.
@@ -875,7 +1031,9 @@ mod database {
             ("503 Service Unavailable", api::DeliveryStatus::Failed),
         ] {
             let (url, _request) = endpoint(answer).await;
-            service::put_channel(&db, configure(&url, keep())).await.unwrap();
+            service::put_channel(&db, configure(&url, keep()))
+                .await
+                .unwrap();
             let delivery = service::send_document(&db, &resend, None, date(2027, 1, 10))
                 .await
                 .unwrap()
@@ -887,7 +1045,9 @@ mod database {
         let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let unreachable = format!("http://{}/", closed.local_addr().unwrap());
         drop(closed);
-        service::put_channel(&db, configure(&unreachable, keep())).await.unwrap();
+        service::put_channel(&db, configure(&unreachable, keep()))
+            .await
+            .unwrap();
         let delivery = service::send_document(&db, &resend, None, date(2027, 1, 10))
             .await
             .unwrap()
@@ -895,7 +1055,9 @@ mod database {
             .unwrap();
         assert_eq!(delivery.status, api::DeliveryStatus::Failed as i32);
         assert_eq!(delivery.http_status, 0);
-        let deliveries = service::list_deliveries(&db, customer, CHANNEL, 0).await.unwrap();
+        let deliveries = service::list_deliveries(&db, customer, CHANNEL, 0)
+            .await
+            .unwrap();
         assert_eq!(deliveries.len(), 4);
 
         // Keeping a sent document is asked for per send, and needs the archive.
@@ -920,7 +1082,9 @@ mod database {
         .await
         .unwrap();
         let (url, _request) = endpoint("202 Accepted").await;
-        service::put_channel(&db, configure(&url, keep())).await.unwrap();
+        service::put_channel(&db, configure(&url, keep()))
+            .await
+            .unwrap();
         let sent = service::send_document(&db, &archived, Some(writer.actor), date(2027, 1, 10))
             .await
             .unwrap();
@@ -934,7 +1098,11 @@ mod database {
         assert_eq!(entry.content, EXPECTED.as_bytes());
         assert_eq!(entry.media_type, "application/xml");
         assert_eq!(entry.source.unwrap().table_name, "einvoices");
-        assert!(entry.search_text.contains("FA-2027-0001"), "{}", entry.search_text);
+        assert!(
+            entry.search_text.contains("FA-2027-0001"),
+            "{}",
+            entry.search_text
+        );
         assert_eq!(entry.archived_by, writer.actor.to_string());
 
         // An error blocks sending; nothing reaches the endpoint.
@@ -953,7 +1121,12 @@ mod database {
         assert!(blocked.delivery.is_none());
         let check = blocked.check.unwrap();
         assert!(!check.can_send);
-        assert!(check.issues.iter().any(|issue| issue.path == "cac:InvoiceLine"));
+        assert!(
+            check
+                .issues
+                .iter()
+                .any(|issue| issue.path == "cac:InvoiceLine")
+        );
 
         // The mapping a channel sends cannot be deleted under it.
         let error = crate::modules::xml::service::delete_mapping(&db, customer, MAPPING)
@@ -1078,13 +1251,11 @@ mod database {
         })
     }
 
-    const CREDIT_NOTE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
-<CreditNote xmlns="urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"><cbc:ID>CN-9</cbc:ID></CreditNote>"#;
-
     /// Plays a SAPI-SK access point: the sign-in checks the secret, the first
     /// inbox read refuses the token, sends answer accepted, invalid, busy,
-    /// then three successes that confirm nothing; the inbox lists three
-    /// documents over two pages, one of which cannot be fetched.
+    /// then three successes that confirm nothing; the inbox lists four
+    /// documents over two pages: an invoice, a credit note, one that cannot
+    /// be fetched and one addressed to another company.
     fn access_point(request: &Seen, before: &[Seen]) -> (u16, String) {
         let earlier = before
             .iter()
@@ -1117,7 +1288,7 @@ mod database {
             }
             ("GET", "/sapi/document/receive") => {
                 let page = if request.query.contains("pageToken=next") {
-                    serde_json::json!({"documents": [listed("in-2"), listed("gone")]})
+                    serde_json::json!({"documents": [listed("in-2"), listed("gone"), listed("in-3")]})
                 } else {
                     serde_json::json!({"documents": [listed("in-1")], "nextPageToken": "next"})
                 };
@@ -1128,7 +1299,12 @@ mod database {
                 (200, body.to_string())
             }
             ("GET", "/sapi/document/receive/in-2") => {
-                let body = serde_json::json!({"metadata": listed("in-2"), "payload": CREDIT_NOTE, "payloadFormat": "XML"});
+                let body = serde_json::json!({"metadata": listed("in-2"), "payload": FULL_CREDIT_NOTE, "payloadFormat": "XML"});
+                (200, body.to_string())
+            }
+            ("GET", "/sapi/document/receive/in-3") => {
+                let payload = EXPECTED.replace("2020654321", "1111111111");
+                let body = serde_json::json!({"metadata": listed("in-3"), "payload": payload, "payloadFormat": "XML"});
                 (200, body.to_string())
             }
             ("POST", path) if path.ends_with("/acknowledge") => {
@@ -1175,14 +1351,24 @@ mod database {
                 ("client_secret".to_string(), String::new()),
             ])
         );
-        let error = service::test_channel(&db, PROFILE, CHANNEL).await.unwrap_err();
+        let error = service::test_channel(&db, PROFILE, CHANNEL)
+            .await
+            .unwrap_err();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
 
         // A wrong secret is what the access point says it is.
-        service::put_channel(&db, configure("wrong", "0245:2020123456")).await.unwrap();
-        let error = service::test_channel(&db, PROFILE, CHANNEL).await.unwrap_err();
+        service::put_channel(&db, configure("wrong", "0245:2020123456"))
+            .await
+            .unwrap();
+        let error = service::test_channel(&db, PROFILE, CHANNEL)
+            .await
+            .unwrap_err();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-        assert!(error.message().contains("SAPI-AUTH-001"), "{}", error.message());
+        assert!(
+            error.message().contains("SAPI-AUTH-001"),
+            "{}",
+            error.message()
+        );
         for bad in [
             api::Channel {
                 participant_id: "SK2020123456".into(),
@@ -1207,7 +1393,9 @@ mod database {
         }
 
         // The right one signs in; the refused token is renewed once.
-        let saved = service::put_channel(&db, configure("secret", "0245:2020123456")).await.unwrap();
+        let saved = service::put_channel(&db, configure("secret", "0245:2020123456"))
+            .await
+            .unwrap();
         assert_eq!(saved.credentials["client_secret"], "");
         let tested = service::test_channel(&db, PROFILE, CHANNEL).await.unwrap();
         assert_eq!(tested.token_seconds, 900);
@@ -1242,17 +1430,29 @@ mod database {
         let body: serde_json::Value = serde_json::from_str(&sent.body).unwrap();
         assert_eq!(body["payload"], EXPECTED);
         assert_eq!(body["payloadFormat"], "XML");
-        assert_eq!(body["checksum"], crate::digest::sha256_hex(EXPECTED.as_bytes()));
+        assert_eq!(
+            body["checksum"],
+            crate::digest::sha256_hex(EXPECTED.as_bytes())
+        );
         let metadata = &body["metadata"];
         assert_eq!(metadata["documentId"], "FA-2027-0001");
         assert_eq!(
             metadata["documentTypeId"],
             "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2::Invoice##urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0::2.1"
         );
-        assert_eq!(metadata["processId"], "urn:fdc:peppol.eu:2017:poacc:billing:01:1.0");
+        assert_eq!(
+            metadata["processId"],
+            "urn:fdc:peppol.eu:2017:poacc:billing:01:1.0"
+        );
         assert_eq!(metadata["senderParticipantId"], "0245:2020123456");
         assert_eq!(metadata["receiverParticipantId"], "0245:2020654321");
-        assert!(metadata["creationDateTime"].as_str().unwrap().parse::<jiff::Timestamp>().is_ok());
+        assert!(
+            metadata["creationDateTime"]
+                .as_str()
+                .unwrap()
+                .parse::<jiff::Timestamp>()
+                .is_ok()
+        );
 
         // Refusals: invalid is rejected, busy is worth another try.
         let resend = api::SendDocumentRequest {
@@ -1287,22 +1487,31 @@ mod database {
         }
 
         // A document of another company is not sent for this one.
-        service::put_channel(&db, configure("", "0245:1111111111")).await.unwrap();
+        service::put_channel(&db, configure("", "0245:1111111111"))
+            .await
+            .unwrap();
         let error = service::send_document(&db, &resend, None, date(2027, 1, 10))
             .await
             .unwrap_err();
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
-        service::put_channel(&db, configure("", "0245:2020123456")).await.unwrap();
+        // From here on the channel receives for the buyer.
+        service::put_channel(&db, configure("", "0245:2020654321"))
+            .await
+            .unwrap();
 
         // An earlier receive kept in-1, asking for the archive, and stopped
         // before importing it. Another receive is finishing it right now.
         let schema_id = {
             let mut connection = db.acquire().await.unwrap();
-            service::require_enabled(&mut connection, PROFILE).await.unwrap()
+            service::require_enabled(&mut connection, PROFILE)
+                .await
+                .unwrap()
         };
         let channel = {
             let mut connection = db.acquire().await.unwrap();
-            storage::load_channel(&mut connection, schema_id, CHANNEL).await.unwrap()
+            storage::load_channel(&mut connection, schema_id, CHANNEL)
+                .await
+                .unwrap()
         };
         let kept_in_1 = {
             let mut connection = db.acquire().await.unwrap();
@@ -1319,7 +1528,10 @@ mod database {
             )
             .await
             .unwrap();
-            match storage::received_progress(&mut connection, channel.id, "in-1").await.unwrap() {
+            match storage::received_progress(&mut connection, channel.id, "in-1")
+                .await
+                .unwrap()
+            {
                 storage::Progress::Kept(id) => id,
                 other => panic!("{other:?}"),
             }
@@ -1332,33 +1544,62 @@ mod database {
                 .is_some()
         );
 
-        // Receiving keeps, imports and acknowledges each document; one the
-        // mapping cannot read is kept all the same, one the access point
-        // cannot hand over stays waiting there, and the one the other
-        // receive holds is left to it, unacknowledged.
+        // Receiving keeps, imports and acknowledges each document; a credit
+        // note is read by the credit note mapping, one for another company
+        // is kept but not imported, one the access point cannot hand over
+        // stays waiting there, and the one the other receive holds is left
+        // to it, unacknowledged.
         let receive = api::ReceiveDocumentsRequest {
             profile_name: PROFILE.into(),
             channel: CHANNEL.into(),
             archive: false,
         };
-        let received = service::receive_documents(&db, &mpsc::channel(64).0, &writer, &receive)
-            .await
-            .unwrap();
+        let importable = BTreeSet::from([
+            RECEIVED_INVOICE.to_string(),
+            RECEIVED_CREDIT_NOTE.to_string(),
+        ]);
+        let received =
+            service::receive_documents(&db, &mpsc::channel(64).0, &writer, &importable, &receive)
+                .await
+                .unwrap();
         let ids = |documents: &[api::ReceivedDocument]| {
             documents
                 .iter()
                 .map(|document| document.provider_document_id.clone())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(ids(&received.documents), ["in-2"]);
+        assert_eq!(ids(&received.documents), ["in-2", "in-3"]);
         assert_eq!(received.failures.len(), 1);
         assert_eq!(received.failures[0].provider_document_id, "gone");
         assert!(received.failures[0].error.contains("SAPI-PROC-002"));
         let credit_note = &received.documents[0];
         assert!(credit_note.settled);
-        assert!(credit_note.record_id.is_none());
-        assert!(credit_note.import_error.contains("CreditNote"), "{}", credit_note.import_error);
+        assert!(
+            credit_note.import_error.is_empty(),
+            "{}",
+            credit_note.import_error
+        );
+        assert!(credit_note.import_id.is_some());
+        assert_eq!(credit_note.problem_count, 0);
         assert!(credit_note.archive_id.is_none());
+        let record = crate::tables_data::get_table_data(
+            &db,
+            common::proto::komp_ac::tables_data::GetTableDataRequest {
+                profile_name: PROFILE.into(),
+                table_name: "received_invoices".into(),
+                id: credit_note.record_id.unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(record.data["Number"], "CN-7");
+        assert_eq!(record.data["Type code"], "381");
+        let misdirected = &received.documents[1];
+        assert!(misdirected.settled);
+        assert!(misdirected.record_id.is_none());
+        assert!(misdirected.import_id.is_none());
+        let error = &misdirected.import_error;
+        assert!(error.contains("0245:1111111111"), "{error}");
         let acknowledged = |seen: &[Seen]| {
             seen.iter()
                 .filter(|seen| seen.path.ends_with("/acknowledge"))
@@ -1367,24 +1608,35 @@ mod database {
         };
         assert_eq!(
             acknowledged(&seen.lock().unwrap()),
-            ["/sapi/document/receive/in-2/acknowledge"]
+            [
+                "/sapi/document/receive/in-2/acknowledge",
+                "/sapi/document/receive/in-3/acknowledge"
+            ]
         );
 
         // Once the other receive gives up, the next one finishes in-1 from
         // what was kept, archive included, without fetching it again.
         other_receive.rollback().await.unwrap();
-        let resumed = service::receive_documents(&db, &mpsc::channel(64).0, &writer, &receive)
-            .await
-            .unwrap();
+        let resumed =
+            service::receive_documents(&db, &mpsc::channel(64).0, &writer, &importable, &receive)
+                .await
+                .unwrap();
         assert_eq!(ids(&resumed.documents), ["in-1"]);
         assert_eq!(resumed.failures.len(), 1);
         let invoice_in = &resumed.documents[0];
         assert!(invoice_in.settled);
         assert_eq!(invoice_in.document_id, "in-1");
         assert_eq!(invoice_in.sender_participant_id, "0245:2020123456");
-        assert_eq!(invoice_in.xml_sha256, crate::digest::sha256_hex(EXPECTED.as_bytes()));
+        assert_eq!(
+            invoice_in.xml_sha256,
+            crate::digest::sha256_hex(EXPECTED.as_bytes())
+        );
         assert_eq!(invoice_in.xml_bytes, EXPECTED.len() as i64);
-        assert!(invoice_in.import_error.is_empty(), "{}", invoice_in.import_error);
+        assert!(
+            invoice_in.import_error.is_empty(),
+            "{}",
+            invoice_in.import_error
+        );
         assert!(
             !seen
                 .lock()
@@ -1417,19 +1669,22 @@ mod database {
             acknowledged(&seen.lock().unwrap()),
             [
                 "/sapi/document/receive/in-2/acknowledge",
+                "/sapi/document/receive/in-3/acknowledge",
                 "/sapi/document/receive/in-1/acknowledge",
                 "/sapi/document/receive/in-2/acknowledge",
+                "/sapi/document/receive/in-3/acknowledge",
             ]
         );
 
         // Listed again (an acknowledgement lost on the way), nothing is kept
         // or imported twice; it is only acknowledged again.
-        let again = service::receive_documents(&db, &mpsc::channel(64).0, &writer, &receive)
-            .await
-            .unwrap();
+        let again =
+            service::receive_documents(&db, &mpsc::channel(64).0, &writer, &importable, &receive)
+                .await
+                .unwrap();
         assert!(again.documents.is_empty());
         assert_eq!(again.failures.len(), 1);
-        assert_eq!(acknowledged(&seen.lock().unwrap()).len(), 5);
+        assert_eq!(acknowledged(&seen.lock().unwrap()).len(), 8);
 
         // The inbox comes a page at a time without the XML; one document
         // comes with it.
@@ -1439,14 +1694,16 @@ mod database {
             page_size,
             before_id,
         };
-        let first = service::list_received(&db, &page(1, 0)).await.unwrap();
-        assert_eq!(ids(&first.documents), ["in-2"]);
+        let first = service::list_received(&db, &page(2, 0)).await.unwrap();
+        assert_eq!(ids(&first.documents), ["in-3", "in-2"]);
         assert_ne!(first.next_before_id, 0);
-        let second = service::list_received(&db, &page(1, first.next_before_id)).await.unwrap();
+        let second = service::list_received(&db, &page(2, first.next_before_id))
+            .await
+            .unwrap();
         assert_eq!(ids(&second.documents), ["in-1"]);
         assert_eq!(second.next_before_id, 0);
         let all = service::list_received(&db, &page(0, 0)).await.unwrap();
-        assert_eq!(ids(&all.documents), ["in-2", "in-1"]);
+        assert_eq!(ids(&all.documents), ["in-3", "in-2", "in-1"]);
         assert_eq!(all.next_before_id, 0);
         let opened = service::get_received(
             &db,
@@ -1474,7 +1731,10 @@ mod database {
 
         // One token served everything after the renewal.
         let seen = seen.lock().unwrap();
-        let tokens = seen.iter().filter(|seen| seen.path == "/sapi/auth/token").count();
+        let tokens = seen
+            .iter()
+            .filter(|seen| seen.path == "/sapi/auth/token")
+            .count();
         assert_eq!(tokens, 3);
         assert!(
             seen.iter()
@@ -1492,7 +1752,10 @@ mod database {
                 r#"{"name": "eFaktúra", "format": "F", "mapping": "M", "endpoint": "", "headers": ["authorization"]}"#,
             )
             .unwrap();
-        assert_eq!(channel.protocol, crate::modules::einvoicing::protocol::Protocol::HttpPost);
+        assert_eq!(
+            channel.protocol,
+            crate::modules::einvoicing::protocol::Protocol::HttpPost
+        );
         assert!(channel.participant_id.is_empty());
         assert!(channel.inbound_mapping.is_empty());
     }
@@ -1793,7 +2056,10 @@ mod database {
         .await
         .unwrap();
         assert_eq!(owners.len(), 13);
-        assert!(owners.iter().all(|owner| owner == "einvoicing"), "{owners:?}");
+        assert!(
+            owners.iter().all(|owner| owner == "einvoicing"),
+            "{owners:?}"
+        );
         let mut names = xml_service::list_mappings(&db, PROFILE)
             .await
             .unwrap()
@@ -1802,7 +2068,9 @@ mod database {
             .collect::<Vec<_>>();
         names.sort();
         assert_eq!(names, [RECEIVED_CREDIT_NOTE, RECEIVED_INVOICE]);
-        let mut changed = xml_service::get_mapping(&db, PROFILE, RECEIVED_INVOICE).await.unwrap();
+        let mut changed = xml_service::get_mapping(&db, PROFILE, RECEIVED_INVOICE)
+            .await
+            .unwrap();
         assert_eq!(changed.table_name, RECEIVED);
         changed.nodes.truncate(3);
         xml_service::put_mapping(&db, changed).await.unwrap();
@@ -1821,7 +2089,10 @@ mod database {
         .fetch_all(&pool)
         .await
         .unwrap();
-        assert!(columns.iter().any(|(_, name)| name == "Buyer VAT ID"), "{columns:?}");
+        assert!(
+            columns.iter().any(|(_, name)| name == "Buyer VAT ID"),
+            "{columns:?}"
+        );
         crate::table_definition::set_column_presentation(
             &db,
             td::SetColumnPresentationRequest {
@@ -1831,7 +2102,11 @@ mod database {
                     .into_iter()
                     .map(|(column_id, name)| td::ColumnPresentation {
                         column_id,
-                        alias: if name == "Issue date" { "Datum vystavenia".into() } else { name },
+                        alias: if name == "Issue date" {
+                            "Datum vystavenia".into()
+                        } else {
+                            name
+                        },
                     })
                     .collect(),
                 expected_row_version: row_version,
@@ -1839,7 +2114,9 @@ mod database {
         )
         .await
         .unwrap();
-        xml_service::delete_mapping(&db, PROFILE, RECEIVED_CREDIT_NOTE).await.unwrap();
+        xml_service::delete_mapping(&db, PROFILE, RECEIVED_CREDIT_NOTE)
+            .await
+            .unwrap();
 
         let configure = |modules: &[&str]| {
             crate::capabilities::runtime::configuration::set_configuration(
@@ -1855,11 +2132,19 @@ mod database {
         };
         configure(&["xml"]).await.unwrap();
         configure(&["xml", "einvoicing"]).await.unwrap();
-        let kept = xml_service::get_mapping(&db, PROFILE, RECEIVED_INVOICE).await.unwrap();
+        let kept = xml_service::get_mapping(&db, PROFILE, RECEIVED_INVOICE)
+            .await
+            .unwrap();
         assert_eq!(kept.nodes.len(), 3);
-        let credit_note = xml_service::get_mapping(&db, PROFILE, RECEIVED_CREDIT_NOTE).await.unwrap();
+        let credit_note = xml_service::get_mapping(&db, PROFILE, RECEIVED_CREDIT_NOTE)
+            .await
+            .unwrap();
         assert_eq!(credit_note.root_element, "CreditNote");
-        let issue_date = credit_note.nodes.iter().find(|node| node.path == "cbc:IssueDate").unwrap();
+        let issue_date = credit_note
+            .nodes
+            .iter()
+            .find(|node| node.path == "cbc:IssueDate")
+            .unwrap();
         assert_eq!(issue_date.column, "Datum vystavenia");
     }
 
@@ -1876,7 +2161,9 @@ mod database {
             let (db, indexer, writer) = (&db, &indexer, &writer);
             async move {
                 let template = xml_service::template(db, PROFILE, mapping).await.unwrap();
-                xml_service::import(db, indexer, writer, PROFILE, &template, &xml).await.unwrap()
+                xml_service::import(db, indexer, writer, PROFILE, &template, &xml)
+                    .await
+                    .unwrap()
             }
         };
         let row = |table: &'static str, id: i64| {
@@ -1908,7 +2195,12 @@ mod database {
 
         let invoice = import(RECEIVED_INVOICE, FULL_INVOICE.into()).await;
         let kept = invoice.import.as_ref().unwrap();
-        assert_eq!(kept.outcome(), xml_api::XmlImportOutcome::Exact, "{:?}", kept.problems);
+        assert_eq!(
+            kept.outcome(),
+            xml_api::XmlImportOutcome::Exact,
+            "{:?}",
+            kept.problems
+        );
         let ids = inserted(&invoice);
         for (table, rows) in [
             ("received_invoices", 1),
@@ -1946,34 +2238,65 @@ mod database {
         assert_eq!(attachment["MIME type"], "text/csv");
         assert_eq!(attachment["Content"], "aG91cnMsOAo=");
         let tax_totals = &ids["received_invoice_tax_totals"];
-        assert_eq!(row("received_invoice_tax_totals", tax_totals[1]).await["Currency"], "CZK");
+        assert_eq!(
+            row("received_invoice_tax_totals", tax_totals[1]).await["Currency"],
+            "CZK"
+        );
         let exempt = row("received_invoice_vat", ids["received_invoice_vat"][1]).await;
         assert_eq!(exempt["Exemption reason code"], "VATEX-EU-132");
         assert_eq!(exempt["Tax total ID"], tax_totals[0].to_string());
-        let property = row("received_invoice_line_properties", ids["received_invoice_line_properties"][0]).await;
+        let property = row(
+            "received_invoice_line_properties",
+            ids["received_invoice_line_properties"][0],
+        )
+        .await;
         assert_eq!(property["Value"], "Blue");
-        assert_eq!(property["Line ID"], ids["received_invoice_lines"][0].to_string());
+        assert_eq!(
+            property["Line ID"],
+            ids["received_invoice_lines"][0].to_string()
+        );
+
+        // The same invoice again is refused and kept for review.
+        let again = import(RECEIVED_INVOICE, FULL_INVOICE.into()).await;
+        let kept = again.import.as_ref().unwrap();
+        assert_eq!(kept.outcome(), xml_api::XmlImportOutcome::Rejected);
+        assert!(kept.error.contains("received already"), "{}", kept.error);
+        assert!(again.record.is_none());
 
         let credit_note = import(RECEIVED_CREDIT_NOTE, FULL_CREDIT_NOTE.into()).await;
         let kept = credit_note.import.as_ref().unwrap();
-        assert_eq!(kept.outcome(), xml_api::XmlImportOutcome::Exact, "{:?}", kept.problems);
+        assert_eq!(
+            kept.outcome(),
+            xml_api::XmlImportOutcome::Exact,
+            "{:?}",
+            kept.problems
+        );
         let ids = inserted(&credit_note);
         assert_eq!(row(RECEIVED, ids[RECEIVED][0]).await["Type code"], "381");
         let line = row("received_invoice_lines", ids["received_invoice_lines"][0]).await;
         assert_eq!(line["Item"], "Returned chair");
-        let payment = row("received_invoice_payments", ids["received_invoice_payments"][0]).await;
+        let payment = row(
+            "received_invoice_payments",
+            ids["received_invoice_payments"][0],
+        )
+        .await;
         assert!(!payment["Due date"].is_empty());
 
         // Peppol wants every amount in the document currency.
-        let mixed = FULL_INVOICE.replace(
-            r#"<cbc:PrepaidAmount currencyID="EUR">"#,
-            r#"<cbc:PrepaidAmount currencyID="USD">"#,
-        );
+        let mixed = FULL_INVOICE
+            .replace("<cbc:ID>INV-7</cbc:ID>", "<cbc:ID>INV-8</cbc:ID>")
+            .replace(
+                r#"<cbc:PrepaidAmount currencyID="EUR">"#,
+                r#"<cbc:PrepaidAmount currencyID="USD">"#,
+            );
         let mixed = import(RECEIVED_INVOICE, mixed).await;
         let kept = mixed.import.as_ref().unwrap();
         assert_eq!(kept.outcome(), xml_api::XmlImportOutcome::Partial);
         assert_eq!(kept.problems.len(), 1);
-        assert_eq!(kept.problems[0].path, "cac:LegalMonetaryTotal/cbc:PrepaidAmount/@currencyID");
+        assert_eq!(
+            kept.problems[0].path,
+            "cac:LegalMonetaryTotal/cbc:PrepaidAmount/@currencyID"
+        );
         assert_eq!(kept.problems[0].expected, "EUR");
     }
 
@@ -2008,7 +2331,10 @@ mod database {
         .unwrap();
 
         let tested = service::test_channel(&db, PROFILE, CHANNEL).await.unwrap();
-        println!("test: token {} s, inbox readable {}", tested.token_seconds, tested.inbox_readable);
+        println!(
+            "test: token {} s, inbox readable {}",
+            tested.token_seconds, tested.inbox_readable
+        );
         assert!(tested.inbox_readable);
 
         let sent = service::send_document(
@@ -2026,7 +2352,10 @@ mod database {
         .await
         .unwrap();
         let delivery = sent.delivery.unwrap();
-        println!("send: {} {} {}", delivery.http_status, delivery.provider_document_id, delivery.response);
+        println!(
+            "send: {} {} {}",
+            delivery.http_status, delivery.provider_document_id, delivery.response
+        );
         assert_eq!(delivery.status, api::DeliveryStatus::Accepted as i32);
         assert!(!delivery.provider_document_id.is_empty());
 
@@ -2034,6 +2363,7 @@ mod database {
             &db,
             &mpsc::channel(64).0,
             &writer,
+            &BTreeSet::new(),
             &api::ReceiveDocumentsRequest {
                 profile_name: PROFILE.into(),
                 channel: CHANNEL.into(),
@@ -2068,10 +2398,18 @@ mod database {
         let headers = std::collections::BTreeMap::new();
         let sapi =
             crate::modules::einvoicing::sapi::Sapi::new(&provider.endpoint, &credentials, &headers);
-        let (metadata, xml) = sapi.fetch(&provider.test_participant_id, &id).await.unwrap();
-        println!("fetch {id}: {} from {}", metadata["documentId"], metadata["senderParticipantId"]);
+        let (metadata, xml) = sapi
+            .fetch(&provider.test_participant_id, &id)
+            .await
+            .unwrap();
+        println!(
+            "fetch {id}: {} from {}",
+            metadata["documentId"], metadata["senderParticipantId"]
+        );
         assert!(crate::modules::xml::parse(&xml).is_ok());
-        sapi.acknowledge(&provider.test_participant_id, &id).await.unwrap();
+        sapi.acknowledge(&provider.test_participant_id, &id)
+            .await
+            .unwrap();
         println!("acknowledged {id}");
     }
 }

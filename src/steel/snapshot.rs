@@ -272,7 +272,12 @@ pub async fn prepare_script_context(
                                         ],
                                     )
                                 })?;
-                            ScriptValue::Plain(read_temporal_text(&row, "value", temporal_type, InstantText::Canonical)?)
+                            ScriptValue::Plain(read_temporal_text(
+                                &row,
+                                "value",
+                                temporal_type,
+                                InstantText::Canonical,
+                            )?)
                         } else {
                             let sql =
                                 dependency_column_sql(&source, &physical_column, true, false)?;

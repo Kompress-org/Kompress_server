@@ -154,10 +154,7 @@ pub(crate) async fn export(
     render(template, &record)
 }
 
-fn imported(
-    template: &Template,
-    inserted: &data::Inserted,
-) -> api::ImportedXmlRecord {
+fn imported(template: &Template, inserted: &data::Inserted) -> api::ImportedXmlRecord {
     api::ImportedXmlRecord {
         record_id: inserted.record_id,
         tables: inserted
@@ -184,14 +181,48 @@ pub(crate) async fn import(
 ) -> Result<api::ImportXmlResponse, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, profile).await?;
+    let kept = import_kept_on(db, &mut tx, indexer, writer, profile, template, xml).await?;
+    let import = imports::get(&mut tx, schema_id, kept.import_id).await?;
+    tx.commit().await.map_err(crate::error::internal)?;
+    let record = kept.pending.map(|pending| {
+        pending.notify(indexer, profile);
+        imported(template, &pending.inserted)
+    });
+    Ok(api::ImportXmlResponse {
+        import: Some(import),
+        record,
+    })
+}
+
+/// A document kept in the import history, with its rows when it was
+/// imported.
+pub(crate) struct KeptImport {
+    pub import_id: i64,
+    /// Why nothing was imported.
+    pub error: String,
+    pub pending: Option<PendingImport>,
+}
+
+/// [`import`] on the caller's transaction, so the document, its rows and
+/// whatever else the caller writes commit together.
+pub(crate) async fn import_kept_on(
+    db: &DatabaseContext,
+    tx: &mut Transaction<'static, Postgres>,
+    indexer: &mpsc::Sender<IndexCommand>,
+    writer: &Writer,
+    profile: &str,
+    template: &Template,
+    xml: &str,
+) -> Result<KeptImport, Status> {
+    let schema_id = require_enabled(&mut *tx, profile).await?;
     let attempt = match parse(xml).and_then(|document| extract(template, &document)) {
         Ok(extracted) => {
             // A rejected insert leaves the transaction usable for keeping
             // the document.
-            savepoint(&mut tx, "SAVEPOINT xml_import").await?;
+            savepoint(&mut *tx, "SAVEPOINT xml_import").await?;
             let inserted = data::insert_record(
                 db,
-                &mut tx,
+                &mut *tx,
                 indexer,
                 writer,
                 profile,
@@ -201,11 +232,11 @@ pub(crate) async fn import(
             .await;
             match inserted {
                 Ok(inserted) => {
-                    savepoint(&mut tx, "RELEASE SAVEPOINT xml_import").await?;
+                    savepoint(&mut *tx, "RELEASE SAVEPOINT xml_import").await?;
                     Ok((inserted, extracted.misfits))
                 }
                 Err(status) if rejects_document(&status) => {
-                    savepoint(&mut tx, "ROLLBACK TO SAVEPOINT xml_import").await?;
+                    savepoint(&mut *tx, "ROLLBACK TO SAVEPOINT xml_import").await?;
                     Err(status)
                 }
                 Err(status) => return Err(status),
@@ -215,16 +246,11 @@ pub(crate) async fn import(
     };
     let no_misfits = Misfits::default();
     let (outcome, record_id, misfits, error) = match &attempt {
-        Ok((inserted, misfits)) => (
-            Outcome::of(misfits),
-            Some(inserted.record_id),
-            misfits,
-            "",
-        ),
+        Ok((inserted, misfits)) => (Outcome::of(misfits), Some(inserted.record_id), misfits, ""),
         Err(status) => (Outcome::Rejected, None, &no_misfits, status.message()),
     };
-    let id = imports::keep(
-        &mut tx,
+    let import_id = imports::keep(
+        &mut *tx,
         Kept {
             schema_id,
             table_id: template.scopes[0].table_id,
@@ -238,15 +264,14 @@ pub(crate) async fn import(
         },
     )
     .await?;
-    let import = imports::get(&mut tx, schema_id, id).await?;
-    tx.commit().await.map_err(crate::error::internal)?;
-    let record = attempt.ok().map(|(inserted, _)| {
-        data::notify(indexer, profile, template, &inserted);
-        imported(template, &inserted)
-    });
-    Ok(api::ImportXmlResponse {
-        import: Some(import),
-        record,
+    let error = error.to_string();
+    Ok(KeptImport {
+        import_id,
+        error,
+        pending: attempt.ok().map(|(inserted, _)| PendingImport {
+            template: template.clone(),
+            inserted,
+        }),
     })
 }
 
@@ -366,25 +391,86 @@ impl PendingImport {
     }
 }
 
-/// Imports on the caller's transaction, so the rows commit together with
-/// whatever else the caller writes.
-pub(crate) async fn import_on(
-    db: &DatabaseContext,
-    tx: &mut Transaction<'static, Postgres>,
-    indexer: &mpsc::Sender<IndexCommand>,
-    writer: &Writer,
-    profile: &str,
+/// The mapping that reads a document: the given one, or else the one other
+/// mapping into the same table whose root element the document has, so a
+/// credit note arriving where invoices do is read as a credit note.
+pub(crate) async fn template_for(
+    connection: &mut PgConnection,
+    schema_id: i64,
     mapping: &str,
     xml: &str,
-) -> Result<PendingImport, Status> {
-    let document = parse(xml)?;
-    let schema_id = require_enabled(&mut *tx, profile).await?;
-    let (_, template) = storage::load(&mut *tx, &mut Catalog::new(schema_id), mapping).await?;
-    let extracted = extract(&template, &document)?;
-    let inserted =
-        data::insert_record(db, tx, indexer, writer, profile, &template, &extracted.record)
-            .await?;
-    Ok(PendingImport { template, inserted })
+) -> Result<Template, Status> {
+    let mut catalog = Catalog::new(schema_id);
+    let (_, template) = storage::load(&mut *connection, &mut catalog, mapping).await?;
+    // A document that cannot be read is the import's to reject.
+    let Ok(document) = parse(xml) else {
+        return Ok(template);
+    };
+    let fits = |template: &Template| {
+        template
+            .root
+            .matches(document.name.namespace.as_deref(), &document.name.local)
+    };
+    if fits(&template) {
+        return Ok(template);
+    }
+    let mut found = alternatives(&mut *connection, &mut catalog, &template).await?;
+    found.retain(fits);
+    match found.len() {
+        // The import says the root element is not the mapping's.
+        0 => Ok(template),
+        1 => Ok(found.remove(0)),
+        _ => Err(super::invalid_document(format!(
+            "several mappings read '{}' into this table: {}",
+            document.name.local,
+            found
+                .iter()
+                .map(|other| other.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
+}
+
+/// The mapping and every mapping [`template_for`] may pick instead of it,
+/// so a caller can authorize all of them before documents arrive.
+pub(crate) async fn templates_for(
+    db: &DatabaseContext,
+    profile: &str,
+    mapping: &str,
+) -> Result<Vec<Template>, Status> {
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    let schema_id = require_enabled(&mut tx, profile).await?;
+    let mut catalog = Catalog::new(schema_id);
+    let (_, template) = storage::load(&mut tx, &mut catalog, mapping).await?;
+    let others = alternatives(&mut tx, &mut catalog, &template).await?;
+    tx.rollback().await.map_err(crate::error::internal)?;
+    Ok(std::iter::once(template).chain(others).collect())
+}
+
+/// The other mappings into the table `template` fills.
+async fn alternatives(
+    connection: &mut PgConnection,
+    catalog: &mut Catalog,
+    template: &Template,
+) -> Result<Vec<Template>, Status> {
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT other.name FROM xml_mappings other
+         WHERE other.schema_id = $1 AND other.table_id = $2 AND lower(other.name) <> lower($3)
+         ORDER BY lower(other.name)",
+    )
+    .bind(catalog.schema_id)
+    .bind(template.scopes[0].table_id)
+    .bind(&template.name)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
+    let mut others = Vec::with_capacity(names.len());
+    for name in names {
+        let (_, other) = storage::load(&mut *connection, catalog, &name).await?;
+        others.push(other);
+    }
+    Ok(others)
 }
 
 /// Tables, and a mapping onto them, shaped like a sample document. Nothing

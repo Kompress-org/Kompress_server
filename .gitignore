@@ -16,3 +16,4 @@ docs/reviews/
 **/*.md
 !/reuse_review.md
 !/docs/einvoicing_providers.md
+!/docs/einvoicing_todo.md

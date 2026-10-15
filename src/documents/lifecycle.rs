@@ -14,7 +14,7 @@ pub(crate) const PROFILE_TABLES: &[&str] = &[
 pub(crate) fn validate_table_name(name: &str) -> Result<(), Status> {
     if PROFILE_TABLES.contains(&common::alias::canonical_table_name(name).as_str())
         || ["document_templates", "document_template_versions"]
-        .contains(&common::alias::canonical_table_name(name).as_str())
+            .contains(&common::alias::canonical_table_name(name).as_str())
     {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,

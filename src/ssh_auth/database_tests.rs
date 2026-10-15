@@ -10,6 +10,7 @@ use common::{
     },
     ssh_auth,
 };
+use jiff_sqlx::ToSqlx;
 use sqlx::{
     PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
@@ -124,7 +125,12 @@ async fn first_password_requires_recent_ssh_login_when_key_is_configured() {
     let session = f.login().await;
     sqlx::query("UPDATE connection_sessions SET ssh_verified_at = $2 WHERE id = $1")
         .bind(Uuid::parse_str(&session.session_id).unwrap())
-        .bind(sessions::now() - 301)
+        .bind(
+            sessions::now()
+                .checked_sub(jiff::SignedDuration::from_secs(301))
+                .unwrap()
+                .to_sqlx(),
+        )
         .execute(f.pool())
         .await
         .unwrap();
@@ -196,6 +202,7 @@ impl Fixture {
             include_str!("../../migrations/20260924020000_create_totp.sql"),
             include_str!("../../migrations/20260924040000_create_security_policy.sql"),
             include_str!("../../migrations/20260809182252_create_auth_events.sql"),
+            include_str!("../../migrations/20261012100000_auth_timestamps.sql"),
         ] {
             let schema = migration.replace("CREATE TABLE", "CREATE TEMP TABLE");
             sqlx::raw_sql(sqlx::AssertSqlSafe(schema))
@@ -487,7 +494,7 @@ async fn epoch_identity_corruption_and_session_revocation_fail_closed() {
     let f = Fixture::new().await;
     let (registration, binding) = f.start_registration(PASSWORD).await.unwrap();
     sqlx::query("UPDATE connection_sessions SET revoked_at = $1 WHERE id = $2")
-        .bind(sessions::now())
+        .bind(sessions::now().to_sqlx())
         .bind(binding.session)
         .execute(f.pool())
         .await

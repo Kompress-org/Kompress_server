@@ -1,7 +1,7 @@
+use crate::digest::sha256_hex;
 use anyhow::Result;
 use jiff::Timestamp;
 use serde_json::Value;
-use crate::digest::sha256_hex;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
@@ -376,8 +376,7 @@ pub(crate) async fn freeze_document(
                 )
                 .into());
             }
-            if !rendered_output.starts_with(b"%PDF-") || rendered_output.len() > 32 * 1024 * 1024
-            {
+            if !rendered_output.starts_with(b"%PDF-") || rendered_output.len() > 32 * 1024 * 1024 {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
                     "server-ca51195c613f",

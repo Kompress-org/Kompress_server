@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use common::proto::komp_ac::bank_reconciliation as api;
 use rust_decimal::Decimal;
 use sqlx::{PgConnection, Row};
@@ -205,6 +203,7 @@ pub(super) async fn source(
             let row = read_record(
                 connection,
                 &account_table,
+                model::id(&binding.account_table_id)?,
                 model::id(&binding.account_row_id)?,
             )
             .await?;
@@ -252,6 +251,7 @@ pub(super) async fn validate_account(
     let row = read_record(
         connection,
         &account_table,
+        model::id(&binding.account_table_id)?,
         model::id(&binding.account_row_id)?,
     )
     .await?;
@@ -345,36 +345,28 @@ pub(super) async fn authorize_tables(
 pub(super) async fn read_record(
     connection: &mut PgConnection,
     table: &TableSource,
+    table_id: i64,
     id: i64,
 ) -> Result<PhysicalRow<String>, Status> {
-    let sql = format!(
-        "SELECT field.key, field.value FROM {} record CROSS JOIN LATERAL jsonb_each_text(to_jsonb(record)) field WHERE record.id = $1 AND record.deleted = FALSE",
-        table.read_sql()
-    );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(id)
-        .fetch_all(connection)
-        .await
-        .map_err(crate::error::internal)?;
-    if rows.is_empty() {
-        return Err(crate::i18n::status(
-            tonic::Code::NotFound,
-            "server-3e7e31878638",
-        ));
-    }
-    let fields = rows
-        .iter()
-        .map(|row| {
-            Ok((
-                row.try_get::<String, _>("key")
-                    .map_err(crate::error::internal)?,
-                row.try_get::<Option<String>, _>("value")
-                    .map_err(crate::error::internal)?
-                    .unwrap_or_default(),
-            ))
-        })
-        .collect::<Result<HashMap<_, _>, Status>>()?;
-    Ok(PhysicalRow::from_storage(fields))
+    let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
+        &mut *connection,
+        table_id,
+        &[],
+    )
+    .await
+    .map_err(crate::error::internal)?;
+    let extra = crate::tables_data::source_extra_columns(&mut *connection, table_id).await?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {} FROM {} record WHERE record.id = $1 AND record.deleted = FALSE",
+        crate::tables_data::source_string_select(&columns, &extra, "record"),
+        table.read_sql(),
+    )))
+    .bind(id)
+    .fetch_optional(connection)
+    .await
+    .map_err(crate::error::internal)?
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-3e7e31878638"))?;
+    crate::tables_data::source_row_strings(&row, &columns, &extra)
 }
 
 fn text<'a>(row: &'a PhysicalRow<String>, column: &Column) -> Result<&'a str, Status> {
@@ -499,10 +491,19 @@ pub(super) async fn records(
         || "$1::TEXT IS NOT NULL".into(),
         |account| format!("record.{}::TEXT = $1", quote(&account.physical)),
     );
+    let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
+        &mut *connection,
+        source.table_id,
+        &[],
+    )
+    .await
+    .map_err(crate::error::internal)?;
+    let extra = crate::tables_data::source_extra_columns(&mut *connection, source.table_id).await?;
     let sql = format!(
-        "SELECT (SELECT jsonb_object_agg(field.key, field.value) FROM jsonb_each_text(to_jsonb(record)) field) AS fields FROM {} record WHERE record.deleted = FALSE AND {} ORDER BY record.id LIMIT 100001",
+        "SELECT {} FROM {} record WHERE record.deleted = FALSE AND {} ORDER BY record.id LIMIT 100001",
+        crate::tables_data::source_string_select(&columns, &extra, "record"),
         source.table.read_sql(),
-        condition
+        condition,
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(&source.account_value)
@@ -517,16 +518,7 @@ pub(super) async fn records(
     }
     rows.iter()
         .map(|row| {
-            let values: serde_json::Value =
-                row.try_get("fields").map_err(crate::error::internal)?;
-            let values: HashMap<String, Option<String>> =
-                serde_json::from_value(values).map_err(crate::error::internal)?;
-            let row = PhysicalRow::from_storage(
-                values
-                    .into_iter()
-                    .map(|(key, value)| (key, value.unwrap_or_default()))
-                    .collect(),
-            );
+            let row = crate::tables_data::source_row_strings(row, &columns, &extra)?;
             record(source, binding, &row)
         })
         .collect()
@@ -535,6 +527,7 @@ pub(super) async fn records(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     fn column(id: i64, physical: &str, kind: &str) -> Column {
         Column {

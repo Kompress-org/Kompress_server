@@ -40,10 +40,9 @@ pub(crate) struct Metadata {
 }
 
 fn child<'a>(element: &'a XmlElement, namespace: &str, local: &str) -> Option<&'a XmlElement> {
-    element
-        .children
-        .iter()
-        .find(|child| child.name.namespace.as_deref() == Some(namespace) && child.name.local == local)
+    element.children.iter().find(|child| {
+        child.name.namespace.as_deref() == Some(namespace) && child.name.local == local
+    })
 }
 
 fn text(element: Option<&XmlElement>, path: &str) -> Result<String, String> {
@@ -54,7 +53,7 @@ fn text(element: Option<&XmlElement>, path: &str) -> Result<String, String> {
 }
 
 /// `scheme:value` of a party's electronic address.
-fn participant(document: &XmlElement, party: &str) -> Result<String, String> {
+pub(super) fn participant(document: &XmlElement, party: &str) -> Result<String, String> {
     let path = format!("cac:{party}/cac:Party/cbc:EndpointID");
     let endpoint = child(document, CAC, party)
         .and_then(|party| child(party, CAC, "Party"))
@@ -81,7 +80,10 @@ impl Metadata {
             .namespace
             .as_deref()
             .ok_or("the document's root element has no namespace")?;
-        let customization = text(child(document, CBC, "CustomizationID"), "cbc:CustomizationID")?;
+        let customization = text(
+            child(document, CBC, "CustomizationID"),
+            "cbc:CustomizationID",
+        )?;
         let version = child(document, CBC, "UBLVersionID")
             .map(|version| version.text.trim())
             .filter(|version| !version.is_empty())
@@ -132,7 +134,11 @@ impl Failure {
     fn answered(status: StatusCode, body: &str) -> Self {
         let value = serde_json::from_str::<Value>(body).unwrap_or_default();
         let field = |value: &Value, name: &str| {
-            value.get(name).and_then(Value::as_str).unwrap_or_default().to_string()
+            value
+                .get(name)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
         };
         let error = &value["error"];
         let (message, retryable) = if error.is_object() {
@@ -142,7 +148,11 @@ impl Failure {
             )
         } else if error.is_string() {
             (
-                format!("{} {}", field(&value, "error"), field(&value, "error_description")),
+                format!(
+                    "{} {}",
+                    field(&value, "error"),
+                    field(&value, "error_description")
+                ),
                 None,
             )
         } else {
@@ -156,9 +166,8 @@ impl Failure {
             } else {
                 format!("HTTP {}: {message}", status.as_u16())
             },
-            retryable: retryable.unwrap_or(
-                status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error(),
-            ),
+            retryable: retryable
+                .unwrap_or(status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()),
         }
     }
 
@@ -251,7 +260,12 @@ impl<'a> Sapi<'a> {
         credentials: &'a BTreeMap<String, String>,
         headers: &'a BTreeMap<String, String>,
     ) -> Self {
-        let credential = |name: &str| credentials.get(name).map(String::as_str).unwrap_or_default();
+        let credential = |name: &str| {
+            credentials
+                .get(name)
+                .map(String::as_str)
+                .unwrap_or_default()
+        };
         Self {
             base: endpoint.trim_end_matches('/'),
             client_id: credential("client_id"),
@@ -261,7 +275,11 @@ impl<'a> Sapi<'a> {
     }
 
     fn key(&self) -> TokenKey {
-        (self.base.into(), self.client_id.into(), self.client_secret.into())
+        (
+            self.base.into(),
+            self.client_id.into(),
+            self.client_secret.into(),
+        )
     }
 
     fn url(&self, segments: &[&str]) -> Result<Url, Failure> {
@@ -294,10 +312,13 @@ impl<'a> Sapi<'a> {
             "client_id": self.client_id,
             "client_secret": self.client_secret,
         });
-        let response = json_body(self.request(Method::POST, self.url(&["auth", "token"])?), &credentials)
-            .send()
-            .await
-            .map_err(Failure::unreachable)?;
+        let response = json_body(
+            self.request(Method::POST, self.url(&["auth", "token"])?),
+            &credentials,
+        )
+        .send()
+        .await
+        .map_err(Failure::unreachable)?;
         let status = response.status();
         let body = response.text().await.map_err(Failure::unreachable)?;
         if !status.is_success() {
@@ -342,10 +363,13 @@ impl<'a> Sapi<'a> {
         let mut renewed = false;
         loop {
             let token = self.token().await?;
-            let response = build(self.request(method.clone(), url.clone()).bearer_auth(&token))
-                .send()
-                .await
-                .map_err(Failure::unreachable)?;
+            let response = build(
+                self.request(method.clone(), url.clone())
+                    .bearer_auth(&token),
+            )
+            .send()
+            .await
+            .map_err(Failure::unreachable)?;
             let status = response.status();
             if status == StatusCode::UNAUTHORIZED && !renewed {
                 self.forget();
@@ -358,9 +382,16 @@ impl<'a> Sapi<'a> {
     }
 
     /// Calls on behalf of `participant` and expects success.
-    async fn call_as(&self, method: Method, url: Url, participant: &str) -> Result<String, Failure> {
+    async fn call_as(
+        &self,
+        method: Method,
+        url: Url,
+        participant: &str,
+    ) -> Result<String, Failure> {
         let (status, body) = self
-            .call(method, url, |request| request.header("X-Peppol-Participant-Id", participant))
+            .call(method, url, |request| {
+                request.header("X-Peppol-Participant-Id", participant)
+            })
             .await?;
         if !status.is_success() {
             return Err(Failure::answered(status, &body));
@@ -376,7 +407,12 @@ impl<'a> Sapi<'a> {
 
     /// Hands a document to the access point. A 202 confirms technical
     /// receipt only, not delivery to the receiver.
-    pub(crate) async fn send(&self, metadata: &Metadata, xml: &str, idempotency_key: Uuid) -> Outcome {
+    pub(crate) async fn send(
+        &self,
+        metadata: &Metadata,
+        xml: &str,
+        idempotency_key: Uuid,
+    ) -> Outcome {
         let body = json!({
             "metadata": metadata,
             "payload": xml,
@@ -410,7 +446,9 @@ impl<'a> Sapi<'a> {
         let (status_of, provider_document_id) = match serde_json::from_str::<SendAnswer>(&body) {
             Ok(answer) => (
                 match answer.status.as_str() {
-                    "ACCEPTED" if !answer.provider_document_id.is_empty() => DeliveryStatus::Accepted,
+                    "ACCEPTED" if !answer.provider_document_id.is_empty() => {
+                        DeliveryStatus::Accepted
+                    }
                     "REJECTED" => DeliveryStatus::Rejected,
                     _ => DeliveryStatus::Unconfirmed,
                 },
@@ -458,9 +496,17 @@ impl<'a> Sapi<'a> {
 
     /// A waiting document: its metadata as the access point gives it, and
     /// the XML as it came over the network.
-    pub(crate) async fn fetch(&self, participant: &str, id: &str) -> Result<(Value, String), Failure> {
+    pub(crate) async fn fetch(
+        &self,
+        participant: &str,
+        id: &str,
+    ) -> Result<(Value, String), Failure> {
         let mut answer = self
-            .json_as(Method::GET, self.url(&["document", "receive", id])?, participant)
+            .json_as(
+                Method::GET,
+                self.url(&["document", "receive", id])?,
+                participant,
+            )
             .await?;
         let payload = answer["payload"]
             .as_str()
@@ -473,7 +519,9 @@ impl<'a> Sapi<'a> {
     /// Tells the access point the document is kept, so it is not listed again.
     pub(crate) async fn acknowledge(&self, participant: &str, id: &str) -> Result<(), Failure> {
         let url = self.url(&["document", "receive", id, "acknowledge"])?;
-        self.call_as(Method::POST, url, participant).await.map(|_| ())
+        self.call_as(Method::POST, url, participant)
+            .await
+            .map(|_| ())
     }
 
     /// Signs in afresh and, given the participant, reads its inbox.

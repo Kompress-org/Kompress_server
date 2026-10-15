@@ -171,9 +171,13 @@ pub async fn login(
     Ok(Response::new(LoginResponse {
         access_token: token,
         token_type: "Bearer".to_string(),
-        expires_in: (session.access_expires_at_unix_seconds
-            - crate::connection_management::sessions::now())
-        .max(0) as i32,
+        expires_in: session
+            .access_expires_at
+            .parse::<jiff::Timestamp>()
+            .map_err(crate::error::internal)?
+            .duration_since(crate::connection_management::sessions::now())
+            .as_secs()
+            .max(0) as i32,
         user_id: user.id.to_string(),
         role: user.role,
         username: user.username,

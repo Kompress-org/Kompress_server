@@ -31,23 +31,6 @@ impl InventoryValuation for InventoryValuationService {
             super::location_api::adopt(&self.db_pool, &context, input).await?,
         ))
     }
-    async fn save_binding(
-        &self,
-        request: Request<api::SaveBindingRequest>,
-    ) -> Result<Response<api::DocumentBinding>, Status> {
-        let role = rbac::role_of(&self.db_pool, &request).await?;
-        let actor_id = rbac::claims(&request)?.sub;
-        let input = request.into_inner();
-        let profile = input.profile_name.clone();
-        let context = OperationContext {
-            actor_id,
-            role: &role,
-            profile_name: &profile,
-        };
-        Ok(Response::new(
-            super::binding_api::save(&self.db_pool, &context, input).await?,
-        ))
-    }
     async fn get_workspace(
         &self,
         request: Request<api::WorkspaceRequest>,

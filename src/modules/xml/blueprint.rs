@@ -47,7 +47,6 @@ fn is_both(direction: &Direction) -> bool {
     *direction == Direction::Both
 }
 
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PortableMapping {
@@ -76,14 +75,16 @@ impl PortableMapping {
             nodes: mapping
                 .nodes
                 .into_iter()
-                .map(|node| Ok(PortableNode {
-                    path: node.path,
-                    column: node.column,
-                    via_column: node.via_column,
-                    value: node.value,
-                    repeat_table: node.repeat_table,
-                    direction: Direction::from_proto(node.direction)?,
-                }))
+                .map(|node| {
+                    Ok(PortableNode {
+                        path: node.path,
+                        column: node.column,
+                        via_column: node.via_column,
+                        value: node.value,
+                        repeat_table: node.repeat_table,
+                        direction: Direction::from_proto(node.direction)?,
+                    })
+                })
                 .collect::<Result<_, Status>>()?,
         })
     }
@@ -161,8 +162,7 @@ fn decode(settings: &BlueprintSettings) -> Result<Vec<PortableMapping>, Status> 
     let Some(value) = settings.get(FIELD) else {
         return Ok(Vec::new());
     };
-    serde_json::from_value(value.clone())
-        .map_err(|error| super::invalid_mapping(error.to_string()))
+    serde_json::from_value(value.clone()).map_err(|error| super::invalid_mapping(error.to_string()))
 }
 
 fn validate_tables(mappings: &[PortableMapping], tables: &[TableContract]) -> Result<(), Status> {

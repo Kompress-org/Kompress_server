@@ -79,7 +79,9 @@ impl Query {
                         .map(|element| element.text.trim().to_string())
                         .collect::<Vec<_>>();
                     Found {
-                        present: elements.iter().any(|element| element.has_element_children())
+                        present: elements
+                            .iter()
+                            .any(|element| element.has_element_children())
                             || values.iter().any(|value| !value.is_empty()),
                         values,
                     }

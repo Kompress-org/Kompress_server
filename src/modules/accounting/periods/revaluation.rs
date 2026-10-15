@@ -1,5 +1,5 @@
-use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use super::PeriodStatus;
+use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::proto::komp_ac::table_definition::MoneyRounding;

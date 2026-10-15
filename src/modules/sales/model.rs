@@ -9,10 +9,24 @@ pub(super) fn id(value: &str) -> Result<i64, Status> {
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-eb4e8c12ce3c"))
 }
 
-pub(super) fn kind(value: i32) -> Result<DocumentKind, Status> {
-    match DocumentKind::try_from(value) {
-        Ok(kind @ (DocumentKind::Quote | DocumentKind::Order)) => Ok(kind),
+pub(super) const KINDS: &[&str] = &["quote", "order"];
+
+pub(super) fn kind(value: &str) -> Result<DocumentKind, Status> {
+    match value {
+        "quote" => Ok(DocumentKind::Quote),
+        "order" => Ok(DocumentKind::Order),
         _ => Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-f471779d0b75",
+        )),
+    }
+}
+
+pub(super) fn stored_kind(kind: DocumentKind) -> Result<&'static str, Status> {
+    match kind {
+        DocumentKind::Quote => Ok("quote"),
+        DocumentKind::Order => Ok("order"),
+        DocumentKind::Unspecified => Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-f471779d0b75",
         )),

@@ -1212,3 +1212,65 @@ async fn readable_document_warning_never_exposes_revoked_item_details(pool: PgPo
         document.to_string()
     );
 }
+
+#[sqlx::test(migrations = false)]
+async fn binding_writes_require_read_access_to_mapped_tables(pool: PgPool) {
+    let (actor, _) = super::api_tests::setup(&pool).await;
+    let binding = setup_binding(&pool, actor.actor_id, "receipts", "receipt").await;
+
+    sqlx::query("DELETE FROM role_permissions WHERE role = $1 AND action = 'read'")
+        .bind(actor.role)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for table in ["inventory_bindings", "receipts", "receipts_headers"] {
+        sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ($1, $2, 'read')")
+            .bind(actor.role)
+            .bind(format!("data:inventory_first/{table}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    crate::auth::rbac::reload(&pool).await.unwrap();
+    let denied = rename_binding(&pool, actor.actor_id, binding)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code(), tonic::Code::PermissionDenied);
+
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ($1, 'data:inventory_first/items', 'read')")
+        .bind(actor.role).execute(&pool).await.unwrap();
+    crate::auth::rbac::reload(&pool).await.unwrap();
+    rename_binding(&pool, actor.actor_id, binding)
+        .await
+        .unwrap();
+}
+
+async fn rename_binding(
+    pool: &PgPool,
+    actor: Uuid,
+    id: i64,
+) -> Result<data::PutTableDataResponse, Status> {
+    let revision: i64 =
+        sqlx::query_scalar("SELECT row_revision FROM inventory_bindings WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let (sender, _receiver) = tokio::sync::mpsc::channel(8);
+    crate::tables_data::operations::put_table_data::put_table_data_confirmed_for_actor_timezone(
+        pool,
+        data::PutTableDataRequest {
+            profile_name: "inventory_first".into(),
+            table_name: "inventory_bindings".into(),
+            id,
+            data: HashMap::from([("name".into(), text("Renamed receipts"))]),
+            expected_revision: revision,
+        },
+        actor,
+        &sender,
+        "UTC",
+        None,
+        vec!["inventory_first".into()],
+    )
+    .await
+}

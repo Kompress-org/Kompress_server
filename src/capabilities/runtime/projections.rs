@@ -8,15 +8,15 @@ use crate::modules::bank_reconciliation::BankReconciliationCapability;
 use crate::modules::companies::CompaniesCapability;
 use crate::modules::documents_text::TextCapability;
 use crate::modules::documents_typst::TypstCapability;
+use crate::modules::einvoicing::EinvoicingCapability;
 use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
 use crate::modules::financial_reports_basic::ReportsCapability;
 use crate::modules::inventory_valuation::InventoryValuationCapability;
-use crate::modules::posting_templates::PostingTemplatesCapability;
 use crate::modules::legal_archive::LegalArchiveCapability;
-use crate::modules::xml::XmlCapability;
-use crate::modules::einvoicing::EinvoicingCapability;
+use crate::modules::posting_templates::PostingTemplatesCapability;
 use crate::modules::pricing::PricingCapability;
 use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
+use crate::modules::xml::XmlCapability;
 
 pub(crate) enum ModuleIndexProjection {
     Accounting(<AccountingCapability as Capability>::IndexProjection),

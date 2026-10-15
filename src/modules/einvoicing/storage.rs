@@ -150,7 +150,10 @@ pub(crate) struct Channel {
 }
 
 fn names(secrets: &BTreeMap<String, String>) -> std::collections::HashMap<String, String> {
-    secrets.keys().map(|name| (name.clone(), String::new())).collect()
+    secrets
+        .keys()
+        .map(|name| (name.clone(), String::new()))
+        .collect()
 }
 
 impl Channel {
@@ -192,19 +195,21 @@ async fn find_mapping_id(
     schema_id: i64,
     mapping: &str,
 ) -> Result<i64, Status> {
-    sqlx::query_scalar("SELECT id FROM xml_mappings WHERE schema_id = $1 AND lower(name) = lower($2)")
-        .bind(schema_id)
-        .bind(mapping.trim())
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(crate::error::internal)?
-        .ok_or_else(|| {
-            crate::i18n::status_args(
-                tonic::Code::NotFound,
-                "server-template-c84d1f7a2b63",
-                &[("v0", mapping.to_string())],
-            )
-        })
+    sqlx::query_scalar(
+        "SELECT id FROM xml_mappings WHERE schema_id = $1 AND lower(name) = lower($2)",
+    )
+    .bind(schema_id)
+    .bind(mapping.trim())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?
+    .ok_or_else(|| {
+        crate::i18n::status_args(
+            tonic::Code::NotFound,
+            "server-template-c84d1f7a2b63",
+            &[("v0", mapping.to_string())],
+        )
+    })
 }
 
 /// `scheme:value`, as Peppol names a participant (`0245:2020123456`).
@@ -442,7 +447,9 @@ impl DeliveryStatus {
             "rejected" => Ok(Self::Rejected),
             "failed" => Ok(Self::Failed),
             "unconfirmed" => Ok(Self::Unconfirmed),
-            other => Err(crate::error::internal(format!("unknown delivery status '{other}'"))),
+            other => Err(crate::error::internal(format!(
+                "unknown delivery status '{other}'"
+            ))),
         }
     }
 
@@ -634,31 +641,42 @@ pub(crate) async fn claim_received(
     }))
 }
 
-/// What happened to a kept document; it is settled from now on.
+/// What happened to a kept document.
+pub(crate) struct Settled<'a> {
+    pub id: i64,
+    /// Its entry in the XML import history.
+    pub import_id: Option<i64>,
+    pub record_id: Option<i64>,
+    pub import_error: &'a str,
+    pub archive_id: Option<i64>,
+}
+
+/// The document is settled from now on.
 pub(crate) async fn settle_received(
     connection: &mut PgConnection,
-    id: i64,
-    record_id: Option<i64>,
-    import_error: &str,
-    archive_id: Option<i64>,
+    settled: Settled<'_>,
 ) -> Result<(), Status> {
     sqlx::query(
         "UPDATE einvoicing_received
-         SET record_id = $2, import_error = $3, archive_id = $4, settled_at = CURRENT_TIMESTAMP
+         SET import_id = $2, record_id = $3, import_error = $4, archive_id = $5,
+             settled_at = CURRENT_TIMESTAMP
          WHERE id = $1",
     )
-    .bind(id)
-    .bind(record_id)
-    .bind(import_error)
-    .bind(archive_id)
+    .bind(settled.id)
+    .bind(settled.import_id)
+    .bind(settled.record_id)
+    .bind(settled.import_error)
+    .bind(settled.archive_id)
     .execute(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
     Ok(())
 }
 
-const RECEIVED_COLUMNS: &str = "id, provider_document_id, metadata, xml_sha256, octet_length(xml)::BIGINT AS xml_bytes,
-     record_id, import_error, archive_id, received_at, settled_at IS NOT NULL AS settled";
+const RECEIVED_COLUMNS: &str =
+    "id, provider_document_id, metadata, xml_sha256, octet_length(xml)::BIGINT AS xml_bytes,
+     import_id, record_id, import_error, archive_id, received_at, settled_at IS NOT NULL AS settled,
+     (SELECT kept.problem_count FROM xml_imports kept WHERE kept.id = import_id) AS problem_count";
 
 fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> api::ReceivedDocument {
     let metadata: serde_json::Value = row.get("metadata");
@@ -675,6 +693,11 @@ fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> api::Rec
         receiver_participant_id: field("receiverParticipantId"),
         xml_sha256: row.get("xml_sha256"),
         xml_bytes: row.get("xml_bytes"),
+        import_id: row.get("import_id"),
+        problem_count: row
+            .get::<Option<i32>, _>("problem_count")
+            .and_then(|count| u32::try_from(count).ok())
+            .unwrap_or_default(),
         record_id: row.get("record_id"),
         import_error: row.get("import_error"),
         archive_id: row.get("archive_id"),
@@ -702,7 +725,10 @@ pub(crate) async fn received_page(
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
-    Ok(rows.iter().map(|row| received_document(channel, row)).collect())
+    Ok(rows
+        .iter()
+        .map(|row| received_document(channel, row))
+        .collect())
 }
 
 /// One received document and its XML.

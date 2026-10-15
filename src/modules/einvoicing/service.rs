@@ -1,5 +1,7 @@
 //! What the module does, independent of transport.
 
+use std::collections::BTreeSet;
+
 use common::proto::komp_ac::einvoicing as api;
 use jiff::civil::Date;
 use sqlx::PgConnection;
@@ -46,7 +48,10 @@ pub(crate) async fn put_format(
 
 pub(crate) async fn get_format(db: &DatabaseContext, name: &str) -> Result<api::Format, Status> {
     let mut connection = db.acquire().await.map_err(crate::error::internal)?;
-    Ok(storage::load_format(&mut connection, name).await?.1.to_proto())
+    Ok(storage::load_format(&mut connection, name)
+        .await?
+        .1
+        .to_proto())
 }
 
 pub(crate) async fn list_formats(db: &DatabaseContext) -> Result<Vec<api::Format>, Status> {
@@ -128,7 +133,12 @@ impl Prepared {
     fn response(&self) -> api::CheckDocumentResponse {
         api::CheckDocumentResponse {
             xml: self.xml.clone(),
-            issues: self.checked.issues.iter().map(|issue| issue.to_proto()).collect(),
+            issues: self
+                .checked
+                .issues
+                .iter()
+                .map(|issue| issue.to_proto())
+                .collect(),
             due_date: self
                 .checked
                 .due_date
@@ -314,10 +324,18 @@ fn ready(channel: &Channel) -> Result<(), Status> {
 /// The channel's SAPI-SK access point, once everything it needs is set.
 fn sapi_of(channel: &Channel) -> Result<Sapi<'_>, Status> {
     ready(channel)?;
-    if let Some((name, _)) = channel.credentials.iter().find(|(_, value)| value.is_empty()) {
+    if let Some((name, _)) = channel
+        .credentials
+        .iter()
+        .find(|(_, value)| value.is_empty())
+    {
         return Err(credential_missing(name));
     }
-    Ok(Sapi::new(&channel.endpoint, &channel.credentials, &channel.headers))
+    Ok(Sapi::new(
+        &channel.endpoint,
+        &channel.credentials,
+        &channel.headers,
+    ))
 }
 
 async fn load_channel(
@@ -371,11 +389,13 @@ pub(crate) async fn inbound_mapping(
 /// transaction, and acknowledged only after that. A document a receive kept
 /// but did not finish is finished by the next one; one another receive is
 /// finishing right now is left to it. Whatever fails stays waiting at the
-/// endpoint and is reported.
+/// endpoint and is reported. A document only `importable` mappings can
+/// read is kept but not imported.
 pub(crate) async fn receive_documents(
     db: &DatabaseContext,
     indexer: &mpsc::Sender<IndexCommand>,
     writer: &xml::Writer,
+    importable: &BTreeSet<String>,
     request: &api::ReceiveDocumentsRequest,
 ) -> Result<api::ReceiveDocumentsResponse, Status> {
     let profile = request.profile_name.as_str();
@@ -391,20 +411,26 @@ pub(crate) async fn receive_documents(
         )));
     }
     if channel.participant_id.is_empty() {
-        return Err(invalid_channel("receiving needs the channel's participant id"));
+        return Err(invalid_channel(
+            "receiving needs the channel's participant id",
+        ));
     }
     let sapi = sapi_of(&channel)?;
     let inbox = Inbox {
         db,
         indexer,
         writer,
+        importable,
         profile,
         schema_id,
         channel: &channel,
         sapi,
         archive: request.archive,
     };
-    let waiting = sapi.waiting(&channel.participant_id).await.map_err(provider_failed)?;
+    let waiting = sapi
+        .waiting(&channel.participant_id)
+        .await
+        .map_err(provider_failed)?;
     let mut response = api::ReceiveDocumentsResponse::default();
     for id in waiting {
         let failed = |error: String| api::ReceiveFailure {
@@ -442,6 +468,8 @@ struct Inbox<'a> {
     db: &'a DatabaseContext,
     indexer: &'a mpsc::Sender<IndexCommand>,
     writer: &'a xml::Writer,
+    /// Mappings whose tables the writer may import into.
+    importable: &'a BTreeSet<String>,
     profile: &'a str,
     schema_id: i64,
     channel: &'a Channel,
@@ -481,7 +509,9 @@ impl Inbox<'_> {
                     xml: &xml,
                     archive: self.archive,
                 };
-                storage::keep_received(&mut connection, received).await.map_err(message)?;
+                storage::keep_received(&mut connection, received)
+                    .await
+                    .map_err(message)?;
                 drop(connection);
                 // A receive running at the same time may have kept it first.
                 match self.progress(id).await.map_err(message)? {
@@ -510,34 +540,44 @@ impl Inbox<'_> {
             tx.rollback().await.map_err(crate::error::internal)?;
             return Ok(None);
         };
-        // A document the mapping cannot read is kept all the same; the
-        // savepoint drops what the failed import wrote.
-        let (pending, import_error) = match &channel.inbound {
-            None => (None, String::new()),
-            Some((mapping, _)) => {
-                savepoint(&mut tx, "SAVEPOINT receive_import").await?;
-                match xml::service::import_on(
-                    self.db,
-                    &mut tx,
-                    self.indexer,
-                    self.writer,
-                    self.profile,
-                    mapping,
-                    &claimed.xml,
-                )
-                .await
+        // A document that is not the channel's, or that the mappings cannot
+        // read, is kept all the same, with what went wrong; a document the
+        // import refuses stays in the XML import history too.
+        let (kept, import_error) = match (&channel.inbound, misdirected(channel, &claimed.xml)) {
+            (_, Some(error)) => (None, error),
+            (None, None) => (None, String::new()),
+            (Some((mapping, _)), None) => {
+                match xml::service::template_for(&mut tx, self.schema_id, mapping, &claimed.xml)
+                    .await
                 {
-                    Ok(pending) => {
-                        savepoint(&mut tx, "RELEASE SAVEPOINT receive_import").await?;
-                        (Some(pending), String::new())
+                    Ok(template) if !self.importable.contains(&template.name) => (
+                        None,
+                        format!(
+                            "the document is read by the mapping '{}', whose tables you may not import into",
+                            template.name
+                        ),
+                    ),
+                    Ok(template) => {
+                        let kept = xml::service::import_kept_on(
+                            self.db,
+                            &mut tx,
+                            self.indexer,
+                            self.writer,
+                            self.profile,
+                            &template,
+                            &claimed.xml,
+                        )
+                        .await?;
+                        let error = kept.error.clone();
+                        (Some(kept), error)
                     }
-                    Err(status) => {
-                        savepoint(&mut tx, "ROLLBACK TO SAVEPOINT receive_import").await?;
-                        (None, status.message().to_string())
-                    }
+                    Err(status) if status.code() == tonic::Code::Internal => return Err(status),
+                    Err(status) => (None, status.message().to_string()),
                 }
             }
         };
+        let import_id = kept.as_ref().map(|kept| kept.import_id);
+        let pending = kept.and_then(|kept| kept.pending);
         let record_id = pending.as_ref().map(|pending| pending.record_id());
         let archive_id = if claimed.archive {
             legal_archive::service::require_enabled(&mut tx, self.profile).await?;
@@ -576,7 +616,17 @@ impl Inbox<'_> {
         } else {
             None
         };
-        storage::settle_received(&mut tx, id, record_id, &import_error, archive_id).await?;
+        storage::settle_received(
+            &mut tx,
+            storage::Settled {
+                id,
+                import_id,
+                record_id,
+                import_error: &import_error,
+                archive_id,
+            },
+        )
+        .await?;
         let (document, _) = storage::received_with_xml(&mut tx, channel, id)
             .await?
             .ok_or_else(|| crate::error::internal("the received document is missing"))?;
@@ -588,12 +638,19 @@ impl Inbox<'_> {
     }
 }
 
-async fn savepoint(connection: &mut PgConnection, statement: &'static str) -> Result<(), Status> {
-    sqlx::query(statement)
-        .execute(&mut *connection)
-        .await
-        .map_err(crate::error::internal)?;
-    Ok(())
+/// Why a received document is not for the channel: it is addressed to
+/// another participant. None when it is the channel's, or cannot be read,
+/// which the import reports.
+fn misdirected(channel: &Channel, xml: &str) -> Option<String> {
+    let document = xml::parse(xml).ok()?;
+    match sapi::participant(&document, "AccountingCustomerParty") {
+        Ok(receiver) if receiver.eq_ignore_ascii_case(&channel.participant_id) => None,
+        Ok(receiver) => Some(format!(
+            "the document is addressed to {receiver}, but the channel receives for {}",
+            channel.participant_id
+        )),
+        Err(error) => Some(format!("the document names no receiver: {error}")),
+    }
 }
 
 /// Documents in a page unless the request asks for fewer; never more than
@@ -617,7 +674,10 @@ pub(crate) async fn list_received(
     tx.rollback().await.map_err(crate::error::internal)?;
     let next_before_id = if documents.len() as i64 > limit {
         documents.truncate(limit as usize);
-        documents.last().map(|document| document.id).unwrap_or_default()
+        documents
+            .last()
+            .map(|document| document.id)
+            .unwrap_or_default()
     } else {
         0
     };

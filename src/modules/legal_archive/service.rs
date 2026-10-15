@@ -246,11 +246,7 @@ pub async fn store_xml(
 }
 
 /// The record with its content.
-pub async fn get_entry(
-    db: &DatabaseContext,
-    profile: &str,
-    id: i64,
-) -> Result<api::Entry, Status> {
+pub async fn get_entry(db: &DatabaseContext, profile: &str, id: i64) -> Result<api::Entry, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, profile).await?;
     let found = storage::get(&mut tx, schema_id, profile, id).await?;

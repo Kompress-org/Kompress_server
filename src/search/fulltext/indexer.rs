@@ -398,7 +398,10 @@ fn index_result_columns(temporal_columns: &[IndexedTemporalColumn], include_id: 
     if include_id {
         result_columns.push("id".to_string());
     }
-    result_columns.push("to_jsonb(t) AS data".to_string());
+    result_columns.push(format!(
+        "{} AS data",
+        crate::catalog::shared::table_source::exact_row_json("to_jsonb(t)")
+    ));
     result_columns.push("t.created_at AS __system_created_at".to_string());
     for column in temporal_columns {
         result_columns.push(format!(
@@ -1403,12 +1406,13 @@ async fn load_archived_rows(
     row_ids: &[i64],
     projections: &crate::capabilities::IndexProjections<impl crate::capabilities::IndexProjection>,
 ) -> anyhow::Result<Vec<(i64, i64, Value)>> {
-    let archives = sqlx::query(
-        r#"SELECT source_row_id, version_number, snapshot
-           FROM table_row_archives
-           WHERE table_definition_id = $1 AND source_row_id = ANY($2)
-           ORDER BY source_row_id, version_number"#,
-    )
+    let archives = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT source_row_id, version_number, {} AS snapshot
+         FROM table_row_archives
+         WHERE table_definition_id = $1 AND source_row_id = ANY($2)
+         ORDER BY source_row_id, version_number",
+        crate::catalog::shared::table_source::exact_row_json("snapshot"),
+    )))
     .bind(table_definition_id)
     .bind(row_ids)
     .fetch_all(&mut *connection)

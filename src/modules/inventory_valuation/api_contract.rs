@@ -100,10 +100,8 @@ fn portions(values: Vec<api::CostPortion>) -> Result<Vec<CostPortion>, Status> {
     values
         .into_iter()
         .map(|value| {
-            require_iso_currency_code(&value.currency).map_err(Status::invalid_argument)?;
-            let currency = rusty_money::iso::find(&value.currency).ok_or_else(|| {
-                crate::i18n::status(tonic::Code::InvalidArgument, "server-b5fff556a4b6")
-            })?;
+            let currency =
+                require_iso_currency_code(&value.currency).map_err(Status::invalid_argument)?;
             let finality = match api::Finality::try_from(value.finality) {
                 Ok(api::Finality::Final)
                     if value.estimate_reason.is_empty() && value.estimated_on.is_empty() =>

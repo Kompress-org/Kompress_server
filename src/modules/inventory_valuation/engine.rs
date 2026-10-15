@@ -5,9 +5,7 @@ use tonic::Status;
 
 use crate::column_types::money::{IsoMoney, add_money, subtract_money};
 
-use super::allocation::{
-    CostBalance, CostSlice, add, distribute, positive, subtract, validate_amount,
-};
+use super::allocation::{CostBalance, CostSlice, add, positive, subtract, validate_amount};
 use super::model::*;
 
 pub(super) const CALCULATION_POLICY_VERSION: u32 = 2;
@@ -685,22 +683,10 @@ impl Replay<'_> {
                 ));
             }
         }
-        let scale = weights
-            .iter()
-            .map(|value| value.normalize().scale())
-            .max()
-            .unwrap_or(0);
-        let weights = weights
-            .into_iter()
-            .map(|value| {
-                let mut value = value.normalize();
-                value.rescale(scale);
-                u32::try_from(value.mantissa()).map_err(|_| {
-                    Status::out_of_range("Allocation weight exceeds rusty-money u32 range")
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let allocated = distribute(amount.abs(), &weights)?;
+        let allocated = amount
+            .abs()
+            .allocate_decimal(&weights)
+            .map_err(Status::out_of_range)?;
         let mut layers = Vec::new();
         for (index, magnitude) in selected.into_iter().zip(allocated) {
             if magnitude.is_zero() {

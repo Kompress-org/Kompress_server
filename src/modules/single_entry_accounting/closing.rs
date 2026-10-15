@@ -1,7 +1,7 @@
 use common::proto::komp_ac::single_entry_accounting as api;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::{PgConnection, Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
@@ -9,7 +9,6 @@ use super::journal::{self, Header};
 use super::posting::{Flow, Kind, Line, Plan, Target};
 use super::storage::{Operation, RequestKey};
 use super::{model, statements, storage};
-use crate::column_types::stored_decimal::StoredDecimal;
 
 /// The revaluation rule of a foreign cash account or of an obligation's class.
 fn rule_for<'a>(
@@ -39,7 +38,14 @@ async fn closing_rate(
     accounting: &str,
     balance: Decimal,
     ends_on: jiff::civil::Date,
-) -> Result<(Decimal, String), Status> {
+) -> Result<
+    (
+        crate::column_types::money::IsoMoney,
+        Option<Decimal>,
+        String,
+    ),
+    Status,
+> {
     let Some(rule) = rule.filter(|rule| rule.mode == api::RevaluationMode::Automatic as i32) else {
         let rate = model::decimal(&request.exchange_rate, "closing exchange rate")?;
         let evidence = model::text(
@@ -48,7 +54,14 @@ async fn closing_rate(
             true,
             4096,
         )?;
-        return Ok((rate, evidence));
+        return Ok((
+            model::money(
+                model::converted(balance, currency, accounting, rate)?,
+                accounting,
+            )?,
+            Some(rate),
+            evidence,
+        ));
     };
     if !request.exchange_rate.is_empty() || !request.exchange_rate_evidence.is_empty() {
         return Err(Status::invalid_argument(
@@ -101,9 +114,9 @@ async fn closing_rate(
             "The rate source did not state the closing rate",
         ));
     };
-    let rate = accounting_units
-        .checked_div(units)
-        .ok_or_else(|| Status::out_of_range("The closing rate is outside the supported range"))?;
+    let exact_rate = crate::column_types::money_calculation::rational(accounting_units)
+        / crate::column_types::money_calculation::rational(units);
+    let rate = crate::column_types::money_calculation::exact_decimal(&exact_rate).ok();
     let evidence = serde_json::json!({
         "module_id": conversion.module_id,
         "source_id": conversion.details.source_id,
@@ -114,7 +127,14 @@ async fn closing_rate(
         "evidence": conversion.details.evidence,
     })
     .to_string();
-    Ok((rate, evidence))
+    let value = if balance.is_zero() {
+        model::money(Decimal::ZERO, accounting)?
+    } else if balance.is_sign_negative() {
+        conversion.converted.negated()
+    } else {
+        conversion.converted
+    };
+    Ok((value, rate, evidence))
 }
 
 /// Values a foreign cash account or obligation at the closing rate on the
@@ -192,7 +212,7 @@ pub(super) async fn revalue(
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-    let (rate, evidence) = closing_rate(
+    let (value, rate, evidence) = closing_rate(
         tx,
         &profile,
         rule,
@@ -205,9 +225,8 @@ pub(super) async fn revalue(
     .await?;
     let document = model::text(&request.document_number, "valuation document", true, 256)?;
     let description = model::text(&request.description, "description", true, 4096)?;
-    let value = model::converted(balance, &currency, &accounting, rate)?;
     let difference = model::money(
-        model::subtract(value, balance_accounting, &accounting)?,
+        model::subtract(*value.amount(), balance_accounting, &accounting)?,
         &accounting,
     )?;
     let mut lines = vec![
@@ -246,7 +265,7 @@ pub(super) async fn revalue(
         document_number: document,
         description,
         kind: Kind::Revaluation,
-        exchange_rate: Some(rate),
+        exchange_rate: rate,
         exchange_rate_evidence: evidence,
         reverses: None,
         closes: None,
@@ -295,22 +314,58 @@ async fn valued(
     if balance.is_zero() && balance_accounting.is_zero() {
         return Ok(true);
     }
-    let rate: Option<StoredDecimal> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT posting.exchange_rate FROM single_entry_postings posting
+    let valuation = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT posting.exchange_rate, posting.exchange_rate_evidence FROM single_entry_postings posting
          WHERE posting.schema_id = $1 AND posting.period_id = $2 AND posting.kind = 'revaluation'
            AND EXISTS (SELECT 1 FROM single_entry_posting_lines line WHERE line.schema_id = posting.schema_id AND line.posting_id = posting.id AND line.{column} = $3)
            AND NOT EXISTS (SELECT 1 FROM single_entry_postings reversal WHERE reversal.schema_id = posting.schema_id AND reversal.reverses_posting_id = posting.id AND reversal.booked_on <= $4)
          ORDER BY posting.id DESC LIMIT 1",
     )))
     .bind(schema).bind(period).bind(id).bind(ends_on.to_sqlx()).fetch_optional(connection).await.map_err(crate::error::internal)?;
-    match rate {
-        Some(rate) => model::same(
-            model::converted(balance, currency, accounting, rate.0)?,
-            balance_accounting,
+    let Some(valuation) = valuation else {
+        return Ok(false);
+    };
+    let rate = crate::column_types::stored_decimal::read_optional(&valuation, "exchange_rate")
+        .map_err(crate::error::internal)?;
+    let evidence: String = valuation
+        .try_get("exchange_rate_evidence")
+        .map_err(crate::error::internal)?;
+    stored_closing_value(balance, currency, accounting, rate, &evidence)?
+        .eq(&model::money(balance_accounting, accounting)?)
+        .map_err(Status::out_of_range)
+}
+
+fn stored_closing_value(
+    balance: Decimal,
+    currency: &str,
+    accounting: &str,
+    rate: Option<Decimal>,
+    evidence: &str,
+) -> Result<crate::column_types::money::IsoMoney, Status> {
+    if let Some(rate) = rate {
+        return model::money(
+            model::converted(balance, currency, accounting, rate)?,
             accounting,
-        ),
-        None => Ok(false),
+        );
     }
+    #[derive(serde::Deserialize)]
+    struct QuoteUnits {
+        accounting_units: String,
+        currency_units: String,
+    }
+    let units: QuoteUnits = serde_json::from_str(evidence).map_err(crate::error::data_loss)?;
+    let original = model::money(balance, currency)?;
+    let target = crate::column_types::money::require_iso_currency_code(accounting)
+        .map_err(Status::invalid_argument)?;
+    crate::column_types::money::MoneyCalculation::convert(
+        original,
+        original.currency(),
+        target,
+        model::decimal(&units.accounting_units, "stored accounting quote units")?,
+        model::decimal(&units.currency_units, "stored foreign quote units")?,
+    )
+    .and_then(|value| value.finish(common::money::MoneyRounding::HalfUp))
+    .map_err(Status::out_of_range)
 }
 
 /// The closing work of a period (§ 8(4) of the decree and the inventory count).
@@ -601,5 +656,56 @@ mod tests {
         assert!(preview_matches("", "").is_err());
         assert!(preview_matches("before-correction", "after-correction").is_err());
         assert!(preview_matches("reviewed", "reviewed").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod exact_closing_quote_tests {
+    use super::*;
+    use rust_decimal_macros::dec;
+
+    #[test]
+    fn stored_automatic_quote_keeps_repeating_rates_and_signed_rounding_exact() {
+        let evidence = r#"{"accounting_units":"1","currency_units":"24.153"}"#;
+        assert_eq!(
+            *stored_closing_value(dec!(2415.30), "CZK", "EUR", None, evidence)
+                .unwrap()
+                .amount(),
+            dec!(100)
+        );
+        assert_eq!(
+            *stored_closing_value(dec!(-2415.30), "CZK", "EUR", None, evidence)
+                .unwrap()
+                .amount(),
+            dec!(-100)
+        );
+        let near_half =
+            r#"{"accounting_units":"1","currency_units":"2.0000000000000000000000000001"}"#;
+        assert_eq!(
+            *stored_closing_value(dec!(0.03), "USD", "EUR", None, near_half)
+                .unwrap()
+                .amount(),
+            dec!(0.01)
+        );
+        assert!(
+            stored_closing_value(
+                dec!(1),
+                "USD",
+                "EUR",
+                None,
+                r#"{"accounting_units":"1","currency_units":"0"}"#
+            )
+            .is_err()
+        );
+        assert!(
+            stored_closing_value(dec!(1), "USD", "EUR", None, "unstructured evidence").is_err()
+        );
+        let czk = r#"{"accounting_units":"25","currency_units":"3"}"#;
+        assert_eq!(
+            *stored_closing_value(dec!(1), "EUR", "CZK", None, czk)
+                .unwrap()
+                .amount(),
+            dec!(8.33)
+        );
     }
 }

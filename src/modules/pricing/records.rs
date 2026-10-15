@@ -19,45 +19,67 @@ pub(super) async fn read(
         ));
     }
     let source = table_source::load(&mut *connection, table_id).await?;
+    let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
+        &mut *connection,
+        table_id,
+        &[],
+    )
+    .await
+    .map_err(crate::error::internal)?;
+    let extra = crate::tables_data::source_extra_columns(&mut *connection, table_id).await?;
     let query = format!(
-        "SELECT field.key, field.value
+        "SELECT {}, {} AS archived_snapshot, current_row.version AS current_version
          FROM {} current_row
          LEFT JOIN table_row_archives archive ON archive.table_definition_id = $1
            AND archive.source_row_id = current_row.id AND archive.version_number = $3
-         CROSS JOIN LATERAL jsonb_each_text(
-             CASE WHEN $3::BIGINT IS NULL OR current_row.version = $3
-                  THEN to_jsonb(current_row) ELSE archive.snapshot END
-         ) field
          WHERE current_row.id = $2
            AND (($3::BIGINT IS NULL AND current_row.deleted = FALSE)
                 OR ($3 IS NOT NULL AND (current_row.version = $3 OR archive.id IS NOT NULL)))",
+        crate::tables_data::source_string_select(&columns, &extra, "current_row"),
+        table_source::exact_row_json("archive.snapshot"),
         source.read_sql(),
     );
-    let fields = sqlx::query(sqlx::AssertSqlSafe(query))
+    let row = sqlx::query(sqlx::AssertSqlSafe(query))
         .bind(table_id)
         .bind(row_id)
         .bind(version)
-        .fetch_all(connection)
+        .fetch_optional(connection)
         .await
+        .map_err(crate::error::internal)?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-67e319aa1d49"))?;
+    let current_version: i64 = row
+        .try_get("current_version")
         .map_err(crate::error::internal)?;
-    if fields.is_empty() {
-        return Err(crate::i18n::status(
-            tonic::Code::NotFound,
-            "server-67e319aa1d49",
-        ));
-    }
-    let values = fields
-        .iter()
-        .map(|row| {
-            Ok((
-                row.try_get::<String, _>("key")
-                    .map_err(crate::error::internal)?,
-                row.try_get::<Option<String>, _>("value")
-                    .map_err(crate::error::internal)?
-                    .unwrap_or_default(),
-            ))
-        })
-        .collect::<Result<HashMap<_, _>, Status>>()?;
+    let values = if version.is_none_or(|version| version == current_version) {
+        let row = crate::tables_data::source_row_strings(&row, &columns, &extra)?;
+        if row.get("deleted").is_some_and(|value| value == "true") {
+            return Err(crate::i18n::status(
+                tonic::Code::NotFound,
+                "server-2f259ec72964",
+            ));
+        }
+        return Ok(row);
+    } else {
+        let snapshot: serde_json::Value = row
+            .try_get("archived_snapshot")
+            .map_err(crate::error::internal)?;
+        let object = snapshot
+            .as_object()
+            .ok_or_else(|| Status::data_loss("Invalid archived pricing row"))?;
+        object
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.clone(),
+                    match value {
+                        serde_json::Value::Null => String::new(),
+                        serde_json::Value::String(value) => value.clone(),
+                        value => value.to_string(),
+                    },
+                )
+            })
+            .collect::<HashMap<_, _>>()
+    };
     if values.get("deleted").is_some_and(|value| value == "true") {
         return Err(crate::i18n::status(
             tonic::Code::NotFound,

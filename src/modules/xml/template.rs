@@ -143,19 +143,24 @@ impl Template {
                     node.path
                 )));
             }
-            if node.path.elements.last().is_some_and(|step| step.index != 1) {
+            if node
+                .path
+                .elements
+                .last()
+                .is_some_and(|step| step.index != 1)
+            {
                 return Err(invalid_mapping(format!(
                     "'{}': a repeating element takes every occurrence and cannot have an index",
                     node.path
                 )));
             }
             if scope_by_path.contains_key(&node.path.elements) {
-                return Err(invalid_mapping(format!(
-                    "'{}' repeats twice",
-                    node.path
-                )));
+                return Err(invalid_mapping(format!("'{}' repeats twice", node.path)));
             }
-            let parent = enclosing_scope(&scope_by_path, &node.path.elements[..node.path.elements.len() - 1]);
+            let parent = enclosing_scope(
+                &scope_by_path,
+                &node.path.elements[..node.path.elements.len() - 1],
+            );
             if link.table_id != table.id {
                 return Err(invalid_mapping(format!(
                     "'{}': column '{}' is not in table '{}'",
@@ -168,12 +173,15 @@ impl Template {
                     node.path, link.name, scopes[parent].table_name
                 )));
             }
-            let direction = node.direction.within(scopes[parent].direction).ok_or_else(|| {
-                invalid_mapping(format!(
-                    "'{}': its direction conflicts with the repeat around it",
-                    node.path
-                ))
-            })?;
+            let direction = node
+                .direction
+                .within(scopes[parent].direction)
+                .ok_or_else(|| {
+                    invalid_mapping(format!(
+                        "'{}': its direction conflicts with the repeat around it",
+                        node.path
+                    ))
+                })?;
             scope_by_path.insert(node.path.elements.clone(), scopes.len());
             scopes.push(Scope {
                 table_id: table.id,
@@ -197,9 +205,11 @@ impl Template {
                     Some(position) => position,
                     None => {
                         let namespace = namespaces.element(&step.name).map_err(invalid_mapping)?;
-                        element
-                            .children
-                            .push(Element::new(step.name.clone(), namespace, step.index));
+                        element.children.push(Element::new(
+                            step.name.clone(),
+                            namespace,
+                            step.index,
+                        ));
                         element.children.len() - 1
                     }
                 };
@@ -217,12 +227,15 @@ impl Template {
                 continue;
             }
             let scope = enclosing_scope(&scope_by_path, &node.path.elements);
-            let direction = node.direction.within(scopes[scope].direction).ok_or_else(|| {
-                invalid_mapping(format!(
-                    "'{}': its direction conflicts with the repeat around it",
-                    node.path
-                ))
-            })?;
+            let direction = node
+                .direction
+                .within(scopes[scope].direction)
+                .ok_or_else(|| {
+                    invalid_mapping(format!(
+                        "'{}': its direction conflicts with the repeat around it",
+                        node.path
+                    ))
+                })?;
             let slot = match &node.path.attribute {
                 None if node.path.elements.is_empty() => {
                     return Err(invalid_mapping("a node path is empty"));
@@ -236,8 +249,7 @@ impl Template {
                     {
                         Some(position) => position,
                         None => {
-                            let namespace =
-                                namespaces.attribute(name).map_err(invalid_mapping)?;
+                            let namespace = namespaces.attribute(name).map_err(invalid_mapping)?;
                             element.attributes.push(Attribute {
                                 name: name.clone(),
                                 namespace,
@@ -314,7 +326,9 @@ impl Template {
                 }
                 slot.export = Some(export);
             }
-            if direction.imports() && let Some(import) = import {
+            if direction.imports()
+                && let Some(import) = import
+            {
                 if slot.import.is_some() {
                     return Err(invalid_mapping(format!(
                         "'{}' is imported twice",

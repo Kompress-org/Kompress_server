@@ -223,13 +223,13 @@ pub async fn run_server(
             .max_decoding_message_size(4 * 1024 * 1024).max_encoding_message_size(16 * 1024 * 1024)))
         .add_service(auth_layer.wrap(common::proto::komp_ac::xml::xml_server::XmlServer::new(
             crate::modules::xml::grpc::XmlService { db_pool: database.clone(), indexer_tx: indexer_tx.clone() })
-            .max_decoding_message_size(40 * 1024 * 1024).max_encoding_message_size(40 * 1024 * 1024)))
+            .max_decoding_message_size(110 * 1024 * 1024).max_encoding_message_size(110 * 1024 * 1024)))
         .add_service(auth_layer.wrap(common::proto::komp_ac::einvoicing::einvoicing_server::EinvoicingServer::new(
             crate::modules::einvoicing::grpc::EinvoicingService { db_pool: database.clone(), indexer_tx: indexer_tx.clone() })
-            .max_decoding_message_size(4 * 1024 * 1024).max_encoding_message_size(40 * 1024 * 1024)))
+            .max_decoding_message_size(4 * 1024 * 1024).max_encoding_message_size(110 * 1024 * 1024)))
         .add_service(auth_layer.wrap(common::proto::komp_ac::legal_archive::legal_archive_server::LegalArchiveServer::new(
             crate::modules::legal_archive::grpc::LegalArchiveService { db_pool: database.clone() })
-            .max_decoding_message_size(40 * 1024 * 1024).max_encoding_message_size(40 * 1024 * 1024)))
+            .max_decoding_message_size(110 * 1024 * 1024).max_encoding_message_size(110 * 1024 * 1024)))
         .add_service(auth_layer.wrap(common::proto::komp_ac::sales::sales_server::SalesServer::new(
             crate::modules::sales::grpc::SalesService { db_pool: database.clone() })
             .max_decoding_message_size(4 * 1024 * 1024).max_encoding_message_size(16 * 1024 * 1024)))

@@ -5,6 +5,7 @@ use crate::{
 use common::proto::komp_ac::auth::{
     AuthenticationGroup, AuthenticationMethod as Method, AuthenticationPolicy, SecuritySettings,
 };
+use jiff_sqlx::ToSqlx;
 use sqlx::{PgConnection, PgPool};
 use tonic::{Request, Status};
 use uuid::Uuid;
@@ -222,21 +223,23 @@ pub async fn verified(
     actor: Binding,
     access: Access,
 ) -> Result<Methods, Status> {
-    let row: Option<(Option<i64>, Option<i64>, Option<i64>)> = sqlx::query_as(
+    let row: Option<(Option<jiff_sqlx::Timestamp>, Option<jiff_sqlx::Timestamp>, Option<jiff_sqlx::Timestamp>)> = sqlx::query_as(
         "SELECT s.password_verified_at,
                 CASE WHEN EXISTS (SELECT 1 FROM auth_ssh_keys k WHERE k.id = s.verified_ssh_key_id AND k.user_id = s.user_id) THEN s.ssh_verified_at END,
                 s.second_factor_verified_at
          FROM connection_sessions s JOIN server_identity i ON i.singleton AND i.instance_id = s.server_id
          JOIN users u ON u.id = s.user_id AND u.token_epoch = s.epoch
          WHERE s.id = $1 AND s.user_id = $2 AND s.epoch = $3 AND s.revoked_at IS NULL
-             AND s.expires_at > $4 AND (s.idle_seconds IS NULL OR s.last_activity_at + s.idle_seconds > $4)")
-        .bind(actor.session).bind(actor.user).bind(actor.epoch).bind(sessions::now())
+             AND s.expires_at > $4 AND (s.idle_seconds IS NULL OR s.last_activity_at + make_interval(secs => s.idle_seconds::DOUBLE PRECISION) > $4)")
+        .bind(actor.session).bind(actor.user).bind(actor.epoch).bind(sessions::now().to_sqlx())
         .fetch_optional(connection).await.map_err(crate::error::internal)?;
     let (password, ssh, totp) = row
         .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-51db2eb9009e"))?;
     let since = match access {
-        Access::Everyday => 0,
-        Access::Sensitive => sessions::now() - RECENT_SECONDS,
+        Access::Everyday => jiff::Timestamp::MIN,
+        Access::Sensitive => sessions::now()
+            .checked_sub(jiff::SignedDuration::from_secs(RECENT_SECONDS))
+            .map_err(crate::error::internal)?,
     };
     let mut verified = Methods::default();
     for (time, method) in [
@@ -244,7 +247,7 @@ pub async fn verified(
         (ssh, Method::Ssh),
         (totp, Method::Totp),
     ] {
-        if time.is_some_and(|time| time > since) {
+        if time.is_some_and(|time| time.to_jiff() > since) {
             verified = verified.with(method);
         }
     }
@@ -323,7 +326,7 @@ pub async fn verify_password_on(
     }
     sqlx::query("UPDATE connection_sessions SET password_verified_at = $2 WHERE id = $1")
         .bind(actor.session)
-        .bind(sessions::now())
+        .bind(sessions::now().to_sqlx())
         .execute(connection)
         .await
         .map_err(crate::error::internal)?;

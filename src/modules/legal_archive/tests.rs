@@ -18,7 +18,10 @@ fn xml_is_searched_by_its_text_and_attribute_values() {
 fn kinds_round_trip_and_unspecified_means_any() {
     for kind in [EntryKind::File, EntryKind::Document, EntryKind::Xml] {
         assert_eq!(EntryKind::parse(kind.as_str()).unwrap(), kind);
-        assert_eq!(EntryKind::from_proto(kind.to_proto() as i32).unwrap(), Some(kind));
+        assert_eq!(
+            EntryKind::from_proto(kind.to_proto() as i32).unwrap(),
+            Some(kind)
+        );
     }
     assert_eq!(EntryKind::from_proto(0).unwrap(), None);
     assert!(EntryKind::from_proto(99).is_err());
@@ -58,9 +61,14 @@ async fn files_are_kept_immutable_and_listed_newest_first(pool: sqlx::PgPool) {
     assert_eq!(scan.kind, api::EntryKind::File as i32);
     assert_eq!(scan.search_text, "Supplier invoice FA-1");
     assert_eq!(scan.byte_size, 21);
-    assert_eq!(scan.content_sha256, crate::digest::sha256_hex(b"Supplier invoice FA-1"));
+    assert_eq!(
+        scan.content_sha256,
+        crate::digest::sha256_hex(b"Supplier invoice FA-1")
+    );
     assert_eq!(scan.archived_by, writer.actor.to_string());
-    let note = service::store_file(&db, file("Note", b"later"), None).await.unwrap();
+    let note = service::store_file(&db, file("Note", b"later"), None)
+        .await
+        .unwrap();
 
     let got = service::get_entry(&db, PROFILE, scan.id).await.unwrap();
     assert_eq!(got, scan);
@@ -73,7 +81,10 @@ async fn files_are_kept_immutable_and_listed_newest_first(pool: sqlx::PgPool) {
     )
     .await
     .unwrap();
-    assert_eq!(all.iter().map(|entry| entry.id).collect::<Vec<_>>(), [note.id, scan.id]);
+    assert_eq!(
+        all.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+        [note.id, scan.id]
+    );
     assert!(all.iter().all(|entry| entry.content.is_empty()));
     let of_invoice = service::list_entries(
         &db,
@@ -188,7 +199,11 @@ async fn records_are_exported_as_xml_through_a_mapping(pool: sqlx::PgPool) {
     assert_eq!(entry.kind, api::EntryKind::Xml as i32);
     assert_eq!(entry.title, format!("Invoice {invoice}"));
     assert_eq!(entry.media_type, "application/xml");
-    assert!(String::from_utf8(entry.content).unwrap().contains("<ID>FA-7</ID>"));
+    assert!(
+        String::from_utf8(entry.content)
+            .unwrap()
+            .contains("<ID>FA-7</ID>")
+    );
     assert_eq!(entry.search_text, "FA-7");
     assert_eq!(
         entry.source,
@@ -213,6 +228,8 @@ async fn records_are_exported_as_xml_through_a_mapping(pool: sqlx::PgPool) {
 #[sqlx::test(migrations = false)]
 async fn the_module_must_be_enabled(pool: sqlx::PgPool) {
     let (db, _) = setup(&pool, &["xml"]).await;
-    let error = service::store_file(&db, file("Note", b"x"), None).await.unwrap_err();
+    let error = service::store_file(&db, file("Note", b"x"), None)
+        .await
+        .unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
 }

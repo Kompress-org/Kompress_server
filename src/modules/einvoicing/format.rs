@@ -5,9 +5,9 @@ use jiff::civil::Date;
 use tonic::Status;
 
 use super::invalid_format;
+use crate::modules::xml::XmlElement;
 use crate::modules::xml::path::{Name, Namespaces};
 use crate::modules::xml::query::Query;
-use crate::modules::xml::XmlElement;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Severity {
@@ -20,7 +20,9 @@ impl Severity {
         match api::Severity::try_from(value) {
             Ok(api::Severity::Error) => Ok(Self::Error),
             Ok(api::Severity::Warning) => Ok(Self::Warning),
-            _ => Err(invalid_format("every rule needs a severity: error or warning")),
+            _ => Err(invalid_format(
+                "every rule needs a severity: error or warning",
+            )),
         }
     }
 
@@ -109,7 +111,12 @@ impl Format {
         let namespaces = format
             .namespaces
             .iter()
-            .map(|namespace| (namespace.prefix.trim().to_string(), namespace.uri.trim().to_string()))
+            .map(|namespace| {
+                (
+                    namespace.prefix.trim().to_string(),
+                    namespace.uri.trim().to_string(),
+                )
+            })
             .collect::<Vec<_>>();
         let resolver = Namespaces::new(&namespaces).map_err(invalid_format)?;
         let root = Name::parse(format.root_element.trim()).map_err(invalid_format)?;
@@ -239,9 +246,14 @@ impl Format {
             }
         }
         let due_date = self.deadline.as_ref().and_then(|deadline| {
-            let value = deadline.values(document).into_iter().find(|value| !value.is_empty())?;
+            let value = deadline
+                .values(document)
+                .into_iter()
+                .find(|value| !value.is_empty())?;
             match value.parse::<Date>() {
-                Ok(date) => date.checked_add(jiff::Span::new().days(self.deadline_days)).ok(),
+                Ok(date) => date
+                    .checked_add(jiff::Span::new().days(self.deadline_days))
+                    .ok(),
                 Err(_) => {
                     issues.push(Issue {
                         severity: Severity::Warning,

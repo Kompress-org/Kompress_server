@@ -13,16 +13,16 @@ use crate::modules::bank_reconciliation::BankReconciliationCapability;
 use crate::modules::companies::CompaniesCapability;
 use crate::modules::documents_text::TextCapability;
 use crate::modules::documents_typst::TypstCapability;
+use crate::modules::einvoicing::EinvoicingCapability;
 use crate::modules::eshop::EshopCapability;
 use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
 use crate::modules::financial_reports_basic::ReportsCapability;
 use crate::modules::inventory_valuation::InventoryValuationCapability;
-use crate::modules::posting_templates::PostingTemplatesCapability;
 use crate::modules::legal_archive::LegalArchiveCapability;
-use crate::modules::xml::XmlCapability;
-use crate::modules::einvoicing::EinvoicingCapability;
+use crate::modules::posting_templates::PostingTemplatesCapability;
 use crate::modules::pricing::PricingCapability;
 use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
+use crate::modules::xml::XmlCapability;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Module {
@@ -666,9 +666,7 @@ impl Module {
             Self::LegalArchive(module) => {
                 Capability::validate_deactivation(module, tx, context).await
             }
-            Self::Xml(module) => {
-                Capability::validate_deactivation(module, tx, context).await
-            }
+            Self::Xml(module) => Capability::validate_deactivation(module, tx, context).await,
             Self::Einvoicing(module) => {
                 Capability::validate_deactivation(module, tx, context).await
             }
@@ -706,7 +704,9 @@ impl Module {
             Self::PostingTemplates(_) => None,
             Self::LegalArchive(_) => None,
             Self::Xml(module) => Capability::profile_blueprint(module).map(ModuleBlueprint::Xml),
-            Self::Einvoicing(module) => Capability::profile_blueprint(module).map(ModuleBlueprint::Einvoicing),
+            Self::Einvoicing(module) => {
+                Capability::profile_blueprint(module).map(ModuleBlueprint::Einvoicing)
+            }
             Self::Eshop(_) => None,
             Self::BankReconciliation(_) => None,
             Self::SingleEntryAccounting(module) => {
@@ -767,9 +767,7 @@ impl Module {
             Self::LegalArchive(module) => {
                 Capability::allows_system_column_alias(module, canonical_alias)
             }
-            Self::Xml(module) => {
-                Capability::allows_system_column_alias(module, canonical_alias)
-            }
+            Self::Xml(module) => Capability::allows_system_column_alias(module, canonical_alias),
             Self::Einvoicing(module) => {
                 Capability::allows_system_column_alias(module, canonical_alias)
             }
@@ -1396,18 +1394,12 @@ impl Module {
                 Capability::prepare_definition(module, request, global)
                     .map(|state| ModuleDefinition::PostingTemplates(*module, state))
             }
-            Self::LegalArchive(module) => {
-                Capability::prepare_definition(module, request, global)
-                    .map(|state| ModuleDefinition::LegalArchive(*module, state))
-            }
-            Self::Xml(module) => {
-                Capability::prepare_definition(module, request, global)
-                    .map(|state| ModuleDefinition::Xml(*module, state))
-            }
-            Self::Einvoicing(module) => {
-                Capability::prepare_definition(module, request, global)
-                    .map(|state| ModuleDefinition::Einvoicing(*module, state))
-            }
+            Self::LegalArchive(module) => Capability::prepare_definition(module, request, global)
+                .map(|state| ModuleDefinition::LegalArchive(*module, state)),
+            Self::Xml(module) => Capability::prepare_definition(module, request, global)
+                .map(|state| ModuleDefinition::Xml(*module, state)),
+            Self::Einvoicing(module) => Capability::prepare_definition(module, request, global)
+                .map(|state| ModuleDefinition::Einvoicing(*module, state)),
             Self::Eshop(module) => Capability::prepare_definition(module, request, global)
                 .map(|state| ModuleDefinition::Eshop(*module, state)),
             Self::BankReconciliation(module) => {
@@ -1446,15 +1438,9 @@ impl Module {
             Self::PostingTemplates(module) => {
                 Capability::validate_public_definition(module, request)
             }
-            Self::LegalArchive(module) => {
-                Capability::validate_public_definition(module, request)
-            }
-            Self::Xml(module) => {
-                Capability::validate_public_definition(module, request)
-            }
-            Self::Einvoicing(module) => {
-                Capability::validate_public_definition(module, request)
-            }
+            Self::LegalArchive(module) => Capability::validate_public_definition(module, request),
+            Self::Xml(module) => Capability::validate_public_definition(module, request),
+            Self::Einvoicing(module) => Capability::validate_public_definition(module, request),
             Self::Eshop(module) => Capability::validate_public_definition(module, request),
             Self::BankReconciliation(module) => {
                 Capability::validate_public_definition(module, request)
@@ -1688,9 +1674,7 @@ impl Module {
             Self::LegalArchive(module) => {
                 Capability::search_text_column(module, canonical_table_name)
             }
-            Self::Xml(module) => {
-                Capability::search_text_column(module, canonical_table_name)
-            }
+            Self::Xml(module) => Capability::search_text_column(module, canonical_table_name),
             Self::Einvoicing(module) => {
                 Capability::search_text_column(module, canonical_table_name)
             }
@@ -1756,27 +1740,21 @@ impl Module {
                     .map(ModulePublicProjection::PostingTemplates)
                     .collect())
             }
-            Self::LegalArchive(module) => {
-                Ok(Capability::public_projections(module, pool, context)
-                    .await?
-                    .into_iter()
-                    .map(ModulePublicProjection::LegalArchive)
-                    .collect())
-            }
-            Self::Xml(module) => {
-                Ok(Capability::public_projections(module, pool, context)
-                    .await?
-                    .into_iter()
-                    .map(ModulePublicProjection::Xml)
-                    .collect())
-            }
-            Self::Einvoicing(module) => {
-                Ok(Capability::public_projections(module, pool, context)
-                    .await?
-                    .into_iter()
-                    .map(ModulePublicProjection::Einvoicing)
-                    .collect())
-            }
+            Self::LegalArchive(module) => Ok(Capability::public_projections(module, pool, context)
+                .await?
+                .into_iter()
+                .map(ModulePublicProjection::LegalArchive)
+                .collect()),
+            Self::Xml(module) => Ok(Capability::public_projections(module, pool, context)
+                .await?
+                .into_iter()
+                .map(ModulePublicProjection::Xml)
+                .collect()),
+            Self::Einvoicing(module) => Ok(Capability::public_projections(module, pool, context)
+                .await?
+                .into_iter()
+                .map(ModulePublicProjection::Einvoicing)
+                .collect()),
             Self::Eshop(_) => Ok(Vec::new()),
             Self::BankReconciliation(module) => {
                 Ok(Capability::public_projections(module, pool, context)
@@ -2142,12 +2120,8 @@ impl Module {
             Self::LegalArchive(module) => {
                 Capability::profile_copy(module, tx, phase, context).await
             }
-            Self::Xml(module) => {
-                Capability::profile_copy(module, tx, phase, context).await
-            }
-            Self::Einvoicing(module) => {
-                Capability::profile_copy(module, tx, phase, context).await
-            }
+            Self::Xml(module) => Capability::profile_copy(module, tx, phase, context).await,
+            Self::Einvoicing(module) => Capability::profile_copy(module, tx, phase, context).await,
             Self::Eshop(module) => Capability::profile_copy(module, tx, phase, context).await,
             Self::BankReconciliation(module) => {
                 Capability::profile_copy(module, tx, phase, context).await
@@ -2222,15 +2196,9 @@ impl Module {
             Self::PostingTemplates(module) => {
                 Capability::delete_profile(module, tx, schema_id).await
             }
-            Self::LegalArchive(module) => {
-                Capability::delete_profile(module, tx, schema_id).await
-            }
-            Self::Xml(module) => {
-                Capability::delete_profile(module, tx, schema_id).await
-            }
-            Self::Einvoicing(module) => {
-                Capability::delete_profile(module, tx, schema_id).await
-            }
+            Self::LegalArchive(module) => Capability::delete_profile(module, tx, schema_id).await,
+            Self::Xml(module) => Capability::delete_profile(module, tx, schema_id).await,
+            Self::Einvoicing(module) => Capability::delete_profile(module, tx, schema_id).await,
             Self::Eshop(module) => Capability::delete_profile(module, tx, schema_id).await,
             Self::BankReconciliation(module) => {
                 Capability::delete_profile(module, tx, schema_id).await
@@ -2415,9 +2383,7 @@ impl Module {
                 let context = context.with_options(options);
                 Capability::row(module, tx, phase, &context)
                     .await
-                    .map(|output| {
-                        output.map(|output| ModuleWriteOutput::Xml(*module, output))
-                    })
+                    .map(|output| output.map(|output| ModuleWriteOutput::Xml(*module, output)))
             }
             Self::Einvoicing(module) => {
                 let options = None;
@@ -2645,9 +2611,7 @@ impl Module {
             Self::LegalArchive(module) => {
                 Capability::execute(module, tx, context, operation, input).await
             }
-            Self::Xml(module) => {
-                Capability::execute(module, tx, context, operation, input).await
-            }
+            Self::Xml(module) => Capability::execute(module, tx, context, operation, input).await,
             Self::Einvoicing(module) => {
                 Capability::execute(module, tx, context, operation, input).await
             }
