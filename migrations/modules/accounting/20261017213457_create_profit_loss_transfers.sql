@@ -5,6 +5,7 @@ CREATE TABLE accounting_profit_loss_transfer_runs (
     journal_id BIGINT,
     reversal_journal_id BIGINT,
     evidence JSONB NOT NULL,
+    policy_snapshot JSONB,
     created_by UUID NOT NULL REFERENCES users(id),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     reversed_at TIMESTAMPTZ,

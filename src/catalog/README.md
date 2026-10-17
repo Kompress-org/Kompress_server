@@ -294,7 +294,7 @@ outgoing links and projections, atomic imports, internal ownership columns,
 UUID/JSON values, scoped history and deletion, and persistent profile settings.
 The exposure tests also reject invalid catalog-write declarations.
 
-The core migration `20260908071000_create_table_storage_bindings.sql` must be
+The core migration `20261017213456_create_table_storage_bindings.sql` must be
 applied by normal server startup before registration.
 
 Automatic search tracking also requires core migration `20260914211827_track_exposed_table_search.sql`.

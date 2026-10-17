@@ -9,7 +9,7 @@ outside the application.
 | Location | Responsibility |
 | --- | --- |
 | `server/src/connection_management/` | Device sessions, refresh rotation, expiry policy, RPCs, cleanup, identity reset, database tests |
-| `server/migrations/20260923120000_create_connection_sessions.sql` | Session and consumed-refresh storage |
+| `server/migrations/20261017213459_create_connection_sessions.sql` | Session and consumed-refresh storage |
 | `common/proto/connection_management.proto` | Typed shared RPC contract |
 | `komp-app/src/connection_management/` | Saved connections, managed configuration, OS credential storage, identity verification, session runtime |
 | `client-gui2/src-tauri/src/connection_management/` | Native desktop commands and active connection ownership |
@@ -129,7 +129,7 @@ other saved sessions and makes the superadmin's current session session-only.
 Requiring TOTP blocks normal access for unenrolled accounts until setup finishes;
 it never silently bypasses an enabled authenticator on an explicit new login.
 
-Apply `20260924040000_create_security_policy.sql` through normal server migration
+Apply `20261017213502_create_security_policy.sql` through normal server migration
 startup and release the server, common protocol, and clients together. Protocol
 version 2 and the new vault shape do not accept old sessions. The migration
 revokes existing sessions and drops the old preferences/trusted-device tables.

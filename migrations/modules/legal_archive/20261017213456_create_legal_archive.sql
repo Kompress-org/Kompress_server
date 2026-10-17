@@ -1,0 +1,41 @@
+-- Records a profile keeps by law. Rows are written once on an explicit
+-- request and never change; the trigger enforces that for every writer.
+-- No cascade from schemas: a profile with archived records stays.
+CREATE TABLE legal_archive (
+    id BIGSERIAL PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    media_type TEXT NOT NULL,
+    content BYTEA NOT NULL,
+    content_sha256 TEXT NOT NULL,
+    byte_size BIGINT NOT NULL,
+    search_text TEXT NOT NULL DEFAULT '',
+    -- The business record, by table identity; no foreign key, so deleting
+    -- the table or the row leaves the archive intact.
+    source_table_id BIGINT,
+    source_record_id BIGINT,
+    metadata JSONB NOT NULL DEFAULT '{}',
+    archived_by UUID REFERENCES users(id),
+    archived_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX legal_archive_profile ON legal_archive (schema_id, id DESC);
+CREATE INDEX legal_archive_source ON legal_archive (schema_id, source_table_id, source_record_id);
+
+CREATE FUNCTION reject_legal_archive_mutation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RAISE EXCEPTION 'Archived records are immutable';
+END;
+$$;
+
+CREATE TRIGGER legal_archive_immutable
+BEFORE UPDATE OR DELETE ON legal_archive
+FOR EACH ROW EXECUTE FUNCTION reject_legal_archive_mutation();
+
+CREATE TRIGGER legal_archive_no_truncate
+BEFORE TRUNCATE ON legal_archive
+FOR EACH STATEMENT EXECUTE FUNCTION reject_legal_archive_mutation();

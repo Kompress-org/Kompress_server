@@ -48,7 +48,7 @@ protobuf-generated Rust serde shapes: for example, `content: { "Dataset": ... }`
 Enum fields use their protobuf integer discriminants. Unknown and unspecified enum
 values are rejected at the boundary.
 
-Migration `20260916090000_create_analytics_reports.sql` adds:
+Migration `20261017213457_create_analytics_reports.sql` adds:
 
 - `analytics_report_assets`: editable drafts, revision counters and publication pointers.
 - `analytics_report_versions`: immutable definitions and dataset snapshots.

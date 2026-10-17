@@ -26,9 +26,3 @@ CREATE TABLE accounting_cash_rounding_rules (
 
 CREATE UNIQUE INDEX accounting_cash_rounding_rules_table
     ON accounting_cash_rounding_rules (schema_id, table_id) WHERE NOT deleted;
-
-ALTER TABLE journal_lines ADD COLUMN source_component TEXT NOT NULL DEFAULT 'primary';
-DROP INDEX journal_lines_active_source_record;
-CREATE UNIQUE INDEX journal_lines_active_source_record
-    ON journal_lines (schema_id, source_table_definition_id, source_record_id, source_component)
-    WHERE deleted = FALSE AND source_table_definition_id IS NOT NULL;

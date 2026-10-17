@@ -200,6 +200,7 @@ CREATE TABLE journal_lines (
     line_number INTEGER NOT NULL CHECK (line_number > 0),
     source_table_definition_id BIGINT REFERENCES table_definitions(id),
     source_record_id BIGINT CHECK (source_record_id > 0),
+    source_component TEXT NOT NULL DEFAULT 'primary',
     source_row_revision BIGINT CHECK (source_row_revision > 0),
     account_ref BIGINT NOT NULL,
     side TEXT NOT NULL CHECK (side IN ('debit', 'credit')),
@@ -230,7 +231,7 @@ CREATE TABLE journal_lines (
 );
 
 CREATE UNIQUE INDEX journal_lines_number_unique ON journal_lines (schema_id, journal_entry_id, line_number) WHERE deleted = FALSE;
-CREATE UNIQUE INDEX journal_lines_active_source_record ON journal_lines (schema_id, source_table_definition_id, source_record_id)
+CREATE UNIQUE INDEX journal_lines_active_source_record ON journal_lines (schema_id, source_table_definition_id, source_record_id, source_component)
     WHERE deleted = FALSE AND source_table_definition_id IS NOT NULL;
 CREATE INDEX journal_lines_account_id ON journal_lines (schema_id, account_ref, journal_entry_id);
 CREATE INDEX journal_lines_source_record ON journal_lines (schema_id, source_table_definition_id, source_record_id)

@@ -4,6 +4,7 @@
 
 CREATE TABLE received_invoices (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    deleted BOOLEAN NOT NULL DEFAULT FALSE,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     specification_id TEXT,
     business_process TEXT,
@@ -291,3 +292,13 @@ CREATE TABLE received_invoice_line_properties (
 );
 
 CREATE INDEX received_invoice_line_properties_profile ON received_invoice_line_properties (schema_id, line_id);
+
+-- A seller numbers its documents uniquely, so the same one received twice
+-- is refused. The database checks it so that two receives running at once
+-- cannot both import it. A document missing one of these values still
+-- counts as the same document, so a missing value cannot let it in twice.
+-- A deleted invoice no longer counts, so it can be received again.
+CREATE UNIQUE INDEX received_invoices_document_key
+    ON received_invoices (schema_id, seller_electronic_address_scheme, seller_electronic_address, number, issue_date)
+    NULLS NOT DISTINCT
+    WHERE deleted = FALSE;

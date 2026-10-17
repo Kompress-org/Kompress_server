@@ -15,9 +15,14 @@ BEGIN
          JOIN %I.table_definitions definition ON definition.id = binding.table_definition_id
          JOIN %I.schemas owner ON owner.id = definition.schema_id
          WHERE NOT definition.deleted AND binding.storage->>''schema'' = $1
-           AND binding.storage->>''relation'' = $2',
+           AND binding.storage->>''relation'' = $2
+           AND (binding.storage->''row_scope''->>''kind'' IS DISTINCT FROM ''profile''
+                OR definition.schema_id IN (
+                    ($3::JSONB->>(binding.storage->''row_scope''->>''column''))::BIGINT,
+                    ($4::JSONB->>(binding.storage->''row_scope''->>''column''))::BIGINT
+                ))',
         control_schema, control_schema, control_schema
-    ) USING storage_schema, storage_relation LOOP
+    ) USING storage_schema, storage_relation, previous_row, current_row LOOP
         old_visible := previous_row IS NOT NULL;
         new_visible := current_row IS NOT NULL;
         IF binding.storage->'row_scope'->>'kind' = 'profile' THEN

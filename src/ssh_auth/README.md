@@ -15,7 +15,7 @@ The agent owns private-key storage and approval prompts. The application never g
 - `common/proto/ssh_auth.proto`: typed gRPC contract; generated bindings and descriptor live in `common/src/proto`.
 - `common/src/ssh_auth`: public-key policy, canonical signed message, SSHSIG verification, signature tests.
 - `server/src/ssh_auth`: challenge lifecycle, registration/login, authorization, transactional key removal, RPC handlers, tests.
-- `server/migrations/20260924010000_create_ssh_auth.sql`: registered public keys and key-to-session associations.
+- `server/migrations/20261017213500_create_ssh_auth.sql`: registered public keys and key-to-session associations.
 - `komp-app/src/ssh_auth`: shared external-agent adapter and client protocol for both applications.
 - `komp-app/src/connection_management/runtime.rs`: both login methods converge on the same managed session activation, renewal and secure storage.
 - `client/src/ssh_auth`: tui-pages SSH sign-in/key-management screens, field suggestions and asynchronous actions.

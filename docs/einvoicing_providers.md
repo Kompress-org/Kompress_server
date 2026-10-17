@@ -34,7 +34,7 @@ Server (`server/src/modules/einvoicing/`):
 | `storage.rs`, `service.rs`, `grpc.rs` | Channel has `protocol`, secret `credentials` (never returned, empty keeps stored), `participant_id`, optional `inbound_mapping`. New RPCs `TestChannel`, `ReceiveDocuments`, `ListReceivedDocuments` (paged summaries without XML), `GetReceivedDocument` (one document with its XML), `ListProviders`. Deliveries keep the provider's document id; a success answer that does not confirm the document was taken is recorded as `unconfirmed` and blocks a resend like `accepted`. The inbox is exposed as the `einvoicing_received` table: `read` there lists and opens received documents, `import` there (plus `import` on the inbound mapping's tables) receives. |
 | `blueprint.rs` | Channels carry protocol, participant and inbound mapping. Older blueprints without `protocol` import as `http_post` (unchanged behaviour). |
 | `presets/sk_efaktura_peppol_bis3.json` | The SK eFaktúra preset channel now uses SAPI-SK. |
-| `migrations/modules/einvoicing/20261013170000_channel_protocols.sql` (new) | Columns above; `einvoicing_received` table, unique per (channel, provider document id) so two concurrent receives cannot keep a document twice; `settled_at` and `archive_requested` record how far a received document got. |
+| `migrations/modules/einvoicing/20261017213456_create_einvoicing.sql` | Columns above; `einvoicing_received` table, unique per (channel, provider document id) so two concurrent receives cannot keep a document twice; `settled_at` and `archive_requested` record how far a received document got. |
 
 Receiving: each waiting document is fetched and **stored first** (raw XML,
 SHA-256, provider metadata, whether the archive was asked). Then, in one

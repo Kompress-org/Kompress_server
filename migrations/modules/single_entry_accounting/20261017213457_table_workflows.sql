@@ -1,7 +1,3 @@
-ALTER TABLE single_entry_obligations ADD COLUMN statement_item INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE single_entry_obligations ADD COLUMN opening_period_id BIGINT;
-ALTER TABLE single_entry_obligations ADD FOREIGN KEY (schema_id, opening_period_id) REFERENCES single_entry_periods(schema_id, id);
-
 CREATE TABLE single_entry_table_workflows (
     table_id BIGINT PRIMARY KEY REFERENCES table_definitions(id),
     schema_id BIGINT NOT NULL REFERENCES schemas(id),

@@ -36,5 +36,3 @@ CREATE TABLE accounting_transfer_policy_history (
     changed_by UUID NOT NULL REFERENCES users(id),
     changed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-
-ALTER TABLE accounting_profit_loss_transfer_runs ADD COLUMN policy_snapshot JSONB;

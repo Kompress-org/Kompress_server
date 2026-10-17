@@ -33,6 +33,10 @@ CREATE TABLE einvoicing_channels (
     mapping_id BIGINT NOT NULL REFERENCES xml_mappings(id),
     endpoint TEXT NOT NULL DEFAULT '',
     headers JSONB NOT NULL DEFAULT '{}',
+    protocol TEXT NOT NULL,
+    credentials JSONB NOT NULL DEFAULT '{}',
+    participant_id TEXT NOT NULL DEFAULT '',
+    inbound_mapping_id BIGINT REFERENCES xml_mappings(id),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -48,7 +52,38 @@ CREATE TABLE einvoicing_deliveries (
     http_status INTEGER NOT NULL DEFAULT 0,
     response TEXT NOT NULL DEFAULT '',
     document_sha256 TEXT NOT NULL,
+    provider_document_id TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX einvoicing_deliveries_record_idx ON einvoicing_deliveries (channel_id, record_id);
+
+CREATE INDEX einvoicing_channels_inbound_mapping_idx ON einvoicing_channels (inbound_mapping_id);
+
+-- Documents received on a channel, kept as received. A document is settled
+-- once it is imported (or its import failed) and archived when that was
+-- asked; only then is it acknowledged, so a receive that stops halfway
+-- finishes it next time.
+CREATE TABLE einvoicing_received (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
+    channel_id BIGINT NOT NULL REFERENCES einvoicing_channels(id) ON DELETE CASCADE,
+    provider_document_id TEXT NOT NULL,
+    metadata JSONB NOT NULL,
+    xml TEXT NOT NULL,
+    xml_sha256 TEXT NOT NULL,
+    archive_requested BOOLEAN NOT NULL DEFAULT FALSE,
+    record_id BIGINT,
+    import_id BIGINT REFERENCES xml_imports(id) ON DELETE SET NULL,
+    import_error TEXT NOT NULL DEFAULT '',
+    archive_id BIGINT,
+    received_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    settled_at TIMESTAMPTZ
+);
+
+-- Two receives running at once must not keep a document twice.
+CREATE UNIQUE INDEX einvoicing_received_document_key ON einvoicing_received (channel_id, provider_document_id);
+CREATE INDEX einvoicing_received_channel_idx ON einvoicing_received (channel_id, id DESC);
+CREATE INDEX einvoicing_received_schema_idx ON einvoicing_received (schema_id, id DESC);
+
+CREATE INDEX einvoicing_received_import_idx ON einvoicing_received (import_id);

@@ -2,13 +2,6 @@
 -- predecessor year's account balances. Its conditions pick the accounts, the
 -- line says how much of them it takes and which account of the new year
 -- receives it. Field shapes per kind are checked in Rust when rows are written.
--- Existing values and destinations are not converted.
-UPDATE table_definitions SET deleted = TRUE
-WHERE canonical_table_name IN ('accounting_carry_forward_values', 'accounting_carry_forward_destinations');
-
-DROP TABLE accounting_carry_forward_destinations;
-DROP TABLE accounting_carry_forward_values;
-
 CREATE TABLE accounting_carry_forward_lines (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
@@ -66,7 +59,7 @@ CREATE TABLE accounting_carry_forward_allocations (
     -- NULL for a typed amount.
     source_account TEXT,
     source_amount NUMERIC,
-    share NUMERIC,
+    share TEXT,
     target_account TEXT NOT NULL,
     amount NUMERIC NOT NULL,
     quantity NUMERIC,

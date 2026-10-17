@@ -41,15 +41,15 @@ async fn fixture() -> (PgPool, Uuid) {
     sqlx::raw_sql("CREATE TEMP TABLE users (id UUID PRIMARY KEY, token_epoch INTEGER NOT NULL DEFAULT 0, password_hash TEXT, role TEXT NOT NULL DEFAULT 'accountant');
         CREATE TEMP TABLE server_identity (singleton BOOLEAN, instance_id UUID);")
         .execute(&pool).await.unwrap();
-    let schema = include_str!("../../migrations/20260923120000_create_connection_sessions.sql")
+    let schema = include_str!("../../migrations/20261017213459_create_connection_sessions.sql")
         .replace("CREATE TABLE", "CREATE TEMP TABLE");
     sqlx::raw_sql(sqlx::AssertSqlSafe(schema))
         .execute(&pool)
         .await
         .unwrap();
     for migration in [
-        include_str!("../../migrations/20260924010000_create_ssh_auth.sql"),
-        include_str!("../../migrations/20260924020000_create_totp.sql"),
+        include_str!("../../migrations/20261017213500_create_ssh_auth.sql"),
+        include_str!("../../migrations/20261017213501_create_totp.sql"),
     ] {
         let schema = migration.replace("CREATE TABLE", "CREATE TEMP TABLE");
         sqlx::raw_sql(sqlx::AssertSqlSafe(schema))
@@ -57,7 +57,7 @@ async fn fixture() -> (PgPool, Uuid) {
             .await
             .unwrap();
     }
-    let policy = include_str!("../../migrations/20260924040000_create_security_policy.sql")
+    let policy = include_str!("../../migrations/20261017213502_create_security_policy.sql")
         .replace("CREATE TABLE", "CREATE TEMP TABLE");
     sqlx::raw_sql(sqlx::AssertSqlSafe(policy))
         .execute(&pool)
@@ -74,12 +74,6 @@ async fn fixture() -> (PgPool, Uuid) {
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../../migrations/20261012100000_auth_timestamps.sql"
-    ))
-    .execute(&pool)
-    .await
-    .unwrap();
     let user = Uuid::new_v4();
     sqlx::query("INSERT INTO users (id) VALUES ($1)")
         .bind(user)
