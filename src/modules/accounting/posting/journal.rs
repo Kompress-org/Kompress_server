@@ -1339,7 +1339,7 @@ fn validate_journal_line_input(
             &[("v0", format!("{}", line_number))],
         )
     })?;
-    let money = money_from_strings(currency.to_string(), input.amount).map_err(|error| {
+    let money = money_from_strings(currency, &input.amount).map_err(|error| {
         crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-cea61ad1f326",

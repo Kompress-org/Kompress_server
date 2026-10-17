@@ -722,8 +722,8 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
 
     let journal_line = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT journal.currency, line.amount, line.original_amount,
-                  line.original_currency, metadata.basis_date::TEXT AS conversion_basis_date,
-                  metadata.rate_date::TEXT, metadata.source_units AS foreign_units,
+                  line.original_currency, metadata.basis_date AS conversion_basis_date,
+                  metadata.rate_date, metadata.source_units AS foreign_units,
                   history_table.table_name AS conversion_table
            FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) line
            JOIN (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) journal
@@ -751,10 +751,15 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
     );
     assert_eq!(journal_line.get::<String, _>("original_currency"), "CZK");
     assert_eq!(
-        journal_line.get::<String, _>("conversion_basis_date"),
-        "2026-07-06"
+        journal_line
+            .get::<jiff_sqlx::Date, _>("conversion_basis_date")
+            .to_jiff(),
+        jiff::civil::date(2026, 7, 6)
     );
-    assert_eq!(journal_line.get::<String, _>("rate_date"), "2026-07-03");
+    assert_eq!(
+        journal_line.get::<jiff_sqlx::Date, _>("rate_date").to_jiff(),
+        jiff::civil::date(2026, 7, 3)
+    );
     assert_eq!(journal_line.get::<Decimal, _>("foreign_units"), dec!(25));
 
     post_accounting_table_data_idempotent_for_timezone(

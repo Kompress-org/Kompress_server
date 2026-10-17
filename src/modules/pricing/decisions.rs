@@ -151,7 +151,7 @@ pub(super) async fn row(
         let currency = binding.price.currency.as_deref().ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-391b57fd0f11")
         })?;
-        let money = money_from_strings(currency.to_owned(), amount.to_owned())
+        let money = money_from_strings(currency, amount)
             .map_err(Status::invalid_argument)?;
         if let Some(previous) = &previous {
             let same_inputs =

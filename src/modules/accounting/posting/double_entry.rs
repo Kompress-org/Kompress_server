@@ -224,7 +224,7 @@ mod tests {
     }
 
     fn eur(amount: &str) -> IsoMoney {
-        money_from_strings("EUR".to_string(), amount.to_string()).expect("test money must be valid")
+        money_from_strings("EUR", amount).expect("test money must be valid")
     }
 
     fn account(segment: &str) -> AccountPath {

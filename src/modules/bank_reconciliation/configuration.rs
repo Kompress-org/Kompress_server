@@ -16,6 +16,9 @@ use crate::tables_data::grpc::UserTablePreferences;
 use crate::tables_data::operations::computed_value::ComputedValues;
 use crate::tables_data::operations::post_table_data::{IncomingRow, TransactionalInsert};
 use crate::tables_data::operations::row_batch::RowBatch;
+use crate::tables_data::retry::{
+    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
+};
 use tonic::Status;
 
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
@@ -24,7 +27,7 @@ use super::{bindings, model, storage, tables};
 
 /// Row options of the bank editor's save. Row hooks only record the bindings
 /// such writes touch, and `rows_written` checks, revises and audits each of
-/// them once before commit. `RowBatch::run` creates one per attempt.
+/// them once before commit. `save_batch` creates one per attempt.
 ///
 /// Unlike other module options, this one changes during the write, so it must
 /// never be reused across attempts. If another module starts using
@@ -463,11 +466,29 @@ pub(super) async fn save_batch(
 ) -> Result<i64, Status> {
     validate_batch_sources(&draft)?;
     let preferences = crate::tables_data::grpc::load_user_table_preferences(pool, actor).await?;
-    RowBatch::run(pool, indexer, batch_options, async |batch| {
-        save_batch_attempt(
-            pool, batch, profile, role, actor, &draft, affected_profiles, &preferences,
-        ).await
-    }).await
+    for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
+        let result = async {
+            let mut batch = RowBatch::begin(pool, indexer, batch_options()).await?;
+            let id = save_batch_attempt(
+                pool, &mut batch, profile, role, actor, &draft, affected_profiles, &preferences,
+            ).await?;
+            batch.commit().await?;
+            Ok(id)
+        }.await;
+        match result {
+            Err(status)
+                if attempt < TRANSACTION_MAX_ATTEMPTS
+                    && is_retryable_transaction_failure(&status) =>
+            {
+                tracing::warn!(attempt, "Retrying bank configuration save");
+                wait_before_transaction_retry(attempt).await;
+            }
+            result => return result,
+        }
+    }
+    Err(crate::error::internal(
+        "Bank configuration save retry loop exhausted",
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]

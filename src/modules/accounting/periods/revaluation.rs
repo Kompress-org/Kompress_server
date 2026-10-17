@@ -1166,8 +1166,8 @@ async fn post_adjustments(
     let mut lines = Vec::new();
     for valuation in valuations {
         let amount = crate::column_types::money::money_from_strings(
-            currency.to_string(),
-            valuation.difference.clone(),
+            currency,
+            &valuation.difference,
         )
         .map_err(Status::invalid_argument)?;
         if amount.is_zero() {

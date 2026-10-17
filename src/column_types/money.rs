@@ -102,7 +102,6 @@ mod tests {
         let allocated = total.allocate(vec![1, 1]).unwrap();
         assert_eq!(*allocated[0].amount(), dec!(0.02));
         assert_eq!(*allocated[1].amount(), dec!(0.01));
-        assert_eq!(allocated, total.split(2).unwrap());
         let zero_weight = total.allocate(vec![0, 1, 1]).unwrap();
         assert!(zero_weight[0].is_zero());
         assert_eq!(&zero_weight[1..], allocated.as_slice());
@@ -114,8 +113,8 @@ mod tests {
             for sign in [Decimal::ONE, Decimal::NEGATIVE_ONE, Decimal::ZERO] {
                 let total = money_from_decimal(amount * sign, currency).unwrap();
                 for parts in [
-                    total.split(2).unwrap(),
-                    total.split(3).unwrap(),
+                    total.allocate(vec![1, 1]).unwrap(),
+                    total.allocate(vec![1, 1, 1]).unwrap(),
                     total.allocate(vec![1, 2, 3]).unwrap(),
                 ] {
                     let mut sum = money_from_decimal(Decimal::ZERO, currency).unwrap();
@@ -141,11 +140,9 @@ mod tests {
             ("KWD", dec!(-0.0005), dec!(-0.001)),
         ] {
             let money = money_from_decimal(amount, currency).unwrap();
-            assert!(money.split(2).is_err());
             assert!(money.allocate(vec![1, 1]).is_err());
         }
         let cent = money_from_decimal(dec!(0.01), "EUR").unwrap();
-        assert!(cent.split(0).is_err());
         assert!(cent.allocate(Vec::new()).is_err());
         assert!(cent.allocate(vec![0, 0]).is_err());
     }
@@ -154,66 +151,14 @@ mod tests {
     fn native_money_allocation_accepts_large_integer_currencies_without_panicking() {
         for amount in [Decimal::MIN, Decimal::MAX] {
             let money = money_from_decimal(amount, "JPY").unwrap();
-            for parts in [money.split(2).unwrap(), money.allocate(vec![1, 1]).unwrap()] {
-                assert_eq!(
-                    parts.iter().map(|part| *part.amount()).sum::<Decimal>(),
-                    amount
-                );
-            }
+            let parts = money.allocate(vec![1, 1]).unwrap();
+            assert_eq!(
+                parts.iter().map(|part| *part.amount()).sum::<Decimal>(),
+                amount
+            );
         }
         let money = money_from_decimal(Decimal::MAX, "EUR").unwrap();
-        assert!(money.split(2).is_err());
         assert!(money.allocate(vec![1, 1]).is_err());
-    }
-
-    #[test]
-    fn native_money_exchange_supports_direct_rates_and_rate_replacement() {
-        let money = money_from_decimal(dec!(10), "USD").unwrap();
-        let rate = IsoExchangeRate::new(iso::USD, iso::EUR, dec!(0.85)).unwrap();
-        let mut exchange = IsoExchange::new();
-        assert!(money.exchange_to(iso::EUR, &exchange).is_err());
-        exchange.set_rate(&rate);
-        assert_eq!(exchange.get_rate(iso::USD, iso::EUR), Some(rate));
-        let expected = money_from_decimal(dec!(8.5), "EUR").unwrap();
-        assert_eq!(money.convert_with_rate(&rate).unwrap(), expected);
-        assert_eq!(money.exchange_to(iso::EUR, &exchange).unwrap(), expected);
-        let replacement = IsoExchangeRate::new(iso::USD, iso::EUR, dec!(0.9)).unwrap();
-        exchange.set_rate(&replacement);
-        assert_eq!(
-            money.exchange_to(iso::EUR, &exchange).unwrap(),
-            money_from_decimal(dec!(9), "EUR").unwrap()
-        );
-        assert!(expected.convert_with_rate(&rate).is_err());
-        assert!(exchange.get_rate(iso::EUR, iso::USD).is_none());
-        assert!(expected.exchange_to(iso::USD, &exchange).is_err());
-    }
-
-    #[test]
-    fn native_money_exchange_keeps_explicit_rounding_and_rejects_overflow() {
-        let rate = IsoExchangeRate::new(iso::USD, iso::EUR, dec!(0.8515)).unwrap();
-        let converted = money_from_decimal(dec!(0.01), "USD")
-            .unwrap()
-            .convert_with_rate(&rate)
-            .unwrap();
-        assert_eq!(*converted.amount(), dec!(0.008515));
-        assert_eq!(
-            *round_money(converted, MoneyRounding::HalfUp).amount(),
-            dec!(0.01)
-        );
-        let rate = IsoExchangeRate::new(iso::USD, iso::EUR, dec!(2)).unwrap();
-        let money = money_from_decimal(Decimal::MAX, "USD").unwrap();
-        let mut exchange = IsoExchange::new();
-        exchange.set_rate(&rate);
-        assert!(
-            catch_unwind(AssertUnwindSafe(|| money.convert_with_rate(&rate)))
-                .unwrap()
-                .is_err()
-        );
-        assert!(
-            catch_unwind(AssertUnwindSafe(|| money.exchange_to(iso::EUR, &exchange)))
-                .unwrap()
-                .is_err()
-        );
     }
 
     #[test]
@@ -312,7 +257,7 @@ mod tests {
             "0.00000000000000000000000000001",
         ] {
             assert!(
-                money_from_strings("EUR".to_string(), amount.to_string()).is_err(),
+                money_from_strings("EUR", amount).is_err(),
                 "unexpectedly accepted {amount:?}"
             );
         }
@@ -330,7 +275,7 @@ mod tests {
             Decimal::MAX,
             Decimal::MIN,
         ] {
-            let money = money_from_strings("EUR".to_string(), amount.to_string()).unwrap();
+            let money = money_from_strings("EUR", &amount.to_string()).unwrap();
             assert_eq!(*money.amount(), amount);
             assert_eq!(money.currency(), iso::EUR);
         }

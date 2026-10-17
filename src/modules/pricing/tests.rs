@@ -11,7 +11,7 @@ fn decimal(value: &str) -> Decimal {
 }
 
 fn money(value: &str, currency: &str) -> IsoMoney {
-    money_from_strings(currency.into(), value.into()).unwrap()
+    money_from_strings(currency, value).unwrap()
 }
 
 fn date(value: &str) -> Date {

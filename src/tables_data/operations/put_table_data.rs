@@ -569,16 +569,13 @@ async fn put_table_data_attempt_with_transaction(
     let columns_clause = required_columns
         .iter()
         .map(|name| {
-            let is_money = logical_types
-                .get(name)
-                .is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"));
-            if column_types.contains_key(name) {
+            if let Some(sql_type) = column_types.get(name) {
                 let physical_name = name;
                 let is_temporal = logical_types
                     .get(name)
                     .and_then(|field_type| TemporalType::parse(field_type).ok())
                     .is_some();
-                if is_money || is_temporal {
+                if sql_type.starts_with("NUMERIC") || is_temporal {
                     format!(
                         "{} AS {}",
                         quote_identifier(physical_name),
@@ -684,6 +681,19 @@ async fn put_table_data_attempt_with_transaction(
                 temporal_type,
                 InstantText::Canonical,
             )?
+        } else if column_types
+            .get(col_name)
+            .is_some_and(|sql_type| sql_type.starts_with("NUMERIC"))
+        {
+            crate::column_types::stored_decimal::read_optional(&current_row, col_name.as_str())
+                .map_err(|e| {
+                    crate::error::internal(format!(
+                        "Failed to read current decimal value for '{}': {}",
+                        col_name, e
+                    ))
+                })?
+                .map(|amount| amount.to_string())
+                .unwrap_or_default()
         } else {
             current_row.try_get(col_name.as_str()).map_err(|e| {
                 crate::error::internal(format!(

@@ -76,17 +76,17 @@ mod tests {
     use sqlx::PgPool;
     use uuid::Uuid;
 
-    async fn insert_record(pool: &PgPool, key: Uuid, age: &str) {
+    async fn insert_record(pool: &PgPool, key: Uuid, age_days: i32) {
         sqlx::query(
             r#"INSERT INTO table_data_post_idempotency
                (actor_id, idempotency_key, profile_name, table_name, request_hash,
                 inserted_id, row_revision, created_at)
                VALUES ('00000000-0000-0000-0000-000000000000', $1,
                        'profile', 'table', decode(repeat('00', 32), 'hex'),
-                       1, 1, CURRENT_TIMESTAMP - $2::INTERVAL)"#,
+                       1, 1, CURRENT_TIMESTAMP - make_interval(days => $2))"#,
         )
         .bind(key)
-        .bind(age)
+        .bind(age_days)
         .execute(pool)
         .await
         .unwrap();
@@ -96,8 +96,8 @@ mod tests {
     async fn cleanup_deletes_only_records_older_than_retention(pool: PgPool) {
         let expired = Uuid::new_v4();
         let retained = Uuid::new_v4();
-        insert_record(&pool, expired, "8 days").await;
-        insert_record(&pool, retained, "6 days").await;
+        insert_record(&pool, expired, 8).await;
+        insert_record(&pool, retained, 6).await;
 
         let deleted = delete_expired_post_idempotency_batch(&pool, 7, 10)
             .await
@@ -116,7 +116,7 @@ mod tests {
     #[sqlx::test]
     async fn cleanup_respects_batch_size(pool: PgPool) {
         for _ in 0..3 {
-            insert_record(&pool, Uuid::new_v4(), "8 days").await;
+            insert_record(&pool, Uuid::new_v4(), 8).await;
         }
 
         let deleted = delete_expired_post_idempotency_batch(&pool, 7, 2)

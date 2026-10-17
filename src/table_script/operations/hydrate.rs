@@ -320,8 +320,7 @@ async fn hydrate_column_values(
             .iter()
             .enumerate()
             .map(|(index, column)| {
-                if column.field_type.eq_ignore_ascii_case("money")
-                    || TemporalType::parse(&column.field_type).is_ok()
+                if is_numeric(&column.field_type) || TemporalType::parse(&column.field_type).is_ok()
                 {
                     format!(
                         "{} AS {}",
@@ -400,6 +399,13 @@ async fn hydrate_column_values(
                     temporal_type,
                     InstantText::Canonical,
                 )?
+            } else if is_numeric(&column.field_type) {
+                crate::column_types::stored_decimal::read_optional(&row, value_name.as_str())
+                    .map_err(|error| {
+                        crate::error::internal(format!("Invalid hydrated decimal value: {}", error))
+                    })?
+                    .map(|amount| amount.to_string())
+                    .unwrap_or_default()
             } else {
                 row.try_get::<String, _>(value_name.as_str())
                     .map_err(|error| {
@@ -417,4 +423,10 @@ async fn hydrate_column_values(
         }
     }
     Ok(hydrated)
+}
+
+/// Money and numeric columns are both stored as NUMERIC and read without a text cast.
+fn is_numeric(field_type: &str) -> bool {
+    crate::table_definition::models::map_field_type(field_type)
+        .is_ok_and(|kind| kind.starts_with("NUMERIC"))
 }

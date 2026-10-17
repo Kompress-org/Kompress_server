@@ -861,31 +861,34 @@ async fn rebuild_profile(
 }
 
 async fn log_search_index_outbox_health(pool: &PgPool) -> anyhow::Result<()> {
-    let (depth, retrying, max_attempts, oldest_age_seconds) =
-        sqlx::query_as::<_, (i64, i64, i32, i64)>(
-            r#"SELECT COUNT(*)::BIGINT,
-                      COUNT(*) FILTER (WHERE attempts > 0)::BIGINT,
-                      COALESCE(MAX(attempts), 0)::INTEGER,
-                      COALESCE(
-                          EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - MIN(created_at)))::BIGINT,
-                          0
-                      )
-               FROM search_index_outbox"#,
-        )
-        .fetch_one(pool)
-        .await?;
+    let (depth, retrying, max_attempts, now, oldest) = sqlx::query_as::<
+        _,
+        (i64, i64, i32, jiff_sqlx::Timestamp, Option<jiff_sqlx::Timestamp>),
+    >(
+        r#"SELECT COUNT(*)::BIGINT,
+                  COUNT(*) FILTER (WHERE attempts > 0)::BIGINT,
+                  COALESCE(MAX(attempts), 0)::INTEGER,
+                  CURRENT_TIMESTAMP,
+                  MIN(created_at)
+           FROM search_index_outbox"#,
+    )
+    .fetch_one(pool)
+    .await?;
+    let oldest_age = oldest
+        .map(|oldest| now.to_jiff().duration_since(oldest.to_jiff()))
+        .unwrap_or_default();
     if retrying > 0 {
         warn!(
             depth,
             retrying,
             max_attempts,
-            oldest_age_seconds,
+            %oldest_age,
             "Search-index outbox contains retrying jobs; search results may omit recent rows"
         );
     } else if depth > 0 {
         info!(
             depth,
-            oldest_age_seconds, "Search-index outbox has pending work"
+            %oldest_age, "Search-index outbox has pending work"
         );
     }
     Ok(())

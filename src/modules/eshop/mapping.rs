@@ -12,7 +12,6 @@ use common::proto::komp_ac::{
     tables_data::{GetTableDataRequest, PostTableDataRequest, PutTableDataRequest},
 };
 use prost_types::{Value, value::Kind};
-use rust_decimal::{Decimal, prelude::ToPrimitive};
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
@@ -289,7 +288,8 @@ impl Mapping {
                         api::Conversion::Direct if field.kind == model::FieldKind::Timestamp => value.parse::<jiff::Timestamp>()
                             .map_err(|_| Status::data_loss("Invalid shop timestamp"))?.to_zoned(jiff::tz::TimeZone::UTC).datetime().to_string(),
                         api::Conversion::Direct => value.clone(),
-                        api::Conversion::EurCents => Decimal::from_i128_with_scale(value.parse::<i64>().map_err(crate::error::internal)? as i128, 2).to_string(),
+                        api::Conversion::EurCents => crate::column_types::money::IsoMoney::from_minor_units(value.parse::<i64>().map_err(crate::error::internal)?, rusty_money::iso::EUR)
+                            .map_err(crate::error::internal)?.amount().to_string(),
                         api::Conversion::RecordLink => sqlx::query_scalar::<_, i64>("SELECT row_id FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND shop_key = $3 AND row_id IS NOT NULL")
                             .bind(self.schema).bind(field.reference.as_ref().unwrap()).bind(value).fetch_optional(db).await.map_err(crate::error::internal)?
                             .ok_or_else(|| Status::failed_precondition(format!("Receive linked {} record {} first", field.reference.as_ref().unwrap(), value)))?.to_string(),
@@ -404,19 +404,17 @@ fn to_cents(value: &str) -> Result<String, Status> {
             .map_err(|_| Status::invalid_argument("Invalid ERP money"))?,
         rusty_money::iso::EUR,
     );
-    let cents = money
-        .mul(Decimal::from(100))
-        .map_err(Status::out_of_range)?;
-    if !cents.amount().fract().is_zero() || money.is_negative() {
-        return Err(Status::invalid_argument(
-            "Shop prices must be nonnegative exact EUR cents",
-        ));
+    let invalid = || Status::invalid_argument("Shop prices must be nonnegative exact EUR cents");
+    if money.is_negative() {
+        return Err(invalid());
     }
-    Ok(cents
-        .amount()
-        .to_i64()
-        .ok_or_else(|| Status::out_of_range("Price exceeds shop range"))?
-        .to_string())
+    match money.to_minor_units() {
+        Ok(cents) => Ok(cents.to_string()),
+        Err(rusty_money::MoneyError::Overflow) => {
+            Err(Status::out_of_range("Price exceeds shop range"))
+        }
+        Err(_) => Err(invalid()),
+    }
 }
 
 #[cfg(test)]

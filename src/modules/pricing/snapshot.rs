@@ -67,7 +67,7 @@ impl RevisionSnapshot {
                     customer: entry.customer,
                     minimum_quantity: parse_decimal_exact(&entry.minimum_quantity)
                         .map_err(Status::data_loss)?,
-                    unit_price: money_from_strings(self.currency.clone(), entry.unit_price.clone())
+                    unit_price: money_from_strings(&self.currency, &entry.unit_price)
                         .map_err(Status::data_loss)?,
                     validity: validity(&entry.valid_from, &entry.valid_until)?,
                 })
