@@ -1,3 +1,4 @@
+mod configuration;
 #[cfg(test)]
 mod e2e_tests;
 pub mod grpc;
@@ -5,13 +6,15 @@ mod mapping;
 mod model;
 mod storage;
 mod sync;
+mod tables;
 mod transport;
 pub mod worker;
 
 use crate::capabilities::contracts::{
-    Capability, ColumnRestrictions, ModuleContext, RowContext, RowPhase,
+    Capability, ColumnRestrictions, IntrinsicOptions, ModuleContext, RowContext, RowPhase,
 };
 use crate::catalog::module_tables::exposure::ExposedTable;
+use crate::column_types::registry::ColumnTypeSpec;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
@@ -36,23 +39,39 @@ impl Capability for EshopCapability {
         Some(sqlx::migrate!("./migrations/modules/eshop"))
     }
     fn tables(&self) -> Vec<ExposedTable> {
-        vec![
-            ExposedTable::shared("eshop_connections")
-                .columns(["endpoint", "instance_id", "cursor"])
-                .display_by("endpoint"),
-            ExposedTable::shared("eshop_bindings")
-                .columns(["resource", "table_id", "fields"])
-                .display_by("resource"),
-            ExposedTable::shared("eshop_records")
-                .columns([
-                    "resource",
-                    "shop_key",
-                    "table_id",
-                    "row_id",
-                    "shop_revision",
-                ])
-                .display_by("shop_key"),
-        ]
+        tables::declarations()
+    }
+    fn reserved_tables(&self) -> &'static [&'static str] {
+        tables::ALL
+    }
+    fn row_write_tables(&self) -> &'static [&'static str] {
+        tables::EDITABLE
+    }
+    fn column_types(&self) -> &'static [ColumnTypeSpec] {
+        tables::COLUMN_TYPES
+    }
+    fn storage_type(&self, field_type: &str) -> Option<&'static str> {
+        tables::storage_type(field_type)
+    }
+    fn validation_type(&self, field_type: &str) -> Option<&'static str> {
+        tables::storage_type(field_type)
+    }
+    fn intrinsic_options(&self, field_type: &str) -> Option<IntrinsicOptions> {
+        tables::intrinsic_options(field_type)
+    }
+    fn storage_error(&self, error: &sqlx::Error, _state: Option<&()>) -> Option<Status> {
+        let error = error.as_database_error()?;
+        if error.code().as_deref() != Some("23505") {
+            return None;
+        }
+        let message = match error.constraint()? {
+            "eshop_binding_resource" => "This shop resource is already bound",
+            "eshop_binding_table" => "This ERP table is already bound to a shop resource",
+            "eshop_binding_field_name" => "This shop field is already mapped in the binding",
+            "eshop_binding_field_column" => "This ERP column is already mapped in the binding",
+            _ => return None,
+        };
+        Some(Status::already_exists(message))
     }
     async fn activate(
         &self,
@@ -66,7 +85,8 @@ impl Capability for EshopCapability {
         }
         Ok(())
     }
-    /// A saved row bound to the shop is marked for sending in the same
+    /// Binding and field rows are checked against the shop's manifest. A
+    /// saved row bound to the shop is marked for sending in the same
     /// transaction; the background sender is notified when it commits. The
     /// save itself never waits for the shop.
     async fn row(
@@ -75,6 +95,7 @@ impl Capability for EshopCapability {
         phase: RowPhase,
         context: &RowContext<'_, ()>,
     ) -> Result<Option<()>, Status> {
+        configuration::row(tx, phase, context).await?;
         if phase != RowPhase::AfterWrite {
             return Ok(None);
         }
@@ -82,7 +103,7 @@ impl Capability for EshopCapability {
             return Ok(None);
         };
         let resource: Option<String> = sqlx::query_scalar(
-            "SELECT resource FROM eshop_bindings WHERE schema_id = $1 AND table_id = $2",
+            "SELECT resource FROM eshop_bindings WHERE schema_id = $1 AND table_id = $2 AND enabled AND NOT deleted",
         )
         .bind(context.table.schema_id)
         .bind(context.table.table_definition_id)
@@ -108,26 +129,26 @@ impl Capability for EshopCapability {
         connection: &mut sqlx::PgConnection,
         table: i64,
     ) -> Result<Vec<(i64, ColumnRestrictions)>, Status> {
-        let fields: Vec<serde_json::Value> =
-            sqlx::query_scalar("SELECT fields FROM eshop_bindings WHERE table_id = $1")
-                .bind(table)
-                .fetch_all(connection)
-                .await
-                .map_err(crate::error::internal)?;
-        let mut restrictions = Vec::new();
-        for fields in fields {
-            let fields: Vec<common::proto::komp_ac::eshop::FieldBinding> =
-                serde_json::from_value(fields).map_err(crate::error::internal)?;
-            for field in fields {
-                restrictions.push((
-                    model::number(&field.column_id)?,
+        let columns: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT f.column_id FROM eshop_binding_fields f JOIN eshop_bindings b ON b.id = f.binding_id
+             WHERE b.table_id = $1 AND NOT f.deleted AND NOT b.deleted",
+        )
+        .bind(table)
+        .fetch_all(connection)
+        .await
+        .map_err(crate::error::internal)?;
+        let restrictions = columns
+            .into_iter()
+            .map(|column| {
+                (
+                    column,
                     ColumnRestrictions {
                         remove_error: Some("This column is used by an eshop binding"),
                         ..Default::default()
                     },
-                ));
-            }
-        }
+                )
+            })
+            .collect();
         Ok(restrictions)
     }
 }

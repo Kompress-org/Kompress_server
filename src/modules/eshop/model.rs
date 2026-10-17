@@ -39,6 +39,55 @@ pub(super) struct Manifest {
     pub resources: Vec<Resource>,
 }
 
+/// How a shop field value becomes an ERP column value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Conversion {
+    Direct,
+    EurCents,
+    RecordLink,
+}
+
+impl Conversion {
+    pub const VALUES: &'static [&'static str] = &["direct", "eur_cents", "record_link"];
+
+    pub fn parse(value: &str) -> Result<Self, Status> {
+        match value {
+            "direct" => Ok(Self::Direct),
+            "eur_cents" => Ok(Self::EurCents),
+            "record_link" => Ok(Self::RecordLink),
+            _ => Err(Status::invalid_argument(
+                "Choose a field conversion: direct, eur_cents or record_link",
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::EurCents => "eur_cents",
+            Self::RecordLink => "record_link",
+        }
+    }
+}
+
+/// One `eshop_binding_fields` row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct FieldBinding {
+    pub field: String,
+    pub column_id: i64,
+    pub conversion: Conversion,
+}
+
+/// One `eshop_bindings` row with its live field rows.
+#[derive(Clone, Debug)]
+pub(super) struct Binding {
+    pub id: i64,
+    pub resource: String,
+    pub table_id: i64,
+    pub enabled: bool,
+    pub fields: Vec<FieldBinding>,
+}
+
 /// A shop record as the shop holds it now.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Record {

@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use super::{
-    mapping::Mapping,
-    model::{self, Manifest},
+    model::{self, Conversion, FieldBinding, Manifest},
     storage, sync,
     transport::{Reply, Shop},
     worker::SyncWorker,
@@ -64,13 +63,13 @@ pub(super) async fn starter_tables(
         let mut conversions = std::collections::HashMap::new();
         let mut columns = Vec::new();
         for field in &resource.fields {
-            let mut conversion = api::Conversion::Direct;
+            let mut conversion = Conversion::Direct;
             let mut currency = String::new();
             let field_type = if resource.name == MOVEMENTS && field.name == "delta" {
                 // Scripts calculate with int columns, not bigint.
                 "int".into()
             } else if field.name.ends_with("_cents") {
-                conversion = api::Conversion::EurCents;
+                conversion = Conversion::EurCents;
                 currency = "EUR".into();
                 "money".into()
             } else if let Some(target) = field
@@ -84,13 +83,10 @@ pub(super) async fn starter_tables(
                     .ok_or_else(|| {
                         Status::failed_precondition(format!("Create or bind {target} first"))
                     })?;
-                let target_name = crate::catalog::shared::table_source::load(
-                    db,
-                    model::number(&binding.table_id)?,
-                )
-                .await?
-                .relation;
-                conversion = api::Conversion::RecordLink;
+                let target_name = crate::catalog::shared::table_source::load(db, binding.table_id)
+                    .await?
+                    .relation;
+                conversion = Conversion::RecordLink;
                 format!("link({target_name})")
             } else {
                 match field.kind {
@@ -142,28 +138,25 @@ pub(super) async fn starter_tables(
             crate::catalog::shared::column_mapping::load_table_column_mappings(db, table, &[])
                 .await
                 .map_err(crate::error::internal)?;
-        let binding = api::Binding {
-            resource: resource.name.clone(),
-            table_id: table.to_string(),
-            revision: "0".into(),
-            fields: resource
-                .fields
-                .iter()
-                .map(|field| {
-                    Ok(api::FieldBinding {
-                        field: field.name.clone(),
-                        column_id: columns
-                            .iter()
-                            .find(|c| c.display_name == format!("shop_{}", field.name))
-                            .ok_or_else(|| Status::data_loss("Created table is missing a column"))?
-                            .id
-                            .to_string(),
-                        conversion: conversions[&field.name] as i32,
-                    })
+        let fields = resource
+            .fields
+            .iter()
+            .map(|field| {
+                Ok(FieldBinding {
+                    field: field.name.clone(),
+                    column_id: columns
+                        .iter()
+                        .find(|c| c.display_name == format!("shop_{}", field.name))
+                        .ok_or_else(|| Status::data_loss("Created table is missing a column"))?
+                        .id,
+                    conversion: conversions[&field.name],
                 })
-                .collect::<Result<Vec<_>, Status>>()?,
-        };
-        storage::save_binding(db, connection.schema, &binding).await?;
+            })
+            .collect::<Result<Vec<_>, Status>>()?;
+        let mut tx = db.begin().await.map_err(crate::error::internal)?;
+        storage::insert_binding(&mut tx, connection.schema, &resource.name, table, &fields)
+            .await?;
+        tx.commit().await.map_err(crate::error::internal)?;
         if resource.name == MOVEMENTS {
             crate::table_script::post_table_script(
                 db,
@@ -176,7 +169,7 @@ pub(super) async fn starter_tables(
             )
             .await?;
         }
-        bindings.push(binding);
+        bindings = storage::bindings(db, connection.schema).await?;
     }
     Ok(())
 }
@@ -255,10 +248,17 @@ impl EshopService {
         result.bindings = storage::bindings(&self.db_pool, schema)
             .await?
             .into_iter()
+            .map(|b| api::Binding {
+                id: b.id.to_string(),
+                resource: b.resource,
+                table_id: b.table_id.to_string(),
+                enabled: b.enabled,
+                field_count: b.fields.len() as i32,
+            })
             .filter(|b| result.tables.iter().any(|t| t.id == b.table_id))
             .collect();
         let conflicts = sqlx::query("SELECT i.id, i.resource, i.shop_key, i.shop_revision, i.explanation, i.conflict_fields, b.table_id, r.row_id
-            FROM eshop_inbox i LEFT JOIN eshop_bindings b ON b.schema_id = i.schema_id AND b.resource = i.resource
+            FROM eshop_inbox i LEFT JOIN eshop_bindings b ON b.schema_id = i.schema_id AND b.resource = i.resource AND NOT b.deleted
             LEFT JOIN eshop_records r ON r.schema_id = i.schema_id AND r.resource = i.resource AND r.shop_key = i.shop_key
             WHERE i.schema_id = $1 AND i.state <> 'applied' AND i.explanation IS NOT NULL ORDER BY i.id LIMIT 200")
             .bind(schema).fetch_all(&self.db_pool).await.map_err(crate::error::internal)?;
@@ -513,60 +513,6 @@ impl Eshop for EshopService {
         ))
     }
 
-    async fn save_binding(
-        &self,
-        request: Request<api::SaveBindingRequest>,
-    ) -> Result<Response<api::Workspace>, Status> {
-        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
-        let role = rbac::role_of(&self.db_pool, &request).await?;
-        let input = request.into_inner();
-        let connection = storage::connection(&self.db_pool, &input.profile_name).await?;
-        let _lock = sync::lock(&self.db_pool, connection.schema).await?;
-        let binding = input
-            .binding
-            .ok_or_else(|| Status::invalid_argument("Missing eshop binding"))?;
-        let resource = connection
-            .manifest
-            .resources
-            .iter()
-            .find(|r| r.name == binding.resource)
-            .ok_or_else(|| Status::invalid_argument("Unknown shop resource"))?;
-        let mut permissions = self
-            .db_pool
-            .acquire()
-            .await
-            .map_err(crate::error::internal)?;
-        rbac::authorize_catalogue_on(
-            &mut permissions,
-            &role,
-            model::number(&binding.table_id)?,
-            action::READ,
-        )
-        .await?;
-        drop(permissions);
-        Mapping::load(&self.db_pool, connection.schema, resource, binding.clone()).await?;
-        let existing = storage::bindings(&self.db_pool, connection.schema)
-            .await?
-            .into_iter()
-            .find(|b| b.resource == binding.resource);
-        if existing
-            .as_ref()
-            .is_some_and(|b| b.table_id != binding.table_id || b.fields != binding.fields)
-        {
-            let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM eshop_records WHERE schema_id = $1 AND resource = $2)")
-                .bind(connection.schema).bind(&binding.resource).fetch_one(&self.db_pool).await.map_err(crate::error::internal)?;
-            if used {
-                return Err(Status::failed_precondition(
-                    "A synchronized binding cannot be remapped without reconciling its existing records",
-                ));
-            }
-        }
-        storage::save_binding(&self.db_pool, connection.schema, &binding).await?;
-        Ok(Response::new(
-            self.workspace(&input.profile_name, &role).await?,
-        ))
-    }
-
     async fn create_tables(
         &self,
         request: Request<api::WorkspaceRequest>,
@@ -606,7 +552,7 @@ impl Eshop for EshopService {
         let input = request.into_inner();
         let schema = storage::scope(&self.db_pool, &input.profile_name).await?;
         let bound: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM eshop_bindings b JOIN table_definitions t ON t.id = b.table_id
-            WHERE b.schema_id = $1 AND t.table_name = $2 AND NOT t.deleted)")
+            WHERE b.schema_id = $1 AND b.enabled AND NOT b.deleted AND t.table_name = $2 AND NOT t.deleted)")
             .bind(schema).bind(&input.table_name).fetch_one(&self.db_pool).await.map_err(crate::error::internal)?;
         if !bound {
             return Ok(Response::new(api::RefreshTableResult {
@@ -634,7 +580,7 @@ impl Eshop for EshopService {
         let input = request.into_inner();
         let connection = storage::connection(&self.db_pool, &input.profile_name).await?;
         let binding = storage::binding(&self.db_pool, connection.schema, &input.resource).await?;
-        let table_id = model::number(&binding.table_id)?;
+        let table_id = binding.table_id;
         let mut permissions = self
             .db_pool
             .acquire()
@@ -699,7 +645,7 @@ impl Eshop for EshopService {
             serde_json::from_value(row.try_get("payload").map_err(crate::error::internal)?)
                 .map_err(crate::error::internal)?;
         let binding = storage::binding(&self.db_pool, connection.schema, &change.resource).await?;
-        let table_id = model::number(&binding.table_id)?;
+        let table_id = binding.table_id;
         let mut permissions = self
             .db_pool
             .acquire()
@@ -820,7 +766,7 @@ impl Eshop for EshopService {
         rbac::authorize_catalogue_on(
             &mut permissions,
             &role,
-            model::number(&binding.table_id)?,
+            binding.table_id,
             action::UPDATE,
         )
         .await?;
@@ -855,7 +801,7 @@ impl Eshop for EshopService {
         rbac::authorize_catalogue_on(
             &mut permissions,
             &role,
-            model::number(&binding.table_id)?,
+            binding.table_id,
             action::UPDATE,
         )
         .await?;

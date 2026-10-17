@@ -175,7 +175,7 @@ async fn apply_pending(
     let mut received = 0;
     for _ in 0..3 {
         let rows = sqlx::query("SELECT i.id, i.resource, i.payload FROM eshop_inbox i WHERE i.schema_id = $1 AND i.state = 'pending'
-            AND EXISTS (SELECT 1 FROM eshop_bindings b WHERE b.schema_id = i.schema_id AND b.resource = i.resource)
+            AND EXISTS (SELECT 1 FROM eshop_bindings b WHERE b.schema_id = i.schema_id AND b.resource = i.resource AND b.enabled AND NOT b.deleted)
             ORDER BY i.id LIMIT 500")
             .bind(connection.schema).fetch_all(db).await.map_err(crate::error::internal)?;
         let mut events = rows
@@ -356,7 +356,7 @@ pub(super) async fn apply_event(
     use_shop: bool,
 ) -> Result<bool, Status> {
     let map = mapping(db, connection, &change.resource).await?;
-    let table_id = model::number(&map.binding.table_id)?;
+    let table_id = map.binding.table_id;
     authorize(db, role, table_id, action::READ).await?;
     let record = sqlx::query("SELECT row_id, shop_revision, baseline FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND shop_key = $3")
         .bind(connection.schema).bind(&change.resource).bind(&change.key).fetch_optional(db).await.map_err(crate::error::internal)?;
@@ -687,7 +687,7 @@ async fn store_record(
     sqlx::query("INSERT INTO eshop_records (schema_id, resource, shop_key, table_id, row_id, shop_revision, baseline, erp_revision)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (schema_id, table_id, row_id) DO UPDATE
         SET shop_key = EXCLUDED.shop_key, shop_revision = EXCLUDED.shop_revision, baseline = EXCLUDED.baseline, erp_revision = EXCLUDED.erp_revision")
-        .bind(connection.schema).bind(&map.resource.name).bind(&record.key).bind(model::number(&map.binding.table_id)?).bind(row_id)
+        .bind(connection.schema).bind(&map.resource.name).bind(&record.key).bind(map.binding.table_id).bind(row_id)
         .bind(model::number(&record.version)?).bind(serde_json::to_value(map.normalize(&record.data)?).map_err(crate::error::internal)?).bind(erp_revision)
         .execute(db).await.map_err(crate::error::internal)?;
     Ok(())
@@ -726,7 +726,7 @@ async fn send_row(
     actor: Option<Uuid>,
 ) -> Result<bool, Status> {
     let map = mapping(db, connection, resource).await?;
-    if model::number(&map.binding.table_id)? != table_id {
+    if map.binding.table_id != table_id {
         sqlx::query("DELETE FROM eshop_outbox WHERE id = $1")
             .bind(id)
             .execute(db)
@@ -806,9 +806,7 @@ async fn prepare(
     id: i64,
     row_id: i64,
 ) -> Result<Option<(Uuid, serde_json::Value, i64)>, Status> {
-    let source =
-        crate::catalog::shared::table_source::load(db, model::number(&map.binding.table_id)?)
-            .await?;
+    let source = crate::catalog::shared::table_source::load(db, map.binding.table_id).await?;
     let state = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT deleted, row_revision FROM {} WHERE id = $1",
         source.read_sql()

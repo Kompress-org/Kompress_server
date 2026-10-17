@@ -1,8 +1,7 @@
 use super::{
-    model::{self, Manifest},
+    model::{Binding, Conversion, FieldBinding, Manifest},
     transport::Shop,
 };
-use common::proto::komp_ac::eshop as api;
 use sqlx::{PgPool, Row};
 use tonic::Status;
 
@@ -52,46 +51,77 @@ pub(super) async fn connection(pool: &PgPool, profile: &str) -> Result<Connectio
     })
 }
 
-pub(super) async fn bindings(pool: &PgPool, schema: i64) -> Result<Vec<api::Binding>, Status> {
-    sqlx::query("SELECT resource, table_id, fields, row_revision FROM eshop_bindings WHERE schema_id = $1 ORDER BY id")
-        .bind(schema).fetch_all(pool).await.map_err(crate::error::internal)?.into_iter().map(|row| {
-            Ok(api::Binding { resource: row.try_get("resource").map_err(crate::error::internal)?,
-                table_id: row.try_get::<i64, _>("table_id").map_err(crate::error::internal)?.to_string(),
-                fields: serde_json::from_value(row.try_get("fields").map_err(crate::error::internal)?).map_err(crate::error::internal)?,
-                revision: row.try_get::<i64, _>("row_revision").map_err(crate::error::internal)?.to_string() })
-        }).collect()
+/// Live bindings of a profile with their live field rows, enabled or not.
+pub(super) async fn bindings(
+    executor: impl sqlx::PgExecutor<'_>,
+    schema: i64,
+) -> Result<Vec<Binding>, Status> {
+    let rows = sqlx::query("SELECT b.id, b.resource, b.table_id, b.enabled, f.field, f.column_id, f.conversion
+        FROM eshop_bindings b LEFT JOIN eshop_binding_fields f ON f.binding_id = b.id AND f.deleted = FALSE
+        WHERE b.schema_id = $1 AND b.deleted = FALSE ORDER BY b.id, f.id")
+        .bind(schema).fetch_all(executor).await.map_err(crate::error::internal)?;
+    let mut bindings: Vec<Binding> = Vec::new();
+    for row in rows {
+        let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
+        if bindings.last().is_none_or(|b| b.id != id) {
+            bindings.push(Binding {
+                id,
+                resource: row.try_get("resource").map_err(crate::error::internal)?,
+                table_id: row.try_get("table_id").map_err(crate::error::internal)?,
+                enabled: row.try_get("enabled").map_err(crate::error::internal)?,
+                fields: Vec::new(),
+            });
+        }
+        let Some(field) = row
+            .try_get::<Option<String>, _>("field")
+            .map_err(crate::error::internal)?
+        else {
+            continue;
+        };
+        let binding = bindings.last_mut().expect("binding pushed above");
+        binding.fields.push(FieldBinding {
+            field,
+            column_id: row.try_get("column_id").map_err(crate::error::internal)?,
+            conversion: Conversion::parse(
+                &row.try_get::<String, _>("conversion")
+                    .map_err(crate::error::internal)?,
+            )?,
+        });
+    }
+    Ok(bindings)
 }
 
+/// The enabled binding the exchange uses for a resource.
 pub(super) async fn binding(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     schema: i64,
     resource: &str,
-) -> Result<api::Binding, Status> {
-    bindings(pool, schema)
+) -> Result<Binding, Status> {
+    bindings(executor, schema)
         .await?
         .into_iter()
-        .find(|b| b.resource == resource)
-        .ok_or_else(|| Status::failed_precondition(format!("Bind an ERP table for {resource}")))
+        .find(|b| b.resource == resource && b.enabled)
+        .ok_or_else(|| {
+            Status::failed_precondition(format!("Bind and enable an ERP table for {resource}"))
+        })
 }
 
-pub(super) async fn save_binding(
-    pool: &PgPool,
+/// Insert an enabled binding with its field rows, as the starter tables do.
+/// Direct writes skip the catalog checks; the caller supplies a valid mapping.
+pub(super) async fn insert_binding(
+    connection: &mut sqlx::PgConnection,
     schema: i64,
-    binding: &api::Binding,
+    resource: &str,
+    table_id: i64,
+    fields: &[FieldBinding],
 ) -> Result<(), Status> {
-    let revision = model::number(&binding.revision)?;
-    let fields = serde_json::to_value(&binding.fields).map_err(crate::error::internal)?;
-    let result = if revision == 0 {
-        sqlx::query("INSERT INTO eshop_bindings (schema_id, resource, table_id, fields) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING")
-            .bind(schema).bind(&binding.resource).bind(model::number(&binding.table_id)?).bind(fields)
-            .execute(pool).await.map_err(crate::error::internal)?
-    } else {
-        sqlx::query("UPDATE eshop_bindings SET table_id = $3, fields = $4, row_revision = row_revision + 1 WHERE schema_id = $1 AND resource = $2 AND row_revision = $5")
-            .bind(schema).bind(&binding.resource).bind(model::number(&binding.table_id)?).bind(fields).bind(revision)
-            .execute(pool).await.map_err(crate::error::internal)?
-    };
-    if result.rows_affected() != 1 {
-        return Err(Status::aborted("Eshop binding changed; reload it"));
+    let id: i64 = sqlx::query_scalar("INSERT INTO eshop_bindings (schema_id, resource, table_id, enabled) VALUES ($1, $2, $3, TRUE) RETURNING id")
+        .bind(schema).bind(resource).bind(table_id)
+        .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    for field in fields {
+        sqlx::query("INSERT INTO eshop_binding_fields (schema_id, binding_id, field, column_id, conversion) VALUES ($1, $2, $3, $4, $5)")
+            .bind(schema).bind(id).bind(&field.field).bind(field.column_id).bind(field.conversion.as_str())
+            .execute(&mut *connection).await.map_err(crate::error::internal)?;
     }
     Ok(())
 }

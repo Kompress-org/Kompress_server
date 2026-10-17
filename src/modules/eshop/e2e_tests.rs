@@ -31,7 +31,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    model::{Manifest, Record},
+    model::{Conversion, FieldBinding, Manifest, Record},
     storage, sync,
     transport::{Reply, Shop},
 };
@@ -511,105 +511,98 @@ async fn exchange(pool: sqlx::PgPool) {
         table_definition_id: movements, target_column: "Posted".into(), description: String::new(),
         script: format!(r#"(if (>= {quantity} 0) (quantity-add "Variant" "Stock" {quantity}) (quantity-subtract "Variant" "Stock" (abs {quantity})))"#),
     }).await.unwrap();
-    let field = |field: &str, column: String, conversion: api::Conversion| api::FieldBinding {
+    let field = |field: &str, column: String, conversion: Conversion| FieldBinding {
         field: field.into(),
-        column_id: column,
-        conversion: conversion as i32,
+        column_id: column.parse().unwrap(),
+        conversion,
     };
-    storage::save_binding(
-        &pool,
+    let mut connection = pool.acquire().await.unwrap();
+    storage::insert_binding(
+        &mut connection,
         schema,
-        &api::Binding {
-            resource: "products".into(),
-            table_id: products.to_string(),
-            revision: "0".into(),
-            fields: vec![
-                field(
-                    "name",
-                    column_id(&db, products, "Name").await,
-                    api::Conversion::Direct,
-                ),
-                field(
-                    "slug",
-                    column_id(&db, products, "Slug").await,
-                    api::Conversion::Direct,
-                ),
-                field(
-                    "published",
-                    column_id(&db, products, "Published").await,
-                    api::Conversion::Direct,
-                ),
-            ],
-        },
+        "products",
+        products,
+        &[
+            field(
+                "name",
+                column_id(&db, products, "Name").await,
+                Conversion::Direct,
+            ),
+            field(
+                "slug",
+                column_id(&db, products, "Slug").await,
+                Conversion::Direct,
+            ),
+            field(
+                "published",
+                column_id(&db, products, "Published").await,
+                Conversion::Direct,
+            ),
+        ],
     )
     .await
     .unwrap();
-    storage::save_binding(
-        &pool,
+    storage::insert_binding(
+        &mut connection,
         schema,
-        &api::Binding {
-            resource: "product_variants".into(),
-            table_id: variants.to_string(),
-            revision: "0".into(),
-            fields: vec![
-                field(
-                    "product_id",
-                    column_id(&db, variants, "Product").await,
-                    api::Conversion::RecordLink,
-                ),
-                field(
-                    "label",
-                    column_id(&db, variants, "Label").await,
-                    api::Conversion::Direct,
-                ),
-                field(
-                    "price_cents",
-                    column_id(&db, variants, "Price").await,
-                    api::Conversion::EurCents,
-                ),
-                field(
-                    "stock",
-                    column_id(&db, variants, "Shop stock").await,
-                    api::Conversion::Direct,
-                ),
-            ],
-        },
+        "product_variants",
+        variants,
+        &[
+            field(
+                "product_id",
+                column_id(&db, variants, "Product").await,
+                Conversion::RecordLink,
+            ),
+            field(
+                "label",
+                column_id(&db, variants, "Label").await,
+                Conversion::Direct,
+            ),
+            field(
+                "price_cents",
+                column_id(&db, variants, "Price").await,
+                Conversion::EurCents,
+            ),
+            field(
+                "stock",
+                column_id(&db, variants, "Shop stock").await,
+                Conversion::Direct,
+            ),
+        ],
     )
     .await
     .unwrap();
-    storage::save_binding(
-        &pool,
+    storage::insert_binding(
+        &mut connection,
         schema,
-        &api::Binding {
-            resource: "stock_movements".into(),
-            table_id: movements.to_string(),
-            revision: "0".into(),
-            fields: vec![
-                field(
-                    "variant_id",
-                    column_id(&db, movements, "Variant").await,
-                    api::Conversion::RecordLink,
-                ),
-                field(
-                    "delta",
-                    column_id(&db, movements, "Quantity").await,
-                    api::Conversion::Direct,
-                ),
-                field(
-                    "source",
-                    column_id(&db, movements, "Reason").await,
-                    api::Conversion::Direct,
-                ),
-                field(
-                    "reference",
-                    column_id(&db, movements, "Reference").await,
-                    api::Conversion::Direct,
-                ),
-            ],
-        },
+        "stock_movements",
+        movements,
+        &[
+            field(
+                "variant_id",
+                column_id(&db, movements, "Variant").await,
+                Conversion::RecordLink,
+            ),
+            field(
+                "delta",
+                column_id(&db, movements, "Quantity").await,
+                Conversion::Direct,
+            ),
+            field(
+                "source",
+                column_id(&db, movements, "Reason").await,
+                Conversion::Direct,
+            ),
+            field(
+                "reference",
+                column_id(&db, movements, "Reference").await,
+                Conversion::Direct,
+            ),
+        ],
     )
     .await
     .unwrap();
+    drop(connection);
 
     // 1. A product made on the website reaches the ERP, with its stock history.
     let slug = format!("e2e-{}", Uuid::new_v4().simple());
