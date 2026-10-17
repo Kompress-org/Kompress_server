@@ -485,7 +485,7 @@ async fn transaction_selection_blocks_configuration_changes_until_completion(poo
 }
 
 #[sqlx::test(migrations = false)]
-async fn conversion_module_can_be_disabled_without_removing_its_settings(pool: sqlx::PgPool) {
+async fn conversion_module_cannot_be_disabled_while_currency_sources_remain(pool: sqlx::PgPool) {
     setup(&pool).await;
     let db = DatabaseContext::new(pool.clone());
     let installed: bool =
@@ -510,23 +510,35 @@ async fn conversion_module_can_be_disabled_without_removing_its_settings(pool: s
     .unwrap();
     assert!(installed);
     sqlx::query(
-        "INSERT INTO profile_enabled_rate_sources (schema_id, source_id) VALUES (2, 'ecb')",
+        "INSERT INTO currency_rate_sources (schema_id, foreign_currency, source_id, is_default)
+        VALUES (2, 'USD', 'ecb', TRUE)",
     )
     .execute(&pool)
     .await
     .unwrap();
+    assert_eq!(
+        set_configuration(&db, request("first", &[]))
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::FailedPrecondition
+    );
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM currency_rate_sources WHERE schema_id = 2")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(count, 1);
+    sqlx::query("DELETE FROM currency_rate_sources WHERE schema_id = 2")
+        .execute(&pool)
+        .await
+        .unwrap();
     set_configuration(&db, request("first", &[])).await.unwrap();
     let selected = for_profile(&pool, "first").await.unwrap();
     assert_eq!(
         selected.currency_conversion().err().unwrap().code(),
         tonic::Code::FailedPrecondition
     );
-    let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM profile_enabled_rate_sources WHERE schema_id = 2")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(count, 1);
     let migrations: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM public._sqlx_migrations_exchange_rates")
             .fetch_one(&pool)
@@ -1468,9 +1480,11 @@ async fn blueprint_module_operations_restore_rates_and_reject_stale_plans(pool: 
     let mut configuration = request("first", &["accounting", "exchange_rates"]);
     configuration.accounting_currency = "EUR".into();
     set_configuration(&db, configuration).await.unwrap();
-    crate::modules::exchange_rates::application::settings::add_currency_source(
-        &pool, "first", "USD", "ecb", true,
+    sqlx::query(
+        "INSERT INTO currency_rate_sources (schema_id, foreign_currency, source_id, is_default)
+        SELECT id, 'USD', 'ecb', TRUE FROM schemas WHERE name = 'first'",
     )
+    .execute(&pool)
     .await
     .unwrap();
     crate::table_definition::post_table_definition(
@@ -1650,7 +1664,7 @@ async fn blueprint_module_operations_restore_rates_and_reject_stale_plans(pool: 
         .fetch_one(&pool).await.unwrap();
     assert!(coverage);
     let defaults: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM profile_foreign_currency_source_defaults defaults JOIN schemas profile ON profile.id = defaults.schema_id WHERE profile.name = 'imported' AND defaults.foreign_currency = 'USD' AND defaults.source_id = 'ecb'",
+        "SELECT COUNT(*) FROM currency_rate_sources defaults JOIN schemas profile ON profile.id = defaults.schema_id WHERE profile.name = 'imported' AND defaults.foreign_currency = 'USD' AND defaults.source_id = 'ecb' AND defaults.is_default AND defaults.deleted = FALSE",
     ).fetch_one(&pool).await.unwrap();
     assert_eq!(defaults, 1);
     let source: serde_json::Value = serde_json::from_str(

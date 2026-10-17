@@ -42,10 +42,18 @@ protocol selection. `rates/selection.rs` applies the conversion's basis date and
 selection rules. Their parsing, validation order, accepted inputs, and diagnostic
 messages are preserved from before the directory reorganization.
 
-`settings.rs` prepares and writes profile source configuration.
+`settings.rs` prepares profile source configuration for profile creation and
+blueprints. `currency_sources.rs` validates ordinary record writes to
+`currency_rate_sources`: the source must be registered and publish a direct quote
+for the profile's accounting currency, and every currency with active sources keeps
+exactly one default. The first source of a currency becomes its default, marking
+another source as default releases the previous one, and the default cannot be
+removed while other sources for its currency remain. Enabled sources are the
+distinct sources of active rows. Conversions store the source they used, so editing
+sources never changes recorded history.
 `settings_read.rs` resolves effective sources, checks currency coverage, and reads
 settings. Profile settings load currency sources and coverage in one batched query,
-preserving currency/source ordering and the latest default by history ID.
+preserving currency/source ordering.
 `profile.rs` handles copy and provisioning; `blueprint.rs` handles
 portable settings. `availability.rs` contains module availability checks.
 
@@ -59,15 +67,15 @@ request endpoints.
 
 | Category | Tables |
 | --- | --- |
-| Migration-backed editable exposure | `custom_exchange_rates`, shared storage scoped to each profile |
+| Migration-backed editable exposure | `custom_exchange_rates`, `currency_rate_sources`, shared storage scoped to each profile |
 | Shared migrations with profile-scoped, read-only catalog exposure | `currency_conversions`, `currency_conversion_metadata` |
 | Shared migrations with global read-only catalog exposure | `official_direct_rate_observations`, `exchange_rate_import_batches` |
-| Internal migrations only | `exchange_rate_coverage`, `profile_enabled_rate_sources`, `profile_foreign_currency_sources`, `profile_foreign_currency_source_defaults` |
+| Internal migrations only | `exchange_rate_coverage` |
 
 `application/tables.rs` declares the exposed columns. Startup registers the global
-library once; profile activation registers custom rates and the two conversion
-catalogs. All three tables store `schema_id`, and catalog sources filter on the
-owning profile. The custom-rate creation endpoint returns the registered catalog
+library once; profile activation registers custom rates, currency sources and the
+two conversion catalogs. All four tables store `schema_id`, and catalog sources
+filter on the owning profile. The custom-rate creation endpoint returns the registered catalog
 ID and reports `created: false` when it already exists. The conversion-to-metadata link resolves through the same profile's
 catalog and ordinary table permissions. Raw import payloads remain internal.
 

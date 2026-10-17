@@ -10,7 +10,7 @@ use sqlx::{ConnectOptions, PgPool};
 use tracing::instrument::WithSubscriber;
 use tracing_subscriber::prelude::*;
 
-use super::settings_read::{get_profile_settings, profile_currency};
+use super::settings_read::get_profile_settings;
 
 async fn setup(pool: &PgPool) {
     crate::db::MIGRATOR.run(pool).await.unwrap();
@@ -55,8 +55,9 @@ async fn settings_preserve_order_defaults_coverage_and_profile_isolation(pool: P
     let books = profile(&pool, "books", Some("EUR"), true).await;
     let other = profile(&pool, "other", Some("GBP"), true).await;
     sqlx::query(
-        "INSERT INTO profile_enabled_rate_sources (schema_id, source_id)
-         VALUES ($1, 'zulu'), ($1, 'unused'), ($1, 'alpha'), ($2, 'other')",
+        "INSERT INTO currency_rate_sources (schema_id, foreign_currency, source_id, is_default)
+         VALUES ($1, 'USD', 'zulu', TRUE), ($1, 'JPY', 'alpha', TRUE), ($1, 'USD', 'alpha', FALSE),
+                ($1, 'CHF', 'alpha', TRUE), ($2, 'USD', 'other', TRUE)",
     )
     .bind(books)
     .bind(other)
@@ -64,31 +65,9 @@ async fn settings_preserve_order_defaults_coverage_and_profile_isolation(pool: P
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO profile_foreign_currency_sources (schema_id, foreign_currency, source_id)
-         VALUES ($1, 'USD', 'zulu'), ($1, 'JPY', 'alpha'), ($1, 'USD', 'alpha'),
-                ($1, 'CHF', 'alpha'), ($2, 'USD', 'other')",
-    )
-    .bind(books)
-    .bind(other)
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO profile_foreign_currency_source_defaults
-             (schema_id, foreign_currency, source_id, selected_at)
-         VALUES ($1, 'USD', 'alpha', '2026-09-08T00:00:00Z'),
-                ($1, 'CHF', 'alpha', '2026-09-08T00:00:00Z'),
-                ($2, 'USD', 'other', '2026-09-08T00:00:00Z')",
-    )
-    .bind(books)
-    .bind(other)
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO profile_foreign_currency_source_defaults
-             (schema_id, foreign_currency, source_id, selected_at)
-         VALUES ($1, 'USD', 'zulu', '2026-01-01T00:00:00Z')",
+        "INSERT INTO currency_rate_sources
+             (schema_id, foreign_currency, source_id, is_default, deleted)
+         VALUES ($1, 'USD', 'removed', FALSE, TRUE), ($1, 'GBP', 'removed', TRUE, TRUE)",
     )
     .bind(books)
     .execute(&pool)
@@ -110,7 +89,7 @@ async fn settings_preserve_order_defaults_coverage_and_profile_isolation(pool: P
     let expected = ProfileExchangeRateSettings {
         profile_name: "books".into(),
         accounting_currency: "EUR".into(),
-        enabled_source_ids: vec!["alpha".into(), "unused".into(), "zulu".into()],
+        enabled_source_ids: vec!["alpha".into(), "zulu".into()],
         foreign_currencies: vec![
             ProfileForeignCurrency {
                 currency: "CHF".into(),
@@ -119,7 +98,7 @@ async fn settings_preserve_order_defaults_coverage_and_profile_isolation(pool: P
             },
             ProfileForeignCurrency {
                 currency: "JPY".into(),
-                default_source_id: String::new(),
+                default_source_id: "alpha".into(),
                 sources: vec![source("alpha", None)],
             },
             ProfileForeignCurrency {
@@ -136,18 +115,6 @@ async fn settings_preserve_order_defaults_coverage_and_profile_isolation(pool: P
         get_profile_settings(&pool, "books").await.unwrap(),
         expected
     );
-    assert_eq!(
-        profile_currency(&pool, "books", "USD").await.unwrap(),
-        expected.foreign_currencies[2]
-    );
-    assert_eq!(
-        profile_currency(&pool, "books", "CAD").await.unwrap(),
-        ProfileForeignCurrency {
-            currency: "CAD".into(),
-            default_source_id: String::new(),
-            sources: Vec::new(),
-        }
-    );
     let other = get_profile_settings(&pool, "other").await.unwrap();
     assert_eq!(other.accounting_currency, "GBP");
     assert_eq!(
@@ -163,26 +130,9 @@ async fn settings_preserve_order_defaults_coverage_and_profile_isolation(pool: P
 #[sqlx::test(migrations = false)]
 async fn settings_preserve_empty_profiles_and_error_precedence(pool: PgPool) {
     setup(&pool).await;
-    let empty = profile(&pool, "empty", Some("EUR"), true).await;
     profile(&pool, "no_sources", Some("EUR"), true).await;
     profile(&pool, "disabled", Some("EUR"), false).await;
     profile(&pool, "no_currency", None, true).await;
-    sqlx::query(
-        "INSERT INTO profile_enabled_rate_sources (schema_id, source_id) VALUES ($1, 'alpha')",
-    )
-    .bind(empty)
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        get_profile_settings(&pool, "empty").await.unwrap(),
-        ProfileExchangeRateSettings {
-            profile_name: "empty".into(),
-            accounting_currency: "EUR".into(),
-            enabled_source_ids: vec!["alpha".into()],
-            foreign_currencies: Vec::new(),
-        }
-    );
     assert_eq!(
         get_profile_settings(&pool, "no_sources").await.unwrap(),
         ProfileExchangeRateSettings {
@@ -252,7 +202,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CurrencyQueries {
         }
         let mut statement = Statement::default();
         event.record(&mut statement);
-        if statement.0.contains("profile_foreign_currency_sources") {
+        if statement.0.contains("currency_rate_sources") {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -263,15 +213,8 @@ async fn currency_query_count_is_constant_as_the_profile_grows(pool: PgPool) {
     setup(&pool).await;
     let books = profile(&pool, "books", Some("EUR"), true).await;
     sqlx::query(
-        "INSERT INTO profile_enabled_rate_sources (schema_id, source_id) VALUES ($1, 'alpha')",
-    )
-    .bind(books)
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO profile_foreign_currency_sources (schema_id, foreign_currency, source_id)
-         VALUES ($1, 'USD', 'alpha')",
+        "INSERT INTO currency_rate_sources (schema_id, foreign_currency, source_id, is_default)
+         VALUES ($1, 'USD', 'alpha', TRUE)",
     )
     .bind(books)
     .execute(&pool)
@@ -292,8 +235,8 @@ async fn currency_query_count_is_constant_as_the_profile_grows(pool: PgPool) {
     for expected_count in [1, 21] {
         if expected_count > 1 {
             sqlx::query(
-                "INSERT INTO profile_foreign_currency_sources (schema_id, foreign_currency, source_id)
-                 SELECT $1, currency, 'alpha' FROM unnest(ARRAY[
+                "INSERT INTO currency_rate_sources (schema_id, foreign_currency, source_id, is_default)
+                 SELECT $1, currency, 'alpha', TRUE FROM unnest(ARRAY[
                      'AUD', 'CAD', 'CHF', 'CNY', 'CZK', 'DKK', 'GBP', 'HKD', 'HUF', 'IDR',
                      'ILS', 'INR', 'ISK', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'NZD', 'PLN'
                  ]) AS currency",
@@ -307,7 +250,7 @@ async fn currency_query_count_is_constant_as_the_profile_grows(pool: PgPool) {
         assert_eq!(settings.foreign_currencies.len(), expected_count);
         assert_eq!(
             queries.0.load(Ordering::Relaxed),
-            1,
+            2,
             "Currency reads must not grow with the number of currencies"
         );
     }

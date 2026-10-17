@@ -380,36 +380,15 @@ async fn provision_profile(pool: &DatabaseContext, profile_name: &str, create: b
     .await
     .expect("profile metadata must exist");
     sqlx::query(
-        r#"INSERT INTO profile_enabled_rate_sources (schema_id, source_id)
-           VALUES ($1, 'ecb') ON CONFLICT DO NOTHING"#,
-    )
-    .bind(schema_id)
-    .execute(&mut *tx)
-    .await
-    .expect("profile rate source must exist");
-    sqlx::query(
-        r#"INSERT INTO profile_foreign_currency_sources
-           (schema_id, foreign_currency, source_id)
-           VALUES ($1, 'CZK', 'ecb'), ($1, 'USD', 'ecb') ON CONFLICT DO NOTHING"#,
+        r#"INSERT INTO currency_rate_sources
+           (schema_id, foreign_currency, source_id, is_default)
+           VALUES ($1, 'CZK', 'ecb', TRUE), ($1, 'USD', 'ecb', TRUE)
+           ON CONFLICT DO NOTHING"#,
     )
     .bind(schema_id)
     .execute(&mut *tx)
     .await
     .expect("profile currency sources must exist");
-    sqlx::query(
-        r#"INSERT INTO profile_foreign_currency_source_defaults
-           (schema_id, foreign_currency, source_id)
-           SELECT schema_id, foreign_currency, source_id
-           FROM profile_foreign_currency_sources binding
-           WHERE schema_id = $1 AND NOT EXISTS (
-             SELECT 1 FROM profile_foreign_currency_source_defaults defaults
-             WHERE defaults.schema_id = binding.schema_id
-               AND defaults.foreign_currency = binding.foreign_currency)"#,
-    )
-    .bind(schema_id)
-    .execute(&mut *tx)
-    .await
-    .expect("profile default sources must exist");
     sqlx::query(
         r#"INSERT INTO exchange_rate_coverage (
                source_id, accounting_currency, foreign_currency, status,

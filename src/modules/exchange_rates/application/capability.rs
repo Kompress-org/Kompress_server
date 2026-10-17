@@ -2,7 +2,8 @@ use common::proto::komp_ac::table_definition::PostTableDefinitionRequest;
 use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 
-use crate::capabilities::contracts::{Capability, RowInput, RowMutation};
+use crate::capabilities::contracts::{Capability, RowContext, RowInput, RowMutation, RowPhase};
+use crate::column_types::registry::ColumnTypeSpec;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ExchangeRatesCapability;
@@ -27,6 +28,18 @@ impl Capability for ExchangeRatesCapability {
 
     fn global_tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> {
         super::tables::global_declarations()
+    }
+
+    fn column_types(&self) -> &'static [ColumnTypeSpec] {
+        super::currency_sources::COLUMN_TYPES
+    }
+
+    fn storage_type(&self, field_type: &str) -> Option<&'static str> {
+        super::currency_sources::storage_type(field_type)
+    }
+
+    fn validation_type(&self, field_type: &str) -> Option<&'static str> {
+        super::currency_sources::storage_type(field_type)
     }
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
@@ -59,7 +72,10 @@ impl Capability for ExchangeRatesCapability {
     }
 
     fn row_write_tables(&self) -> &'static [&'static str] {
-        &[super::CUSTOM_EXCHANGE_RATES_TABLE_NAME]
+        &[
+            super::CUSTOM_EXCHANGE_RATES_TABLE_NAME,
+            super::currency_sources::TABLE,
+        ]
     }
 
     fn system_tables(&self) -> &'static [crate::capabilities::contracts::SystemTablePolicy] {
@@ -87,24 +103,22 @@ impl Capability for ExchangeRatesCapability {
         &self,
         request: &PostTableDefinitionRequest,
     ) -> Result<(), Status> {
-        if common::alias::canonical_table_name(&request.table_name)
-            == crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME
-        {
-            return Err(crate::i18n::status(
+        if reserved(&request.table_name) {
+            return Err(crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
-                "server-21d621ce1220",
+                "server-template-3e8c0d6a71f4",
+                &[("v0", common::alias::canonical_table_name(&request.table_name))],
             ));
         }
         Ok(())
     }
 
     fn validate_table_rename(&self, new_name: &str) -> Result<(), Status> {
-        if common::alias::canonical_table_name(new_name)
-            == crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME
-        {
-            return Err(crate::i18n::status(
+        if reserved(new_name) {
+            return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
-                "server-c5636a5799d0",
+                "server-template-a5d27b9e0c13",
+                &[("v0", common::alias::canonical_table_name(new_name))],
             ));
         }
         Ok(())
@@ -162,12 +176,11 @@ impl Capability for ExchangeRatesCapability {
         request: &mut PostTableDefinitionRequest,
         _global: bool,
     ) -> Result<Option<Self::DefinitionState>, Status> {
-        if common::alias::canonical_table_name(&request.table_name)
-            == super::CUSTOM_EXCHANGE_RATES_TABLE_NAME
-        {
-            return Err(crate::i18n::status(
+        if reserved(&request.table_name) {
+            return Err(crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
-                "server-21d621ce1220",
+                "server-template-3e8c0d6a71f4",
+                &[("v0", common::alias::canonical_table_name(&request.table_name))],
             ));
         }
         let currency = if request.accounting_currency.is_empty() {
@@ -244,11 +257,37 @@ impl Capability for ExchangeRatesCapability {
         Ok(())
     }
 
+    async fn row(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        phase: RowPhase,
+        context: &RowContext<'_, Self::RowOptions>,
+    ) -> Result<Option<Self::WriteOutput>, Status> {
+        super::currency_sources::row(tx, phase, context).await?;
+        Ok(None)
+    }
+
+    async fn prepare_write(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        input: &mut RowInput<'_, Self::RowOptions>,
+    ) -> Result<Option<Self::WriteState>, Status> {
+        super::currency_sources::prepare_write(tx, input).await?;
+        Ok(None)
+    }
+
     fn storage_error(
         &self,
         error: &sqlx::Error,
         _state: Option<&Self::WriteState>,
     ) -> Option<Status> {
         super::duplicate_custom_rate_status(error)
+            .or_else(|| super::currency_sources::storage_error(error))
     }
+}
+
+fn reserved(table_name: &str) -> bool {
+    let canonical = common::alias::canonical_table_name(table_name);
+    canonical == super::CUSTOM_EXCHANGE_RATES_TABLE_NAME
+        || canonical == super::currency_sources::TABLE
 }

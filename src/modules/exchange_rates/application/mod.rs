@@ -3,6 +3,7 @@ mod blueprint;
 pub(crate) mod capability;
 mod conversion;
 pub(crate) mod create_table;
+mod currency_sources;
 mod custom_table;
 mod evidence;
 pub mod grpc;

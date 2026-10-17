@@ -11,46 +11,10 @@ pub(super) async fn copy(
     if phase == ProfileCopyPhase::ProfileCreated {
         sqlx::query(
             r#"
-            INSERT INTO profile_enabled_rate_sources (schema_id, source_id, enabled_at)
-            SELECT $1, source_id, enabled_at
-            FROM profile_enabled_rate_sources
-            WHERE schema_id = $2
-            "#,
-        )
-        .bind(context.target_schema_id)
-        .bind(context.source_schema_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to copy enabled profile rate sources: {error}"
-            ))
-        })?;
-
-        sqlx::query(
-            r#"
-            INSERT INTO profile_foreign_currency_sources
-                (schema_id, foreign_currency, source_id, enabled_at)
-            SELECT $1, foreign_currency, source_id, enabled_at
-            FROM profile_foreign_currency_sources
-            WHERE schema_id = $2
-            "#,
-        )
-        .bind(context.target_schema_id)
-        .bind(context.source_schema_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to copy profile currency sources: {error}"))
-        })?;
-
-        sqlx::query(
-            r#"
-            INSERT INTO profile_foreign_currency_source_defaults
-                (schema_id, foreign_currency, source_id, selected_at)
-            SELECT $1, foreign_currency, source_id, selected_at
-            FROM profile_foreign_currency_source_defaults
-            WHERE schema_id = $2
+            INSERT INTO currency_rate_sources (schema_id, foreign_currency, source_id, is_default)
+            SELECT $1, foreign_currency, source_id, is_default
+            FROM currency_rate_sources
+            WHERE schema_id = $2 AND deleted = FALSE
             ORDER BY id
             "#,
         )
@@ -59,9 +23,7 @@ pub(super) async fn copy(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to copy profile default rate sources: {error}"
-            ))
+            crate::error::internal(format!("Failed to copy profile currency sources: {error}"))
         })?;
     }
     Ok(())

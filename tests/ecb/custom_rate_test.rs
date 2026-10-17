@@ -1225,15 +1225,7 @@ async fn a_profile_only_sees_its_own_rates() {
     // own rate finds nothing rather than borrowing its neighbour's.
     let other_profile = format!("{profile_name}_second");
     provision_accounting(&pool, &other_profile).await;
-    server::modules::exchange_rates::application::settings::add_currency_source(
-        &pool,
-        &other_profile,
-        "USD",
-        "ecb",
-        true,
-    )
-    .await
-    .expect("second profile must have a default USD rate source");
+    crate::common::configure_rate_sources_fixture(&pool, &other_profile).await;
 
     let own_conversion = convert_to_eur_with_custom_rate(
         &pool,

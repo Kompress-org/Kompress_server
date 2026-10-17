@@ -5,6 +5,7 @@ use super::storage::{CONVERSIONS, METADATA};
 pub(super) fn declarations() -> Vec<ExposedTable> {
     vec![
         custom_rates(),
+        super::currency_sources::declaration(),
         ExposedTable::shared(METADATA)
             .columns([
                 "module_id",

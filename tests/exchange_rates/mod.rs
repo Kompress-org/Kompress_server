@@ -1,12 +1,19 @@
 use common::proto::komp_ac::exchange_rates::{
     ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource, PreviewDirectConversionRequest,
 };
+use common::proto::komp_ac::tables_data::{
+    DeleteTableDataRequest, PostTableDataRequest, PutTableDataRequest,
+};
 use jiff::civil::Date;
+use prost_types::{Value, value::Kind};
+use server::db::DatabaseContext;
 use server::modules::exchange_rates::{
     CurrencyCode, DirectConversionContext, DirectRateRequest, DirectRateSource, ExchangeRateError,
     OfficialRateObservation, install_sources, preview_direct_conversion,
 };
+use server::tables_data::{delete_table_data, post_table_data, put_table_data};
 use sqlx::PgConnection;
+use std::collections::HashMap;
 
 use crate::common::{setup_isolated_db, test_profile_name};
 
@@ -55,30 +62,134 @@ impl DirectRateSource for MonthlyRareCurrencySource {
     }
 }
 
+async fn post_source(
+    pool: &DatabaseContext,
+    profile: &str,
+    currency: &str,
+    source: &str,
+    is_default: Option<bool>,
+) -> Result<i64, tonic::Status> {
+    let mut data = HashMap::from([
+        ("foreign_currency".to_string(), text(currency)),
+        ("source_id".to_string(), text(source)),
+    ]);
+    if let Some(is_default) = is_default {
+        data.insert("is_default".into(), flag(is_default));
+    }
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    Ok(post_table_data(
+        pool,
+        PostTableDataRequest {
+            profile_name: profile.into(),
+            table_name: "currency_rate_sources".into(),
+            data,
+        },
+        &indexer,
+    )
+    .await?
+    .inserted_id)
+}
+
+async fn revision(pool: &DatabaseContext, id: i64) -> i64 {
+    sqlx::query_scalar("SELECT row_revision FROM currency_rate_sources WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn make_default(
+    pool: &DatabaseContext,
+    profile: &str,
+    id: i64,
+) -> Result<(), tonic::Status> {
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    put_table_data(
+        pool,
+        PutTableDataRequest {
+            profile_name: profile.into(),
+            table_name: "currency_rate_sources".into(),
+            id,
+            data: HashMap::from([("is_default".to_string(), flag(true))]),
+            expected_revision: revision(pool, id).await,
+        },
+        &indexer,
+    )
+    .await
+    .map(|_| ())
+}
+
+async fn delete_source(
+    pool: &DatabaseContext,
+    profile: &str,
+    id: i64,
+) -> Result<(), tonic::Status> {
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    delete_table_data(
+        pool,
+        DeleteTableDataRequest {
+            profile_name: profile.into(),
+            table_name: "currency_rate_sources".into(),
+            record_id: id,
+            expected_revision: revision(pool, id).await,
+        },
+        &indexer,
+        None,
+    )
+    .await
+    .map(|_| ())
+}
+
+async fn source_id(pool: &DatabaseContext, profile: &str, currency: &str, source: &str) -> i64 {
+    sqlx::query_scalar(
+        r#"SELECT binding.id FROM currency_rate_sources binding
+           JOIN schemas profile ON profile.id = binding.schema_id
+           WHERE profile.name = $1 AND binding.foreign_currency = $2
+             AND binding.source_id = $3 AND binding.deleted = FALSE"#,
+    )
+    .bind(profile)
+    .bind(currency)
+    .bind(source)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+fn text(value: &str) -> Value {
+    Value {
+        kind: Some(Kind::StringValue(value.into())),
+    }
+}
+
+fn flag(value: bool) -> Value {
+    Value {
+        kind: Some(Kind::BoolValue(value)),
+    }
+}
+
+async fn default_source(pool: &DatabaseContext, profile: &str, currency: &str) -> String {
+    server::modules::exchange_rates::application::settings_read::get_profile_settings(pool, profile)
+        .await
+        .unwrap()
+        .foreign_currencies
+        .into_iter()
+        .find(|item| item.currency == currency)
+        .unwrap()
+        .default_source_id
+}
+
 #[tokio::test]
-async fn profile_keeps_multiple_sources_and_append_only_default_history() {
+async fn profile_sources_are_editable_records_with_one_default_per_currency() {
     let pool = setup_isolated_db().await;
     install_sources(&MONTHLY_SOURCES).unwrap();
     let profile_name = test_profile_name(&pool).await;
 
-    server::modules::exchange_rates::application::settings::add_currency_source(
-        &pool,
-        &profile_name,
-        "USD",
-        "monthly-test",
-        false,
-    )
-    .await
-    .unwrap();
-    server::modules::exchange_rates::application::settings::add_currency_source(
-        &pool,
-        &profile_name,
-        "XOF",
-        "monthly-test",
-        false,
-    )
-    .await
-    .unwrap();
+    let usd_monthly = post_source(&pool, &profile_name, "USD", "monthly-test", None)
+        .await
+        .unwrap();
+    let xof_monthly = post_source(&pool, &profile_name, "XOF", "monthly-test", Some(false))
+        .await
+        .unwrap();
 
     let settings =
         server::modules::exchange_rates::application::settings_read::get_profile_settings(
@@ -101,33 +212,60 @@ async fn profile_keeps_multiple_sources_and_append_only_default_history() {
             .collect::<Vec<_>>(),
         ["ecb", "monthly-test"]
     );
-    let xof = settings
-        .foreign_currencies
-        .iter()
-        .find(|item| item.currency == "XOF")
-        .unwrap();
-    assert_eq!(xof.default_source_id, "monthly-test");
+    assert_eq!(
+        default_source(&pool, &profile_name, "XOF").await,
+        "monthly-test"
+    );
 
-    server::modules::exchange_rates::application::settings::add_currency_source(
-        &pool,
-        &profile_name,
-        "USD",
-        "monthly-test",
-        true,
-    )
-    .await
-    .unwrap();
-    let selected = sqlx::query_scalar::<_, String>(
-        r#"SELECT source_id FROM profile_foreign_currency_source_defaults defaults
-           JOIN schemas profile ON profile.id = defaults.schema_id
-           WHERE profile.name = $1 AND foreign_currency = 'USD'
-           ORDER BY defaults.id"#,
-    )
-    .bind(&profile_name)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert_eq!(selected, ["ecb", "monthly-test"]);
+    make_default(&pool, &profile_name, usd_monthly).await.unwrap();
+    assert_eq!(
+        default_source(&pool, &profile_name, "USD").await,
+        "monthly-test"
+    );
+    assert_eq!(
+        delete_source(&pool, &profile_name, usd_monthly)
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::FailedPrecondition
+    );
+    assert_eq!(
+        post_source(&pool, &profile_name, "USD", "monthly-test", None)
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::AlreadyExists
+    );
+    for (currency, source) in [("GBP", "monthly-test"), ("USD", "missing"), ("EUR", "ecb")] {
+        assert_eq!(
+            post_source(&pool, &profile_name, currency, source, None)
+                .await
+                .unwrap_err()
+                .code(),
+            tonic::Code::InvalidArgument,
+            "{currency}/{source}"
+        );
+    }
+
+    let usd_ecb = source_id(&pool, &profile_name, "USD", "ecb").await;
+    make_default(&pool, &profile_name, usd_ecb).await.unwrap();
+    delete_source(&pool, &profile_name, usd_monthly).await.unwrap();
+    delete_source(&pool, &profile_name, xof_monthly).await.unwrap();
+    let settings =
+        server::modules::exchange_rates::application::settings_read::get_profile_settings(
+            &pool,
+            &profile_name,
+        )
+        .await
+        .unwrap();
+    assert_eq!(settings.enabled_source_ids, ["ecb"]);
+    assert!(
+        settings
+            .foreign_currencies
+            .iter()
+            .all(|item| item.currency != "XOF")
+    );
+    assert_eq!(default_source(&pool, &profile_name, "USD").await, "ecb");
 }
 
 #[tokio::test]
@@ -135,15 +273,9 @@ async fn non_default_source_override_requires_an_audited_reason() {
     let pool = setup_isolated_db().await;
     install_sources(&MONTHLY_SOURCES).unwrap();
     let profile_name = test_profile_name(&pool).await;
-    server::modules::exchange_rates::application::settings::add_currency_source(
-        &pool,
-        &profile_name,
-        "USD",
-        "monthly-test",
-        false,
-    )
-    .await
-    .unwrap();
+    post_source(&pool, &profile_name, "USD", "monthly-test", None)
+        .await
+        .unwrap();
 
     let error = preview_direct_conversion(
         &pool,
@@ -168,7 +300,7 @@ async fn non_default_source_override_requires_an_audited_reason() {
 }
 
 #[tokio::test]
-async fn direct_configuration_deletion_is_blocked_but_profile_cascade_is_allowed() {
+async fn active_sources_are_unique_and_profile_cascade_removes_them() {
     let pool = setup_isolated_db().await;
     let profile_name = format!("cascade_{}", uuid::Uuid::new_v4().simple());
     let schema_id = sqlx::query_scalar::<_, i64>(
@@ -178,41 +310,23 @@ async fn direct_configuration_deletion_is_blocked_but_profile_cascade_is_allowed
     .fetch_one(&pool)
     .await
     .unwrap();
-    sqlx::query(
-        "INSERT INTO profile_enabled_rate_sources (schema_id, source_id) VALUES ($1, 'ecb')",
-    )
-    .bind(schema_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        r#"INSERT INTO profile_foreign_currency_sources
-           (schema_id, foreign_currency, source_id) VALUES ($1, 'USD', 'ecb')"#,
-    )
-    .bind(schema_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        r#"INSERT INTO profile_foreign_currency_source_defaults
-           (schema_id, foreign_currency, source_id) VALUES ($1, 'USD', 'ecb')"#,
-    )
-    .bind(schema_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let direct_delete = sqlx::query(
-        "DELETE FROM profile_enabled_rate_sources WHERE schema_id = $1 AND source_id = 'ecb'",
-    )
-    .bind(schema_id)
-    .execute(&pool)
-    .await
-    .unwrap_err();
+    let insert = |is_default: bool, deleted: bool| {
+        sqlx::query(
+            r#"INSERT INTO currency_rate_sources
+               (schema_id, foreign_currency, source_id, is_default, deleted)
+               VALUES ($1, 'USD', 'ecb', $2, $3)"#,
+        )
+        .bind(schema_id)
+        .bind(is_default)
+        .bind(deleted)
+    };
+    insert(true, false).execute(&pool).await.unwrap();
+    insert(true, true).execute(&pool).await.unwrap();
+    let duplicate = insert(false, false).execute(&pool).await.unwrap_err();
     assert!(
-        direct_delete
+        duplicate
             .to_string()
-            .contains("exchange-rate configuration is append-only")
+            .contains("currency_rate_sources_active_source")
     );
 
     let deleted = sqlx::query("DELETE FROM schemas WHERE id = $1")
@@ -222,7 +336,7 @@ async fn direct_configuration_deletion_is_blocked_but_profile_cascade_is_allowed
         .unwrap();
     assert_eq!(deleted.rows_affected(), 1);
     let remaining = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM profile_enabled_rate_sources WHERE schema_id = $1",
+        "SELECT COUNT(*) FROM currency_rate_sources WHERE schema_id = $1",
     )
     .bind(schema_id)
     .fetch_one(&pool)

@@ -1,10 +1,9 @@
 use common::proto::komp_ac::common::Empty;
 use common::proto::komp_ac::exchange_rates::exchange_rate_service_server::ExchangeRateService;
 use common::proto::komp_ac::exchange_rates::{
-    AddProfileCurrencySourceRequest, GetProfileExchangeRateSettingsRequest,
-    ListConversionEvidenceRequest, ListConversionEvidenceResponse, ListRateSourcesResponse,
-    PreviewDirectConversionRequest, PreviewDirectConversionResponse, ProfileExchangeRateSettings,
-    ProfileForeignCurrency, RateSourceProvider,
+    GetProfileExchangeRateSettingsRequest, ListConversionEvidenceRequest,
+    ListConversionEvidenceResponse, ListRateSourcesResponse, PreviewDirectConversionRequest,
+    PreviewDirectConversionResponse, ProfileExchangeRateSettings, RateSourceProvider,
 };
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
@@ -75,23 +74,6 @@ impl ExchangeRateService for ExchangeRateServiceImpl {
         let result = super::settings_read::get_profile_settings(
             &self.db_pool,
             &request.into_inner().profile_name,
-        )
-        .await?;
-        Ok(Response::new(result))
-    }
-
-    async fn add_profile_currency_source(
-        &self,
-        request: Request<AddProfileCurrencySourceRequest>,
-    ) -> Result<Response<ProfileForeignCurrency>, Status> {
-        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
-        let request = request.into_inner();
-        let result = super::settings::add_currency_source(
-            &self.db_pool,
-            &request.profile_name,
-            &request.currency,
-            &request.source_id,
-            request.make_default,
         )
         .await?;
         Ok(Response::new(result))

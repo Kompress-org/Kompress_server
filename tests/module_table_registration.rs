@@ -5693,10 +5693,13 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
     let ids_after: Vec<i64> = sqlx::query_scalar("SELECT table_definition_id FROM table_storage_bindings WHERE owner_module = 'exchange_rates' ORDER BY table_definition_id")
         .fetch_all(&pool).await.unwrap();
     assert_eq!(ids_after, ids_before);
-    assert_eq!(ids_after.len(), 8);
+    assert_eq!(ids_after.len(), 10);
     let internal: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM table_definitions WHERE table_name IN ('exchange_rate_coverage',
-         'profile_enabled_rate_sources', 'profile_foreign_currency_sources', 'profile_foreign_currency_source_defaults')",
+        "SELECT count(*) FROM table_definitions WHERE table_name = 'exchange_rate_coverage'",
     ).fetch_one(&pool).await.unwrap();
     assert_eq!(internal, 0);
+    let sources: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM table_definitions WHERE table_name = 'currency_rate_sources' AND deleted = FALSE",
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(sources, 2);
 }

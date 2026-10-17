@@ -14,9 +14,9 @@ pub(crate) async fn resolve_profile_source(
     let row = sqlx::query(
         r#"SELECT profile.id,
                   (SELECT defaults.source_id
-                   FROM profile_foreign_currency_source_defaults defaults
+                   FROM currency_rate_sources defaults
                    WHERE defaults.schema_id = profile.id AND defaults.foreign_currency = $2
-                   ORDER BY defaults.id DESC LIMIT 1) AS default_source_id
+                     AND defaults.is_default AND defaults.deleted = FALSE) AS default_source_id
            FROM schemas profile WHERE profile.name = $1"#,
     )
     .bind(profile_name)
@@ -41,8 +41,8 @@ pub(crate) async fn resolve_profile_source(
             ))
         })?;
     let enabled = sqlx::query_scalar::<_, bool>(
-        r#"SELECT EXISTS (SELECT 1 FROM profile_foreign_currency_sources
-           WHERE schema_id = $1 AND foreign_currency = $2 AND source_id = $3)"#,
+        r#"SELECT EXISTS (SELECT 1 FROM currency_rate_sources
+           WHERE schema_id = $1 AND foreign_currency = $2 AND source_id = $3 AND deleted = FALSE)"#,
     )
     .bind(schema_id)
     .bind(foreign_currency.code())
@@ -141,47 +141,27 @@ pub async fn require_enabled_currency(
     Ok(())
 }
 
-pub(super) async fn profile_currency(
-    pool: &sqlx::PgPool,
-    profile_name: &str,
-    currency: &str,
-) -> Result<common::proto::komp_ac::exchange_rates::ProfileForeignCurrency, Status> {
-    Ok(profile_currencies(pool, profile_name, Some(currency))
-        .await?
-        .into_iter()
-        .next()
-        .unwrap_or_else(
-            || common::proto::komp_ac::exchange_rates::ProfileForeignCurrency {
-                currency: currency.to_string(),
-                default_source_id: String::new(),
-                sources: Vec::new(),
-            },
-        ))
-}
-
 async fn profile_currencies(
     pool: &sqlx::PgPool,
     profile_name: &str,
-    currency: Option<&str>,
 ) -> Result<Vec<common::proto::komp_ac::exchange_rates::ProfileForeignCurrency>, Status> {
     use common::proto::komp_ac::exchange_rates::{ProfileCurrencySource, ProfileForeignCurrency};
     let rows = sqlx::query(
         r#"SELECT binding.foreign_currency, binding.source_id, coverage.status, coverage.verified_from_date,
                   coverage.verified_through_date,
-                  (SELECT defaults.source_id FROM profile_foreign_currency_source_defaults defaults
+                  (SELECT defaults.source_id FROM currency_rate_sources defaults
                    WHERE defaults.schema_id = profile.id AND defaults.foreign_currency = binding.foreign_currency
-                   ORDER BY defaults.id DESC LIMIT 1) AS default_source_id
+                     AND defaults.is_default AND defaults.deleted = FALSE) AS default_source_id
            FROM schemas profile
-           JOIN profile_foreign_currency_sources binding ON binding.schema_id = profile.id
+           JOIN currency_rate_sources binding ON binding.schema_id = profile.id AND binding.deleted = FALSE
            LEFT JOIN exchange_rate_coverage coverage
              ON coverage.source_id = binding.source_id
             AND coverage.accounting_currency = profile.accounting_currency
             AND coverage.foreign_currency = binding.foreign_currency
-           WHERE profile.name = $1 AND ($2::TEXT IS NULL OR binding.foreign_currency = $2)
+           WHERE profile.name = $1
            ORDER BY binding.foreign_currency, binding.source_id"#,
     )
     .bind(profile_name)
-    .bind(currency)
     .fetch_all(pool)
     .await
     .map_err(|error| crate::error::internal(error.to_string()))?;
@@ -251,15 +231,15 @@ pub async fn get_profile_settings(
         )
     })?;
     let enabled_source_ids = sqlx::query_scalar::<_, String>(
-        r#"SELECT source_id FROM profile_enabled_rate_sources enabled
-           JOIN schemas profile ON profile.id = enabled.schema_id
-           WHERE profile.name = $1 ORDER BY source_id"#,
+        r#"SELECT DISTINCT binding.source_id FROM currency_rate_sources binding
+           JOIN schemas profile ON profile.id = binding.schema_id
+           WHERE profile.name = $1 AND binding.deleted = FALSE ORDER BY binding.source_id"#,
     )
     .bind(profile_name)
     .fetch_all(pool)
     .await
     .map_err(|error| crate::error::internal(error.to_string()))?;
-    let foreign_currencies = profile_currencies(pool, profile_name, None).await?;
+    let foreign_currencies = profile_currencies(pool, profile_name).await?;
     Ok(
         common::proto::komp_ac::exchange_rates::ProfileExchangeRateSettings {
             profile_name: profile_name.to_string(),

@@ -335,15 +335,8 @@ pub async fn create_test_profile(pool: &DatabaseContext) -> String {
         .await
         .expect("Failed to provision isolated exchange-rate module");
     sqlx::query(
-        r#"INSERT INTO profile_enabled_rate_sources (schema_id, source_id) VALUES ($1, 'ecb')"#,
-    )
-    .bind(schema_id)
-    .execute(&mut *transaction)
-    .await
-    .expect("Failed to enable isolated test source");
-    sqlx::query(
-        r#"INSERT INTO profile_foreign_currency_sources (schema_id, foreign_currency, source_id)
-           SELECT $1, currency, 'ecb' FROM unnest(ARRAY[
+        r#"INSERT INTO currency_rate_sources (schema_id, foreign_currency, source_id, is_default)
+           SELECT $1, currency, 'ecb', TRUE FROM unnest(ARRAY[
              'AUD','BGN','BRL','CAD','CHF','CNY','CZK','DKK','GBP','HKD','HUF',
              'IDR','ILS','INR','ISK','JPY','KRW','MXN','MYR','NOK','NZD','PHP',
              'PLN','RON','SEK','SGD','THB','TRY','USD','ZAR'
@@ -354,23 +347,13 @@ pub async fn create_test_profile(pool: &DatabaseContext) -> String {
     .await
     .expect("Failed to enable isolated test currency sources");
     sqlx::query(
-        r#"INSERT INTO profile_foreign_currency_source_defaults
-           (schema_id, foreign_currency, source_id)
-           SELECT schema_id, foreign_currency, source_id
-           FROM profile_foreign_currency_sources WHERE schema_id = $1"#,
-    )
-    .bind(schema_id)
-    .execute(&mut *transaction)
-    .await
-    .expect("Failed to select isolated test default sources");
-    sqlx::query(
         r#"INSERT INTO exchange_rate_coverage (
                source_id, accounting_currency, foreign_currency, status,
                verified_from_date, verified_through_date, completed_at
            )
            SELECT 'ecb', 'EUR', currency, 'complete',
                   DATE '1999-01-04', DATE '9999-12-31', CURRENT_TIMESTAMP
-           FROM (SELECT foreign_currency AS currency FROM profile_foreign_currency_sources
+           FROM (SELECT foreign_currency AS currency FROM currency_rate_sources
            WHERE schema_id = $1
            ) enabled
            ON CONFLICT (source_id, accounting_currency, foreign_currency) DO NOTHING"#,
@@ -545,14 +528,48 @@ pub async fn configure_accounting_dates_fixture(
     .expect("test profile accounting dates must configure");
 }
 
+/// Writes currency sources through the ordinary record API, skipping ones the
+/// profile already uses as its default.
 pub async fn configure_rate_sources_fixture(pool: &DatabaseContext, profile_name: &str) {
+    use common::proto::komp_ac::tables_data::PostTableDataRequest;
+    use prost_types::{Value, value::Kind};
+
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
     for currency in ["CZK", "USD"] {
-        server::modules::exchange_rates::application::settings::add_currency_source(
+        let configured: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS (SELECT 1 FROM currency_rate_sources binding
+               JOIN schemas profile ON profile.id = binding.schema_id
+               WHERE profile.name = $1 AND binding.foreign_currency = $2
+                 AND binding.source_id = 'ecb' AND binding.is_default AND binding.deleted = FALSE)"#,
+        )
+        .bind(profile_name)
+        .bind(currency)
+        .fetch_one(pool)
+        .await
+        .expect("test profile currency sources must be readable");
+        if configured {
+            continue;
+        }
+        let text = |value: &str| Value {
+            kind: Some(Kind::StringValue(value.into())),
+        };
+        server::tables_data::post_table_data(
             pool,
-            profile_name,
-            currency,
-            "ecb",
-            true,
+            PostTableDataRequest {
+                profile_name: profile_name.to_string(),
+                table_name: "currency_rate_sources".into(),
+                data: HashMap::from([
+                    ("foreign_currency".into(), text(currency)),
+                    ("source_id".into(), text("ecb")),
+                    (
+                        "is_default".into(),
+                        Value {
+                            kind: Some(Kind::BoolValue(true)),
+                        },
+                    ),
+                ]),
+            },
+            &indexer,
         )
         .await
         .expect("test profile default currency source must configure");

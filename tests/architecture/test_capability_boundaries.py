@@ -154,7 +154,7 @@ class CapabilityBoundaries(unittest.TestCase):
 
     def test_portable_profile_rate_storage_belongs_to_the_registered_module(self):
         source = (SOURCE / "table_definition/operations/copy_profile/portable.rs").read_text()
-        self.assertNotRegex(source, r"\bprofile_(?:enabled_rate_sources|foreign_currency_sources|foreign_currency_source_defaults)\b")
+        self.assertNotRegex(source, r"\bcurrency_rate_sources\b")
         for operation in ["validate", "export", "plan", "apply"]:
             self.assertIn("registry()." + operation + "_profile_blueprint(", source)
         module = (SOURCE / "modules/exchange_rates/application/blueprint.rs").read_text()
