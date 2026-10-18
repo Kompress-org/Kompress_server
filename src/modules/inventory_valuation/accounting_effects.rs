@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use tonic::Status;
 
-use crate::column_types::money::{IsoMoney, subtract_money};
+use crate::column_types::money::IsoMoney;
 
 use super::model::*;
 use super::snapshot_codec::money;
@@ -207,16 +207,14 @@ pub(super) fn changes(
             .carrying
             .currency();
         let zero = IsoMoney::from_decimal(rust_decimal::Decimal::ZERO, currency);
-        let acquisition_delta = subtract_money(
-            new.map_or(zero, |value| value.acquisition),
-            old.map_or(zero, |value| value.acquisition),
-        )
-        .map_err(Status::out_of_range)?;
-        let carrying_delta = subtract_money(
-            new.map_or(zero, |value| value.carrying),
-            old.map_or(zero, |value| value.carrying),
-        )
-        .map_err(Status::out_of_range)?;
+        let acquisition_delta = new
+            .map_or(zero, |value| value.acquisition)
+            .sub(old.map_or(zero, |value| value.acquisition))
+            .map_err(crate::error::money)?;
+        let carrying_delta = new
+            .map_or(zero, |value| value.carrying)
+            .sub(old.map_or(zero, |value| value.carrying))
+            .map_err(crate::error::money)?;
         if old.is_some()
             && new.is_some()
             && acquisition_delta.is_zero()
@@ -233,10 +231,10 @@ pub(super) fn changes(
                     kind,
                     before: Some(old.clone()),
                     after: None,
-                    acquisition_delta: subtract_money(zero, old.acquisition)
-                        .map_err(Status::out_of_range)?,
-                    carrying_delta: subtract_money(zero, old.carrying)
-                        .map_err(Status::out_of_range)?,
+                    acquisition_delta: zero.sub(old.acquisition)
+                        .map_err(crate::error::money)?,
+                    carrying_delta: zero.sub(old.carrying)
+                        .map_err(crate::error::money)?,
                 });
                 changes.push(EffectChange {
                     event,

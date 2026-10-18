@@ -1,35 +1,52 @@
 use common::proto::komp_ac::table_definition::MoneyRounding;
+use rust_decimal::Decimal;
 use tonic::Status;
 pub use common::iso_money::*;
 
-pub(crate) fn to_shares(weights: &[Decimal]) -> Result<Vec<u32>, Status> {
-    let maximum = weights
-        .iter()
-        .copied()
-        .max()
-        .filter(|weight| *weight >= Decimal::ZERO)
-        .filter(|weight| weight.is_zero() || *weight <= Decimal::from(u32::MAX));
-    let scale = if maximum.is_some() {
-        Decimal::ONE
-    } else {
-        let largest = weights.iter().copied().max().unwrap_or_default();
-        if largest <= Decimal::ZERO {
-            return Err(Status::out_of_range("Allocation weights must be nonnegative"));
-        }
-        Decimal::from(u32::MAX).checked_div(largest).ok_or_else(|| {
-            Status::out_of_range("Allocation weights cannot be scaled to shares")
-        })?
-    };
-    weights
+pub fn to_shares(weights: &[Decimal]) -> Result<Vec<u32>, Status> {
+    use num_bigint::BigUint;
+    use num_traits::{ToPrimitive, Zero};
+
+    if weights.iter().any(|weight| weight.is_sign_negative() && !weight.is_zero()) {
+        return Err(Status::invalid_argument("Allocation weights must be nonnegative"));
+    }
+    let scale = weights.iter().map(Decimal::scale).max().unwrap_or_default();
+    let mut shares = weights
         .iter()
         .map(|weight| {
-            weight
-                .checked_mul(scale)
-                .and_then(|share| share.trunc().checked_sub(Decimal::ZERO))
-                .and_then(|share| u32::try_from(share).ok())
-                .ok_or_else(|| {
-                    Status::out_of_range("Allocation weight cannot be converted to a share")
-                })
+            BigUint::from(weight.mantissa().unsigned_abs())
+                * BigUint::from(10u32).pow(scale - weight.scale())
+        })
+        .collect::<Vec<_>>();
+    let mut divisor = BigUint::zero();
+    for share in &shares {
+        let mut other = share.clone();
+        while !other.is_zero() {
+            let remainder = &divisor % &other;
+            divisor = other;
+            other = remainder;
+        }
+    }
+    if divisor.is_zero() {
+        return Err(Status::invalid_argument("Allocation requires a positive weight"));
+    }
+    for share in &mut shares {
+        *share /= &divisor;
+    }
+    let maximum = shares.iter().max().expect("positive allocation weight");
+    let limit = BigUint::from(u32::MAX);
+    shares
+        .iter()
+        .map(|share| {
+            let scaled = if maximum > &limit {
+                (share * &limit + maximum / 2u32) / maximum
+            } else {
+                share.clone()
+            };
+            scaled
+                .to_u32()
+                .map(|value| if share.is_zero() { 0 } else { value.max(1) })
+                .ok_or_else(|| Status::out_of_range("Allocation share exceeds u32 range"))
         })
         .collect()
 }
@@ -102,6 +119,25 @@ mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     #[test]
+    fn allocation_shares_preserve_fractional_proportions() {
+        assert_eq!(to_shares(&[dec!(0.25), dec!(0.75)]).unwrap(), vec![1, 3]);
+        assert_eq!(to_shares(&[dec!(1.5), dec!(2.5)]).unwrap(), vec![3, 5]);
+        assert_eq!(to_shares(&[dec!(0), dec!(1), dec!(1)]).unwrap(), vec![0, 1, 1]);
+        assert_eq!(to_shares(&[dec!(4294967296), dec!(8589934592)]).unwrap(), vec![1, 2]);
+        assert_eq!(
+            to_shares(&[dec!(4294967296), dec!(4294967295)]).unwrap(),
+            vec![u32::MAX, u32::MAX - 1]
+        );
+        assert_eq!(
+            to_shares(&[Decimal::MAX, dec!(0.0000000000000000000000000001)]).unwrap(),
+            vec![u32::MAX, 1]
+        );
+        assert!(to_shares(&[dec!(-1), dec!(2)]).is_err());
+        assert!(to_shares(&[Decimal::ZERO]).is_err());
+        assert!(to_shares(&[]).is_err());
+    }
+
+    #[test]
     fn native_money_signs_and_comparison_keep_currency_checks() {
         let negative = money_from_decimal(dec!(-1), "EUR").unwrap();
         let zero = money_from_decimal(Decimal::ZERO, "EUR").unwrap();
@@ -153,7 +189,7 @@ mod tests {
                     for part in parts {
                         assert_eq!(part.currency(), total.currency());
                         assert!(part.is_zero() || part.is_positive() == total.is_positive());
-                        sum = add_money(sum, part).unwrap();
+                        sum = sum.add(part).unwrap();
                     }
                     assert_eq!(sum, total);
                 }
@@ -162,7 +198,7 @@ mod tests {
     }
 
     #[test]
-    fn money_allocation_rejects_fractional_minor_units_and_invalid_weights() {
+    fn money_allocation_floors_fractional_minor_units_and_rejects_invalid_weights() {
         for (currency, amount, _) in [
             ("EUR", dec!(0.015), dec!(0.01)),
             ("EUR", dec!(-0.015), dec!(-0.02)),
@@ -172,7 +208,16 @@ mod tests {
             ("KWD", dec!(-0.0005), dec!(-0.001)),
         ] {
             let money = money_from_decimal(amount, currency).unwrap();
-            assert!(money.allocate(vec![1, 1]).is_err());
+            let parts = money.allocate(vec![1, 1]).unwrap();
+            assert_eq!(
+                parts.iter().map(|part| *part.amount()).sum::<Decimal>(),
+                amount.round_dp_with_strategy(
+                    common::money::require_iso_currency_code(currency)
+                        .unwrap()
+                        .exponent,
+                    rust_decimal::RoundingStrategy::ToNegativeInfinity,
+                )
+            );
         }
         let cent = money_from_decimal(dec!(0.01), "EUR").unwrap();
         assert!(cent.allocate(Vec::new()).is_err());
@@ -190,7 +235,11 @@ mod tests {
             );
         }
         let money = money_from_decimal(Decimal::MAX, "EUR").unwrap();
-        assert!(money.allocate(vec![1, 1]).is_err());
+        let parts = money.allocate(vec![1, 1]).unwrap();
+        assert_eq!(
+            parts.iter().map(|part| *part.amount()).sum::<Decimal>(),
+            Decimal::MAX
+        );
     }
 
     #[test]
@@ -319,24 +368,23 @@ mod tests {
         let min = IsoMoney::from_decimal(Decimal::MIN, iso::EUR);
         let one = IsoMoney::from_decimal(Decimal::ONE, iso::EUR);
 
-        assert!(catch_unwind(AssertUnwindSafe(|| add_money(max, one))).is_ok());
-        assert!(add_money(max, one).is_err());
-        assert!(catch_unwind(AssertUnwindSafe(|| subtract_money(min, one))).is_ok());
-        assert!(subtract_money(min, one).is_err());
-        assert!(catch_unwind(AssertUnwindSafe(|| divide_money(max, dec!(0.1)))).is_ok());
-        assert!(divide_money(max, dec!(0.1)).is_err());
-        assert!(divide_money(one, Decimal::ZERO).is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| max.add(one))).is_ok());
+        assert!(max.add(one).is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| min.sub(one))).is_ok());
+        assert!(min.sub(one).is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| max.div(dec!(0.1)))).is_ok());
+        assert!(max.div(dec!(0.1)).is_err());
+        assert!(one.div(Decimal::ZERO).is_err());
     }
 
     #[test]
-    fn repeating_division_requires_an_explicit_rounding_boundary() {
+    fn repeating_division_keeps_decimal_precision_until_rounding() {
         let ten = IsoMoney::from_decimal(dec!(10), iso::EUR);
-        assert!(divide_money(ten, dec!(3)).is_err());
-        let result = MoneyCalculation::from(ten)
+        assert_eq!(*ten.div(dec!(3)).unwrap().amount(), dec!(3.3333333333333333333333333333));
+        let result = ten
             .div(dec!(3))
             .unwrap()
-            .finish(MoneyRounding::HalfUp)
-            .unwrap();
+            .round(ten.currency().exponent, rusty_money::Round::HalfUp);
         assert_eq!(*result.amount(), dec!(3.33));
     }
 
@@ -345,8 +393,8 @@ mod tests {
         let eur = IsoMoney::from_decimal(Decimal::ONE, iso::EUR);
         let usd = IsoMoney::from_decimal(Decimal::ONE, iso::USD);
 
-        assert!(add_money(eur, usd).is_err());
-        assert!(subtract_money(eur, usd).is_err());
+        assert!(eur.add(usd).is_err());
+        assert!(eur.sub(usd).is_err());
     }
 
     #[test]
@@ -368,14 +416,14 @@ mod tests {
             let right = IsoMoney::from_decimal(right_amount, iso::EUR);
 
             assert_eq!(
-                *add_money(left, right).unwrap().amount(),
+                *left.add(right).unwrap().amount(),
                 Decimal::from_i128_with_scale(
                     left_amount.mantissa() + right_amount.mantissa(),
                     scale
                 )
             );
             assert_eq!(
-                *subtract_money(left, right).unwrap().amount(),
+                *left.sub(right).unwrap().amount(),
                 Decimal::from_i128_with_scale(
                     left_amount.mantissa() - right_amount.mantissa(),
                     scale

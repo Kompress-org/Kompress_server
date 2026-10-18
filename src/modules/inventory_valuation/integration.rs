@@ -109,12 +109,12 @@ impl InventoryResult {
                 };
                 change.quantity = super::allocation::add(change.quantity, signed(quantity)?)?;
                 let acquisition = if sign.is_sign_negative() {
-                    effect.acquisition.negated()
+                    -effect.acquisition
                 } else {
                     effect.acquisition
                 };
                 let carrying = if sign.is_sign_negative() {
-                    effect.carrying.negated()
+                    -effect.carrying
                 } else {
                     effect.carrying
                 };
@@ -123,14 +123,14 @@ impl InventoryResult {
                     acquisition.currency(),
                 )
                 .add(acquisition)
-                .map_err(Status::out_of_range)?
+                .map_err(crate::error::money)?
                 .amount();
                 change.carrying = *crate::column_types::money::IsoMoney::from_decimal(
                     change.carrying,
                     carrying.currency(),
                 )
                 .add(carrying)
-                .map_err(Status::out_of_range)?
+                .map_err(crate::error::money)?
                 .amount();
                 change.provisional = effect.provisional;
             }

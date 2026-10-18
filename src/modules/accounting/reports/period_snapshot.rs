@@ -237,7 +237,7 @@ fn merge_period_snapshots(
     snapshots: Vec<PeriodSnapshot>,
     journal_scope: JournalScope,
 ) -> Result<(PeriodSnapshot, Vec<AccountingPeriod>), Status> {
-    use crate::column_types::money::{add_money, money_from_decimal, subtract_money};
+    use crate::column_types::money::money_from_decimal;
     use std::collections::{BTreeMap, BTreeSet};
     for (index, snapshot) in snapshots.iter().enumerate() {
         let zero = money_from_decimal(rust_decimal::Decimal::ZERO, &snapshot.currency)
@@ -259,12 +259,12 @@ fn merge_period_snapshots(
                     "server-de30244b6d48",
                 ));
             }
-            let closing = subtract_money(
-                add_money(balance.opening_balance, balance.period_debit)
-                    .map_err(crate::error::internal)?,
-                balance.period_credit,
-            )
-            .map_err(crate::error::internal)?;
+            let closing = balance
+                .opening_balance
+                .add(balance.period_debit)
+                .map_err(crate::error::money)?
+                .sub(balance.period_credit)
+                .map_err(crate::error::money)?;
             if closing != balance.closing_balance {
                 return Err(crate::i18n::status(
                     tonic::Code::FailedPrecondition,
@@ -289,9 +289,9 @@ fn merge_period_snapshots(
                 .filter(|r| r.account_segments.len() == 1)
             {
                 opening =
-                    add_money(opening, row.opening_balance).map_err(crate::error::internal)?;
+                    opening.add(row.opening_balance).map_err(crate::error::money)?;
                 closing =
-                    add_money(closing, row.closing_balance).map_err(crate::error::internal)?;
+                    closing.add(row.closing_balance).map_err(crate::error::money)?;
             }
             let draft_tail = journal_scope == JournalScope::IncludeOpen
                 && index + 1 == snapshots.len()
@@ -362,10 +362,10 @@ fn merge_period_snapshots(
                     closing_balance: zero,
                 });
             if let Some(next) = next.get(&row.account_segments) {
-                row.period_debit = add_money(row.period_debit, next.period_debit)
-                    .map_err(crate::error::internal)?;
-                row.period_credit = add_money(row.period_credit, next.period_credit)
-                    .map_err(crate::error::internal)?;
+                row.period_debit = row.period_debit.add(next.period_debit)
+                    .map_err(crate::error::money)?;
+                row.period_credit = row.period_credit.add(next.period_credit)
+                    .map_err(crate::error::money)?;
                 row.closing_balance = next.closing_balance;
             } else {
                 row.closing_balance = zero;

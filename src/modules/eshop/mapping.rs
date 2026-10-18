@@ -194,7 +194,7 @@ impl Mapping {
                         Conversion::Direct if field.kind == model::FieldKind::Timestamp => value.parse::<jiff::Timestamp>()
                             .map_err(|_| Status::data_loss("Invalid shop timestamp"))?.to_zoned(jiff::tz::TimeZone::UTC).datetime().to_string(),
                         Conversion::Direct => value.clone(),
-                        Conversion::EurCents => format_decimal(crate::column_types::money::IsoMoney::from_minor_units(value.parse::<i64>().map_err(crate::error::internal)?, rusty_money::iso::EUR)
+                        Conversion::EurCents => format_decimal(crate::column_types::money::IsoMoney::try_from_minor(value.parse::<i64>().map_err(crate::error::internal)?, rusty_money::iso::EUR)
                             .map_err(crate::error::internal)?.amount()),
                         Conversion::RecordLink => sqlx::query_scalar::<_, i64>("SELECT row_id FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND shop_key = $3 AND row_id IS NOT NULL")
                             .bind(self.schema).bind(field.reference.as_ref().unwrap()).bind(value).fetch_optional(db).await.map_err(crate::error::internal)?
@@ -469,7 +469,7 @@ fn to_cents(value: &str) -> Result<String, Status> {
     if money.is_negative() {
         return Err(invalid());
     }
-    match money.to_minor_units() {
+    match money.try_to_minor_units() {
         Ok(cents) => Ok(cents.to_string()),
         Err(rusty_money::MoneyError::Overflow) => {
             Err(Status::out_of_range("Price exceeds shop range"))

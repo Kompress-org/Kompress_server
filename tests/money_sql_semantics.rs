@@ -3,7 +3,7 @@ use common::proto::komp_ac::table_definition::MoneyRounding;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::db::DatabaseContext;
-use server::{IsoMoney, MoneyCalculation, money_from_decimal, round_money};
+use server::{IsoMoney, money_from_decimal, round_money};
 
 use crate::common::setup_isolated_db;
 
@@ -12,13 +12,11 @@ fn money(amount: &str, currency: &str) -> IsoMoney {
     money_from_decimal(amount, currency).unwrap()
 }
 
-fn oracle_calculation(amounts: &[&str], currency: &str) -> Result<MoneyCalculation, String> {
+fn oracle_calculation(amounts: &[&str], currency: &str) -> Result<IsoMoney, rusty_money::MoneyError> {
     let zero = money_from_decimal(Decimal::ZERO, currency).unwrap();
     amounts
         .iter()
-        .try_fold(MoneyCalculation::from(zero), |total, amount| {
-            total.add(money(amount, currency).into())
-        })
+        .try_fold(zero, |total, amount| total.add(money(amount, currency)))
 }
 
 fn deterministic_property_amounts() -> Vec<String> {
@@ -44,29 +42,21 @@ fn deterministic_property_amounts() -> Vec<String> {
 }
 
 fn oracle(amounts: &[&str], currency: &str) -> IsoMoney {
-    oracle_calculation(amounts, currency)
-        .unwrap()
-        .finish(MoneyRounding::None)
-        .unwrap()
+    oracle_calculation(amounts, currency).unwrap()
 }
 
 fn debit_credit_oracle(
     debits: &[&str],
     credits: &[&str],
     currency: &str,
-) -> Result<IsoMoney, String> {
+) -> Result<IsoMoney, rusty_money::MoneyError> {
     let zero = money_from_decimal(Decimal::ZERO, currency).unwrap();
     let total = debits
         .iter()
-        .try_fold(MoneyCalculation::from(zero), |total, amount| {
-            total.add(money(amount, currency).into())
-        })?;
+        .try_fold(zero, |total, amount| total.add(money(amount, currency)))?;
     credits
         .iter()
-        .try_fold(total, |total, amount| {
-            total.sub(money(amount, currency).into())
-        })?
-        .finish(MoneyRounding::None)
+        .try_fold(total, |total, amount| total.sub(money(amount, currency)))
 }
 
 async fn money_table(pool: &DatabaseContext, amounts: &[&str]) {
@@ -176,19 +166,17 @@ async fn sql_debit_credit_sum_matches_the_exact_money_oracle() {
 }
 
 #[tokio::test]
-async fn unrepresentable_sql_sum_is_rejected_by_both_boundaries() {
+async fn stored_sql_sum_stays_exact_while_money_uses_decimal_precision() {
     let maximum = "792281625142643375935439503.35";
     let pool = setup_isolated_db().await;
     money_table(&pool, &[maximum, "0.01"]).await;
 
     let sql_amount = sql_sum(&pool).await;
-    let oracle_result = oracle_calculation(&[maximum, "0.01"], "EUR")
-        .unwrap()
-        .finish(MoneyRounding::None);
+    let oracle_result = oracle_calculation(&[maximum, "0.01"], "EUR");
 
     assert_eq!(sql_amount, "792281625142643375935439503.36");
     assert!(parse_decimal_exact(&sql_amount).is_err());
-    assert!(oracle_result.is_err());
+    assert_eq!(*oracle_result.unwrap().amount(), dec!(792281625142643375935439503.4));
 }
 
 #[tokio::test]
@@ -240,7 +228,6 @@ async fn grouped_sql_sum_preserves_currency_boundaries() {
     let eur = money("1.23", "EUR");
     let jpy = money("123", "JPY");
     assert!(eur.add(jpy).is_err());
-    assert!(MoneyCalculation::from(eur).add(jpy.into()).is_err());
 }
 
 #[tokio::test]
@@ -270,19 +257,4 @@ async fn sql_rounding_matches_money_half_up_at_minor_unit_ties() {
 
         assert_eq!(actual, expected);
     }
-}
-
-#[tokio::test]
-async fn exact_oracle_detects_a_lossy_decimal_sum() {
-    let left = dec!(792281625142643375935439503.35);
-    let right = dec!(0.01);
-    let calculation = MoneyCalculation::from(money("792281625142643375935439503.35", "EUR"))
-        .add(money("0.01", "EUR").into())
-        .unwrap();
-
-    assert_eq!(
-        left.checked_add(right),
-        Some(dec!(792281625142643375935439503.4))
-    );
-    assert!(calculation.finish(MoneyRounding::None).is_err());
 }

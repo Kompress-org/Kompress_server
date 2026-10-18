@@ -1,4 +1,3 @@
-use crate::column_types::money_calculation::ExactDecimalArithmetic;
 use crate::column_types::stored_money::{read_money, read_optional_money};
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -112,19 +111,30 @@ fn calculate_balance(previous: Decimal, entry: &PostQuantityEntry) -> Result<Dec
             crate::column_types::money::money_from_decimal(entry.change.amount(), &entry.unit)
                 .map_err(Status::invalid_argument)?;
         let next = match entry.change {
-            QuantityChange::Add(_) => crate::column_types::money::add_money(previous, amount),
+            QuantityChange::Add(_) => previous.add(amount),
             QuantityChange::Subtract(_) => {
-                crate::column_types::money::subtract_money(previous, amount)
+                previous.sub(amount)
             }
         }
-        .map_err(Status::out_of_range)?;
+        .map_err(crate::error::money)?;
         return Ok(*next.amount());
     }
     match entry.change {
-        QuantityChange::Add(amount) => previous.exact_add(amount),
-        QuantityChange::Subtract(amount) => previous.exact_sub(amount),
+        QuantityChange::Add(amount) => exact_quantity_add(previous, amount),
+        QuantityChange::Subtract(amount) => exact_quantity_add(previous, -amount),
     }
     .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-75167732b564"))
+}
+
+pub(crate) fn exact_quantity_add(left: Decimal, right: Decimal) -> Option<Decimal> {
+    use num_bigint::BigInt;
+
+    let result = left.checked_add(right)?;
+    let scale = left.scale().max(right.scale()).max(result.scale());
+    let coefficient = |value: Decimal| {
+        BigInt::from(value.mantissa()) * BigInt::from(10).pow(scale - value.scale())
+    };
+    (coefficient(left) + coefficient(right) == coefficient(result)).then_some(result)
 }
 
 pub(crate) async fn read_current_quantity_in_transaction(
@@ -240,6 +250,20 @@ fn read_optional_quantity_amount(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quantity_addition_rejects_silent_decimal_rounding() {
+        use rust_decimal_macros::dec;
+
+        let large = dec!(792281625142643375935439503.35);
+        let small = dec!(0.01);
+        assert!(exact_quantity_add(large, small).is_none());
+        assert!(exact_quantity_add(small, large).is_none());
+        assert!(exact_quantity_add(-large, -small).is_none());
+        assert_eq!(exact_quantity_add(large, -large), Some(Decimal::ZERO));
+        assert_eq!(exact_quantity_add(dec!(0.125), dec!(-0.025)), Some(dec!(0.100)));
+        assert_eq!(exact_quantity_add(Decimal::MAX, Decimal::ONE), None);
+    }
 
     #[sqlx::test(migrations = false)]
     async fn quantity_storage_validates_money_units_including_null_changes(pool: sqlx::PgPool) {

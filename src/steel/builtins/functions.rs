@@ -257,10 +257,7 @@ impl SteelContext {
     ) -> Result<(), String> {
         let (amount, money_currency) = if let Ok(money) = ScriptMoney::from_steelval(value) {
             (
-                *money
-                    .inner()
-                    .finish(common::proto::komp_ac::table_definition::MoneyRounding::None)?
-                    .amount(),
+                *money.inner().amount(),
                 Some(money.inner().currency().iso_alpha_code.to_string()),
             )
         } else {

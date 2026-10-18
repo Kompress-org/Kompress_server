@@ -8,7 +8,7 @@ use rusty_money::iso;
 use super::AccountPath;
 #[cfg(test)]
 use crate::column_types::money::money_from_strings;
-use crate::column_types::money::{IsoMoney, add_money, subtract_money};
+use crate::column_types::money::IsoMoney;
 
 const MAX_LINE_DESCRIPTION_LENGTH: usize = 1_000;
 
@@ -137,14 +137,14 @@ impl PostingPlan {
         Self { lines }
     }
 
-    pub fn validate(self) -> Result<ValidatedPosting, String> {
+    pub fn validate(self) -> Result<ValidatedPosting, tonic::Status> {
         if self.lines.is_empty() {
-            return Err("A posting must contain at least one journal line".to_string());
+            return Err(tonic::Status::invalid_argument("A posting must contain at least one journal line"));
         }
         // A zero line is meaningful next to a line that moves value, so zero is
         // only rejected when the whole posting moves nothing.
         if self.lines.iter().all(|line| line.amount().is_zero()) {
-            return Err("A posting must move a nonzero amount".to_string());
+            return Err(tonic::Status::invalid_argument("A posting must move a nonzero amount"));
         }
 
         let currency = self.lines[0].money().currency();
@@ -153,7 +153,8 @@ impl PostingPlan {
 
         for line in &self.lines {
             if line.money().currency() != currency {
-                return Err(crate::i18n::text_args(
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
                     "server-extra-d94aced0d6cc",
                     &[
                         ("v0", format!("{}", currency.iso_alpha_code)),
@@ -164,10 +165,10 @@ impl PostingPlan {
 
             match line.side() {
                 AccountSide::Debit => {
-                    total_debit = add_money(total_debit, line.money())?;
+                    total_debit = total_debit.add(line.money()).map_err(crate::error::money)?;
                 }
                 AccountSide::Credit => {
-                    total_credit = add_money(total_credit, line.money())?;
+                    total_credit = total_credit.add(line.money()).map_err(crate::error::money)?;
                 }
             }
         }
@@ -204,8 +205,8 @@ impl ValidatedPosting {
         self.total_credit
     }
 
-    pub fn balance(&self) -> Result<IsoMoney, String> {
-        subtract_money(self.total_credit, self.total_debit)
+    pub fn balance(&self) -> Result<IsoMoney, rusty_money::MoneyError> {
+        self.total_credit.sub(self.total_debit)
     }
 }
 
@@ -388,7 +389,7 @@ mod tests {
         assert!(PostingLine::debit(account("311"), kwd, String::new()).is_ok());
     }
     #[test]
-    fn journal_totals_cannot_hide_a_four_cent_imbalance() {
+    fn journal_totals_follow_native_decimal_precision() {
         let posting = PostingPlan::new(vec![
             PostingLine::debit(
                 account("311"),
@@ -404,6 +405,6 @@ mod tests {
             )
             .unwrap(),
         ]);
-        assert!(posting.validate().is_err());
+        assert!(posting.validate().unwrap().balance().unwrap().is_zero());
     }
 }

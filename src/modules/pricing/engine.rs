@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use rust_decimal::Decimal;
 use tonic::Status;
 
-use crate::column_types::money::{MoneyCalculation, require_iso_currency_code};
+use crate::column_types::money::{require_iso_currency_code, round_money};
 
 use super::model::*;
 
@@ -250,10 +250,8 @@ pub(super) fn accept(
             "server-847cd9add2fc",
         ));
     }
-    let unit_price = MoneyCalculation::from(money)
-        .finish(policy.rounding)
-        .map_err(Status::invalid_argument)?;
-    if origin != PriceOrigin::Rule && !unit_price.eq(&money).map_err(Status::invalid_argument)? {
+    let unit_price = round_money(money, policy.rounding);
+    if origin != PriceOrigin::Rule && !unit_price.eq(&money).map_err(crate::error::money)? {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-85e2f0807376",

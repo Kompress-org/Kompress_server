@@ -5,8 +5,7 @@ use rust_decimal::Decimal;
 use tonic::Status;
 
 use super::model::EventId;
-use crate::column_types::money::{IsoMoney, MoneyCalculation, add_money, subtract_money};
-use crate::column_types::money_calculation::ExactDecimalArithmetic;
+use crate::column_types::money::{IsoMoney, round_money, to_shares};
 
 #[derive(Clone, Debug)]
 pub(super) struct ValueBalance {
@@ -37,9 +36,9 @@ impl ValueBalance {
             let weights = vec![quantity, subtract(self.original_quantity, quantity)?];
             let first = self
                 .original
-                .allocate_decimal(&weights)
-                .map_err(Status::out_of_range)?[0];
-            if first.lte(&self.remaining).map_err(Status::out_of_range)? {
+                .allocate(to_shares(&weights)?)
+                .map_err(crate::error::money)?[0];
+            if first.lte(&self.remaining).map_err(crate::error::money)? {
                 first
             } else {
                 self.remaining
@@ -51,14 +50,14 @@ impl ValueBalance {
         if allocated.is_negative()
             || allocated
                 .gt(&self.remaining)
-                .map_err(Status::out_of_range)?
+                .map_err(crate::error::money)?
         {
             return Err(crate::i18n::status(
                 tonic::Code::Internal,
                 "server-3cb742e0d4a1",
             ));
         }
-        self.remaining = subtract_money(self.remaining, allocated).map_err(Status::out_of_range)?;
+        self.remaining = self.remaining.sub(allocated).map_err(crate::error::money)?;
         Ok(())
     }
 }
@@ -79,7 +78,7 @@ impl Component {
     fn signed(&self, magnitude: IsoMoney) -> IsoMoney {
         match self.direction {
             Direction::Increase => magnitude,
-            Direction::Decrease => magnitude.negated(),
+            Direction::Decrease => -magnitude,
         }
     }
 }
@@ -111,7 +110,7 @@ impl CostBalance {
                 "server-03bbe9bb3fe6",
             ));
         }
-        if !acquisition.eq(&carrying).map_err(Status::out_of_range)? {
+        if !acquisition.eq(&carrying).map_err(crate::error::money)? {
             return Err(crate::i18n::status(
                 tonic::Code::InvalidArgument,
                 "server-2fedaa71a220",
@@ -143,7 +142,7 @@ impl CostBalance {
             || !result
                 .carrying()
                 .eq(&cost.carrying)
-                .map_err(Status::out_of_range)?
+                .map_err(crate::error::money)?
         {
             return Err(crate::i18n::status(
                 tonic::Code::InvalidArgument,
@@ -195,30 +194,30 @@ impl CostBalance {
             let magnitude = component.value.remaining();
             match component.direction {
                 Direction::Increase => {
-                    increases = increases.add(magnitude).map_err(Status::out_of_range)?
+                    increases = increases.add(magnitude).map_err(crate::error::money)?
                 }
                 Direction::Decrease => {
-                    decreases = decreases.add(magnitude).map_err(Status::out_of_range)?
+                    decreases = decreases.add(magnitude).map_err(crate::error::money)?
                 }
             }
             let allocated = component.signed(component.value.portion(quantity, next.available)?);
             adjustment_total = adjustment_total
                 .add(allocated)
-                .map_err(Status::out_of_range)?;
+                .map_err(crate::error::money)?;
             adjustments.insert(*id, allocated);
         }
-        let minimum = carrying.sub(increases).map_err(Status::out_of_range)?;
+        let minimum = carrying.sub(increases).map_err(crate::error::money)?;
         let minimum = if minimum.is_negative() { zero } else { minimum };
-        let maximum = carrying.add(decreases).map_err(Status::out_of_range)?;
+        let maximum = carrying.add(decreases).map_err(crate::error::money)?;
         let maximum = if maximum
             .gt(&next.acquisition())
-            .map_err(Status::out_of_range)?
+            .map_err(crate::error::money)?
         {
             next.acquisition()
         } else {
             maximum
         };
-        if minimum.gt(&maximum).map_err(Status::out_of_range)? {
+        if minimum.gt(&maximum).map_err(crate::error::money)? {
             return Err(crate::i18n::status(
                 tonic::Code::Internal,
                 "server-5a47d76b16da",
@@ -226,45 +225,45 @@ impl CostBalance {
         }
         let acquisition = if ideal_acquisition
             .lt(&minimum)
-            .map_err(Status::out_of_range)?
+            .map_err(crate::error::money)?
         {
             minimum
         } else if ideal_acquisition
             .gt(&maximum)
-            .map_err(Status::out_of_range)?
+            .map_err(crate::error::money)?
         {
             maximum
         } else {
             ideal_acquisition
         };
-        let required = carrying.sub(acquisition).map_err(Status::out_of_range)?;
+        let required = carrying.sub(acquisition).map_err(crate::error::money)?;
         let mut delta = required
             .sub(adjustment_total)
-            .map_err(Status::out_of_range)?;
+            .map_err(crate::error::money)?;
         for (id, allocated) in &mut adjustments {
             let component = &next.adjustments[id];
             let remaining = component.value.remaining();
             let (minimum, maximum) = match component.direction {
                 Direction::Increase => (zero, remaining),
-                Direction::Decrease => (remaining.negated(), zero),
+                Direction::Decrease => (-remaining, zero),
             };
             let change = if !delta.is_negative() {
-                let capacity = maximum.sub(*allocated).map_err(Status::out_of_range)?;
-                if delta.lte(&capacity).map_err(Status::out_of_range)? {
+                let capacity = maximum.sub(*allocated).map_err(crate::error::money)?;
+                if delta.lte(&capacity).map_err(crate::error::money)? {
                     delta
                 } else {
                     capacity
                 }
             } else {
-                let capacity = minimum.sub(*allocated).map_err(Status::out_of_range)?;
-                if delta.gte(&capacity).map_err(Status::out_of_range)? {
+                let capacity = minimum.sub(*allocated).map_err(crate::error::money)?;
+                if delta.gte(&capacity).map_err(crate::error::money)? {
                     delta
                 } else {
                     capacity
                 }
             };
-            *allocated = allocated.add(change).map_err(Status::out_of_range)?;
-            delta = delta.sub(change).map_err(Status::out_of_range)?;
+            *allocated = allocated.add(change).map_err(crate::error::money)?;
+            delta = delta.sub(change).map_err(crate::error::money)?;
         }
         if !delta.is_zero() {
             return Err(crate::i18n::status(
@@ -298,7 +297,7 @@ impl CostBalance {
             ));
         }
         validate_amount(amount.abs())?;
-        let total = add_money(self.carrying(), amount).map_err(Status::invalid_argument)?;
+        let total = self.carrying().add(amount).map_err(crate::error::money)?;
         let carrying = ValueBalance::new(self.available, total)?;
         let component = Component {
             direction: if amount.is_negative() {
@@ -326,7 +325,7 @@ impl CostBalance {
         if amount.currency() != self.carrying().currency()
             || amount
                 .gt(&self.remaining_reduction(event))
-                .map_err(Status::out_of_range)?
+                .map_err(crate::error::money)?
         {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
@@ -335,13 +334,13 @@ impl CostBalance {
         }
         let carrying = ValueBalance::new(
             self.available,
-            add_money(self.carrying(), amount).map_err(Status::out_of_range)?,
+            self.carrying().add(amount).map_err(crate::error::money)?,
         )?;
         let component = self.adjustments.get_mut(&event).ok_or_else(|| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-78806fe4dec3")
         })?;
         let remaining =
-            subtract_money(component.value.remaining(), amount).map_err(Status::out_of_range)?;
+            component.value.remaining().sub(amount).map_err(crate::error::money)?;
         component.value = ValueBalance::new(self.available, remaining)?;
         self.carrying = carrying;
         Ok(())
@@ -365,10 +364,8 @@ pub(super) fn validate_amount(amount: IsoMoney) -> Result<(), Status> {
             "server-7805a83b31d0",
         ));
     }
-    let rounded = MoneyCalculation::from(amount)
-        .finish(MoneyRounding::HalfUp)
-        .map_err(Status::out_of_range)?;
-    if !rounded.eq(&amount).map_err(Status::out_of_range)? {
+    let rounded = round_money(amount, MoneyRounding::HalfUp);
+    if !rounded.eq(&amount).map_err(crate::error::money)? {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-af5e02e96f1e",
@@ -378,19 +375,19 @@ pub(super) fn validate_amount(amount: IsoMoney) -> Result<(), Status> {
 }
 
 pub(super) fn add(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
-    left.exact_add(right)
+    crate::quantity_ledger::ledger::exact_quantity_add(left, right)
         .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-d85f70af97a5"))
 }
 
 pub(super) fn subtract(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
-    left.exact_sub(right)
+    crate::quantity_ledger::ledger::exact_quantity_add(left, -right)
         .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-d85f70af97a5"))
 }
 
 pub(super) fn distribute(total: IsoMoney, weights: &[u32]) -> Result<Vec<IsoMoney>, Status> {
     total
         .allocate(weights.to_vec())
-        .map_err(Status::out_of_range)
+        .map_err(crate::error::money)
 }
 
 #[cfg(test)]

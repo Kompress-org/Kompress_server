@@ -107,7 +107,7 @@ fn assets(
                     account.name
                 )));
             }
-            collect(&mut details, &account.overdraft_line_id, amount.negated())?;
+            collect(&mut details, &account.overdraft_line_id, -amount)?;
         } else {
             collect(&mut details, &account.line_id, amount)?;
         }

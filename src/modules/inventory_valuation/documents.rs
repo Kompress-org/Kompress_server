@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::proto::komp_ac::table_definition::MoneyRounding;
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
@@ -9,7 +8,7 @@ use uuid::Uuid;
 use crate::auth::rbac;
 use crate::capabilities::contracts::OperationContext;
 use crate::catalog::shared::row_data::PhysicalRow;
-use crate::column_types::money::{MoneyCalculation, money_from_decimal, parse_decimal_exact};
+use crate::column_types::money::{money_from_decimal, parse_decimal_exact};
 
 use super::binding::{Binding, Column, ColumnKind};
 use super::calculation::{BindingDependency, SourceDependency};
@@ -891,12 +890,14 @@ fn accepted_cost(
     .map_err(Status::invalid_argument)?;
     match binding.amount_semantics {
         AmountSemantics::LineTotal => Ok(amount),
-        AmountSemantics::UnitCost => MoneyCalculation::from(amount)
+        AmountSemantics::UnitCost => Ok(amount
             .mul(base_quantity)
-            .and_then(|amount| amount.mul(binding.units.denominator))
-            .and_then(|amount| amount.div(binding.units.numerator))
-            .and_then(|amount| amount.finish(MoneyRounding::HalfUp))
-            .map_err(Status::out_of_range),
+            .map_err(crate::error::money)?
+            .mul(binding.units.denominator)
+            .map_err(crate::error::money)?
+            .div(binding.units.numerator)
+            .map_err(crate::error::money)?
+            .round(amount.currency().exponent, rusty_money::Round::HalfUp)),
     }
 }
 

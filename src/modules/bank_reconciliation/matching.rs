@@ -246,7 +246,7 @@ impl CandidateIndex {
                     || record
                         .counterparty
                         .eq_ignore_ascii_case(&entry.counterparty_iban));
-            let amount = available.eq(&remaining).map_err(Status::out_of_range)?;
+            let amount = available.eq(&remaining).map_err(crate::error::money)?;
             let searched = !query.is_empty()
                 && (record.payment_reference.to_lowercase().contains(&query)
                     || record.counterparty.to_lowercase().contains(&query)
@@ -510,7 +510,7 @@ fn follows_links(
         let Some(expected) = linked.iter().find(|linked| linked.invoice.key == key) else {
             return Ok(false);
         };
-        if !expected.amount.eq(&amount).map_err(Status::out_of_range)? {
+        if !expected.amount.eq(&amount).map_err(crate::error::money)? {
             return Ok(false);
         }
     }
@@ -639,7 +639,7 @@ pub(super) async fn confirm(
             .collect();
         if !model::allocation_total(&entry.currency, &payments)?
             .eq(&amount.abs())
-            .map_err(Status::out_of_range)?
+            .map_err(crate::error::money)?
         {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
@@ -861,7 +861,7 @@ pub(super) async fn states(
                     .collect();
                 stale |= !model::allocation_total(&entry.currency, &payments)?
                     .eq(&model::money(&entry.amount, &entry.currency)?.abs())
-                    .map_err(Status::out_of_range)?;
+                    .map_err(crate::error::money)?;
                 match link_evidence(connection, schema, role, binding, &payments, false).await {
                     Ok(evidence) => {
                         let linked = linked_invoices(&evidence, binding, &payments, &entry.currency)?;
@@ -900,9 +900,9 @@ pub(super) async fn states(
         }
         let amount = entry_allocated(&entry.currency, matches, kind)?;
         let total = model::money(&entry.amount, &entry.currency)?.abs();
-        let state = if stale || amount.gt(&total).map_err(Status::out_of_range)? {
+        let state = if stale || amount.gt(&total).map_err(crate::error::money)? {
             api::EntryState::Conflict
-        } else if amount.eq(&total).map_err(Status::out_of_range)?
+        } else if amount.eq(&total).map_err(crate::error::money)?
             || matches.iter().any(|matching| {
                 matching.kind == kind as i32
                     && matching.state == api::MatchState::Confirmed as i32

@@ -73,8 +73,7 @@ pub enum ConversionRate {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirectConversion {
     pub(in crate::modules::exchange_rates) original_money: IsoMoney,
-    pub(in crate::modules::exchange_rates) accounting_money:
-        crate::column_types::money::MoneyCalculation,
+    pub(in crate::modules::exchange_rates) accounting_money: IsoMoney,
     pub(in crate::modules::exchange_rates) rounding:
         common::proto::komp_ac::table_definition::MoneyRounding,
     pub(in crate::modules::exchange_rates) context: DirectConversionContext,
@@ -90,18 +89,15 @@ impl DirectConversion {
     pub fn original_currency(&self) -> CurrencyCode {
         CurrencyCode::from_iso(self.original_money.currency())
     }
-    pub fn accounting_money(&self) -> Result<IsoMoney, ExchangeRateError> {
-        self.accounting_money
-            .finish(self.rounding)
-            .map_err(ExchangeRateError::Arithmetic)
+    pub fn accounting_money(&self) -> IsoMoney {
+        crate::column_types::money::round_money(self.accounting_money, self.rounding)
     }
     pub fn rounded(
         mut self,
         rounding: common::proto::komp_ac::table_definition::MoneyRounding,
-    ) -> Result<Self, ExchangeRateError> {
+    ) -> Self {
         self.rounding = rounding;
-        self.accounting_money()?;
-        Ok(self)
+        self
     }
     pub(crate) fn rounding(&self) -> common::proto::komp_ac::table_definition::MoneyRounding {
         self.rounding
@@ -209,7 +205,7 @@ pub enum ExchangeRateError {
     #[error("Invalid exchange-rate selection: {0}")]
     InvalidRateSelection(String),
     #[error("Exchange-rate arithmetic failed: {0}")]
-    Arithmetic(String),
+    Arithmetic(#[from] rusty_money::MoneyError),
     #[error("Conversion evidence is invalid: {0}")]
     InvalidEvidence(String),
 }

@@ -3,7 +3,7 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use rusty_money::iso;
 
-use crate::column_types::money::{IsoMoney, add_money};
+use crate::column_types::money::IsoMoney;
 
 use super::accounting_effects::{self, EffectKind};
 use super::engine::replay;
@@ -83,9 +83,9 @@ fn assert_conserved(replay: &ReplayResult) {
         .try_fold(
             (money(Decimal::ZERO), money(Decimal::ZERO)),
             |(acquisition, carrying), effect| {
-                Ok::<_, String>((
-                    add_money(acquisition, effect.acquisition)?,
-                    add_money(carrying, effect.carrying)?,
+                Ok::<_, rusty_money::MoneyError>((
+                    acquisition.add(effect.acquisition)?,
+                    carrying.add(effect.carrying)?,
                 ))
             },
         )

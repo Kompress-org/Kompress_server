@@ -69,17 +69,18 @@ fn carry_forward_rejects_mixed_currency_hierarchies_even_for_zero() {
 }
 
 #[test]
-fn carry_forward_precision_failure_preserves_existing_balance() {
+fn carry_forward_uses_decimal_precision_and_preserves_balance_on_currency_mismatch() {
     let maximum = money_from_decimal(
         Decimal::from_str_exact("792281625142643375935439503.35").unwrap(),
         "EUR",
     )
     .unwrap();
     let mut balances = BTreeMap::from([(path(&["311"]), maximum)]);
-    assert!(add_money_balance(&mut balances, &path(&["311"]), money(1, 2)).is_err());
-    assert_eq!(balances[&path(&["311"])], maximum);
+    add_money_balance(&mut balances, &path(&["311"]), money(1, 2)).unwrap();
+    let rounded = balances[&path(&["311"])];
+    assert_eq!(*rounded.amount(), Decimal::from_str_exact("792281625142643375935439503.4").unwrap());
     assert!(add_money_balance(&mut balances, &path(&["311"]), foreign(0, "USD")).is_err());
-    assert_eq!(balances[&path(&["311"])], maximum);
+    assert_eq!(balances[&path(&["311"])], rounded);
 }
 
 #[test]

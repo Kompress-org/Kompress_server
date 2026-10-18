@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rust_decimal::Decimal;
 use tonic::Status;
 
-use crate::column_types::money::{IsoMoney, add_money, format_decimal, subtract_money};
+use crate::column_types::money::{IsoMoney, format_decimal};
 
 use super::allocation::{CostBalance, CostSlice, add, positive, subtract, validate_amount};
 use super::model::*;
@@ -395,10 +395,10 @@ fn replay_inner(
             .get(&event.id)
             .is_some_and(|cost| cost.provisional);
         for layer in &state.layers {
-            acquisition_after = add_money(acquisition_after, layer.balance.acquisition())
-                .map_err(Status::out_of_range)?;
-            carrying_after = add_money(carrying_after, layer.balance.carrying())
-                .map_err(Status::out_of_range)?;
+            acquisition_after = acquisition_after.add(layer.balance.acquisition())
+                .map_err(crate::error::money)?;
+            carrying_after = carrying_after.add(layer.balance.carrying())
+                .map_err(crate::error::money)?;
             if layer.id.incoming == event.id
                 || adjusted.is_some_and(|adjustment| {
                     adjustment
@@ -413,9 +413,9 @@ fn replay_inner(
         value_effects.insert(
             event.id,
             ValueEffect {
-                acquisition: subtract_money(acquisition_after, acquisition)
-                    .map_err(Status::out_of_range)?,
-                carrying: subtract_money(carrying_after, carrying).map_err(Status::out_of_range)?,
+                acquisition: acquisition_after.sub(acquisition)
+                    .map_err(crate::error::money)?,
+                carrying: carrying_after.sub(carrying).map_err(crate::error::money)?,
                 provisional,
             },
         );
@@ -496,8 +496,8 @@ impl Replay<'_> {
             let acquisition_cost = cost.acquisition;
             let carrying_cost = cost.carrying;
             remaining = subtract(remaining, taken)?;
-            acquisition = add_money(acquisition, acquisition_cost).map_err(Status::out_of_range)?;
-            carrying = add_money(carrying, carrying_cost).map_err(Status::out_of_range)?;
+            acquisition = acquisition.add(acquisition_cost).map_err(crate::error::money)?;
+            carrying = carrying.add(carrying_cost).map_err(crate::error::money)?;
             provisional |= layer.finality.is_provisional();
             allocations.push(Allocation {
                 layer: layer.id,
@@ -617,7 +617,7 @@ impl Replay<'_> {
             ValueAdjustment::WriteDown { target, amount } => {
                 validate_amount(*amount)?;
                 (
-                    amount.negated(),
+                    -*amount,
                     *target,
                     AllocationBasis::CarryingValue,
                     None,
@@ -673,20 +673,18 @@ impl Replay<'_> {
                 IsoMoney::from_decimal(Decimal::ZERO, amount.currency()),
                 |sum, value| {
                     sum.add(IsoMoney::from_decimal(*value, amount.currency()))
-                        .map_err(Status::out_of_range)
+                        .map_err(crate::error::money)
                 },
             )?;
-            if amount.gt(&reversible).map_err(Status::out_of_range)? {
+            if amount.gt(&reversible).map_err(crate::error::money)? {
                 return Err(crate::i18n::status(
                     tonic::Code::FailedPrecondition,
                     "server-871d1561522a",
                 ));
             }
         }
-        let allocated = amount
-            .abs()
-            .allocate_decimal(&weights)
-            .map_err(Status::out_of_range)?;
+        let shares = crate::column_types::money::to_shares(&weights)?;
+        let allocated = amount.abs().allocate(shares).map_err(crate::error::money)?;
         let mut layers = Vec::new();
         for (index, magnitude) in selected.into_iter().zip(allocated) {
             if magnitude.is_zero() {
@@ -694,7 +692,7 @@ impl Replay<'_> {
             }
             let layer = &mut self.layers[index];
             let delta = if amount.is_negative() {
-                magnitude.negated()
+                -magnitude
             } else {
                 magnitude
             };

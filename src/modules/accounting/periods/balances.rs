@@ -9,7 +9,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use tonic::Status;
 
-use crate::column_types::money::{IsoMoney, add_money, money_from_decimal, subtract_money};
+use crate::column_types::money::{IsoMoney, money_from_decimal};
 use crate::modules::accounting::relations::AccountingRelations;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,7 +225,7 @@ pub(crate) async fn calculate_period_balances(
                             "Account {account_id} from opening activity is missing from the account hierarchy"
                         ))
                     })?;
-                    let opening = subtract_money(debit, credit).map_err(money_calculation_error)?;
+                    let opening = debit.sub(credit).map_err(crate::error::money)?;
                     add_opening_to_ancestors(&mut balances, path, opening)?;
                 }
                 for (account_id, debit, credit) in load_denomination_activity(
@@ -251,7 +251,7 @@ pub(crate) async fn calculate_period_balances(
                         add_denomination_opening(
                             &mut denomination_balances,
                             path,
-                            subtract_money(debit, credit).map_err(money_calculation_error)?,
+                            debit.sub(credit).map_err(crate::error::money)?,
                         )?;
                     }
                 }
@@ -270,11 +270,12 @@ pub(crate) async fn calculate_period_balances(
                 account_segments
             )));
         }
-        let closing = subtract_money(
-            add_money(amounts.opening, amounts.debit).map_err(money_calculation_error)?,
-            amounts.credit,
-        )
-        .map_err(money_calculation_error)?;
+        let closing = amounts
+            .opening
+            .add(amounts.debit)
+            .map_err(crate::error::money)?
+            .sub(amounts.credit)
+            .map_err(crate::error::money)?;
         rows.push(CalculatedAccountBalance {
             account_segments,
             opening: amounts.opening,
@@ -285,11 +286,12 @@ pub(crate) async fn calculate_period_balances(
     }
     let mut denomination_rows = Vec::with_capacity(denomination_balances.len());
     for ((account_segments, denomination_currency), amounts) in denomination_balances {
-        let closing = subtract_money(
-            add_money(amounts.opening, amounts.debit).map_err(money_calculation_error)?,
-            amounts.credit,
-        )
-        .map_err(money_calculation_error)?;
+        let closing = amounts
+            .opening
+            .add(amounts.debit)
+            .map_err(crate::error::money)?
+            .sub(amounts.credit)
+            .map_err(crate::error::money)?;
         denomination_rows.push(CalculatedDenominationBalance {
             account_segments,
             denomination_currency,
@@ -471,8 +473,8 @@ fn add_denomination_activity(
             debit: zero,
             credit: zero,
         });
-    amounts.debit = add_money(amounts.debit, debit).map_err(money_calculation_error)?;
-    amounts.credit = add_money(amounts.credit, credit).map_err(money_calculation_error)?;
+    amounts.debit = amounts.debit.add(debit).map_err(crate::error::money)?;
+    amounts.credit = amounts.credit.add(credit).map_err(crate::error::money)?;
     Ok(())
 }
 
@@ -490,7 +492,7 @@ fn add_denomination_opening(
             debit: zero,
             credit: zero,
         });
-    amounts.opening = add_money(amounts.opening, opening).map_err(money_calculation_error)?;
+    amounts.opening = amounts.opening.add(opening).map_err(crate::error::money)?;
     Ok(())
 }
 
@@ -507,8 +509,8 @@ fn add_activity_to_ancestors(
             &account_path[..depth],
             debit.currency().iso_alpha_code,
         )?;
-        amounts.debit = add_money(amounts.debit, debit).map_err(money_calculation_error)?;
-        amounts.credit = add_money(amounts.credit, credit).map_err(money_calculation_error)?;
+        amounts.debit = amounts.debit.add(debit).map_err(crate::error::money)?;
+        amounts.credit = amounts.credit.add(credit).map_err(crate::error::money)?;
     }
     Ok(())
 }
@@ -530,7 +532,7 @@ fn add_opening_at_path(
     opening: IsoMoney,
 ) -> Result<(), Status> {
     let amounts = amounts_for(balances, account_path, opening.currency().iso_alpha_code)?;
-    amounts.opening = add_money(amounts.opening, opening).map_err(money_calculation_error)?;
+    amounts.opening = amounts.opening.add(opening).map_err(crate::error::money)?;
     Ok(())
 }
 
@@ -633,10 +635,6 @@ async fn insert_denomination_snapshot_rows(
 
 fn money_read_error(error: String) -> Status {
     crate::error::internal(format!("Failed to read stored money: {error}"))
-}
-
-fn money_calculation_error(error: String) -> Status {
-    crate::error::internal(format!("Failed to calculate period money: {error}"))
 }
 
 #[cfg(test)]

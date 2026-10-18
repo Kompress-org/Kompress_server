@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::column_types::money::{
-    IsoMoney, add_money, format_decimal, money_from_decimal, subtract_money,
+    IsoMoney, format_decimal, money_from_decimal,
 };
 use common::proto::komp_ac::accounting::{
     GetTrialBalanceRequest, GetTrialBalanceResponse, TrialBalanceRow, TrialBalanceTotals,
@@ -96,11 +96,11 @@ pub(super) fn build_trial_balance(
                 "Trial balance amount uses a different book currency",
             ));
         }
-        let expected_closing = subtract_money(
-            add_money(opening, debit).map_err(crate::error::internal)?,
-            credit,
-        )
-        .map_err(crate::error::internal)?;
+        let expected_closing = opening
+            .add(debit)
+            .map_err(crate::error::money)?
+            .sub(credit)
+            .map_err(crate::error::money)?;
         if expected_closing != closing {
             return Err(crate::error::internal(format!(
                 "Trial balance row '{}' has an inconsistent closing balance",
@@ -142,14 +142,14 @@ pub(super) fn build_trial_balance(
 fn split_signed_balance(amount: IsoMoney) -> Result<(IsoMoney, IsoMoney), Status> {
     let zero = IsoMoney::from_decimal(Decimal::ZERO, amount.currency());
     if amount.is_negative() {
-        Ok((zero, amount.negated()))
+        Ok((zero, -amount))
     } else {
         Ok((amount, zero))
     }
 }
 
 fn add_amount(total: &mut IsoMoney, amount: IsoMoney) -> Result<(), Status> {
-    *total = add_money(*total, amount).map_err(crate::error::internal)?;
+    *total = (*total).add(amount).map_err(crate::error::money)?;
     Ok(())
 }
 

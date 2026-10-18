@@ -743,7 +743,7 @@ async fn migration_backed_custom_rate_columns_drive_profile_scoped_lookup() {
     .await
     .unwrap();
     assert_eq!(
-        *other_conversion.accounting_money().unwrap().amount(),
+        *other_conversion.accounting_money().amount(),
         dec!(50)
     );
     let queued: Vec<String> = sqlx::query_scalar(
@@ -777,7 +777,7 @@ async fn migration_backed_custom_rate_columns_drive_profile_scoped_lookup() {
     .await
     .unwrap();
 
-    assert_eq!(*conversion.accounting_money().unwrap().amount(), dec!(25));
+    assert_eq!(*conversion.accounting_money().amount(), dec!(25));
     assert_eq!(conversion.determination_method(), "saved_custom");
 }
 
@@ -1045,9 +1045,9 @@ async fn a_custom_rate_applies_only_where_the_posting_asks_for_it() {
     .unwrap();
 
     assert_eq!(official.determination_method(), "official");
-    assert_eq!(*official.accounting_money().unwrap().amount(), dec!(50));
+    assert_eq!(*official.accounting_money().amount(), dec!(50));
     assert_eq!(chosen.determination_method(), "saved_custom");
-    assert_eq!(*chosen.accounting_money().unwrap().amount(), dec!(25));
+    assert_eq!(*chosen.accounting_money().amount(), dec!(25));
 }
 
 #[tokio::test]
@@ -1063,7 +1063,7 @@ async fn an_entered_rate_never_takes_effect_on_its_own() {
         .unwrap();
 
     assert_eq!(conversion.determination_method(), "official");
-    assert_eq!(*conversion.accounting_money().unwrap().amount(), dec!(50));
+    assert_eq!(*conversion.accounting_money().amount(), dec!(50));
 }
 
 #[tokio::test]
@@ -1096,7 +1096,7 @@ async fn friday_custom_rate_serves_monday_without_any_ecb_data() {
         conversion.quote().map(|quote| quote.foreign_units()),
         Some(dec!(1.10))
     );
-    assert_eq!(*conversion.accounting_money().unwrap().amount(), dec!(100));
+    assert_eq!(*conversion.accounting_money().amount(), dec!(100));
     let custom = conversion.custom_rate().unwrap();
     assert_eq!(custom.record_id, rate.inserted_id);
     assert_eq!(custom.note, "contract rate");
@@ -1129,7 +1129,7 @@ async fn friday_rate_is_not_reached_back_for_from_tuesday() {
         .await
         .unwrap();
     assert_eq!(official.rate_date(), Some(date(MONDAY)));
-    assert_eq!(*official.accounting_money().unwrap().amount(), dec!(50));
+    assert_eq!(*official.accounting_money().amount(), dec!(50));
 }
 
 #[tokio::test]
@@ -1236,7 +1236,7 @@ async fn a_profile_only_sees_its_own_rates() {
     .await
     .expect("first profile must be able to use its own custom rate");
     assert_eq!(
-        *own_conversion.accounting_money().unwrap().amount(),
+        *own_conversion.accounting_money().amount(),
         dec!(25)
     );
 
@@ -1320,7 +1320,7 @@ async fn an_ecb_conversion_needs_no_rate_table_at_all() {
         .unwrap();
 
     assert_eq!(conversion.determination_method(), "official");
-    assert_eq!(*conversion.accounting_money().unwrap().amount(), dec!(50));
+    assert_eq!(*conversion.accounting_money().amount(), dec!(50));
 }
 
 #[tokio::test]
@@ -1360,7 +1360,7 @@ async fn a_statement_date_uses_its_own_publication_day() {
     .unwrap();
 
     assert_eq!(conversion.rate_date(), Some(date(MONDAY)));
-    assert_eq!(*conversion.accounting_money().unwrap().amount(), dec!(20));
+    assert_eq!(*conversion.accounting_money().amount(), dec!(20));
 }
 
 #[tokio::test]

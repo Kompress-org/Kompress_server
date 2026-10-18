@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::column_types::money::{
-    IsoMoney, add_money, format_decimal, money_from_decimal, subtract_money,
+    IsoMoney, format_decimal, money_from_decimal,
 };
 use crate::currency_conversion::{
     ClosingRatePolicy, ConversionContext, ConversionPurpose, ConversionRequest, ConversionTarget,
@@ -441,7 +441,7 @@ async fn ensure_adjustment_empty(
                 .iter()
                 .find(|row| row.account_segments.as_slice() == path.segments())
             {
-                balance = add_money(balance, row.opening).map_err(Status::out_of_range)?;
+                balance = balance.add(row.opening).map_err(crate::error::money)?;
             }
         }
     }
@@ -906,11 +906,12 @@ pub(crate) async fn calculate(
         let quantity = quantities.get(&rule.account).copied().unwrap_or(
             money_from_decimal(Decimal::ZERO, &rule.currency).map_err(Status::invalid_argument)?,
         );
-        let previous_book = add_money(
-            *book.get(&rule.account).unwrap_or(&zero_book),
-            *book.get(&rule.adjustment_account).unwrap_or(&zero_book),
-        )
-        .map_err(Status::out_of_range)?;
+        let previous_book = book
+            .get(&rule.account)
+            .copied()
+            .unwrap_or(zero_book)
+            .add(*book.get(&rule.adjustment_account).unwrap_or(&zero_book))
+            .map_err(crate::error::money)?;
         let mut valuation = Valuation {
             quantity: format_decimal(quantity.amount()),
             book_currency: currency.to_string(),
@@ -1012,7 +1013,7 @@ fn closing_conversion_purpose(rule: &Rule) -> ConversionPurpose {
 }
 
 fn difference(closing: IsoMoney, previous: IsoMoney) -> Result<IsoMoney, Status> {
-    subtract_money(closing, previous).map_err(Status::out_of_range)
+    closing.sub(previous).map_err(crate::error::money)
 }
 
 pub(crate) async fn preview(pool: &sqlx::PgPool, period_id: i64) -> Result<String, Status> {
@@ -1313,12 +1314,12 @@ mod tests {
         let initial = eur(dec!(204));
         let first = difference(eur(dec!(200)), initial).unwrap();
         assert_eq!(*first.amount(), dec!(-4));
-        let reopened = add_money(add_money(initial, first).unwrap(), first.negated()).unwrap();
+        let reopened = initial.add(first).unwrap().add(-first).unwrap();
         assert_eq!(reopened, initial);
-        let corrected = subtract_money(reopened, eur(dec!(42))).unwrap();
+        let corrected = reopened.sub(eur(dec!(42))).unwrap();
         let second = difference(eur(dec!(160)), corrected).unwrap();
         assert_eq!(*second.amount(), dec!(-2));
-        assert_eq!(*add_money(corrected, second).unwrap().amount(), dec!(160));
+        assert_eq!(*corrected.add(second).unwrap().amount(), dec!(160));
     }
 
     #[test]
@@ -1326,7 +1327,7 @@ mod tests {
         assert!(
             difference(
                 eur(dec!(210)),
-                add_money(eur(dec!(204)), eur(dec!(6))).unwrap()
+                eur(dec!(204)).add(eur(dec!(6))).unwrap()
             )
             .unwrap()
             .is_zero()

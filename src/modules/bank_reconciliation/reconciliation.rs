@@ -150,7 +150,7 @@ pub(super) async fn run(
         )?;
         if !model::money(&statement.opening_balance, &binding.currency)?
             .eq(&ledger_opening)
-            .map_err(Status::out_of_range)?
+            .map_err(crate::error::money)?
         {
             report.issues.push(model::issue(
                 api::IssueKind::BalanceDifference,
@@ -167,7 +167,7 @@ pub(super) async fn run(
         }
         if !model::money(&statement.closing_balance, &binding.currency)?
             .eq(&ledger_closing)
-            .map_err(Status::out_of_range)?
+            .map_err(crate::error::money)?
         {
             report.issues.push(model::issue(
                 api::IssueKind::BalanceDifference,
@@ -280,7 +280,7 @@ pub(super) async fn run(
                 None => model::zero(record.currency())?,
             };
             let record_amount = record.amount.abs();
-            if !allocated.eq(&record_amount).map_err(Status::out_of_range)? {
+            if !allocated.eq(&record_amount).map_err(crate::error::money)? {
                 let kind = if allocated.is_zero() {
                     api::IssueKind::MissingBank
                 } else {

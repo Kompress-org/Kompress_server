@@ -33,13 +33,13 @@ impl Flow<IsoMoney> {
         })
     }
 
-    fn add_money(&mut self, change: IsoMoney, opening: bool) -> Result<(), Status> {
+    fn add_entry(&mut self, change: IsoMoney, opening: bool) -> Result<(), Status> {
         let (total, change) = if opening {
             (&mut self.opening, change)
         } else if change.is_positive() {
             (&mut self.increases, change)
         } else {
-            (&mut self.decreases, change.negated())
+            (&mut self.decreases, -change)
         };
         *total = model::add(*total, change)?;
         Ok(())
@@ -176,9 +176,9 @@ pub(super) async fn summary(
         let money = |amount: Decimal, currency: &str| {
             money_from_decimal(amount, currency).map_err(crate::error::internal)
         };
-        item.amount.add_money(money(amount.0, &currency)?, opening)?;
+        item.amount.add_entry(money(amount.0, &currency)?, opening)?;
         item.accounting
-            .add_money(money(amount_accounting.0, &accounting)?, opening)?;
+            .add_entry(money(amount_accounting.0, &accounting)?, opening)?;
         item.quantity.add_quantity(quantity.0, opening)?;
     }
 
@@ -307,9 +307,9 @@ mod tests {
     fn opening_entries_are_part_of_the_opening_state() {
         let eur = |amount| of(amount, "EUR");
         let mut flow = Flow::new("EUR").unwrap();
-        flow.add_money(eur(dec!(1000)), true).unwrap();
-        flow.add_money(eur(dec!(250)), false).unwrap();
-        flow.add_money(eur(dec!(-400)), false).unwrap();
+        flow.add_entry(eur(dec!(1000)), true).unwrap();
+        flow.add_entry(eur(dec!(250)), false).unwrap();
+        flow.add_entry(eur(dec!(-400)), false).unwrap();
         assert_eq!(
             flow,
             Flow {
@@ -324,10 +324,10 @@ mod tests {
     #[test]
     fn native_money_flows_and_fractional_quantities_keep_their_units() {
         let mut foreign = Flow::new("JPY").unwrap();
-        foreign.add_money(of(dec!(100), "JPY"), true).unwrap();
-        foreign.add_money(of(dec!(-25), "JPY"), false).unwrap();
+        foreign.add_entry(of(dec!(100), "JPY"), true).unwrap();
+        foreign.add_entry(of(dec!(-25), "JPY"), false).unwrap();
         assert_eq!(foreign.closing_money().unwrap(), of(dec!(75), "JPY"));
-        assert!(foreign.add_money(of(dec!(1), "EUR"), false).is_err());
+        assert!(foreign.add_entry(of(dec!(1), "EUR"), false).is_err());
         let mut quantity = Flow::default();
         quantity.add_quantity(dec!(0.125), true).unwrap();
         quantity.add_quantity(dec!(-0.025), false).unwrap();
@@ -337,8 +337,8 @@ mod tests {
     #[test]
     fn a_reversal_shows_as_the_opposite_movement() {
         let mut flow = Flow::new("EUR").unwrap();
-        flow.add_money(of(dec!(120), "EUR"), false).unwrap();
-        flow.add_money(of(dec!(-120), "EUR"), false).unwrap();
+        flow.add_entry(of(dec!(120), "EUR"), false).unwrap();
+        flow.add_entry(of(dec!(-120), "EUR"), false).unwrap();
         assert!(flow.closing_money().unwrap().is_zero());
         assert!(!flow.is_empty());
     }

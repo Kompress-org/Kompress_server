@@ -8,7 +8,6 @@ use tonic::Status;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::catalog::shared::table_source;
 use crate::column_types::money::require_iso_currency_code;
-use crate::column_types::money_calculation::{exact_decimal, rational};
 use crate::column_types::stored_decimal;
 
 use super::configuration_model::*;
@@ -90,6 +89,8 @@ impl UnitConversion {
     }
 
     pub fn convert(&self, quantity: Decimal) -> Result<Decimal, Status> {
+        use num_bigint::BigInt;
+
         self.validate()?;
         if quantity < Decimal::ZERO {
             return Err(crate::i18n::status(
@@ -97,8 +98,19 @@ impl UnitConversion {
                 "server-36235a5b1946",
             ));
         }
-        exact_decimal(&(rational(quantity) * rational(self.numerator) / rational(self.denominator)))
-            .map_err(Status::out_of_range)
+        quantity
+            .checked_mul(self.numerator)
+            .and_then(|value| value.checked_div(self.denominator))
+            .filter(|result| {
+                let left = BigInt::from(quantity.mantissa())
+                    * BigInt::from(self.numerator.mantissa())
+                    * BigInt::from(10).pow(result.scale() + self.denominator.scale());
+                let right = BigInt::from(result.mantissa())
+                    * BigInt::from(self.denominator.mantissa())
+                    * BigInt::from(10).pow(quantity.scale() + self.numerator.scale());
+                left == right
+            })
+            .ok_or_else(|| Status::out_of_range("Converted quantity exceeds Decimal precision"))
     }
 }
 

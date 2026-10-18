@@ -20,7 +20,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use crate::column_types::money::{
-    IsoMoney, add_money, format_decimal, money_from_strings, require_iso_currency_code,
+    IsoMoney, format_decimal, money_from_strings, require_iso_currency_code,
 };
 use crate::currency_conversion::{
     ConversionContext, ConversionRequest, ConversionTarget, RecordReference,
@@ -1245,10 +1245,10 @@ pub(crate) async fn refresh_journal_totals(
         let money = read_money(&line, "amount", &currency)?;
         match side {
             AccountSide::Debit => {
-                total_debit = add_money(total_debit, money).map_err(Status::out_of_range)?
+                total_debit = total_debit.add(money).map_err(crate::error::money)?
             }
             AccountSide::Credit => {
-                total_credit = add_money(total_credit, money).map_err(Status::out_of_range)?
+                total_credit = total_credit.add(money).map_err(crate::error::money)?
             }
         }
     }
@@ -1322,9 +1322,7 @@ fn validate_manual_posting(
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    PostingPlan::new(lines)
-        .validate()
-        .map_err(Status::invalid_argument)
+    PostingPlan::new(lines).validate()
 }
 
 fn validate_journal_line_input(

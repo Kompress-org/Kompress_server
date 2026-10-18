@@ -56,9 +56,8 @@ impl CurrencyConversion for ExchangeRatesCapability {
         )
         .await
         .map_err(error)?
-        .rounded(request.rounding)
-        .map_err(error)?;
-        let converted = conversion.accounting_money().map_err(error)?;
+        .rounded(request.rounding);
+        let converted = conversion.accounting_money();
         if converted.currency() != request.target_currency {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
@@ -138,7 +137,7 @@ fn error(error: super::ExchangeRateError) -> Status {
         | ExchangeRateError::CustomRateTableMissing { .. } => {
             Status::failed_precondition(error.to_string())
         }
-        ExchangeRateError::Arithmetic(_) => Status::out_of_range(error.to_string()),
+        ExchangeRateError::Arithmetic(error) => crate::error::money(error),
         ExchangeRateError::Internal(status) => status,
         _ => crate::error::from_error(&error),
     }

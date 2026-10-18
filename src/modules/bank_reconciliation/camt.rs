@@ -243,7 +243,7 @@ fn amount(node: &Node, currency: &str) -> Result<IsoMoney, Status> {
 fn direction(node: &Node, amount: IsoMoney) -> Result<IsoMoney, Status> {
     match node.required("CdtDbtInd")? {
         "CRDT" => Ok(amount),
-        "DBIT" => Ok(amount.negated()),
+        "DBIT" => Ok(-amount),
         _ => Err(invalid(
             crate::i18n::text("server-extra-d06c6cb4d109").as_str(),
         )),
@@ -467,7 +467,7 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                     if detail.at("CdtDbtInd").is_some() {
                         direction(detail, value)?
                     } else if entry_amount.is_negative() {
-                        value.negated()
+                        -value
                     } else {
                         value
                     }
@@ -542,7 +542,7 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
             }
             if !normalized_total
                 .eq(&entry_amount)
-                .map_err(Status::out_of_range)?
+                .map_err(crate::error::money)?
             {
                 return Err(invalid(
                     crate::i18n::text("server-extra-42ca4c23f0dd").as_str(),
@@ -558,7 +558,7 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
         }
         if !model::add(opening, total)?
             .eq(&closing)
-            .map_err(Status::out_of_range)?
+            .map_err(crate::error::money)?
         {
             return Err(invalid(
                 crate::i18n::text("server-extra-3a2f20be1521").as_str(),

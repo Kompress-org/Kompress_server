@@ -453,10 +453,10 @@ async fn load_closing_activity(
             )
             .map_err(crate::error::internal)?;
             let entry = activity.entry(path.clone()).or_insert((zero, zero));
-            entry.0 = crate::column_types::money::add_money(entry.0, debit)
-                .map_err(crate::error::internal)?;
-            entry.1 = crate::column_types::money::add_money(entry.1, credit)
-                .map_err(crate::error::internal)?;
+            entry.0 = entry.0.add(debit)
+                .map_err(crate::error::money)?;
+            entry.1 = entry.1.add(credit)
+                .map_err(crate::error::money)?;
         }
     }
     Ok(activity)

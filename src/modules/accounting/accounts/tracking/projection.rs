@@ -1,5 +1,5 @@
 use crate::catalog::shared::schema_qualifier::quote_identifier;
-use crate::column_types::money::{IsoMoney, add_money};
+use crate::column_types::money::IsoMoney;
 use crate::column_types::stored_money::{read_money_in_currency, read_optional_money_pair};
 use common::proto::komp_ac::accounting::{Account, EnsureAccountRequest};
 use rust_decimal::Decimal;
@@ -477,7 +477,7 @@ async fn apply_journal_lines(
 }
 
 fn accumulate_amount(total: &mut IsoMoney, amount: IsoMoney) -> Result<(), Status> {
-    *total = add_money(*total, amount).map_err(Status::out_of_range)?;
+    *total = (*total).add(amount).map_err(crate::error::money)?;
     Ok(())
 }
 
@@ -494,7 +494,7 @@ fn signed_line_amount(side: AccountSide, amount: IsoMoney, mutation: LineMutatio
             amount
         }
         (AccountSide::Credit, LineMutation::Add) | (AccountSide::Debit, LineMutation::Remove) => {
-            amount.negated()
+            -amount
         }
     }
 }
@@ -507,7 +507,7 @@ fn accumulate_line_mutation(
 ) -> Result<(), Status> {
     let signed_amount = signed_line_amount(line.side, line.amount, mutation);
     let side_amount = if matches!(mutation, LineMutation::Remove) {
-        line.amount.negated()
+        -line.amount
     } else {
         line.amount
     };
@@ -580,7 +580,7 @@ async fn transfer_journal_state(
                 from_change: zero,
                 to_change: zero,
             });
-            accumulate_amount(&mut account_changes.from_change, signed_amount.negated())?;
+            accumulate_amount(&mut account_changes.from_change, -signed_amount)?;
             accumulate_amount(&mut account_changes.to_change, signed_amount)?;
         }
     }
@@ -697,7 +697,7 @@ async fn post_account_change(
     let change = if amount.is_positive() {
         QuantityChange::Add(*amount.amount())
     } else {
-        QuantityChange::Subtract(*amount.negated().amount())
+        QuantityChange::Subtract(-*amount.amount())
     };
     let balance = post_quantity_entry_in_transaction(
         tx,
@@ -762,11 +762,11 @@ mod tests {
             );
             assert_eq!(
                 signed_line_amount(AccountSide::Credit, money, LineMutation::Add),
-                money.negated()
+                -money
             );
             assert_eq!(
                 signed_line_amount(AccountSide::Debit, money, LineMutation::Remove),
-                money.negated()
+                -money
             );
             assert_eq!(
                 signed_line_amount(AccountSide::Credit, money, LineMutation::Remove),
@@ -876,17 +876,17 @@ mod tests {
     }
 
     #[test]
-    fn account_tracking_rejects_precision_loss_and_currency_mismatch() {
+    fn account_tracking_uses_decimal_precision_and_rejects_currency_mismatch() {
         let mut total = IsoMoney::from_decimal(
             Decimal::from_str_exact("792281625142643375935439503.35").unwrap(),
             rusty_money::iso::EUR,
         );
-        let original = total;
         let cent = IsoMoney::from_decimal(Decimal::new(1, 2), rusty_money::iso::EUR);
-        assert!(super::accumulate_amount(&mut total, cent).is_err());
-        assert_eq!(total, original);
+        super::accumulate_amount(&mut total, cent).unwrap();
+        assert_eq!(*total.amount(), Decimal::from_str_exact("792281625142643375935439503.4").unwrap());
+        let rounded = total;
         let usd = IsoMoney::from_decimal(Decimal::ONE, rusty_money::iso::USD);
         assert!(super::accumulate_amount(&mut total, usd).is_err());
-        assert_eq!(total, original);
+        assert_eq!(total, rounded);
     }
 }

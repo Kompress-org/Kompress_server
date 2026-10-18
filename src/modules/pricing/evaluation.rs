@@ -4,7 +4,7 @@ use tonic::Status;
 
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::column_types::money::{
-    MoneyCalculation, format_decimal, parse_decimal_exact, require_iso_currency_code,
+    format_decimal, parse_decimal_exact, require_iso_currency_code, round_money,
 };
 use crate::currency_conversion::{
     self, ConversionPurpose, ConversionRequest, ConversionResult, CurrencyConversionOptions,
@@ -288,9 +288,7 @@ pub(super) async fn quote(
                     "server-aa85469fa2eb",
                 ));
             }
-            selected.unit_price = MoneyCalculation::from(selected.unit_price)
-                .finish(binding.policy.rounding)
-                .map_err(Status::invalid_argument)?;
+            selected.unit_price = round_money(selected.unit_price, binding.policy.rounding);
         } else {
             let request = ConversionRequest {
                 profile_name: profile_name.to_owned(),

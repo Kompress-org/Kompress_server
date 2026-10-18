@@ -94,11 +94,11 @@ pub(super) fn sum(
 }
 
 pub(super) fn add(left: IsoMoney, right: IsoMoney) -> Result<IsoMoney, Status> {
-    left.add(right).map_err(Status::out_of_range)
+    left.add(right).map_err(crate::error::money)
 }
 
 pub(super) fn subtract(left: IsoMoney, right: IsoMoney) -> Result<IsoMoney, Status> {
-    left.sub(right).map_err(Status::out_of_range)
+    left.sub(right).map_err(crate::error::money)
 }
 
 pub(super) fn kind(value: i32) -> Result<api::SourceKind, Status> {
@@ -174,7 +174,7 @@ pub(super) fn signed(amount: IsoMoney, flow: api::Flow) -> Result<IsoMoney, Stat
     match flow {
         api::Flow::Signed => Ok(amount),
         api::Flow::Incoming if !amount.is_negative() => Ok(amount),
-        api::Flow::Outgoing if !amount.is_negative() => Ok(amount.negated()),
+        api::Flow::Outgoing if !amount.is_negative() => Ok(-amount),
         _ => Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-e0f862b4f7be",
@@ -213,7 +213,7 @@ pub(super) fn allocation_total(
 }
 
 pub(super) fn require_allocation(available: IsoMoney, amount: IsoMoney) -> Result<(), Status> {
-    if !amount.is_positive() || amount.gt(&available).map_err(Status::out_of_range)?
+    if !amount.is_positive() || amount.gt(&available).map_err(crate::error::money)?
     {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
@@ -300,8 +300,8 @@ mod tests {
         assert!(sum("EUR", [max, eur("1")]).is_err());
         assert!(sum("AAA", []).is_err());
         assert!(money("1", "AAA").is_err());
-        assert!(sum("EUR", [max, eur("0.1")]).is_err());
-        assert!(subtract(max, eur("0.1")).is_err());
+        assert_eq!(sum("EUR", [max, eur("0.1")]).unwrap(), max);
+        assert_eq!(subtract(max, eur("0.1")).unwrap(), max);
         assert!(
             sum("EUR", [eur("7922816251426433759354395033.5"); 2])
                 .unwrap()

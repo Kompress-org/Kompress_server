@@ -133,7 +133,7 @@ pub(crate) fn validate_entry(entry: PostQuantityEntry) -> Result<PostQuantityEnt
             if !money
                 .round(currency.exponent, Round::HalfUp)
                 .eq(&money)
-                .map_err(Status::out_of_range)?
+                .map_err(crate::error::money)?
             {
                 return Err(crate::i18n::status_args(
                     tonic::Code::InvalidArgument,

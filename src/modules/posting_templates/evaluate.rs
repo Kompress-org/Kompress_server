@@ -7,7 +7,7 @@ use rust_decimal::Decimal;
 use tonic::{Code, Status};
 
 use crate::column_types::money::{
-    IsoMoney, add_money, format_decimal, money_from_decimal, parse_decimal_exact, subtract_money,
+    IsoMoney, format_decimal, money_from_decimal, parse_decimal_exact,
 };
 use crate::modules::accounting::posting::{
     AccountPath, AccountSide, PostingLine, PostingPlan, ValidatedPosting,
@@ -231,10 +231,10 @@ pub(super) async fn generate(template: &Template, filled: &Filled) -> Result<Gen
         if let Pending::Ready(money) = amount {
             match line.side {
                 AccountSide::Debit => {
-                    debit = add_money(debit, *money).map_err(Status::invalid_argument)?
+                    debit = debit.add(*money).map_err(crate::error::money)?
                 }
                 AccountSide::Credit => {
-                    credit = add_money(credit, *money).map_err(Status::invalid_argument)?
+                    credit = credit.add(*money).map_err(crate::error::money)?
                 }
             }
         }
@@ -245,10 +245,10 @@ pub(super) async fn generate(template: &Template, filled: &Filled) -> Result<Gen
         let money = match amount {
             Pending::Ready(money) => money,
             Pending::Balance => match line.side {
-                AccountSide::Debit => subtract_money(credit, debit),
-                AccountSide::Credit => subtract_money(debit, credit),
+                AccountSide::Debit => credit.sub(debit),
+                AccountSide::Credit => debit.sub(credit),
             }
-            .map_err(Status::invalid_argument)?,
+            .map_err(crate::error::money)?,
         };
         // A zero row moves nothing, for example VAT on an exempt supply.
         if money.is_zero() {
@@ -267,11 +267,10 @@ pub(super) async fn generate(template: &Template, filled: &Filled) -> Result<Gen
     }
 
     let posting = PostingPlan::new(rows.iter().map(|row| row.line.clone()).collect())
-        .validate()
-        .map_err(Status::invalid_argument)?;
+        .validate()?;
     if !posting
         .balance()
-        .map_err(Status::invalid_argument)?
+        .map_err(crate::error::money)?
         .is_zero()
     {
         return Err(crate::i18n::status_args(

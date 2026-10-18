@@ -107,8 +107,8 @@ fn validate_increment(increment: Decimal) -> Result<(), Status> {
                 Decimal::ONE,
                 money.currency(),
             ))
-            .map_err(Status::invalid_argument)?
-        || !money.eq(&rounded).map_err(Status::invalid_argument)?
+            .map_err(crate::error::money)?
+        || !money.eq(&rounded).map_err(crate::error::money)?
     {
         return Err(Status::invalid_argument(
             "Cash rounding increment must be a positive whole number of cents, at most 1 EUR",
@@ -312,23 +312,23 @@ fn difference(
         .map_err(Status::invalid_argument)?;
     if !due
         .eq(&due.round(2, rusty_money::Round::HalfUp))
-        .map_err(Status::invalid_argument)?
+        .map_err(crate::error::money)?
         || !paid
             .eq(&paid.round(2, rusty_money::Round::HalfUp))
-            .map_err(Status::invalid_argument)?
+            .map_err(crate::error::money)?
     {
         return Err(Status::invalid_argument(
             "Cash settlement amounts must be whole cents",
         ));
     }
-    let rounded = crate::column_types::money::MoneyCalculation::from(due)
+    let rounded = due
         .div(increment)
-        .and_then(|value| value.round_digits(0))
-        .and_then(|value| value.mul(increment))
-        .and_then(|value| value.finish(common::money::MoneyRounding::None))
-        .map_err(Status::out_of_range)?;
-    let adjustment = rounded.sub(due).map_err(Status::out_of_range)?;
-    if !paid.eq(&rounded).map_err(Status::out_of_range)? || adjustment.is_zero() {
+        .map_err(crate::error::money)?
+        .round(0, rusty_money::Round::HalfUp)
+        .mul(increment)
+        .map_err(crate::error::money)?;
+    let adjustment = rounded.sub(due).map_err(crate::error::money)?;
+    if !paid.eq(&rounded).map_err(crate::error::money)? || adjustment.is_zero() {
         return Ok(None);
     }
     Ok(Some(*adjustment.amount()))
@@ -465,7 +465,6 @@ pub(super) async fn prepare(
         .map_err(Status::invalid_argument)?;
         PostingPlan::new(vec![line])
             .validate()
-            .map_err(Status::invalid_argument)
     };
     Ok(Some(Adjustment {
         settlement: make(line.account().clone(), settlement_side)?,

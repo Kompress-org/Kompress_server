@@ -3,9 +3,8 @@ use jiff::civil::Date;
 use rust_decimal::Decimal;
 use tonic::Status;
 
-use crate::column_types::money::{IsoMoney, MoneyCalculation, money_from_decimal, round_money};
+use crate::column_types::money::{IsoMoney, money_from_decimal, round_money};
 use crate::column_types::money::{parse_decimal_exact, require_iso_currency_code};
-use crate::column_types::money_calculation::exact_add;
 
 pub(super) trait StoredChoice: Sized + Copy {
     fn storage(self) -> &'static str;
@@ -106,20 +105,20 @@ pub(super) fn zero(currency: &str) -> Result<IsoMoney, Status> {
 }
 
 pub(super) fn add(left: IsoMoney, right: IsoMoney) -> Result<IsoMoney, Status> {
-    left.add(right).map_err(Status::out_of_range)
+    left.add(right).map_err(crate::error::money)
 }
 
 pub(super) fn subtract(left: IsoMoney, right: IsoMoney) -> Result<IsoMoney, Status> {
-    left.sub(right).map_err(Status::out_of_range)
+    left.sub(right).map_err(crate::error::money)
 }
 
 /// Whether two values in a currency are equal at its precision.
 pub(super) fn same(left: &IsoMoney, right: &IsoMoney) -> Result<bool, Status> {
-    left.eq(right).map_err(Status::out_of_range)
+    left.eq(right).map_err(crate::error::money)
 }
 
 pub(super) fn add_quantity(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
-    exact_add(left, right)
+    crate::quantity_ledger::ledger::exact_quantity_add(left, right)
         .ok_or_else(|| Status::out_of_range("Single-entry quantity exceeds supported precision"))
 }
 
@@ -144,9 +143,14 @@ pub(super) fn converted(
         amount
     } else {
         let target = require_iso_currency_code(accounting).map_err(Status::invalid_argument)?;
-        MoneyCalculation::convert(amount, amount.currency(), target, rate, Decimal::ONE)
-            .and_then(|value| value.finish(common::money::MoneyRounding::HalfUp))
-            .map_err(Status::out_of_range)?
+        if rate <= Decimal::ZERO {
+            return Err(crate::error::money(rusty_money::MoneyError::InvalidRatio));
+        }
+        rusty_money::ExchangeRate::new(amount.currency(), target, rate)
+            .map_err(crate::error::money)?
+            .convert(&amount)
+            .map_err(crate::error::money)?
+            .round(target.exponent, rusty_money::Round::HalfUp)
     };
     Ok(round_money(
         converted,

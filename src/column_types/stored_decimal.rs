@@ -1,6 +1,5 @@
 use num_bigint::BigInt;
-use num_rational::BigRational;
-use num_traits::Zero;
+use num_traits::{Signed, ToPrimitive, Zero};
 use rust_decimal::Decimal;
 use sqlx::error::BoxDynError;
 use sqlx::postgres::{PgRow, PgTypeInfo, PgValueFormat, PgValueRef};
@@ -69,15 +68,21 @@ fn decode_numeric(bytes: &[u8]) -> Result<Decimal, String> {
     let coefficient = digits[first..=last]
         .iter()
         .fold(BigInt::zero(), |value, digit| value * 10_000 + *digit);
-    let mut exact = if last_weight >= 0 {
-        BigRational::from_integer(coefficient * BigInt::from(10_000).pow(last_weight as u32))
+    let factor = BigInt::from(10_000).pow(last_weight.unsigned_abs());
+    let mut numerator = if last_weight >= 0 {
+        coefficient * &factor
     } else {
-        BigRational::new(coefficient, BigInt::from(10_000).pow((-last_weight) as u32))
+        coefficient
+    };
+    let denominator = if last_weight >= 0 {
+        BigInt::from(1)
+    } else {
+        factor
     };
     if sign == 0x4000 {
-        exact = -exact;
+        numerator = -numerator;
     }
-    let mut decimal = super::money_calculation::exact_decimal(&exact)?;
+    let mut decimal = exact_decimal(numerator, denominator)?;
     if scale <= 28 {
         let original = decimal;
         decimal.rescale(u32::from(scale));
@@ -86,6 +91,34 @@ fn decode_numeric(bytes: &[u8]) -> Result<Decimal, String> {
         }
     }
     Ok(decimal)
+}
+
+fn exact_decimal(numerator: BigInt, denominator: BigInt) -> Result<Decimal, String> {
+    let mut numerator = numerator;
+    for scale in 0..=28 {
+        if (&numerator % &denominator).is_zero() {
+            return decimal_from_coefficient(numerator / &denominator, scale);
+        }
+        numerator *= 10;
+    }
+    Err("Stored numeric cannot be represented exactly as Decimal".into())
+}
+
+fn decimal_from_coefficient(
+    mut coefficient: BigInt,
+    mut scale: u32,
+) -> Result<Decimal, String> {
+    while scale > 0 && (&coefficient % BigInt::from(10)).is_zero() {
+        coefficient /= 10;
+        scale -= 1;
+    }
+    if coefficient.abs() > BigInt::from(Decimal::MAX.mantissa()) {
+        return Err("Stored numeric exceeds Decimal range".into());
+    }
+    let coefficient = coefficient
+        .to_i128()
+        .ok_or("Stored numeric coefficient overflow")?;
+    Ok(Decimal::from_i128_with_scale(coefficient, scale))
 }
 
 #[cfg(test)]

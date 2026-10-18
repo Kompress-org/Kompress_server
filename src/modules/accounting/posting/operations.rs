@@ -399,8 +399,7 @@ async fn load_source_posting(
     }
     .map_err(Status::invalid_argument)?;
     let posting = PostingPlan::new(vec![line])
-        .validate()
-        .map_err(Status::invalid_argument)?;
+        .validate()?;
     Ok((journal_name, tax_point_date, account_id, posting))
 }
 

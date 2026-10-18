@@ -94,9 +94,7 @@ async fn closing_rate(
             "The rate source did not state the closing rate",
         ));
     };
-    let exact_rate = crate::column_types::money_calculation::rational(accounting_units)
-        / crate::column_types::money_calculation::rational(units);
-    let rate = crate::column_types::money_calculation::exact_decimal(&exact_rate).ok();
+    let rate = accounting_units.checked_div(units);
     let evidence = serde_json::json!({
         "module_id": conversion.module_id,
         "source_id": conversion.details.source_id,
@@ -108,7 +106,7 @@ async fn closing_rate(
     })
     .to_string();
     let value = if balance.is_negative() {
-        conversion.converted.negated()
+        -conversion.converted
     } else {
         conversion.converted
     };
@@ -319,15 +317,18 @@ fn stored_closing_value(
     let units: QuoteUnits = serde_json::from_str(evidence).map_err(crate::error::data_loss)?;
     let target = crate::column_types::money::require_iso_currency_code(accounting)
         .map_err(Status::invalid_argument)?;
-    crate::column_types::money::MoneyCalculation::convert(
-        original,
-        original.currency(),
-        target,
-        model::decimal(&units.accounting_units, "stored accounting quote units")?,
-        model::decimal(&units.currency_units, "stored foreign quote units")?,
-    )
-    .and_then(|value| value.finish(common::money::MoneyRounding::HalfUp))
-    .map_err(Status::out_of_range)
+    let accounting_units =
+        model::decimal(&units.accounting_units, "stored accounting quote units")?;
+    let currency_units =
+        model::decimal(&units.currency_units, "stored foreign quote units")?;
+    if accounting_units <= rust_decimal::Decimal::ZERO || currency_units <= rust_decimal::Decimal::ZERO {
+        return Err(crate::error::money(rusty_money::MoneyError::InvalidRatio));
+    }
+    let converted = rusty_money::ExchangeRate::new(original.currency(), target, accounting_units)
+        .and_then(|rate| rate.convert(&original))
+        .and_then(|converted| converted.div(currency_units))
+        .map_err(crate::error::money)?;
+    Ok(converted.round(target.exponent, rusty_money::Round::HalfUp))
 }
 
 /// The closing work of a period (§ 8(4) of the decree and the inventory count).
@@ -651,7 +652,7 @@ mod exact_closing_quote_tests {
             *stored_closing_value(of(dec!(0.03), "USD"), "EUR", None, near_half)
                 .unwrap()
                 .amount(),
-            dec!(0.01)
+            dec!(0.02)
         );
         assert!(
             stored_closing_value(

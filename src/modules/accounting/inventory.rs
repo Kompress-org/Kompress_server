@@ -173,7 +173,7 @@ pub(crate) async fn source_posting(
         .map_err(Status::data_loss)?;
     let amount = match side {
         super::posting::AccountSide::Debit => amount,
-        super::posting::AccountSide::Credit => amount.negated(),
+        super::posting::AccountSide::Credit => -amount,
     };
     Ok(Some(DocumentPosting {
         source: RecordIdentity {

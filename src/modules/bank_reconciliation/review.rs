@@ -55,9 +55,9 @@ fn propose(
         let candidate = references[0];
         let available = model::money(&candidate.remaining_amount, currency)?;
         let certain = kind != api::SourceKind::Invoice
-            && available.eq(&remaining).map_err(Status::out_of_range)?
+            && available.eq(&remaining).map_err(crate::error::money)?
             && has(candidate, api::MatchEvidence::Date);
-        let amount = if remaining.lte(&available).map_err(Status::out_of_range)? {
+        let amount = if remaining.lte(&available).map_err(crate::error::money)? {
             remaining
         } else {
             available
@@ -71,7 +71,7 @@ fn propose(
             .collect::<Result<Vec<_>, _>>()?;
         if model::sum(currency, amounts.iter().copied())?
             .eq(&remaining)
-            .map_err(Status::out_of_range)?
+            .map_err(crate::error::money)?
         {
             return Ok((
                 references
@@ -85,7 +85,7 @@ fn propose(
     }
     if candidates.len() == 1 {
         let available = model::money(&candidates[0].remaining_amount, currency)?;
-        let amount = if remaining.lte(&available).map_err(Status::out_of_range)? {
+        let amount = if remaining.lte(&available).map_err(crate::error::money)? {
             remaining
         } else {
             available
@@ -151,7 +151,7 @@ fn groups(
                 payments_certain = group.certain
                     && model::allocation_total(&entry.currency, &payments)?
                         .eq(&entry_money.abs())
-                        .map_err(Status::out_of_range)?;
+                        .map_err(crate::error::money)?;
             }
             if kind == api::SourceKind::Invoice
                 && current == api::EntryState::Unmatched
@@ -205,7 +205,7 @@ fn groups(
                     if amounts.iter().all(|amount| amount.is_positive())
                         && model::sum(&entry.currency, amounts.iter().copied())?
                             .eq(&remaining)
-                            .map_err(Status::out_of_range)?
+                            .map_err(crate::error::money)?
                     {
                         group.proposed_allocations = linked
                             .iter()

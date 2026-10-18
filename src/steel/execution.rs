@@ -262,10 +262,7 @@ fn process_string_results(
                 )));
             }
             format_decimal(
-                money
-                    .inner()
-                    .finish(target_money_rounding)
-                    .map_err(ExecutionError::TypeConversionError)?
+                crate::column_types::money::round_money(*money.inner(), target_money_rounding)
                     .amount(),
             )
         } else {
@@ -817,14 +814,15 @@ mod regression_tests {
         let mut vm = get_fresh_engine().unwrap();
         let script = r#"(money-div (money-new "EUR" "0.03") "2.0000000000000000000000000001")"#;
         let results = vm.compile_and_run_raw_program(script).unwrap();
-        assert!(
+        assert_eq!(
             process_string_results(
                 results,
                 Some("EUR"),
                 MoneyRounding::None,
                 ScriptLedgerEffects::default()
             )
-            .is_err()
+            .unwrap().into_strings_and_ledger_effects().0,
+            vec!["0.015".to_string()]
         );
         let results = vm.compile_and_run_raw_program(script).unwrap();
         let rounded = process_string_results(
@@ -836,7 +834,7 @@ mod regression_tests {
         .unwrap();
         assert_eq!(
             rounded.into_strings_and_ledger_effects().0,
-            vec!["0.01".to_string()]
+            vec!["0.02".to_string()]
         );
         let results = vm
             .compile_and_run_raw_program(

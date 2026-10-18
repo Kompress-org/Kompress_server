@@ -31,10 +31,8 @@ use super::{
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::column_types::money::{
-    IsoMoney, MoneyCalculation, add_money, format_decimal, money_from_decimal, round_money,
-    subtract_money,
+    IsoMoney, format_decimal, money_from_decimal, round_money,
 };
-use crate::column_types::money_calculation::MoneyRatio;
 use crate::column_types::{stored_decimal, stored_money};
 use crate::modules::accounting::account_values::StatementClass;
 use crate::modules::accounting::relations::resolve_accounting_relations_for_schema_id;
@@ -375,7 +373,7 @@ struct Allocation {
     line_id: i64,
     source: Option<Vec<String>>,
     source_amount: Option<Decimal>,
-    share: Option<MoneyRatio>,
+    share: Option<Decimal>,
     target: Vec<String>,
     amount: Decimal,
     quantity: Option<(String, Decimal)>,
@@ -426,7 +424,7 @@ struct Evaluation {
     taken: Vec<IsoMoney>,
     taken_quantity: Vec<IsoMoney>,
     /// Fraction of each account the lines took; above one it is used twice.
-    taken_share: Vec<MoneyRatio>,
+    taken_share: Vec<Decimal>,
     takers: Vec<Vec<i64>>,
     allocations: Vec<Allocation>,
     issues: Vec<Issue>,
@@ -490,7 +488,7 @@ fn write_error(error: sqlx::Error) -> Status {
 
 fn add(total: &mut IsoMoney, amount: IsoMoney) -> Result<(), Status> {
     *total =
-        crate::column_types::money::add_money(*total, amount).map_err(crate::error::internal)?;
+        (*total).add(amount).map_err(crate::error::money)?;
     Ok(())
 }
 
@@ -1086,7 +1084,7 @@ async fn undo_income_transfer(
             let balance = aggregates
                 .entry(segments[..depth].to_vec())
                 .or_insert(zero_money(&source.currency)?);
-            *balance = subtract_money(*balance, moved).map_err(crate::error::internal)?;
+            *balance = (*balance).sub(moved).map_err(crate::error::money)?;
         }
     }
     Ok(())
@@ -1126,15 +1124,15 @@ fn records(
             continue;
         }
         let converted = match rate {
-            Some(rate) => MoneyCalculation::convert(
-                amount,
-                amount.currency(),
-                target_currency,
-                Decimal::ONE,
-                rate,
-            )
-            .and_then(|value| value.finish(MoneyRounding::HalfUp))
-            .map_err(Status::out_of_range)?,
+            Some(rate) => {
+                if rate <= Decimal::ZERO {
+                    return Err(crate::error::money(rusty_money::MoneyError::InvalidRatio));
+                }
+                rusty_money::ExchangeRate::new(amount.currency(), target_currency, Decimal::ONE)
+                    .and_then(|identity| identity.convert(&amount))
+                    .and_then(|converted| converted.div(rate))
+                    .map_err(crate::error::money)?
+            }
             None => amount,
         };
         records.push(Record {
@@ -1156,7 +1154,7 @@ fn sum_money(
     values
         .into_iter()
         .try_fold(zero_money(currency)?, |total, value| {
-            add_money(total, value).map_err(Status::out_of_range)
+            total.add(value).map_err(crate::error::money)
         })
 }
 
@@ -1164,7 +1162,7 @@ fn sum_money(
 fn apportion_fixed(
     group: &[usize],
     values: &[IsoMoney],
-    share: MoneyRatio,
+    share: Decimal,
     wanted: IsoMoney,
 ) -> Result<Vec<IsoMoney>, Status> {
     let currency = wanted.currency().iso_alpha_code;
@@ -1181,18 +1179,15 @@ fn apportion_fixed(
     let negative_wanted = if positive.is_empty() {
         wanted.abs()
     } else {
-        MoneyCalculation::from(sum_money(
-            negative.iter().map(|&index| values[index].abs()),
-            currency,
-        )?)
-        .mul_ratio(&share)
-        .and_then(|value| value.finish(MoneyRounding::HalfUp))
-        .map_err(Status::out_of_range)?
+        sum_money(negative.iter().map(|&index| values[index].abs()), currency)?
+            .mul(share)
+            .map_err(crate::error::money)?
+            .round(wanted.currency().exponent, rusty_money::Round::HalfUp)
     };
     let positive_wanted = if negative.is_empty() {
         wanted
     } else {
-        add_money(wanted, negative_wanted).map_err(Status::out_of_range)?
+        wanted.add(negative_wanted).map_err(crate::error::money)?
     };
     let mut assigned = BTreeMap::new();
     for (indices, total, credit) in [
@@ -1206,11 +1201,10 @@ fn apportion_fixed(
             .iter()
             .map(|&index| *values[index].abs().amount())
             .collect::<Vec<_>>();
-        let parts = total
-            .allocate_decimal(&weights)
-            .map_err(Status::out_of_range)?;
+        let parts = total.allocate(crate::column_types::money::to_shares(&weights)?)
+            .map_err(crate::error::money)?;
         for (&index, part) in indices.iter().zip(parts) {
-            assigned.insert(index, if credit { part.negated() } else { part });
+            assigned.insert(index, if credit { -part } else { part });
         }
     }
     group
@@ -1226,7 +1220,7 @@ fn apportion_fixed(
 
 struct PendingAllocation {
     line_id: i64,
-    share: MoneyRatio,
+    share: Decimal,
     amount: IsoMoney,
     quantity: IsoMoney,
     target: Vec<String>,
@@ -1251,7 +1245,7 @@ fn allocate_requests(
     let remainder = if overdrawn {
         zero_money(currency)?
     } else {
-        let remaining = subtract_money(magnitude, demand).map_err(Status::out_of_range)?;
+        let remaining = magnitude.sub(demand).map_err(crate::error::money)?;
         if remaining.is_negative() {
             zero_money(currency)?
         } else {
@@ -1264,13 +1258,13 @@ fn allocate_requests(
         .collect::<Vec<_>>();
     weights.push(*remainder.amount());
     let budget = if original.is_negative() {
-        budget.negated()
+        -budget
     } else {
         budget
     };
     budget
-        .allocate_decimal(&weights)
-        .map_err(Status::out_of_range)
+        .allocate(crate::column_types::money::to_shares(&weights)?)
+        .map_err(crate::error::money)
 }
 
 struct PlannedTargets {
@@ -1284,8 +1278,8 @@ fn planned_targets(
     currency: &str,
     denominations: &BTreeMap<Vec<String>, String>,
 ) -> Result<PlannedTargets, Status> {
-    let mut book = BTreeMap::<Vec<usize>, Vec<(i64, MoneyRatio, IsoMoney)>>::new();
-    let mut quantities = BTreeMap::<(Vec<usize>, String), Vec<(i64, MoneyRatio, IsoMoney)>>::new();
+    let mut book = BTreeMap::<Vec<usize>, Vec<(i64, Decimal, IsoMoney)>>::new();
+    let mut quantities = BTreeMap::<(Vec<usize>, String), Vec<(i64, Decimal, IsoMoney)>>::new();
     for line in lines {
         let Body::Read { reader, take, when } = &line.body else {
             continue;
@@ -1305,29 +1299,29 @@ fn planned_targets(
                 continue;
             }
             let share = match *take {
-                Take::All => MoneyRatio::one(),
-                Take::Percent(percent) => MoneyRatio::percent(percent),
+                Take::All => Decimal::ONE,
+                Take::Percent(percent) => percent / Decimal::from(100),
                 Take::Fixed(_) if total.is_zero() => continue,
-                Take::Fixed(amount) => MoneyRatio::between(
-                    money_from_decimal(amount, currency).map_err(invalid)?,
-                    total.abs(),
-                )
-                .map_err(Status::out_of_range)?,
+                Take::Fixed(amount) => {
+                    let wanted = money_from_decimal(amount, currency).map_err(invalid)?;
+                    wanted
+                        .abs()
+                        .amount()
+                        .checked_div(*total.abs().amount())
+                        .ok_or_else(|| crate::error::money(rusty_money::MoneyError::Overflow))?
+                }
                 Take::Rest => unreachable!(),
             };
             let wanted = match *take {
                 Take::Fixed(amount) => {
                     let wanted = money_from_decimal(amount, currency).map_err(invalid)?;
                     if total.is_negative() {
-                        wanted.negated()
+                        -wanted
                     } else {
                         wanted
                     }
                 }
-                _ => MoneyCalculation::from(total)
-                    .mul_ratio(&share)
-                    .and_then(|value| value.finish(MoneyRounding::None))
-                    .map_err(Status::out_of_range)?,
+                _ => total.mul(share).map_err(crate::error::money)?,
             };
             book.entry(group.records.clone())
                 .or_default()
@@ -1373,8 +1367,8 @@ fn planned_targets(
         let mut percentages = Vec::new();
         for (id, _, wanted) in requests {
             if fixed.contains(&id) {
-                let wanted = wanted.allocate(vec![1]).map_err(Status::out_of_range)?[0];
-                reserved = reserved.add(wanted).map_err(Status::out_of_range)?;
+                let wanted = wanted.allocate(vec![1]).map_err(crate::error::money)?[0];
+                reserved = reserved.add(wanted).map_err(crate::error::money)?;
                 planned.book.insert((id, indices.clone()), wanted);
             } else {
                 percentages.push((id, wanted));
@@ -1383,7 +1377,7 @@ fn planned_targets(
         if percentages.is_empty() {
             continue;
         }
-        let remaining = total.sub(reserved).map_err(Status::out_of_range)?;
+        let remaining = total.sub(reserved).map_err(crate::error::money)?;
         let requests = percentages
             .iter()
             .map(|(_, wanted)| *wanted)
@@ -1394,7 +1388,7 @@ fn planned_targets(
             allocate_requests(
                 remaining,
                 &requests,
-                demand.gt(&remaining.abs()).map_err(Status::out_of_range)?,
+                demand.gt(&remaining.abs()).map_err(crate::error::money)?,
             )?
         } else {
             allocate_requests(total, &requests, true)?
@@ -1411,8 +1405,10 @@ fn planned_targets(
                 .map(|&index| records[index].quantity),
             &denomination,
         )?;
-        let shares = MoneyRatio::sum(requests.iter().map(|(_, share, _)| share))
-            .map_err(Status::out_of_range)?;
+        let shares = requests
+            .iter()
+            .try_fold(Decimal::ZERO, |total, (_, share, _)| total.checked_add(*share))
+            .ok_or_else(|| crate::error::money(rusty_money::MoneyError::Overflow))?;
         let basis = sum_money(
             indices.iter().map(|&index| records[index].converted),
             currency,
@@ -1421,34 +1417,36 @@ fn planned_targets(
         let mut weights = if basis.is_zero() {
             requests
                 .iter()
-                .map(|(_, share, _)| share.clone())
+                .map(|(_, share, _)| *share)
                 .collect::<Vec<_>>()
         } else {
             requests
                 .iter()
-                .map(|(_, _, wanted)| MoneyRatio::from_decimal(*wanted.abs().amount()))
+                .map(|(_, _, wanted)| *wanted.abs().amount())
                 .collect::<Vec<_>>()
         };
         let remainder = if basis.is_zero() {
-            MoneyRatio::one()
-                .sub(&shares)
-                .map_err(Status::out_of_range)?
-                .max_zero()
+            let remainder = Decimal::ONE - shares;
+            if remainder <= Decimal::ZERO {
+                Decimal::ZERO
+            } else {
+                remainder
+            }
         } else {
             let demand = sum_money(requests.iter().map(|(_, _, wanted)| wanted.abs()), currency)?;
-            let remaining = basis.sub(demand).map_err(Status::out_of_range)?;
+            let remaining = basis.sub(demand).map_err(crate::error::money)?;
             if remaining.is_negative() {
-                MoneyRatio::zero()
+                Decimal::ZERO
             } else {
-                MoneyRatio::from_decimal(*remaining.amount())
+                *remaining.amount()
             }
         };
         weights.push(remainder);
-        let budget = if shares > MoneyRatio::one() {
-            MoneyCalculation::from(total)
-                .mul_ratio(&shares)
-                .and_then(|value| value.finish(MoneyRounding::HalfUp))
-                .map_err(Status::out_of_range)?
+        let budget = if shares > Decimal::ONE {
+            total
+                .mul(shares)
+                .map_err(crate::error::money)?
+                .round(total.currency().exponent, rusty_money::Round::HalfUp)
         } else {
             total
         };
@@ -1456,8 +1454,8 @@ fn planned_targets(
             vec![total; requests.len() + 1]
         } else {
             budget
-                .allocate_ratios(&weights)
-                .map_err(Status::out_of_range)?
+                .allocate(crate::column_types::money::to_shares(&weights)?)
+                .map_err(crate::error::money)?
         };
         for ((id, _, _), part) in requests.into_iter().zip(parts) {
             planned
@@ -1472,13 +1470,13 @@ fn apportion_remaining(
     group: &[usize],
     original: &[IsoMoney],
     reserved: &[IsoMoney],
-    share: MoneyRatio,
+    share: Decimal,
     wanted: IsoMoney,
 ) -> Result<Vec<IsoMoney>, Status> {
     let available = original
         .iter()
         .zip(reserved)
-        .map(|(value, reserved)| value.sub(*reserved).map_err(Status::out_of_range))
+        .map(|(value, reserved)| value.sub(*reserved).map_err(crate::error::money))
         .collect::<Result<Vec<_>, _>>()?;
     let total = sum_money(
         group.iter().map(|&index| available[index]),
@@ -1490,9 +1488,13 @@ fn apportion_remaining(
             && wanted
                 .abs()
                 .lte(&total.abs())
-                .map_err(Status::out_of_range)?);
+                .map_err(crate::error::money)?);
     let factor = if use_available && !total.is_zero() {
-        MoneyRatio::between(wanted.abs(), total.abs()).map_err(Status::out_of_range)?
+        wanted
+            .abs()
+            .amount()
+            .checked_div(*total.abs().amount())
+            .ok_or_else(|| crate::error::money(rusty_money::MoneyError::Overflow))?
     } else if use_available && total.is_zero() {
         let currency = wanted.currency().iso_alpha_code;
         let negative_original = sum_money(
@@ -1509,14 +1511,17 @@ fn apportion_remaining(
                 .map(|&index| available[index].abs()),
             currency,
         )?;
-        let desired = MoneyCalculation::from(negative_original)
-            .mul_ratio(&share)
-            .and_then(|value| value.finish(MoneyRounding::HalfUp))
-            .map_err(Status::out_of_range)?;
+        let desired = negative_original
+            .mul(share)
+            .map_err(crate::error::money)?
+            .round(wanted.currency().exponent, rusty_money::Round::HalfUp);
         if negative_available.is_zero() {
             share
         } else {
-            MoneyRatio::between(desired, negative_available).map_err(Status::out_of_range)?
+            desired
+                .amount()
+                .checked_div(*negative_available.amount())
+                .ok_or_else(|| crate::error::money(rusty_money::MoneyError::Overflow))?
         }
     } else {
         share
@@ -1544,7 +1549,7 @@ fn evaluate(
             .iter()
             .map(|record| IsoMoney::from_decimal(Decimal::ZERO, record.quantity.currency()))
             .collect(),
-        taken_share: vec![MoneyRatio::zero(); count],
+        taken_share: vec![Decimal::ZERO; count],
         takers: vec![Vec::new(); count],
         ..Default::default()
     };
@@ -1577,19 +1582,19 @@ fn evaluate(
     let take = |evaluation: &mut Evaluation,
                 line_id: i64,
                 index: usize,
-                share: MoneyRatio,
+                share: Decimal,
                 amount: IsoMoney,
                 quantity: IsoMoney,
                 target: &[String]|
      -> Result<(), Status> {
         let record = &records[index];
         evaluation.taken[index] =
-            add_money(evaluation.taken[index], amount).map_err(Status::out_of_range)?;
+            evaluation.taken[index].add(amount).map_err(crate::error::money)?;
         evaluation.taken_quantity[index] =
-            add_money(evaluation.taken_quantity[index], quantity).map_err(Status::out_of_range)?;
+            evaluation.taken_quantity[index].add(quantity).map_err(crate::error::money)?;
         evaluation.taken_share[index] = evaluation.taken_share[index]
-            .add(&share)
-            .map_err(Status::out_of_range)?;
+            .checked_add(share)
+            .ok_or_else(|| crate::error::money(rusty_money::MoneyError::Overflow))?;
         evaluation.takers[index].push(line_id);
         let target_denomination = &denominations[target];
         let quantity =
@@ -1673,19 +1678,22 @@ fn evaluate(
                 continue;
             }
             let share = match *line_take {
-                Take::All => MoneyRatio::one(),
-                Take::Percent(percent) => MoneyRatio::percent(percent),
+                Take::All => Decimal::ONE,
+                Take::Percent(percent) => percent / Decimal::from(100),
                 Take::Fixed(_) if total.is_zero() => {
                     evaluation
                         .issues
                         .push(Issue::FixedFromZero { line_id: line.id });
                     continue;
                 }
-                Take::Fixed(amount) => MoneyRatio::between(
-                    money_from_decimal(amount, currency).map_err(invalid)?,
-                    total.abs(),
-                )
-                .map_err(Status::out_of_range)?,
+                Take::Fixed(amount) => {
+                    let wanted = money_from_decimal(amount, currency).map_err(invalid)?;
+                    wanted
+                        .abs()
+                        .amount()
+                        .checked_div(*total.abs().amount())
+                        .ok_or_else(|| crate::error::money(rusty_money::MoneyError::Overflow))?
+                }
                 Take::Rest => unreachable!("rest lines are taken after every part"),
             };
             let wanted = planned.book[&(line.id, group.records.clone())];
@@ -1724,10 +1732,10 @@ fn evaluate(
             for ((&index, amount), quantity) in group.records.iter().zip(&parts).zip(&quantities) {
                 reserved_book[index] = reserved_book[index]
                     .add(*amount)
-                    .map_err(Status::out_of_range)?;
+                    .map_err(crate::error::money)?;
                 reserved_quantity[index] = reserved_quantity[index]
                     .add(*quantity)
-                    .map_err(Status::out_of_range)?;
+                    .map_err(crate::error::money)?;
             }
             for ((&index, amount), quantity) in group.records.iter().zip(parts).zip(quantities) {
                 pending[index].push(PendingAllocation {
@@ -1745,8 +1753,10 @@ fn evaluate(
             continue;
         }
         let record = &records[index];
-        let shares = MoneyRatio::sum(requests.iter().map(|request| &request.share))
-            .map_err(Status::out_of_range)?;
+        let shares = requests
+            .iter()
+            .try_fold(Decimal::ZERO, |total, request| total.checked_add(request.share))
+            .ok_or_else(|| crate::error::money(rusty_money::MoneyError::Overflow))?;
         let amounts_requested = requests
             .iter()
             .map(|request| request.amount)
@@ -1760,22 +1770,22 @@ fn evaluate(
             currency,
         )?
         .gt(&record.converted.abs())
-        .map_err(Status::out_of_range)?;
+        .map_err(crate::error::money)?;
         let quantity_overdrawn = sum_money(
             quantities_requested.iter().map(|amount| amount.abs()),
             record.denomination.as_str(),
         )?
         .gt(&record.quantity.abs())
-        .map_err(Status::out_of_range)?;
+        .map_err(crate::error::money)?;
         let amounts = allocate_requests(
             record.converted,
             &amounts_requested,
-            shares > MoneyRatio::one() || book_overdrawn,
+            shares > Decimal::ONE || book_overdrawn,
         )?;
         let quantities = allocate_requests(
             record.quantity,
             &quantities_requested,
-            shares > MoneyRatio::one() || quantity_overdrawn,
+            shares > Decimal::ONE || quantity_overdrawn,
         )?;
         for ((request, amount), quantity) in requests.iter().zip(amounts).zip(quantities) {
             take(
@@ -1827,7 +1837,7 @@ fn evaluate(
                 .iter()
                 .copied()
                 .filter(|&index| winners[index] == Some((position, group_position)))
-                .filter(|&index| evaluation.taken_share[index] < MoneyRatio::one())
+                .filter(|&index| evaluation.taken_share[index] < Decimal::ONE)
                 .collect::<Vec<_>>();
             if won.is_empty() {
                 continue;
@@ -1842,8 +1852,8 @@ fn evaluate(
             let total = sum_money(
                 won.iter()
                     .map(|&index| {
-                        subtract_money(records[index].converted, evaluation.taken[index])
-                            .map_err(Status::out_of_range)
+                        records[index].converted.sub(evaluation.taken[index])
+                            .map_err(crate::error::money)
                     })
                     .collect::<Result<Vec<_>, _>>()?,
                 currency,
@@ -1852,17 +1862,15 @@ fn evaluate(
                 continue;
             }
             for index in won {
-                let amount = subtract_money(records[index].converted, evaluation.taken[index])
-                    .map_err(Status::out_of_range)?;
+                let amount = records[index].converted.sub(evaluation.taken[index])
+                    .map_err(crate::error::money)?;
                 let quantity =
-                    subtract_money(records[index].quantity, evaluation.taken_quantity[index])
-                        .map_err(Status::out_of_range)?;
+                    records[index].quantity.sub(evaluation.taken_quantity[index])
+                        .map_err(crate::error::money)?;
                 if amount.is_zero() && quantity.is_zero() {
                     continue;
                 }
-                let share = MoneyRatio::one()
-                    .sub(&evaluation.taken_share[index])
-                    .map_err(Status::out_of_range)?;
+                let share = Decimal::ONE - evaluation.taken_share[index];
                 take(
                     &mut evaluation,
                     line.id,
@@ -1893,23 +1901,23 @@ fn evaluate(
         .allocations
         .sort_by_key(|allocation| order[&allocation.line_id]);
     for (index, record) in records.iter().enumerate() {
-        let amount = subtract_money(record.converted, evaluation.taken[index])
-            .map_err(Status::out_of_range)?;
-        let quantity = subtract_money(record.quantity, evaluation.taken_quantity[index])
-            .map_err(Status::out_of_range)?;
-        if evaluation.taken_share[index] > MoneyRatio::one()
+        let amount = record.converted.sub(evaluation.taken[index])
+            .map_err(crate::error::money)?;
+        let quantity = record.quantity.sub(evaluation.taken_quantity[index])
+            .map_err(crate::error::money)?;
+        if evaluation.taken_share[index] > Decimal::ONE
             || evaluation.taken[index]
                 .abs()
                 .gt(&record.converted.abs())
-                .map_err(Status::out_of_range)?
+                .map_err(crate::error::money)?
             || evaluation.taken_quantity[index]
                 .abs()
                 .gt(&record.quantity.abs())
-                .map_err(Status::out_of_range)?
+                .map_err(crate::error::money)?
         {
             evaluation.issues.push(Issue::UsedTwice {
                 account: record.account.clone(),
-                amount: *amount.negated().amount(),
+                amount: -*amount.amount(),
                 line_ids: evaluation.takers[index].clone(),
             });
         } else if !amount.is_zero() || !quantity.is_zero() {
@@ -1982,7 +1990,7 @@ async fn stored_allocations(
             share: row
                 .try_get::<Option<String>, _>("share")
                 .map_err(row_error)?
-                .map(|share| share.parse::<MoneyRatio>().map_err(crate::error::data_loss))
+                .map(|share| share.parse::<Decimal>().map_err(crate::error::data_loss))
                 .transpose()?,
             target: target.split('/').map(str::to_string).collect(),
             amount: stored_decimal::read(row, "amount").map_err(row_error)?,
@@ -3445,7 +3453,7 @@ mod tests {
         assert_eq!(cleared.body, Body::Incomplete);
         let cleared = evaluate(&[cleared], vec![record(&["311"], -1000)], "EUR", &targets).unwrap();
         assert!(cleared.allocations.is_empty());
-        assert_eq!(cleared.taken_share, vec![MoneyRatio::zero()]);
+        assert_eq!(cleared.taken_share, vec![Decimal::ZERO]);
         assert!(
             cleared
                 .issues

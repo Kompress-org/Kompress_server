@@ -22,7 +22,7 @@ pub(crate) use carry_forward_rules::{
 };
 
 use super::PeriodStatus;
-use crate::column_types::money::{IsoMoney, add_money, money_from_decimal, subtract_money};
+use crate::column_types::money::{IsoMoney, money_from_decimal};
 use crate::column_types::stored_money::{read_money_in_currency, read_money_pair};
 use carry_forward_rules::YearOpenings;
 use jiff::civil::Date;
@@ -345,7 +345,7 @@ fn add_denomination_balance(
     let current = balances
         .entry(key.clone())
         .or_insert(IsoMoney::from_decimal(Decimal::ZERO, amount.currency()));
-    *current = add_money(*current, amount).map_err(crate::error::internal)?;
+    *current = current.add(amount).map_err(crate::error::money)?;
     Ok(())
 }
 
@@ -637,7 +637,7 @@ fn direct_account_balances(
             ))
         })?;
         *parent_balance =
-            subtract_money(*parent_balance, *child_balance).map_err(crate::error::internal)?;
+            parent_balance.sub(*child_balance).map_err(crate::error::money)?;
     }
     Ok(direct_balances)
 }
@@ -653,7 +653,7 @@ fn add_money_balance(
             segments
         ))
     })?;
-    *balance = add_money(*balance, amount).map_err(crate::error::internal)?;
+    *balance = balance.add(amount).map_err(crate::error::money)?;
     Ok(())
 }
 

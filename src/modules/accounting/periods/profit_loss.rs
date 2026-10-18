@@ -245,7 +245,7 @@ fn direct_balances(
             let parent = direct
                 .get_mut(&path[..path.len() - 1])
                 .ok_or_else(|| crate::error::internal("Missing balance ancestor"))?;
-            *parent = parent.sub(balance.closing).map_err(Status::out_of_range)?;
+            *parent = parent.sub(balance.closing).map_err(crate::error::money)?;
         }
     }
     Ok(direct
@@ -494,7 +494,7 @@ async fn post_transfer(
                     source_balances.get(&account).copied().unwrap_or_default(),
                 )?;
                 let quantity = if source_is_credit(balance, quantity) {
-                    quantity.negated()
+                    -quantity
                 } else {
                     quantity
                 };

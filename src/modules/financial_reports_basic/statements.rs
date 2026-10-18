@@ -8,7 +8,7 @@ use rust_decimal::Decimal;
 use tonic::Status;
 
 use crate::column_types::money::{
-    IsoMoney, add_money, format_decimal, money_from_decimal, subtract_money,
+    IsoMoney, format_decimal, money_from_decimal,
 };
 use crate::modules::accounting::AccountPath;
 use crate::modules::accounting::account_values::{AccountBalanceSide, StatementClass};
@@ -119,10 +119,10 @@ pub(super) fn calculate(
         })?;
         if debit
             .gt(&raw.period_debit)
-            .map_err(crate::error::internal)?
+            .map_err(crate::error::money)?
             || credit
                 .gt(&raw.period_credit)
-                .map_err(crate::error::internal)?
+                .map_err(crate::error::money)?
         {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
@@ -288,7 +288,7 @@ pub(super) fn calculate(
                     ));
                 }
                 Some(StatementClass::EquityAndLiabilities) => {
-                    let value = balance.closing_balance.negated();
+                    let value = -balance.closing_balance;
                     liabilities = add(liabilities, value)?;
                     balance_rows.push(statement_row(
                         &account,
@@ -307,7 +307,7 @@ pub(super) fn calculate(
                 }
                 Some(StatementClass::Revenue) => {
                     untransferred = sub(untransferred, balance.closing_balance)?;
-                    let value = profit_movement.negated();
+                    let value = -profit_movement;
                     revenue = add(revenue, value)?;
                     profit_rows.push(statement_row(
                         &account,
@@ -497,10 +497,10 @@ fn proto_side(side: Option<AccountBalanceSide>) -> ReportBalanceSide {
 }
 
 fn add(a: IsoMoney, b: IsoMoney) -> Result<IsoMoney, Status> {
-    add_money(a, b).map_err(crate::error::internal)
+    a.add(b).map_err(crate::error::money)
 }
 fn sub(a: IsoMoney, b: IsoMoney) -> Result<IsoMoney, Status> {
-    subtract_money(a, b).map_err(crate::error::internal)
+    a.sub(b).map_err(crate::error::money)
 }
 
 #[cfg(test)]

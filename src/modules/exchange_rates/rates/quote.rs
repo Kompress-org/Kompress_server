@@ -49,19 +49,20 @@ impl DirectQuote {
     pub fn convert(
         self,
         money: crate::column_types::money::IsoMoney,
-    ) -> Result<crate::column_types::money::MoneyCalculation, ExchangeRateError> {
+    ) -> Result<crate::column_types::money::IsoMoney, ExchangeRateError> {
         if money.currency() != self.foreign_currency.as_iso() {
             return Err(ExchangeRateError::InvalidCurrency(
                 money.currency().iso_alpha_code.to_string(),
             ));
         }
-        crate::column_types::money::MoneyCalculation::convert(
-            money,
+        // Multiply before dividing: a pre-divided rate such as 1/24.153 is already rounded.
+        rusty_money::ExchangeRate::new(
             self.foreign_currency.as_iso(),
             self.accounting_currency.as_iso(),
             self.accounting_units,
-            self.foreign_units,
         )
+        .and_then(|rate| rate.convert(&money))
+        .and_then(|converted| converted.div(self.foreign_units))
         .map_err(ExchangeRateError::Arithmetic)
     }
 }
@@ -98,11 +99,7 @@ mod tests {
         .unwrap();
         let foreign = Money::from_decimal(dec!(2415.30), rusty_money::iso::CZK);
 
-        let accounting = quote
-            .convert(foreign)
-            .unwrap()
-            .finish(common::proto::komp_ac::table_definition::MoneyRounding::None)
-            .unwrap();
+        let accounting = quote.convert(foreign).unwrap();
 
         assert_eq!(accounting.currency().iso_alpha_code, "EUR");
         assert_eq!(*accounting.amount(), dec!(100));

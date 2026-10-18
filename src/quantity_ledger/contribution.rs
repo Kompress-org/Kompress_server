@@ -2,7 +2,6 @@ use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use std::collections::HashMap;
 
-use crate::column_types::money_calculation::ExactDecimalArithmetic;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
@@ -606,18 +605,17 @@ fn subtract(
             .map_err(Status::invalid_argument)?;
         let right = crate::column_types::money::money_from_decimal(right, unit)
             .map_err(Status::invalid_argument)?;
-        return Ok(*left.sub(right).map_err(Status::out_of_range)?.amount());
+        return Ok(*left.sub(right).map_err(crate::error::money)?.amount());
     }
-    left.exact_sub(right)
+    super::ledger::exact_quantity_add(left, -right)
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-809bfc37da46"))
 }
 
 fn negate(value: Decimal, quantity_type: QuantityType, unit: &str) -> Result<Decimal, Status> {
     if quantity_type == QuantityType::Money {
-        return Ok(*crate::column_types::money::money_from_decimal(value, unit)
-            .map_err(Status::invalid_argument)?
-            .negated()
-            .amount());
+        let money = crate::column_types::money::money_from_decimal(value, unit)
+            .map_err(Status::invalid_argument)?;
+        return Ok(*(-money).amount());
     }
     subtract(Decimal::ZERO, value, quantity_type, unit)
 }

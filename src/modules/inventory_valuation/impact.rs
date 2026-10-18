@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use rust_decimal::Decimal;
 use tonic::Status;
 
-use crate::column_types::money::{IsoMoney, subtract_money};
+use crate::column_types::money::IsoMoney;
 
 use super::allocation::subtract;
 use super::model::*;
@@ -68,16 +68,14 @@ pub(super) fn compare(
             (Some(old), Some(new)) => !same_allocations(&old.allocations, &new.allocations),
             _ => true,
         };
-        let acquisition_delta = subtract_money(
-            new.map_or(zero, |cost| cost.acquisition),
-            old.map_or(zero, |cost| cost.acquisition),
-        )
-        .map_err(Status::out_of_range)?;
-        let carrying_delta = subtract_money(
-            new.map_or(zero, |cost| cost.carrying),
-            old.map_or(zero, |cost| cost.carrying),
-        )
-        .map_err(Status::out_of_range)?;
+        let acquisition_delta = new
+            .map_or(zero, |cost| cost.acquisition)
+            .sub(old.map_or(zero, |cost| cost.acquisition))
+            .map_err(crate::error::money)?;
+        let carrying_delta = new
+            .map_or(zero, |cost| cost.carrying)
+            .sub(old.map_or(zero, |cost| cost.carrying))
+            .map_err(crate::error::money)?;
         if allocation_changed
             || !acquisition_delta.is_zero()
             || !carrying_delta.is_zero()
@@ -130,10 +128,10 @@ pub(super) fn compare(
             carrying: after.carrying,
             provisional: after.provisional,
         },
-        remaining_acquisition_delta: subtract_money(after.acquisition, before.acquisition)
-            .map_err(Status::out_of_range)?,
-        remaining_carrying_delta: subtract_money(after.carrying, before.carrying)
-            .map_err(Status::out_of_range)?,
+        remaining_acquisition_delta: after.acquisition.sub(before.acquisition)
+            .map_err(crate::error::money)?,
+        remaining_carrying_delta: after.carrying.sub(before.carrying)
+            .map_err(crate::error::money)?,
     })
 }
 

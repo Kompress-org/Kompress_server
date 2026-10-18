@@ -6,7 +6,7 @@ use tonic::Status;
 use crate::capabilities::runtime::{
     InventoryAccountingRule as Rule, InventoryDocumentPosting as DocumentPosting,
 };
-use crate::column_types::money::{IsoMoney, subtract_money};
+use crate::column_types::money::IsoMoney;
 
 use super::accounting_effects::EffectChange;
 use super::configuration::Settings;
@@ -106,7 +106,7 @@ impl PreparedObligation {
         self.document_postings
             .iter()
             .try_fold(self.change.carrying_delta, |amount, posting| {
-                subtract_money(amount, posting.amount()).map_err(Status::out_of_range)
+                amount.sub(posting.amount()).map_err(crate::error::money)
             })
     }
 }

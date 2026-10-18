@@ -888,6 +888,36 @@ fn acquisition_charge_allocation_conserves_total_and_records_selected_basis() {
 }
 
 #[test]
+fn acquisition_charge_consumes_zero_weight_allocations_in_target_order() {
+    use super::acquisition::{
+        AcquisitionBasis, AcquisitionTarget, ChargeAllocation, allocate_charge,
+    };
+    let targets = [dec!(0), dec!(1), dec!(1)]
+        .into_iter()
+        .enumerate()
+        .map(|(index, value)| AcquisitionTarget {
+            receipt_portion: LayerId {
+                incoming: EventId(index as i64 + 1),
+                portion: 0,
+            },
+            accepted_revision: None,
+            quantity: dec!(1),
+            accepted_total: money(value),
+        })
+        .collect::<Vec<_>>();
+    let changes = allocate_charge(
+        money(dec!(10)),
+        &targets,
+        &ChargeAllocation::Proportional(AcquisitionBasis::AcceptedValue),
+    )
+    .unwrap();
+    assert_eq!(
+        changes.iter().map(|change| *change.delta.amount()).collect::<Vec<_>>(),
+        vec![dec!(0), dec!(5), dec!(5)]
+    );
+}
+
+#[test]
 fn explicit_acquisition_charge_rejects_unbalanced_duplicate_and_excess_reductions() {
     use super::acquisition::{
         AcquisitionBasis, AcquisitionTarget, ChargeAllocation, allocate_charge,

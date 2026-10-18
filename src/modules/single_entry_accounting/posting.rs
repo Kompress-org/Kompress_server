@@ -147,8 +147,8 @@ impl Line {
     pub(super) fn negated(&self) -> Self {
         Self {
             target: self.target.clone(),
-            amount_accounting: self.amount_accounting.negated(),
-            foreign: self.foreign.map(|foreign| foreign.negated()),
+            amount_accounting: -self.amount_accounting,
+            foreign: self.foreign.map(|foreign| -foreign),
             quantity: self.quantity.map(|quantity| -quantity),
         }
     }
@@ -208,13 +208,13 @@ impl Plan {
                 }
                 let effect = match flow {
                     Flow::Income => line.amount_accounting,
-                    Flow::Expense => line.amount_accounting.negated(),
+                    Flow::Expense => -line.amount_accounting,
                 };
-                result = result.add(effect).map_err(Status::out_of_range)?;
+                result = result.add(effect).map_err(crate::error::money)?;
             } else if line.target.is_money() {
                 money = money
                     .add(line.amount_accounting)
-                    .map_err(Status::out_of_range)?;
+                    .map_err(crate::error::money)?;
             }
         }
         let items = || {
@@ -259,7 +259,7 @@ impl Plan {
             }
         }
         if matches!(kind, Kind::Ordinary | Kind::Revaluation)
-            && !money.eq(&result).map_err(Status::out_of_range)?
+            && !money.eq(&result).map_err(crate::error::money)?
         {
             return Err(Status::invalid_argument(
                 "The change in cash, bank and money in transit must equal the income less expense of the categories",

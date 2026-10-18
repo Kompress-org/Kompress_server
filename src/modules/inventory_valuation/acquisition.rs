@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use rust_decimal::Decimal;
 use tonic::Status;
 
-use crate::column_types::money::{IsoMoney, add_money};
+use crate::column_types::money::IsoMoney;
 
 use super::allocation::{positive, validate_amount};
 use super::model::{EventId, LayerId};
@@ -82,33 +82,19 @@ pub(super) fn allocate_charge(
                     AcquisitionBasis::AcceptedValue => *target.accepted_total.amount(),
                 })
                 .collect::<Vec<_>>();
-            let positive_weights = weights
+            let shares = crate::column_types::money::to_shares(&weights)?;
+            let allocated = amount.abs().allocate(shares).map_err(crate::error::money)?;
+            targets
                 .iter()
-                .copied()
-                .filter(|weight| *weight > Decimal::ZERO)
-                .collect::<Vec<_>>();
-            let allocated = amount
-                .abs()
-                .allocate_decimal(&positive_weights)
-                .map_err(Status::out_of_range)?;
-            let mut allocated = allocated.into_iter();
-            weights
-                .iter()
-                .map(|weight| {
-                    let magnitude = if weight.is_zero() {
-                        IsoMoney::from_decimal(Decimal::ZERO, amount.currency())
-                    } else {
-                        allocated.next().ok_or_else(|| {
-                            crate::i18n::status(tonic::Code::Internal, "server-4ed969af47ab")
-                        })?
-                    };
-                    Ok(if amount.is_negative() {
-                        magnitude.negated()
+                .zip(allocated)
+                .map(|(_, magnitude)| {
+                    if amount.is_negative() {
+                        -magnitude
                     } else {
                         magnitude
-                    })
+                    }
                 })
-                .collect::<Result<Vec<_>, Status>>()?
+                .collect::<Vec<_>>()
         }
         ChargeAllocation::Explicit(supplied) => {
             if supplied.len() != targets.len() {
@@ -133,9 +119,9 @@ pub(super) fn allocate_charge(
                         "server-3c13c847f551",
                     ));
                 }
-                total = add_money(total, *value).map_err(Status::invalid_argument)?;
+                total = total.add(*value).map_err(crate::error::money)?;
             }
-            if !total.eq(&amount).map_err(Status::invalid_argument)? {
+            if !total.eq(&amount).map_err(crate::error::money)? {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
                     "server-d45ade90cd5d",
@@ -160,7 +146,7 @@ pub(super) fn allocate_charge(
         .zip(deltas)
         .map(|(target, delta)| {
             let corrected_total =
-                add_money(target.accepted_total, delta).map_err(Status::out_of_range)?;
+                target.accepted_total.add(delta).map_err(crate::error::money)?;
             validate_amount(corrected_total)?;
             Ok(AcquisitionChange {
                 receipt: target.receipt_portion.incoming,
