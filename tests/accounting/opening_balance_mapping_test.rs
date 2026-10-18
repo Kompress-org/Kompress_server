@@ -773,7 +773,7 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         "closing the predecessor stores the allocations"
     );
     assert_eq!(source(&june).status, i32::from(OpeningBalanceStatus::Final));
-    assert_eq!(june.opening_total, "10500");
+    assert_eq!(june.opening_total, "10500.00");
 
     create_account_fixture(
         &pool,
@@ -789,7 +789,7 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         .await
         .expect("the balancing source account must carry");
     let complete = carry_forward(&pool, target_period.id).await;
-    assert_eq!(complete.opening_total, "0");
+    assert_eq!(complete.opening_total, "0.00");
     assert!(left_behind(&complete).is_empty());
     assert_eq!(landed(&complete, "602"), "-10500");
     let stored = sqlx::query_scalar::<_, i64>(
@@ -827,9 +827,9 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         .iter()
         .find(|balance| balance.account == ["311"].join("/"))
         .expect("mapped receivable must be present");
-    assert_eq!(receivable.opening_balance, "10500");
+    assert_eq!(receivable.opening_balance, "10500.00");
     assert_eq!(receivable.period_credit, "2000");
-    assert_eq!(receivable.closing_balance, "8500");
+    assert_eq!(receivable.closing_balance, "8500.00");
 }
 
 #[tokio::test]
@@ -1114,7 +1114,7 @@ async fn mapped_opening_balance_transfers_between_months_in_different_profiles()
         ["602"],
         "a balance without a destination is reported, not enforced"
     );
-    assert_eq!(pending.opening_total, "10000");
+    assert_eq!(pending.opening_total, "10000.00");
 
     carry_balance(&pool, &target_profile, "602", "602")
         .await
@@ -1144,9 +1144,9 @@ async fn mapped_opening_balance_transfers_between_months_in_different_profiles()
         .iter()
         .find(|balance| balance.account == ["315"].join("/"))
         .expect("carried target account must be present");
-    assert_eq!(receivable.opening_balance, "10000");
+    assert_eq!(receivable.opening_balance, "10000.00");
     assert_eq!(receivable.period_credit, "2000");
-    assert_eq!(receivable.closing_balance, "8000");
+    assert_eq!(receivable.closing_balance, "8000.00");
 }
 
 #[tokio::test]
@@ -1285,7 +1285,7 @@ async fn unmapped_source_balances_report_value_left_behind() {
         left_behind(&complete).is_empty(),
         "nothing is left behind once every source balance is carried"
     );
-    assert_eq!(complete.opening_total, "0");
+    assert_eq!(complete.opening_total, "0.00");
 }
 
 #[tokio::test]
@@ -1429,15 +1429,15 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
         .iter()
         .find(|balance| balance.account == ["311"].join("/"))
         .expect("target CZK quantity must be carried");
-    assert_eq!(target_receivable.opening_quantity, "26000");
-    assert_eq!(target_receivable.closing_quantity, "26000");
+    assert_eq!(target_receivable.opening_quantity, "26000.00");
+    assert_eq!(target_receivable.closing_quantity, "26000.00");
     let target_book_receivable = target_snapshot
         .balances
         .iter()
         .find(|balance| balance.account == ["311"].join("/"))
         .expect("target EUR carrying amount must be carried");
-    assert_eq!(target_book_receivable.opening_balance, "1000");
-    assert_eq!(target_book_receivable.closing_balance, "1000");
+    assert_eq!(target_book_receivable.opening_balance, "1000.00");
+    assert_eq!(target_book_receivable.closing_balance, "1000.00");
 }
 
 #[tokio::test]
@@ -1602,7 +1602,7 @@ async fn result_value_sums_chosen_statement_classes_into_one_target() {
             .iter()
             .all(|allocation| allocation.line_label == "Result")
     );
-    assert_eq!(opening.opening_total, "0");
+    assert_eq!(opening.opening_total, "0.00");
     assert!(left_behind(&opening).is_empty());
     assert!(used_twice(&opening).is_empty());
 
@@ -1635,7 +1635,7 @@ async fn result_value_sums_chosen_statement_classes_into_one_target() {
         left_behind(&stored).is_empty(),
         "the income transfer leaves nothing behind in the result account"
     );
-    assert_eq!(stored.opening_total, "0");
+    assert_eq!(stored.opening_total, "0.00");
 
     close_accounting_period(
         &pool,
@@ -1661,7 +1661,7 @@ async fn result_value_sums_chosen_statement_classes_into_one_target() {
         .iter()
         .find(|balance| balance.account == "431")
         .expect("the result account must open");
-    assert_eq!(result.opening_balance, "-700");
+    assert_eq!(result.opening_balance, "-700.00");
 }
 
 #[tokio::test]

@@ -430,7 +430,7 @@ async fn test_steel_decimal_function_calls_directly(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test]
-async fn test_scientific_notation_support(pool: sqlx::PgPool) {
+async fn test_scientific_notation_is_rejected(pool: sqlx::PgPool) {
     let pool = DatabaseContext::uncached(pool);
     let table_def_id = setup_test_schema(&pool, "test_scientific", "scientific").await;
     let indexer_tx = create_indexer_channel().await;
@@ -445,7 +445,7 @@ async fn test_scientific_notation_support(pool: sqlx::PgPool) {
 
     post_table_script(&pool, script_request).await.unwrap();
 
-    // Test: 25.50 + 100 = 125.5
+    // Script decimals use the canonical spelling only, so 1e2 is refused.
     let mut data = HashMap::new();
     data.insert(
         "price".to_string(),
@@ -466,10 +466,10 @@ async fn test_scientific_notation_support(pool: sqlx::PgPool) {
         data,
     };
 
-    let response = post_table_data(&pool, data_request, &indexer_tx)
+    let error = post_table_data(&pool, data_request, &indexer_tx)
         .await
-        .unwrap();
-    assert!(response.success);
+        .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
 }
 
 #[sqlx::test]
