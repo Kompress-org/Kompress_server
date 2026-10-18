@@ -215,20 +215,13 @@ pub(crate) async fn definition(
     let definition = state
         .ok_or_else(|| crate::error::internal("Accounting definition preparation is missing"))?;
     if phase == DefinitionPhase::ProfileCreated {
-        if !context.global {
-            sqlx::query(
-                r#"UPDATE schemas
-                   SET accounting_currency = $2
-                   WHERE id = $1
-                     AND accounting_currency IS NULL"#,
+        if !context.global
+            && let Some(currency) = definition.accounting_currency.as_deref()
+        {
+            crate::capabilities::runtime::configuration::set_accounting_currency(
+                tx, schema_id, currency,
             )
-            .bind(schema_id)
-            .bind(definition.accounting_currency.as_deref())
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!("Failed to initialize accounting currency: {error}"))
-            })?;
+            .await?;
         }
         return Ok(());
     }

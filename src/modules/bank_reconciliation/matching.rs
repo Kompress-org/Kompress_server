@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use common::proto::komp_ac::bank_reconciliation as api;
 use prost::Message;
@@ -6,9 +6,29 @@ use sqlx::{PgConnection, Row};
 use tonic::Status;
 use uuid::Uuid;
 
+use super::model::RecordKey;
 use super::{bindings, model, storage};
 use crate::column_types::money::{IsoMoney, format_decimal};
-use crate::column_types::stored_money::{read_money, read_money_pair};
+use crate::column_types::stored_money::read_money_pair;
+
+/// The record a stored allocation names; `missing` is the error for one that
+/// names none.
+fn allocation_key(allocation: &api::Allocation, missing: &'static str) -> Result<RecordKey, Status> {
+    RecordKey::parse(
+        allocation
+            .record
+            .as_ref()
+            .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, missing))?,
+    )
+}
+
+/// Whether `table` is one of the binding's invoice tables.
+fn invoice_table(binding: &api::Binding, table: i64) -> bool {
+    binding.sources.iter().any(|source| {
+        source.kind == api::SourceKind::Invoice as i32
+            && model::id(&source.table_id).is_ok_and(|id| id == table)
+    })
+}
 
 fn mapping_fingerprint(binding: &api::Binding, kind: api::SourceKind) -> String {
     let mut evidence = api::Binding {
@@ -37,18 +57,46 @@ fn mapping_fingerprint(binding: &api::Binding, kind: api::SourceKind) -> String 
     crate::digest::sha256_hex(&evidence.encode_to_vec())
 }
 
+/// Every confirmed allocation of a record, each in the currency it was made in.
 pub(super) async fn allocated(
     connection: &mut PgConnection,
     schema: i64,
-    record: &api::RecordReference,
-    currency: &str,
-) -> Result<IsoMoney, Status> {
-    let row = sqlx::query("SELECT COALESCE(SUM(allocation.amount), 0) AS amount FROM bank_allocations allocation
+    record: RecordKey,
+) -> Result<Vec<IsoMoney>, Status> {
+    let rows = sqlx::query("SELECT allocation.amount, allocation.currency FROM bank_allocations allocation
         JOIN bank_matches matching ON matching.id = allocation.match_id AND matching.schema_id = allocation.schema_id
-        WHERE allocation.schema_id = $1 AND allocation.table_id = $2 AND allocation.row_id = $3 AND matching.kind = $4 AND matching.state = $5 AND allocation.currency = $6")
-        .bind(schema).bind(model::id(&record.table_id)?).bind(model::id(&record.row_id)?).bind(model::kind(record.kind)? as i32).bind(api::MatchState::Confirmed as i32).bind(currency)
-        .fetch_one(connection).await.map_err(crate::error::internal)?;
-    read_money(&row, "amount", currency)
+        WHERE allocation.schema_id = $1 AND allocation.table_id = $2 AND allocation.row_id = $3 AND matching.kind = $4 AND matching.state = $5")
+        .bind(schema).bind(record.table_id).bind(record.row_id).bind(record.kind as i32).bind(api::MatchState::Confirmed as i32)
+        .fetch_all(connection).await.map_err(crate::error::internal)?;
+    rows.iter()
+        .map(|row| read_money_pair(row, "amount", "currency"))
+        .collect()
+}
+
+/// Whether a record has allocations made in a currency it no longer has.
+fn currency_conflict(record: &bindings::Record, allocations: &[IsoMoney]) -> bool {
+    allocations
+        .iter()
+        .any(|allocation| allocation.currency() != record.amount.currency())
+}
+
+/// What is left of a record after its allocations. Allocations in another
+/// currency are an error: they cannot be counted in the record's currency,
+/// and leaving them out would offer money that was already settled.
+fn remaining_balance(
+    record: &bindings::Record,
+    allocations: &[IsoMoney],
+) -> Result<IsoMoney, Status> {
+    if currency_conflict(record, allocations) {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-bank-allocation-currency-conflict",
+        ));
+    }
+    model::subtract(
+        record.amount.abs(),
+        model::sum(record.currency(), allocations.iter().copied())?,
+    )
 }
 
 pub(super) fn entry_allocated(
@@ -69,10 +117,9 @@ pub(super) fn entry_allocated(
 }
 
 pub(super) struct CandidateIndex {
-    pub currency: String,
     pub records: Vec<bindings::Record>,
-    /// Confirmed allocations per record and currency.
-    pub allocated: HashMap<(i32, String, String, String), IsoMoney>,
+    /// Confirmed allocations per record, each in its own currency.
+    pub allocated: HashMap<RecordKey, Vec<IsoMoney>>,
 }
 
 impl CandidateIndex {
@@ -87,66 +134,53 @@ impl CandidateIndex {
             let source = bindings::source(connection, schema, Some(role), binding, mapping).await?;
             records.extend(bindings::records(connection, &source, binding).await?);
         }
-        let rows = sqlx::query("SELECT matching.kind, allocation.table_id, allocation.row_id, allocation.currency, SUM(allocation.amount) AS amount
+        let rows = sqlx::query("SELECT matching.kind, allocation.table_id, allocation.row_id, allocation.amount, allocation.currency
             FROM bank_allocations allocation JOIN bank_matches matching ON matching.id = allocation.match_id AND matching.schema_id = allocation.schema_id
-            WHERE allocation.schema_id = $1 AND matching.state = $2 GROUP BY matching.kind, allocation.table_id, allocation.row_id, allocation.currency")
+            WHERE allocation.schema_id = $1 AND matching.state = $2")
             .bind(schema).bind(api::MatchState::Confirmed as i32).fetch_all(connection).await.map_err(crate::error::internal)?;
-        let mut allocated = HashMap::new();
+        let mut allocated: HashMap<_, Vec<IsoMoney>> = HashMap::new();
         for row in rows {
-            allocated.insert(
-                (
-                    row.try_get("kind").map_err(crate::error::internal)?,
-                    row.try_get::<i64, _>("table_id")
-                        .map_err(crate::error::internal)?
-                        .to_string(),
-                    row.try_get::<i64, _>("row_id")
-                        .map_err(crate::error::internal)?
-                        .to_string(),
-                    row.try_get("currency").map_err(crate::error::internal)?,
-                ),
-                read_money_pair(&row, "amount", "currency")?,
-            );
+            allocated
+                .entry(RecordKey {
+                    kind: model::kind(row.try_get("kind").map_err(crate::error::internal)?)?,
+                    table_id: row.try_get("table_id").map_err(crate::error::internal)?,
+                    row_id: row.try_get("row_id").map_err(crate::error::internal)?,
+                })
+                .or_default()
+                .push(read_money_pair(&row, "amount", "currency")?);
         }
-        Ok(Self {
-            currency: binding.currency.clone(),
-            records,
-            allocated,
-        })
+        Ok(Self { records, allocated })
+    }
+
+    fn allocations(&self, record: &bindings::Record) -> &[IsoMoney] {
+        self.allocated
+            .get(&record.key)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// A record with allocations in another currency is left to the user, who
+    /// reverses those matches first.
+    pub fn has_currency_conflict(&self, record: &bindings::Record) -> bool {
+        currency_conflict(record, self.allocations(record))
     }
 
     pub fn remaining(&self, record: &bindings::Record) -> Result<IsoMoney, Status> {
-        let allocated = match self.allocated.get(&(
-            record.reference.kind,
-            record.reference.table_id.clone(),
-            record.reference.row_id.clone(),
-            record.currency().to_string(),
-        )) {
-            Some(allocated) => *allocated,
-            None => model::zero(record.currency())?,
-        };
-        model::subtract(record.amount.abs(), allocated)
+        remaining_balance(record, self.allocations(record))
     }
 
-    pub fn consume(&mut self, matching: &api::Match) -> Result<(), Status> {
-        if matching.purpose != api::MatchPurpose::Allocation as i32 {
+    /// Counts a confirmed allocation match of `entry`, in the entry's currency.
+    pub fn consume(&mut self, entry: &api::Entry, matching: &api::Match) -> Result<(), Status> {
+        if matching.purpose != api::MatchPurpose::Allocation as i32
+            || matching.state != api::MatchState::Confirmed as i32
+        {
             return Ok(());
         }
         for allocation in &matching.allocations {
-            let reference = allocation
-                .record
-                .as_ref()
-                .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-42a8f7f57ddc"))?;
-            let zero = model::zero(&self.currency)?;
-            let amount = self
-                .allocated
-                .entry((
-                    reference.kind,
-                    reference.table_id.clone(),
-                    reference.row_id.clone(),
-                    self.currency.clone(),
-                ))
-                .or_insert(zero);
-            *amount = model::add(*amount, model::money(&allocation.amount, &self.currency)?)?;
+            self.allocated
+                .entry(allocation_key(allocation, "server-42a8f7f57ddc")?)
+                .or_default()
+                .push(model::money(&allocation.amount, &entry.currency)?);
         }
         Ok(())
     }
@@ -170,9 +204,9 @@ impl CandidateIndex {
         for record in self
             .records
             .iter()
-            .filter(|record| record.reference.kind == kind as i32)
+            .filter(|record| record.key.kind == kind)
         {
-            if record.currency() != entry.currency {
+            if record.currency() != entry.currency || self.has_currency_conflict(record) {
                 continue;
             }
             let recorded = record.amount;
@@ -196,7 +230,7 @@ impl CandidateIndex {
             let searched = !query.is_empty()
                 && (record.payment_reference.to_lowercase().contains(&query)
                     || record.counterparty.to_lowercase().contains(&query)
-                    || record.reference.row_id == query);
+                    || record.key.row_id.to_string() == query);
             if (!query.is_empty() && !searched)
                 || (query.is_empty() && !reference && !counterparty && !amount)
             {
@@ -221,8 +255,9 @@ impl CandidateIndex {
                 + u8::from(record.date == entry.booking_date);
             candidates.push((
                 score,
+                record.key,
                 api::Candidate {
-                    record: Some(record.reference.clone()),
+                    record: Some(record.reference()),
                     amount: format_decimal(recorded.abs().amount()),
                     remaining_amount: format_decimal(available.amount()),
                     reference: record.payment_reference.clone(),
@@ -233,20 +268,10 @@ impl CandidateIndex {
                 },
             ));
         }
-        candidates.sort_by(|left, right| {
-            right.0.cmp(&left.0).then_with(|| {
-                let key = |candidate: &api::Candidate| {
-                    candidate
-                        .record
-                        .as_ref()
-                        .map(|record| (record.table_id.clone(), record.row_id.clone()))
-                };
-                key(&left.1).cmp(&key(&right.1))
-            })
-        });
+        candidates.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
         Ok(candidates
             .into_iter()
-            .map(|(_, candidate)| candidate)
+            .map(|(_, _, candidate)| candidate)
             .collect())
     }
 }
@@ -277,18 +302,40 @@ pub(super) async fn suggestions(
     })
 }
 
+/// Whether a record still carries the money a confirmed match settled against
+/// it. Its other fields may change: amount and currency edits are refused
+/// while the match is confirmed, so an edit alone leaves the match standing.
+fn settles(
+    record: &bindings::Record,
+    entry: IsoMoney,
+    allocations: Option<&[IsoMoney]>,
+) -> Result<bool, Status> {
+    if record.amount.currency() != entry.currency() {
+        return Ok(false);
+    }
+    let Some(allocations) = allocations else {
+        return Ok(true);
+    };
+    Ok(record.amount.is_negative() == entry.is_negative()
+        && !currency_conflict(record, allocations)
+        && !remaining_balance(record, allocations)?.is_negative())
+}
+
 pub(super) async fn current_record(
     connection: &mut PgConnection,
     schema: i64,
     role: &str,
     binding: &api::Binding,
-    reference: &api::RecordReference,
+    key: RecordKey,
     lock: bool,
 ) -> Result<bindings::Record, Status> {
     let mapping = binding
         .sources
         .iter()
-        .find(|mapping| mapping.kind == reference.kind && mapping.table_id == reference.table_id)
+        .find(|mapping| {
+            mapping.kind == key.kind as i32
+                && model::id(&mapping.table_id).is_ok_and(|id| id == key.table_id)
+        })
         .ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-835979c25c7d")
         })?;
@@ -307,68 +354,89 @@ pub(super) async fn current_record(
         connection,
         &source.table,
         source.table_id,
-        model::id(&reference.row_id)?,
+        key.row_id,
     )
     .await?;
     bindings::record(&source, binding, &row)
 }
 
-pub(super) fn linked_invoices(
-    index: &CandidateIndex,
+/// An invoice the payments of a bank entry link to, and what they settle of it.
+pub(super) struct Linked<'a> {
+    pub invoice: &'a bindings::Record,
+    pub amount: IsoMoney,
+}
+
+impl Linked<'_> {
+    pub fn allocation(&self) -> api::Allocation {
+        api::Allocation {
+            record: Some(self.invoice.reference()),
+            amount: format_decimal(self.amount.amount()),
+        }
+    }
+}
+
+/// The invoices the payments of a bank entry link to, with the amounts the
+/// payments settle, in key order. The payments are in the entry's `currency`;
+/// a payment record in another currency, or one with a currency conflict,
+/// links nothing.
+pub(super) fn linked_invoices<'a>(
+    index: &'a CandidateIndex,
     payments: &[api::Allocation],
-) -> Result<Vec<api::Allocation>, Status> {
-    let mut linked = HashMap::<(String, String), (api::RecordReference, IsoMoney)>::new();
+    currency: &str,
+) -> Result<Vec<Linked<'a>>, Status> {
+    let mut linked = BTreeMap::<RecordKey, Linked<'a>>::new();
     for payment in payments {
-        let reference = payment
-            .record
-            .as_ref()
-            .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-8216e958f6ee"))?;
-        let Some(record) = index
-            .records
-            .iter()
-            .find(|record| record.reference == *reference)
-        else {
+        let key = allocation_key(payment, "server-8216e958f6ee")?;
+        let Some(record) = index.records.iter().find(|record| record.key == key) else {
             return Ok(Vec::new());
         };
+        if record.currency() != currency || index.has_currency_conflict(record) {
+            return Ok(Vec::new());
+        }
         let invoices: Vec<_> = index
             .records
             .iter()
             .filter(|invoice| {
-                invoice.reference.kind == api::SourceKind::Invoice as i32
-                    && invoice.currency() == record.currency()
-                    && record.links.contains(&(
-                        invoice.reference.table_id.clone(),
-                        invoice.reference.row_id.clone(),
-                    ))
+                invoice.key.kind == api::SourceKind::Invoice
+                    && invoice.currency() == currency
+                    && !index.has_currency_conflict(invoice)
+                    && record.links.contains(&invoice.key.link())
             })
             .collect();
-        if invoices.len() != 1 {
+        let [invoice] = invoices[..] else {
             return Ok(Vec::new());
-        }
-        let invoice = invoices[0];
-        let zero = model::zero(record.currency())?;
-        let (_, amount) = linked
-            .entry((
-                invoice.reference.table_id.clone(),
-                invoice.reference.row_id.clone(),
-            ))
-            .or_insert((invoice.reference.clone(), zero));
-        *amount = model::add(*amount, model::money(&payment.amount, record.currency())?)?;
+        };
+        let entry = linked.entry(invoice.key).or_insert(Linked {
+            invoice,
+            amount: model::zero(currency)?,
+        });
+        entry.amount = model::add(entry.amount, model::money(&payment.amount, currency)?)?;
     }
-    let mut result: Vec<_> = linked
-        .into_values()
-        .map(|(record, amount)| api::Allocation {
-            record: Some(record),
-            amount: format_decimal(amount.amount()),
-        })
-        .collect();
-    result.sort_by_key(|allocation| {
-        allocation
-            .record
-            .as_ref()
-            .map(|record| (record.table_id.clone(), record.row_id.clone()))
-    });
-    Ok(result)
+    Ok(linked.into_values().collect())
+}
+
+/// Whether `allocations` split the entry exactly as the payments' links do:
+/// the same invoices, each with the same amount.
+fn follows_links(
+    linked: &[Linked<'_>],
+    allocations: &[api::Allocation],
+    currency: &str,
+    missing: &'static str,
+) -> Result<bool, Status> {
+    if linked.len() != allocations.len() {
+        return Ok(false);
+    }
+    for allocation in allocations {
+        let key = allocation_key(allocation, missing)?;
+        let amount = model::money(&allocation.amount, currency)?;
+        let Some(expected) = linked.iter().find(|linked| linked.invoice.key == key) else {
+            return Ok(false);
+        };
+        if !expected.amount.eq(&amount).map_err(Status::out_of_range)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(super) async fn confirm(
@@ -420,6 +488,17 @@ pub(super) async fn confirm(
             "server-9930411ed275",
         ));
     }
+    let mut allocations = input
+        .allocations
+        .iter()
+        .map(|allocation| {
+            let reference = allocation.record.as_ref().ok_or_else(|| {
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-22c235c21a06")
+            })?;
+            Ok((RecordKey::parse(reference)?, allocation.clone()))
+        })
+        .collect::<Result<Vec<_>, Status>>()?;
+    allocations.sort_by_key(|(key, _)| *key);
     let amount = model::money(&entry.amount, &entry.currency)?;
     let previous = storage::matches(connection, schema, model::id(&input.entry_id)?).await?;
     let remaining = model::subtract(
@@ -452,17 +531,13 @@ pub(super) async fn confirm(
             })
             .flat_map(|matching| &matching.allocations)
         {
-            let reference = allocation
-                .record
-                .as_ref()
-                .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-8216e958f6ee"))?;
-            let payment =
-                current_record(connection, schema, role, &binding, reference, true).await?;
-            if payment.links.iter().any(|(table, _)| {
-                binding.sources.iter().any(|source| {
-                    source.kind == api::SourceKind::Invoice as i32 && &source.table_id == table
-                })
-            }) {
+            let key = allocation_key(allocation, "server-8216e958f6ee")?;
+            let payment = current_record(connection, schema, role, &binding, key, true).await?;
+            if payment
+                .links
+                .iter()
+                .any(|(table, _)| invoice_table(&binding, *table))
+            {
                 return Err(crate::i18n::status(
                     tonic::Code::FailedPrecondition,
                     "server-b47ee682cd35",
@@ -494,73 +569,37 @@ pub(super) async fn confirm(
             ));
         }
         let mut index = CandidateIndex {
-            currency: entry.currency.clone(),
             records: Vec::new(),
             allocated: HashMap::new(),
         };
         for payment in &payments {
-            let reference = payment
-                .record
-                .as_ref()
-                .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-8216e958f6ee"))?;
-            let current =
-                current_record(connection, schema, role, &binding, reference, true).await?;
-            if current.reference != *reference {
-                return Err(crate::i18n::status(
-                    tonic::Code::FailedPrecondition,
-                    "server-9e753418f39c",
-                ));
-            }
-            for (table, row) in &current.links {
-                if !binding.sources.iter().any(|source| {
-                    source.kind == api::SourceKind::Invoice as i32 && &source.table_id == table
-                }) || index.records.iter().any(|record| {
-                    record.reference.kind == api::SourceKind::Invoice as i32
-                        && &record.reference.table_id == table
-                        && &record.reference.row_id == row
-                }) {
+            let key = allocation_key(payment, "server-8216e958f6ee")?;
+            let current = current_record(connection, schema, role, &binding, key, true).await?;
+            for &(table_id, row_id) in &current.links {
+                let invoice = RecordKey {
+                    kind: api::SourceKind::Invoice,
+                    table_id,
+                    row_id,
+                };
+                if !invoice_table(&binding, table_id)
+                    || index.records.iter().any(|record| record.key == invoice)
+                {
                     continue;
                 }
-                let invoice = current_record(
-                    connection,
-                    schema,
-                    role,
-                    &binding,
-                    &api::RecordReference {
-                        kind: api::SourceKind::Invoice as i32,
-                        table_id: table.clone(),
-                        row_id: row.clone(),
-                        version: String::new(),
-                    },
-                    true,
-                )
-                .await?;
+                let invoice = current_record(connection, schema, role, &binding, invoice, true).await?;
                 index.records.push(invoice);
             }
-            if !index
-                .records
-                .iter()
-                .any(|record| record.reference == current.reference)
-            {
+            if !index.records.iter().any(|record| record.key == current.key) {
                 index.records.push(current);
             }
         }
-        let linked = linked_invoices(&index, &payments)?;
-        let mut differs = linked.len() != input.allocations.len();
-        for allocation in &input.allocations {
-            let amount = model::money(&allocation.amount, &entry.currency)?;
-            let mut found = false;
-            for expected in linked
-                .iter()
-                .filter(|expected| expected.record == allocation.record)
-            {
-                found |= model::money(&expected.amount, &entry.currency)?
-                    .eq(&amount)
-                    .map_err(Status::out_of_range)?;
-            }
-            differs |= !found;
-        }
-        if differs {
+        let linked = linked_invoices(&index, &payments, &entry.currency)?;
+        if !follows_links(
+            &linked,
+            &input.allocations,
+            &entry.currency,
+            "server-22c235c21a06",
+        )? {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
                 "server-29a4c7adc741",
@@ -568,32 +607,19 @@ pub(super) async fn confirm(
         }
     }
     let mut seen = HashSet::new();
-    let mut allocations = input.allocations.clone();
-    allocations.sort_by(|left, right| {
-        left.record
-            .as_ref()
-            .map(|record| (&record.table_id, &record.row_id))
-            .cmp(
-                &right
-                    .record
-                    .as_ref()
-                    .map(|record| (&record.table_id, &record.row_id)),
-            )
-    });
-    for allocation in &allocations {
-        let reference = allocation.record.as_ref().ok_or_else(|| {
-            crate::i18n::status(tonic::Code::InvalidArgument, "server-22c235c21a06")
-        })?;
-        if model::kind(reference.kind)? != kind
-            || !seen.insert((&reference.table_id, &reference.row_id))
-        {
+    for (key, allocation) in &allocations {
+        if key.kind != kind || !seen.insert(*key) {
             return Err(crate::i18n::status(
                 tonic::Code::InvalidArgument,
                 "server-210b453641df",
             ));
         }
-        let record = current_record(connection, schema, role, &binding, reference, true).await?;
-        if record.reference.version != reference.version {
+        let record = current_record(connection, schema, role, &binding, *key, true).await?;
+        let shown = allocation
+            .record
+            .as_ref()
+            .and_then(|reference| model::id(&reference.version).ok());
+        if shown != Some(record.version) {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
                 "server-fe0b0f361173",
@@ -609,10 +635,8 @@ pub(super) async fn confirm(
             ));
         }
         if purpose == api::MatchPurpose::Allocation {
-            let available = model::subtract(
-                record.amount.abs(),
-                allocated(connection, schema, reference, &entry.currency).await?,
-            )?;
+            let available =
+                remaining_balance(&record, &allocated(connection, schema, *key).await?)?;
             model::require_allocation(
                 available,
                 model::money(&allocation.amount, &entry.currency)?,
@@ -622,7 +646,10 @@ pub(super) async fn confirm(
     let mut matching = api::Match {
         entry_id: input.entry_id.clone(),
         kind: kind as i32,
-        allocations,
+        allocations: allocations
+            .iter()
+            .map(|(_, allocation)| allocation.clone())
+            .collect(),
         state: api::MatchState::Confirmed as i32,
         created_at: storage::timestamp(connection).await?,
         created_by: actor.to_string(),
@@ -642,17 +669,19 @@ pub(super) async fn confirm(
         .execute(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
-    for allocation in &matching.allocations {
+    for (key, allocation) in &allocations {
         if purpose != api::MatchPurpose::Allocation {
             break;
         }
-        let reference = allocation
+        let version = allocation
             .record
             .as_ref()
-            .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-42a8f7f57ddc"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-42a8f7f57ddc"))?
+            .version
+            .as_str();
         let amount = model::money(&allocation.amount, &entry.currency)?;
         sqlx::query("INSERT INTO bank_allocations (match_id, schema_id, table_id, row_id, version, amount, currency) VALUES ($1, $2, $3, $4, $5, $6, $7)")
-            .bind(id).bind(schema).bind(model::id(&reference.table_id)?).bind(model::id(&reference.row_id)?).bind(model::id(&reference.version)?)
+            .bind(id).bind(schema).bind(key.table_id).bind(key.row_id).bind(model::id(version)?)
             .bind(*amount.amount()).bind(amount.currency().iso_alpha_code)
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
     }
@@ -754,18 +783,13 @@ pub(super) async fn states(
                     })
                     .flat_map(|matching| &matching.allocations)
                 {
-                    let reference = allocation.record.as_ref().ok_or_else(|| {
-                        crate::i18n::status(tonic::Code::DataLoss, "server-8216e958f6ee")
-                    })?;
-                    match current_record(connection, schema, role, binding, reference, false).await
-                    {
+                    let key = allocation_key(allocation, "server-8216e958f6ee")?;
+                    match current_record(connection, schema, role, binding, key, false).await {
                         Ok(payment) => {
-                            stale |= payment.links.iter().any(|(table, _)| {
-                                binding.sources.iter().any(|source| {
-                                    source.kind == api::SourceKind::Invoice as i32
-                                        && &source.table_id == table
-                                })
-                            })
+                            stale |= payment
+                                .links
+                                .iter()
+                                .any(|(table, _)| invoice_table(binding, *table))
                         }
                         Err(error)
                             if matches!(
@@ -791,7 +815,6 @@ pub(super) async fn states(
                     .flat_map(|matching| matching.allocations.clone())
                     .collect();
                 let mut evidence = CandidateIndex {
-                    currency: entry.currency.clone(),
                     records: Vec::new(),
                     allocated: HashMap::new(),
                 };
@@ -799,18 +822,10 @@ pub(super) async fn states(
                     .eq(&model::money(&entry.amount, &entry.currency)?.abs())
                     .map_err(Status::out_of_range)?;
                 for allocation in payments.iter().chain(matching.allocations.iter()) {
-                    let reference = allocation.record.as_ref().ok_or_else(|| {
-                        crate::i18n::status(tonic::Code::DataLoss, "server-296494cfeedf")
-                    })?;
-                    match current_record(connection, schema, role, binding, reference, false).await
-                    {
+                    let key = allocation_key(allocation, "server-296494cfeedf")?;
+                    match current_record(connection, schema, role, binding, key, false).await {
                         Ok(record) => {
-                            stale |= record.reference != *reference;
-                            if !evidence
-                                .records
-                                .iter()
-                                .any(|existing| existing.reference == record.reference)
-                            {
+                            if !evidence.records.iter().any(|existing| existing.key == key) {
                                 evidence.records.push(record);
                             }
                         }
@@ -827,38 +842,30 @@ pub(super) async fn states(
                         Err(error) => return Err(error),
                     }
                 }
-                let linked = linked_invoices(&evidence, &payments)?;
-                stale |= linked.len() != matching.allocations.len();
-                for allocation in &matching.allocations {
-                    let amount = model::money(&allocation.amount, &entry.currency)?;
-                    let mut found = false;
-                    for expected in linked
-                        .iter()
-                        .filter(|expected| expected.record == allocation.record)
-                    {
-                        found |= model::money(&expected.amount, &entry.currency)?
-                            .eq(&amount)
-                            .map_err(Status::out_of_range)?;
-                    }
-                    stale |= !found;
-                }
+                let linked = linked_invoices(&evidence, &payments, &entry.currency)?;
+                stale |= !follows_links(
+                    &linked,
+                    &matching.allocations,
+                    &entry.currency,
+                    "server-296494cfeedf",
+                )?;
             }
             for allocation in &matching.allocations {
-                let reference = allocation.record.as_ref().ok_or_else(|| {
-                    crate::i18n::status(tonic::Code::DataLoss, "server-42a8f7f57ddc")
-                })?;
-                match current_record(connection, schema, role, binding, reference, false).await {
+                let key = allocation_key(allocation, "server-42a8f7f57ddc")?;
+                match current_record(connection, schema, role, binding, key, false).await {
                     Ok(record) => {
-                        stale |= record.reference.version != reference.version
-                            || record.currency() != entry.currency
-                            || (matching.purpose == api::MatchPurpose::Allocation as i32
-                                && (record.amount.is_negative()
-                                    != model::money(&entry.amount, &entry.currency)?
-                                        .is_negative()
-                                    || allocated(connection, schema, reference, &entry.currency)
-                                        .await?
-                                        .gt(&record.amount.abs())
-                                        .map_err(Status::out_of_range)?));
+                        let allocated = if matching.purpose
+                            == api::MatchPurpose::Allocation as i32
+                        {
+                            Some(allocated(connection, schema, key).await?)
+                        } else {
+                            None
+                        };
+                        stale |= !settles(
+                            &record,
+                            model::money(&entry.amount, &entry.currency)?,
+                            allocated.as_deref(),
+                        )?;
                     }
                     Err(error)
                         if matches!(
@@ -932,5 +939,233 @@ mod tests {
             original,
             mapping_fingerprint(&binding, api::SourceKind::Invoice)
         );
+    }
+
+    fn invoice(amount: &str, currency: &str) -> bindings::Record {
+        bindings::Record {
+            key: key(),
+            version: 4,
+            amount: model::money(amount, currency).unwrap(),
+            date: "2026-09-01".into(),
+            payment_reference: "FA-001".into(),
+            counterparty: String::new(),
+            links: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn edited_record_keeps_its_match_while_it_carries_the_settled_money() {
+        let paid = [model::money("100", "EUR").unwrap()];
+        let paid = Some(paid.as_slice());
+        let entry = model::money("100", "EUR").unwrap();
+        assert!(settles(&invoice("100", "EUR"), entry, paid).unwrap());
+        assert!(settles(&invoice("150", "EUR"), entry, paid).unwrap());
+        assert!(settles(&invoice("100", "EUR"), entry, None).unwrap());
+        assert!(!settles(&invoice("80", "EUR"), entry, paid).unwrap());
+        assert!(!settles(&invoice("-100", "EUR"), entry, paid).unwrap());
+        assert!(!settles(&invoice("100", "USD"), entry, paid).unwrap());
+        assert!(!settles(&invoice("100", "USD"), entry, None).unwrap());
+        let mixed = [
+            model::money("40", "EUR").unwrap(),
+            model::money("20", "USD").unwrap(),
+        ];
+        assert!(!settles(&invoice("100", "USD"), entry, Some(mixed.as_slice())).unwrap());
+    }
+
+    fn entry(currency: &str) -> api::Entry {
+        api::Entry {
+            id: "1".into(),
+            amount: "60".into(),
+            currency: currency.into(),
+            reference: "FA-001".into(),
+            ..Default::default()
+        }
+    }
+
+    fn key() -> RecordKey {
+        RecordKey {
+            kind: api::SourceKind::Invoice,
+            table_id: 1,
+            row_id: 2,
+        }
+    }
+
+    #[test]
+    fn changing_invoice_currency_never_relabels_existing_allocations() {
+        let paid = model::money("40", "EUR").unwrap();
+        let mut index = CandidateIndex {
+            records: vec![invoice("100", "USD")],
+            allocated: HashMap::from([(key(), vec![paid])]),
+        };
+        let usd = model::money("60", "USD").unwrap();
+        assert!(index.has_currency_conflict(&index.records[0]));
+        assert_eq!(
+            index.remaining(&index.records[0]).unwrap_err().code(),
+            tonic::Code::FailedPrecondition
+        );
+        assert!(remaining_balance(&index.records[0], &[paid]).is_err());
+        assert!(index
+            .candidates(&entry("USD"), api::SourceKind::Invoice, usd, "")
+            .unwrap()
+            .is_empty());
+
+        index.allocated.remove(&key());
+        assert_eq!(
+            index.remaining(&index.records[0]).unwrap(),
+            model::money("100", "USD").unwrap()
+        );
+        assert_eq!(
+            index
+                .candidates(&entry("USD"), api::SourceKind::Invoice, usd, "")
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn allocations_across_bank_entries_keep_the_exact_remaining_balance() {
+        let index = CandidateIndex {
+            records: vec![invoice("100", "EUR")],
+            allocated: HashMap::from([(
+                key(),
+                vec![
+                    model::money("40", "EUR").unwrap(),
+                    model::money("0.10000000000000000001", "EUR").unwrap(),
+                ],
+            )]),
+        };
+        let remaining = index.remaining(&index.records[0]).unwrap();
+        assert_eq!(
+            remaining,
+            model::money("59.89999999999999999999", "EUR").unwrap()
+        );
+        let candidates = index
+            .candidates(&entry("EUR"), api::SourceKind::Invoice, remaining, "")
+            .unwrap();
+        assert_eq!(candidates[0].remaining_amount, "59.89999999999999999999");
+    }
+
+    #[test]
+    fn mixed_currency_history_blocks_only_that_record() {
+        let mut other = invoice("100", "USD");
+        other.key.row_id = 3;
+        let index = CandidateIndex {
+            records: vec![invoice("100", "USD"), other],
+            allocated: HashMap::from([(
+                key(),
+                vec![
+                    model::money("40", "EUR").unwrap(),
+                    model::money("20", "USD").unwrap(),
+                ],
+            )]),
+        };
+        for currency in ["EUR", "USD"] {
+            assert!(index.remaining(&invoice("100", currency)).is_err());
+        }
+        let candidates = index
+            .candidates(
+                &entry("USD"),
+                api::SourceKind::Invoice,
+                model::money("60", "USD").unwrap(),
+                "",
+            )
+            .unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(
+            RecordKey::parse(candidates[0].record.as_ref().unwrap()).unwrap(),
+            RecordKey { row_id: 3, ..key() }
+        );
+    }
+
+    #[test]
+    fn automatic_allocations_use_the_entry_currency_and_skip_reversed_matches() {
+        let mut index = CandidateIndex {
+            records: vec![invoice("100", "USD")],
+            allocated: HashMap::new(),
+        };
+        let mut matching = api::Match {
+            purpose: api::MatchPurpose::Allocation as i32,
+            state: api::MatchState::Reversed as i32,
+            allocations: vec![api::Allocation {
+                record: Some(index.records[0].reference()),
+                amount: "40".into(),
+            }],
+            ..Default::default()
+        };
+        index.consume(&entry("EUR"), &matching).unwrap();
+        assert!(index.allocated.is_empty());
+        matching.state = api::MatchState::Confirmed as i32;
+        index.consume(&entry("EUR"), &matching).unwrap();
+        assert!(index.has_currency_conflict(&index.records[0]));
+        assert!(index.remaining(&index.records[0]).is_err());
+    }
+
+    #[test]
+    fn linked_invoice_evidence_cannot_relabel_a_bank_payment() {
+        let invoice = invoice("100", "USD");
+        let payment = bindings::Record {
+            key: RecordKey {
+                kind: api::SourceKind::Payment,
+                table_id: 3,
+                row_id: 4,
+            },
+            version: 1,
+            amount: model::money("40", "USD").unwrap(),
+            date: "2026-09-01".into(),
+            payment_reference: String::new(),
+            counterparty: String::new(),
+            links: vec![invoice.key.link()],
+        };
+        let allocation = api::Allocation {
+            record: Some(payment.reference()),
+            amount: "40".into(),
+        };
+        let index = CandidateIndex {
+            records: vec![invoice, payment],
+            allocated: HashMap::new(),
+        };
+        let payments = std::slice::from_ref(&allocation);
+        assert!(linked_invoices(&index, payments, "EUR").unwrap().is_empty());
+        let linked = linked_invoices(&index, payments, "USD").unwrap();
+        assert_eq!(linked[0].allocation().amount, "40");
+        assert_eq!(linked[0].invoice.key, key());
+    }
+
+    #[test]
+    fn edits_never_break_the_link_between_a_payment_and_its_invoice() {
+        let invoice = invoice("100", "EUR");
+        let payment = bindings::Record {
+            key: RecordKey {
+                kind: api::SourceKind::Payment,
+                table_id: 3,
+                row_id: 4,
+            },
+            version: 7,
+            amount: model::money("40", "EUR").unwrap(),
+            date: "2026-09-01".into(),
+            payment_reference: String::new(),
+            counterparty: String::new(),
+            links: vec![invoice.key.link()],
+        };
+        // Both records were edited after the matches were confirmed.
+        let confirmed_payment = api::Allocation {
+            record: Some(payment.key.reference(1)),
+            amount: "40".into(),
+        };
+        let confirmed_invoice = api::Allocation {
+            record: Some(invoice.key.reference(1)),
+            amount: "40".into(),
+        };
+        let index = CandidateIndex {
+            records: vec![invoice, payment],
+            allocated: HashMap::new(),
+        };
+        let linked = linked_invoices(&index, &[confirmed_payment], "EUR").unwrap();
+        assert_eq!(linked.len(), 1);
+        assert!(follows_links(&linked, std::slice::from_ref(&confirmed_invoice), "EUR", "missing").unwrap());
+        let mut changed = confirmed_invoice;
+        changed.amount = "30".into();
+        assert!(!follows_links(&linked, &[changed], "EUR", "missing").unwrap());
     }
 }

@@ -275,28 +275,7 @@ pub(crate) async fn set_configuration(
             .map_err(crate::error::internal)?
             .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))?;
     if let Some(currency) = currency {
-        let stored = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT accounting_currency FROM schemas WHERE name = $1 FOR UPDATE",
-        )
-        .bind(profile_name)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(crate::error::internal)?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))?;
-        if stored.as_ref().is_some_and(|stored| stored != &currency) {
-            return Err(crate::i18n::status(
-                tonic::Code::FailedPrecondition,
-                "server-d7b24c6abe33",
-            ));
-        }
-        if stored.is_none() {
-            sqlx::query("UPDATE schemas SET accounting_currency = $2 WHERE name = $1")
-                .bind(profile_name)
-                .bind(&currency)
-                .execute(&mut *tx)
-                .await
-                .map_err(crate::error::internal)?;
-        }
+        set_accounting_currency(&mut tx, schema_id, &currency).await?;
     }
     let previous = for_profile_on(&mut tx, profile_name).await?;
     sqlx::query("DELETE FROM profile_modules WHERE scope_name = $1")
@@ -505,6 +484,33 @@ pub(crate) async fn lock_configuration(tx: &mut Transaction<'_, Postgres>) -> Re
         .map_err(|error| {
             crate::error::internal(format!("Failed to lock module configuration: {error}"))
         })?;
+    Ok(())
+}
+
+/// Sets a profile's accounting currency once. The same currency again is
+/// accepted; a different one is refused, as books kept in one currency cannot
+/// move to another. One statement sets and reads it, so a concurrent writer
+/// waits for the row and then sees the stored currency.
+pub(crate) async fn set_accounting_currency(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    currency: &str,
+) -> Result<(), Status> {
+    let stored = sqlx::query_scalar::<_, Option<String>>(
+        "UPDATE schemas SET accounting_currency = COALESCE(accounting_currency, $2) WHERE id = $1 RETURNING accounting_currency",
+    )
+    .bind(schema_id)
+    .bind(currency)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))?;
+    if stored.as_deref() != Some(currency) {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-d7b24c6abe33",
+        ));
+    }
     Ok(())
 }
 

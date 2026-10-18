@@ -383,17 +383,25 @@ fn text<'a>(row: &'a PhysicalRow<String>, column: &Column) -> Result<&'a str, St
 }
 
 pub(super) struct Record {
-    pub reference: api::RecordReference,
+    pub key: model::RecordKey,
+    /// Changes with every edit of the row; only a confirm compares it, to
+    /// refuse a decision made on a row that changed since it was shown.
+    pub version: i64,
     pub amount: IsoMoney,
     pub date: String,
     pub payment_reference: String,
     pub counterparty: String,
-    pub links: Vec<(String, String)>,
+    /// The table and row each link column points at.
+    pub links: Vec<(i64, i64)>,
 }
 
 impl Record {
     pub fn currency(&self) -> &'static str {
         self.amount.currency().iso_alpha_code
+    }
+
+    pub fn reference(&self) -> api::RecordReference {
+        self.key.reference(self.version)
     }
 }
 
@@ -457,13 +465,14 @@ pub(super) fn record(
             .cloned()
             .unwrap_or_default()
     };
+    let system = |column: &str| model::id(row.get(column).map(String::as_str).unwrap_or_default());
     Ok(Record {
-        reference: api::RecordReference {
-            kind: source.kind as i32,
-            table_id: source.table_id.to_string(),
-            row_id: row.get("id").cloned().unwrap_or_default(),
-            version: row.get("version").cloned().unwrap_or_default(),
+        key: model::RecordKey {
+            kind: source.kind,
+            table_id: source.table_id,
+            row_id: system("id")?,
         },
+        version: system("version")?,
         amount,
         date,
         payment_reference: optional(&source.reference),
@@ -473,8 +482,7 @@ pub(super) fn record(
             .iter()
             .filter_map(|column| {
                 let value = row.get(&column.physical)?;
-                model::id(value).ok()?;
-                Some((column.linked?.to_string(), value.clone()))
+                Some((column.linked?, model::id(value).ok()?))
             })
             .collect(),
     })
@@ -582,8 +590,8 @@ mod tests {
             model::money("0.10000000000000000001", "EUR").unwrap()
         );
         assert_eq!(record.payment_reference, "000123");
-        assert_eq!(record.reference.row_id, "9007199254740993");
-        assert_eq!(record.reference.version, "3");
+        assert_eq!(record.key.row_id, 9007199254740993);
+        assert_eq!(record.version, 3);
     }
 
     #[test]

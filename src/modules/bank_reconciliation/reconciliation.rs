@@ -66,7 +66,7 @@ pub(super) async fn run(
     }
     let mut fingerprint = binding.encode_to_vec();
     for record in &ledger {
-        fingerprint.extend(record.reference.encode_to_vec());
+        fingerprint.extend(record.reference().encode_to_vec());
         fingerprint.extend(format_decimal(record.amount.amount()).as_bytes());
         fingerprint.extend(record.date.as_bytes());
     }
@@ -86,7 +86,7 @@ pub(super) async fn run(
         ..Default::default()
     };
     let mut coverage = model::Coverage::new(start);
-    let mut covered_ledger = HashMap::<(String, String), IsoMoney>::new();
+    let mut covered_ledger = HashMap::<model::RecordKey, IsoMoney>::new();
     let mut seen_entries = HashSet::new();
     for row in rows {
         let statement: api::Statement = storage::decode(
@@ -195,7 +195,7 @@ pub(super) async fn run(
         .fetch_all(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
-        let mut statement_ledger = HashMap::<(String, String), IsoMoney>::new();
+        let mut statement_ledger = HashMap::<model::RecordKey, IsoMoney>::new();
         for entry_id in entry_ids {
             let (_, mut entry) = storage::entry(connection, schema, &entry_id.to_string()).await?;
             let matches = storage::matches(connection, schema, entry_id).await?;
@@ -244,24 +244,23 @@ pub(super) async fn run(
                     let reference = allocation.record.as_ref().ok_or_else(|| {
                         crate::i18n::status(tonic::Code::DataLoss, "server-ae0f8bb7b39b")
                     })?;
-                    let key = (reference.table_id.clone(), reference.row_id.clone());
+                    let key = model::RecordKey::parse(reference)?;
                     let amount = model::money(&allocation.amount, &binding.currency)?;
                     let zero = model::zero(&binding.currency)?;
-                    let current = statement_ledger.entry(key.clone()).or_insert(zero);
+                    let current = statement_ledger.entry(key).or_insert(zero);
                     *current = model::add(*current, amount)?;
                     if first_seen {
                         let current = covered_ledger.entry(key).or_insert(zero);
                         *current = model::add(*current, amount)?;
                     }
                     if !ledger.iter().any(|record| {
-                        record.reference.table_id == reference.table_id
-                            && record.reference.row_id == reference.row_id
+                        record.key == key
                             && record.date >= statement.from_date
                             && record.date <= statement.to_date
                     }) {
                         report.issues.push(api::Issue {
                             entry_id: entry.id.clone(),
-                            record_id: reference.row_id.clone(),
+                            record_id: key.row_id.to_string(),
                             ..model::issue(
                                 api::IssueKind::MissingLedger,
                                 crate::i18n::text("server-7cfe2e6fa3c5"),
@@ -276,10 +275,7 @@ pub(super) async fn run(
             .iter()
             .filter(|record| record.date >= statement.from_date && record.date <= statement.to_date)
         {
-            let allocated = match statement_ledger.get(&(
-                record.reference.table_id.clone(),
-                record.reference.row_id.clone(),
-            )) {
+            let allocated = match statement_ledger.get(&record.key) {
                 Some(allocated) => *allocated,
                 None => model::zero(record.currency())?,
             };
@@ -291,13 +287,13 @@ pub(super) async fn run(
                     api::IssueKind::AmountDifference
                 };
                 report.issues.push(api::Issue {
-                    record_id: record.reference.row_id.clone(),
+                    record_id: record.key.row_id.to_string(),
                     ..model::issue(
                         kind,
                         crate::i18n::text_args(
                             "server-bank-allocation-difference",
                             &[
-                                ("id", record.reference.row_id.clone()),
+                                ("id", record.key.row_id.to_string()),
                                 ("record", format_decimal(record_amount.amount())),
                                 ("allocated", format_decimal(allocated.amount())),
                             ],
@@ -321,12 +317,9 @@ pub(super) async fn run(
         ));
     }
     for record in &ledger {
-        if !covered_ledger.contains_key(&(
-            record.reference.table_id.clone(),
-            record.reference.row_id.clone(),
-        )) {
+        if !covered_ledger.contains_key(&record.key) {
             report.issues.push(api::Issue {
-                record_id: record.reference.row_id.clone(),
+                record_id: record.key.row_id.to_string(),
                 ..model::issue(
                     api::IssueKind::MissingBank,
                     crate::i18n::text("server-68b91ad654f3"),

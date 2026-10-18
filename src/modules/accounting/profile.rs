@@ -11,22 +11,23 @@ pub(super) async fn copy(
     match phase {
         ProfileCopyPhase::AfterScripts => {}
         ProfileCopyPhase::ProfileCreated => {
-            sqlx::query(
-                r#"
-                UPDATE schemas target
-                SET accounting_currency = source.accounting_currency
-                FROM schemas source
-                WHERE target.id = $1
-                  AND source.id = $2
-                "#,
+            let currency = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT accounting_currency FROM schemas WHERE id = $1",
             )
-            .bind(context.target_schema_id)
             .bind(context.source_schema_id)
-            .execute(&mut **tx)
+            .fetch_one(&mut **tx)
             .await
             .map_err(|error| {
                 crate::error::internal(format!("Failed to copy accounting currency: {error}"))
             })?;
+            if let Some(currency) = currency {
+                crate::capabilities::runtime::configuration::set_accounting_currency(
+                    tx,
+                    context.target_schema_id,
+                    &currency,
+                )
+                .await?;
+            }
             activate(
                 tx,
                 crate::capabilities::contracts::ModuleContext {

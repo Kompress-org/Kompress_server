@@ -588,19 +588,12 @@ impl BlueprintOperation for SingleEntryOperation {
         match self {
             // A currency set since planning is kept and must match.
             Self::SetCurrency(currency) => {
-                let stored: Option<String> = sqlx::query_scalar(
-                    "UPDATE schemas SET accounting_currency = COALESCE(accounting_currency, $2) WHERE id = $1 RETURNING accounting_currency",
+                crate::capabilities::runtime::configuration::set_accounting_currency(
+                    tx,
+                    context.target_schema_id,
+                    currency,
                 )
-                .bind(context.target_schema_id)
-                .bind(currency)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(crate::error::internal)?;
-                if stored.as_ref() != Some(currency) {
-                    return Err(Status::failed_precondition(
-                        "The profile accounting currency differs from the currency of the single-entry books",
-                    ));
-                }
+                .await?;
             }
             Self::Import(contract) => import(tx, context, contract).await?,
         }

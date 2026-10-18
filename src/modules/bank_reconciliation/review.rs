@@ -6,6 +6,8 @@ use sqlx::PgConnection;
 use tonic::Status;
 use uuid::Uuid;
 
+use super::matching::Linked;
+use super::model::RecordKey;
 use super::{bindings, matching, model, reconciliation, storage};
 use crate::column_types::money::{IsoMoney, format_decimal};
 
@@ -155,51 +157,40 @@ fn groups(
                 && current == api::EntryState::Unmatched
                 && payments_certain
             {
-                let linked = matching::linked_invoices(index, &payments)?;
+                let linked = matching::linked_invoices(index, &payments, &entry.currency)?;
                 if !linked.is_empty() {
                     group.proposed_purpose = api::MatchPurpose::LinkedInvoice as i32;
-                    group.proposed_allocations = linked;
+                    group.proposed_allocations = linked.iter().map(Linked::allocation).collect();
                     group.certain = true;
-                    group.candidates = group
-                        .proposed_allocations
+                    group.candidates = linked
                         .iter()
-                        .map(|allocation| {
-                            let record = index
-                                .records
-                                .iter()
-                                .find(|record| {
-                                    Some(&record.reference) == allocation.record.as_ref()
-                                })
-                                .ok_or_else(|| {
-                                    crate::i18n::status(
-                                        tonic::Code::DataLoss,
-                                        "server-c5df3e614d96",
-                                    )
-                                })?;
-                            Ok(api::Candidate {
-                                record: Some(record.reference.clone()),
-                                amount: allocation.amount.clone(),
-                                remaining_amount: allocation.amount.clone(),
-                                reference: record.payment_reference.clone(),
-                                counterparty: record.counterparty.clone(),
-                                date: record.date.clone(),
+                        .map(|linked| {
+                            let amount = format_decimal(linked.amount.amount());
+                            api::Candidate {
+                                record: Some(linked.invoice.reference()),
+                                amount: amount.clone(),
+                                remaining_amount: amount,
+                                reference: linked.invoice.payment_reference.clone(),
+                                counterparty: linked.invoice.counterparty.clone(),
+                                date: linked.invoice.date.clone(),
                                 evidence: Vec::new(),
                                 evidence_codes: vec![api::MatchEvidence::RecordLink as i32],
-                            })
+                            }
                         })
-                        .collect::<Result<_, Status>>()?;
+                        .collect();
                 }
             }
             if kind == api::SourceKind::Ledger && payments_certain && !payments.is_empty() {
-                let payment_keys: Vec<_> = payments
+                let payment_keys = payments
                     .iter()
                     .filter_map(|payment| payment.record.as_ref())
-                    .map(|record| (record.table_id.clone(), record.row_id.clone()))
-                    .collect();
+                    .map(|record| Ok(RecordKey::parse(record)?.link()))
+                    .collect::<Result<Vec<_>, Status>>()?;
                 let mut linked = Vec::new();
                 for record in &index.records {
-                    if record.reference.kind == kind as i32
+                    if record.key.kind == kind
                         && record.currency() == entry.currency
+                        && !index.has_currency_conflict(record)
                         && record.amount.is_negative() == entry_money.is_negative()
                         && record.links.iter().any(|link| payment_keys.contains(link))
                     {
@@ -220,7 +211,7 @@ fn groups(
                             .iter()
                             .zip(&amounts)
                             .map(|(record, amount)| api::Allocation {
-                                record: Some(record.reference.clone()),
+                                record: Some(record.reference()),
                                 amount: format_decimal(amount.amount()),
                             })
                             .collect();
@@ -229,7 +220,7 @@ fn groups(
                             .zip(&amounts)
                             .map(|(record, amount)| {
                                 Ok(api::Candidate {
-                                    record: Some(record.reference.clone()),
+                                    record: Some(record.reference()),
                                     amount: format_decimal(record.amount.abs().amount()),
                                     remaining_amount: format_decimal(amount.amount()),
                                     reference: record.payment_reference.clone(),
@@ -476,7 +467,7 @@ pub(super) async fn account(
             )
             .await?;
             for matching in &resolved.matches {
-                index.consume(matching)?;
+                index.consume(entry, matching)?;
             }
             item.matches.extend(resolved.matches);
             matching::states(connection, schema, role, &binding, entry, &item.matches).await?;
@@ -628,20 +619,19 @@ mod tests {
 
     #[test]
     fn invoice_links_are_evidence_and_do_not_settle_the_invoice_twice() {
-        let payment = api::RecordReference {
-            kind: api::SourceKind::Payment as i32,
-            table_id: "1".into(),
-            row_id: "10".into(),
-            version: "1".into(),
+        let payment = RecordKey {
+            kind: api::SourceKind::Payment,
+            table_id: 1,
+            row_id: 10,
         };
-        let invoice = api::RecordReference {
-            kind: api::SourceKind::Invoice as i32,
-            table_id: "2".into(),
-            row_id: "20".into(),
-            version: "3".into(),
+        let invoice = RecordKey {
+            kind: api::SourceKind::Invoice,
+            table_id: 2,
+            row_id: 20,
         };
-        let record = |reference, amount, links| bindings::Record {
-            reference,
+        let record = |key, amount, links| bindings::Record {
+            key,
+            version: 3,
             amount,
             links,
             date: "2026-09-01".into(),
@@ -649,33 +639,42 @@ mod tests {
             counterparty: "Customer".into(),
         };
         let mut index = matching::CandidateIndex {
-            currency: "EUR".into(),
             records: vec![
                 record(
-                    payment.clone(),
+                    payment,
                     model::money("40", "EUR").unwrap(),
-                    vec![("2".into(), "20".into())],
+                    vec![invoice.link()],
                 ),
-                record(invoice.clone(), model::zero("EUR").unwrap(), Vec::new()),
+                record(invoice, model::zero("EUR").unwrap(), Vec::new()),
             ],
             allocated: HashMap::new(),
         };
-        let allocations = matching::linked_invoices(
+        let allocations: Vec<_> = matching::linked_invoices(
             &index,
             &[api::Allocation {
-                record: Some(payment),
+                record: Some(payment.reference(3)),
                 amount: "40".into(),
             }],
+            "EUR",
         )
-        .unwrap();
-        assert_eq!(allocations[0].record.as_ref(), Some(&invoice));
+        .unwrap()
+        .iter()
+        .map(Linked::allocation)
+        .collect();
+        assert_eq!(allocations[0].record, Some(invoice.reference(3)));
         assert_eq!(allocations[0].amount, "40");
         index
-            .consume(&api::Match {
-                purpose: api::MatchPurpose::LinkedInvoice as i32,
-                allocations,
-                ..Default::default()
-            })
+            .consume(
+                &api::Entry {
+                    currency: "EUR".into(),
+                    ..Default::default()
+                },
+                &api::Match {
+                    purpose: api::MatchPurpose::LinkedInvoice as i32,
+                    allocations,
+                    ..Default::default()
+                },
+            )
             .unwrap();
         assert!(index.allocated.is_empty());
     }
