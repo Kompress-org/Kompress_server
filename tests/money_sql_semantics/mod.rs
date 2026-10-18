@@ -3,7 +3,7 @@ use common::proto::komp_ac::table_definition::MoneyRounding;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::db::DatabaseContext;
-use server::{IsoMoney, money_from_decimal, round_money};
+use server::column_types::{IsoMoney, money_from_decimal, round_money};
 
 use crate::common::setup_isolated_db;
 
@@ -192,7 +192,7 @@ async fn grouped_sql_sum_preserves_currency_boundaries() {
     .execute(&pool)
     .await
     .unwrap();
-    for (currency, values) in amounts {
+    for (currency, values) in &amounts {
         for value in values {
             sqlx::query(
                 "INSERT INTO money_sql_semantics_currency_rows VALUES ($1::TEXT, $2::NUMERIC)",

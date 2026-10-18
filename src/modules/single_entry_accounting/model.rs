@@ -112,7 +112,7 @@ pub(super) fn subtract(left: IsoMoney, right: IsoMoney) -> Result<IsoMoney, Stat
     left.sub(right).map_err(crate::error::money)
 }
 
-/// Whether two values in a currency are equal at its precision.
+/// Whether two values in a currency have exactly the same amount.
 pub(super) fn same(left: &IsoMoney, right: &IsoMoney) -> Result<bool, Status> {
     left.eq(right).map_err(crate::error::money)
 }
