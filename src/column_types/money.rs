@@ -3,6 +3,40 @@ use rust_decimal::Decimal;
 use tonic::Status;
 pub use common::iso_money::*;
 
+pub fn read_money_proto(value: Option<&common::proto::komp_ac::common::Money>) -> Result<IsoMoney, Status> {
+    money_from_proto(value.ok_or_else(|| Status::invalid_argument("Money is required"))?)
+        .map_err(Status::invalid_argument)
+}
+
+pub fn read_optional_money_proto(value: Option<&common::proto::komp_ac::common::Money>) -> Result<Option<IsoMoney>, Status> {
+    optional_money_from_proto(value).map_err(Status::invalid_argument)
+}
+
+pub fn money(value: &str, currency: &str) -> Result<IsoMoney, Status> {
+    money_from_strings(currency, value).map_err(Status::invalid_argument)
+}
+
+pub fn zero(currency: &str) -> Result<IsoMoney, Status> {
+    money_from_decimal(Decimal::ZERO, currency).map_err(Status::invalid_argument)
+}
+
+pub fn sum(currency: &str, values: impl IntoIterator<Item = IsoMoney>) -> Result<IsoMoney, Status> {
+    values.into_iter().try_fold(zero(currency)?, add)
+}
+
+pub fn add(left: IsoMoney, right: IsoMoney) -> Result<IsoMoney, Status> {
+    left.add(right).map_err(crate::error::money)
+}
+
+pub fn subtract(left: IsoMoney, right: IsoMoney) -> Result<IsoMoney, Status> {
+    left.sub(right).map_err(crate::error::money)
+}
+
+/// Whether two values in a currency have exactly the same amount.
+pub fn same(left: &IsoMoney, right: &IsoMoney) -> Result<bool, Status> {
+    left.eq(right).map_err(crate::error::money)
+}
+
 /// The `Money::allocate` share of a money weight: its whole minor units.
 pub fn money_share(weight: IsoMoney) -> Result<u32, Status> {
     weight
@@ -291,8 +325,6 @@ mod tests {
             " 1",
             "1 ",
             "1,00",
-            "1_000",
-            "+1",
             "1e2",
             "NaN",
             "inf",

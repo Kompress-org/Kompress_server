@@ -760,13 +760,14 @@ fn public_pricing_choices_reject_unknown_and_contradictory_operations() {
 
 #[test]
 fn pricing_transport_preserves_exact_amounts_and_typed_outcomes() {
-    use common::proto::komp_ac::pricing::{MoneyAmount, PricePreview, PricingOutcome};
+    use common::proto::komp_ac::common::Money;
+    use common::proto::komp_ac::pricing::{PricePreview, PricingOutcome};
     use prost::Message;
 
     let preview = PricePreview {
         binding_id: 1,
         outcome: PricingOutcome::Suggested as i32,
-        suggested_price: Some(MoneyAmount {
+        suggested_price: Some(Money {
             amount: "123456789012345678.123456789".into(),
             currency: "KWD".into(),
         }),

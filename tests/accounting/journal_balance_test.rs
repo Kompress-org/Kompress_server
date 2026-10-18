@@ -2770,8 +2770,7 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
         original_ids.contains(&line.supersedes_line_id)
             && line.correction_reason == "Wrong rate copied from source document"
             && line.corrected_by_user_id == accountant_id.to_string()
-            && line.original_amount == "100"
-            && line.original_currency == "USD"
+            && line.original.as_ref().is_some_and(|value| value.amount == "100" && value.currency == "USD")
             && line.conversion_evidence_id > 0
     }));
 

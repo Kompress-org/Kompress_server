@@ -281,8 +281,7 @@ async fn non_default_source_override_requires_an_audited_reason() {
         &pool,
         PreviewDirectConversionRequest {
             profile_name,
-            original_amount: "100".to_string(),
-            original_currency: "USD".to_string(),
+            original: Some(common::proto::komp_ac::common::Money { amount: "100".to_string(), currency: "USD".to_string() }),
             conversion_basis_date: "2026-08-20".to_string(),
             exchange_rate_selection: Some(ExchangeRateSelection {
                 date_rule: ExchangeRateDateRule::PreviousPublication as i32,

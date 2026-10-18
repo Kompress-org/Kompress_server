@@ -218,7 +218,7 @@ pub(super) fn fingerprint(value: &Value) -> Result<String, Status> {
 }
 
 fn amount(value: IsoMoney) -> Value {
-    json!({ "amount": format_decimal(value.amount()), "currency": value.currency().iso_alpha_code })
+    common::iso_money::serde::to_value(&value)
 }
 
 fn summary(value: &CostSummary) -> Value {

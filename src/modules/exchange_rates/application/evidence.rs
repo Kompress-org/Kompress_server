@@ -184,21 +184,19 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<ConversionEvidence, Sta
         provider_evidence_json: provider_evidence.to_string(),
         evidence_id: row.try_get("id").map_err(row_read_error)?,
         row_revision: row.try_get("row_revision").map_err(row_read_error)?,
-        original_amount: format_decimal(original_money.amount()),
-        original_currency,
-        converted_amount: format_decimal(accounting_money.amount()),
-        accounting_currency,
+        original: Some(common::iso_money::money_to_proto(&original_money)),
+        converted: Some(common::iso_money::money_to_proto(&accounting_money)),
         accounting_units: crate::column_types::stored_decimal::read_optional(
             &row,
             "accounting_units",
         )
         .map_err(row_read_error)?
-        .map(|value| value.to_string())
+        .map(|value| format_decimal(&value))
         .unwrap_or_default(),
         foreign_currency: row.try_get("original_currency").map_err(row_read_error)?,
         foreign_units: crate::column_types::stored_decimal::read_optional(&row, "foreign_units")
             .map_err(row_read_error)?
-            .map(|value| value.to_string())
+            .map(|value| format_decimal(&value))
             .unwrap_or_default(),
         conversion_context: row.try_get("conversion_context").map_err(row_read_error)?,
         conversion_basis_date: row

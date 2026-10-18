@@ -651,7 +651,11 @@ impl ReportingServiceImpl {
                     let value = match selected.kind {
                         ReportDataType::Text => report_scalar::Value::Text(text),
                         ReportDataType::Integer => report_scalar::Value::Integer(text),
-                        ReportDataType::Decimal => report_scalar::Value::Decimal(text),
+                        ReportDataType::Decimal => report_scalar::Value::Decimal(
+                            common::decimal::format_decimal(
+                                &common::decimal::parse_decimal_exact(&text).map_err(Status::out_of_range)?,
+                            ),
+                        ),
                         ReportDataType::Date => report_scalar::Value::Date(text),
                         ReportDataType::Timestamp => report_scalar::Value::Timestamp(text),
                         ReportDataType::Boolean => {

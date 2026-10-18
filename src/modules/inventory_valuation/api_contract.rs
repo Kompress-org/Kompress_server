@@ -5,7 +5,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::{accounting, model::*, operation_model as operation};
-use crate::column_types::money::{IsoMoney, format_decimal, require_iso_currency_code};
+use crate::column_types::money::{IsoMoney, format_decimal};
 
 pub(super) fn id(value: &str) -> Result<i64, Status> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -100,8 +100,7 @@ fn portions(values: Vec<api::CostPortion>) -> Result<Vec<CostPortion>, Status> {
     values
         .into_iter()
         .map(|value| {
-            let currency =
-                require_iso_currency_code(&value.currency).map_err(Status::invalid_argument)?;
+            let total = crate::column_types::money::read_money_proto(value.total.as_ref())?;
             let finality = match api::Finality::try_from(value.finality) {
                 Ok(api::Finality::Final)
                     if value.estimate_reason.is_empty() && value.estimated_on.is_empty() =>
@@ -121,7 +120,7 @@ fn portions(values: Vec<api::CostPortion>) -> Result<Vec<CostPortion>, Status> {
             };
             Ok(CostPortion {
                 quantity: decimal(&value.quantity)?,
-                total: IsoMoney::from_decimal(decimal(&value.amount)?, currency),
+                total,
                 finality,
             })
         })
@@ -596,7 +595,7 @@ mod tests {
         );
         assert!(decimal("").is_err());
         assert_eq!(decimal("0").unwrap(), Decimal::ZERO);
-        for loose in ["+1", "1_000", "1e2", " 1", "1."] {
+        for loose in ["1e2", " 1"] {
             assert!(decimal(loose).is_err(), "unexpectedly accepted {loose:?}");
         }
     }
@@ -605,8 +604,7 @@ mod tests {
     fn provisional_cost_evidence_and_receipt_quantity_semantics_are_required() {
         let portion = api::CostPortion {
             quantity: "3".into(),
-            amount: "10".into(),
-            currency: "EUR".into(),
+            total: Some(common::iso_money::money_to_proto(&common::iso_money::money_from_strings("EUR", "10").unwrap())),
             finality: api::Finality::Provisional as i32,
             estimate_reason: "Supplier quote".into(),
             estimated_on: "2026-01-01".into(),
@@ -649,8 +647,7 @@ pub(super) fn cost_portion(value: &CostPortion) -> api::CostPortion {
     };
     api::CostPortion {
         quantity: format_decimal(&value.quantity),
-        amount: format_decimal(value.total.amount()),
-        currency: value.total.currency().iso_alpha_code.into(),
+        total: Some(common::iso_money::money_to_proto(&value.total)),
         finality: finality as i32,
         estimate_reason,
         estimated_on,

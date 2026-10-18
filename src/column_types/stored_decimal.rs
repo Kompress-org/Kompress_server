@@ -18,7 +18,7 @@ impl Type<Postgres> for StoredDecimal {
 impl<'r> Decode<'r, Postgres> for StoredDecimal {
     fn decode(value: PgValueRef<'r>) -> Result<Self, BoxDynError> {
         match value.format() {
-            PgValueFormat::Text => Decimal::from_str_exact(value.as_str()?)
+            PgValueFormat::Text => common::decimal::parse_decimal_exact(value.as_str()?)
                 .map(Self)
                 .map_err(Into::into),
             PgValueFormat::Binary => decode_numeric(value.as_bytes()?)

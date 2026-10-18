@@ -273,8 +273,7 @@ impl Bank {
     async fn entry(&self, amount: &str) -> i64 {
         let entry = api::Entry {
             booking_date: "2026-02-10".into(),
-            amount: amount.into(),
-            currency: "EUR".into(),
+            amount: Some(common::proto::komp_ac::common::Money { amount: amount.into(), currency: "EUR".into() }),
             reference: "FA-1".into(),
             ..Default::default()
         };

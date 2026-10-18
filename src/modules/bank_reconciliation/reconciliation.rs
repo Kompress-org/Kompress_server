@@ -1,3 +1,4 @@
+use crate::column_types::money as amounts;
 use jiff_sqlx::ToSqlx;
 use std::collections::{HashMap, HashSet};
 
@@ -72,8 +73,8 @@ pub(super) async fn run(
     }
     let rows = sqlx::query("SELECT id, statement, issues FROM bank_statements WHERE schema_id = $1 AND binding_id = $2 AND from_date >= $3 AND to_date <= $4 ORDER BY from_date, to_date, id")
         .bind(schema).bind(model::id(&binding.id)?).bind(start.to_sqlx()).bind(end.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
-    let opening = model::money(&binding.ledger_opening_balance, &binding.currency)?;
-    let closing = model::sum(
+    let opening = amounts::money(&binding.ledger_opening_balance, &binding.currency)?;
+    let closing = amounts::sum(
         &binding.currency,
         std::iter::once(opening).chain(ledger.iter().map(|record| record.amount)),
     )?;
@@ -128,7 +129,7 @@ pub(super) async fn run(
             issue.blocking = true;
             report.issues.push(issue);
         }
-        let ledger_opening = model::sum(
+        let ledger_opening = amounts::sum(
             &binding.currency,
             std::iter::once(opening).chain(
                 ledger
@@ -137,7 +138,7 @@ pub(super) async fn run(
                     .map(|record| record.amount),
             ),
         )?;
-        let ledger_closing = model::sum(
+        let ledger_closing = amounts::sum(
             &binding.currency,
             std::iter::once(ledger_opening).chain(
                 ledger
@@ -148,7 +149,7 @@ pub(super) async fn run(
                     .map(|record| record.amount),
             ),
         )?;
-        if !model::money(&statement.opening_balance, &binding.currency)?
+        if !amounts::money(&statement.opening_balance, &binding.currency)?
             .eq(&ledger_opening)
             .map_err(crate::error::money)?
         {
@@ -165,7 +166,7 @@ pub(super) async fn run(
                 true,
             ));
         }
-        if !model::money(&statement.closing_balance, &binding.currency)?
+        if !amounts::money(&statement.closing_balance, &binding.currency)?
             .eq(&ledger_closing)
             .map_err(crate::error::money)?
         {
@@ -245,13 +246,13 @@ pub(super) async fn run(
                         crate::i18n::status(tonic::Code::DataLoss, "server-ae0f8bb7b39b")
                     })?;
                     let key = model::RecordKey::parse(reference)?;
-                    let amount = model::money(&allocation.amount, &binding.currency)?;
-                    let zero = model::zero(&binding.currency)?;
+                    let amount = amounts::money(&allocation.amount, &binding.currency)?;
+                    let zero = amounts::zero(&binding.currency)?;
                     let current = statement_ledger.entry(key).or_insert(zero);
-                    *current = model::add(*current, amount)?;
+                    *current = amounts::add(*current, amount)?;
                     if first_seen {
                         let current = covered_ledger.entry(key).or_insert(zero);
-                        *current = model::add(*current, amount)?;
+                        *current = amounts::add(*current, amount)?;
                     }
                     if !ledger.iter().any(|record| {
                         record.key == key
@@ -277,7 +278,7 @@ pub(super) async fn run(
         {
             let allocated = match statement_ledger.get(&record.key) {
                 Some(allocated) => *allocated,
-                None => model::zero(record.currency())?,
+                None => amounts::zero(record.currency())?,
             };
             let record_amount = record.amount.abs();
             if !allocated.eq(&record_amount).map_err(crate::error::money)? {

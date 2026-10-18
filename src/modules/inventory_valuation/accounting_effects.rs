@@ -6,7 +6,7 @@ use tonic::Status;
 use crate::column_types::money::IsoMoney;
 
 use super::model::*;
-use super::snapshot_codec::money;
+use common::iso_money::serde as money;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

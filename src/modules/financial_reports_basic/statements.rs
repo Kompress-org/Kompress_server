@@ -1,3 +1,4 @@
+use crate::column_types::money::{add, subtract as sub};
 //! Account-level financial statements. No account-group or national account-code
 //! conventions belong in these calculations.
 
@@ -494,13 +495,6 @@ fn proto_side(side: Option<AccountBalanceSide>) -> ReportBalanceSide {
         Some(AccountBalanceSide::Credit) => ReportBalanceSide::Credit,
         Some(AccountBalanceSide::Either) => ReportBalanceSide::Either,
     }
-}
-
-fn add(a: IsoMoney, b: IsoMoney) -> Result<IsoMoney, Status> {
-    a.add(b).map_err(crate::error::money)
-}
-fn sub(a: IsoMoney, b: IsoMoney) -> Result<IsoMoney, Status> {
-    a.sub(b).map_err(crate::error::money)
 }
 
 #[cfg(test)]

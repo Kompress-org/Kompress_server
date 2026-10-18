@@ -214,7 +214,7 @@ fn parse_exact_observation_decimal(value: &str) -> Result<Decimal, ()> {
         return Err(());
     }
     let Some((base, exponent)) = value.split_once(['e', 'E']) else {
-        return Decimal::from_str_exact(value).map_err(|_| ());
+        return common::decimal::parse_decimal_exact(value).map_err(|_| ());
     };
     if exponent.contains(['e', 'E']) {
         return Err(());
@@ -261,7 +261,7 @@ fn parse_exact_observation_decimal(value: &str) -> Result<Decimal, ()> {
         expanded.push('.');
         expanded.push_str(&digits[decimal_position..]);
     }
-    Decimal::from_str_exact(&expanded).map_err(|_| ())
+    common::decimal::parse_decimal_exact(&expanded).map_err(|_| ())
 }
 
 fn invalid_row<T>(row: usize, reason: &str) -> Result<T, ExchangeRateError> {

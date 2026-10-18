@@ -201,8 +201,8 @@ fn replay_inner(
     let mut supplier_returned = BTreeMap::<EventId, Decimal>::new();
     let mut quantity_effects = BTreeMap::new();
     let mut value_effects = BTreeMap::new();
-    let mut acquisition = zero(pool);
-    let mut carrying = zero(pool);
+    let mut acquisition = IsoMoney::from_decimal(Decimal::ZERO, pool.currency);
+    let mut carrying = IsoMoney::from_decimal(Decimal::ZERO, pool.currency);
     for event in ordered {
         *current_event = Some(event.id);
         let physical_before = state.physical.clone();
@@ -384,8 +384,8 @@ fn replay_inner(
             }
         }
         quantity_effects.insert(event.id, effects);
-        let mut acquisition_after = zero(pool);
-        let mut carrying_after = zero(pool);
+        let mut acquisition_after = IsoMoney::from_decimal(Decimal::ZERO, pool.currency);
+        let mut carrying_after = IsoMoney::from_decimal(Decimal::ZERO, pool.currency);
         let adjusted = state
             .adjustments
             .iter()
@@ -478,8 +478,8 @@ impl Replay<'_> {
         self.layers.sort_by_key(|layer| (layer.order, layer.id));
         let mut remaining = quantity;
         let mut allocations = Vec::new();
-        let mut acquisition = zero(self.pool);
-        let mut carrying = zero(self.pool);
+        let mut acquisition = IsoMoney::from_decimal(Decimal::ZERO, self.pool.currency);
+        let mut carrying = IsoMoney::from_decimal(Decimal::ZERO, self.pool.currency);
         let mut provisional = false;
         for layer in &mut self.layers {
             if remaining.is_zero() {
@@ -793,10 +793,6 @@ impl Replay<'_> {
         }
         Ok(())
     }
-}
-
-fn zero(pool: &Pool) -> IsoMoney {
-    IsoMoney::from_decimal(Decimal::ZERO, pool.currency)
 }
 
 fn layer_id(incoming: EventId, index: usize) -> Result<LayerId, Status> {

@@ -8,7 +8,6 @@ pub(crate) use super::accounting::BusinessDate;
 pub(crate) use super::accounting_effects::EffectKind;
 pub(crate) use super::configuration_model::RecognitionTrigger;
 pub(crate) use super::model::RecordIdentity;
-pub(crate) use super::snapshot_codec::money;
 
 pub(crate) struct Settings {
     pub schema_id: i64,

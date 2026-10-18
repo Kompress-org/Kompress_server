@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 use steel::rvals::{FromSteelVal, IntoSteelVal, SteelVal};
 use steel::steel_vm::engine::Engine;
 use steel::steel_vm::register_fn::RegisterFn;
-use steel_decimal::FunctionRegistry;
 use thiserror::Error;
 use tracing::{debug, error};
 
@@ -51,7 +50,7 @@ impl Drop for ContextGuard {
 
 pub(crate) fn register(engine: &mut Engine) {
     debug!("Registering decimal math functions");
-    FunctionRegistry::register_all(engine);
+    common::steel::decimal::register(engine);
 
     engine.register_fn(
         "steel_get_column",

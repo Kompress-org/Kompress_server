@@ -1,3 +1,4 @@
+use crate::column_types::money as amounts;
 use std::collections::HashMap;
 
 use common::proto::komp_ac::bank_reconciliation as api;
@@ -231,7 +232,7 @@ fn amount(node: &Node, currency: &str) -> Result<IsoMoney, Status> {
             crate::i18n::text("server-extra-336bd04466be").as_str(),
         ));
     }
-    let value = model::money(node.text.trim(), currency)?;
+    let value = amounts::money(node.text.trim(), currency)?;
     if value.is_negative() {
         return Err(invalid(
             crate::i18n::text("server-extra-72e14a84cdbb").as_str(),
@@ -405,7 +406,7 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
             ));
         }
         let mut entries = Vec::new();
-        let mut total = model::zero(currency)?;
+        let mut total = amounts::zero(currency)?;
         for entry in statement.children("Ntry") {
             let status = if entry.text("Sts/Cd").is_empty() {
                 entry.text("Sts")
@@ -442,7 +443,7 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                 .flat_map(|node| node.children("TxDtls"))
                 .collect();
             let mut normalized = Vec::new();
-            let mut normalized_total = model::zero(currency)?;
+            let mut normalized_total = amounts::zero(currency)?;
             let items: Vec<Option<&Node>> = if details.is_empty() {
                 vec![None]
             } else {
@@ -483,7 +484,7 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                         reference
                     }
                 };
-                normalized_total = model::add(normalized_total, value)?;
+                normalized_total = amounts::add(normalized_total, value)?;
                 let party = if value.is_negative() {
                     "Cdtr"
                 } else {
@@ -515,8 +516,7 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                     },
                     booking_date: booking_date.clone(),
                     value_date: value_date.clone(),
-                    amount: format_decimal(value.amount()),
-                    currency: currency.into(),
+                    amount: Some(common::iso_money::money_to_proto(&value)),
                     reference: detail.map(reference).unwrap_or_default(),
                     counterparty: counterparty.into(),
                     counterparty_iban: node.text(&format!("RltdPties/{party}Acct/Id/IBAN")).into(),
@@ -548,7 +548,7 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                     crate::i18n::text("server-extra-42ca4c23f0dd").as_str(),
                 ));
             }
-            total = model::add(total, normalized_total)?;
+            total = amounts::add(total, normalized_total)?;
             entries.extend(normalized);
             if entries.len() > 20_000 {
                 return Err(invalid(
@@ -556,7 +556,7 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                 ));
             }
         }
-        if !model::add(opening, total)?
+        if !amounts::add(opening, total)?
             .eq(&closing)
             .map_err(crate::error::money)?
         {

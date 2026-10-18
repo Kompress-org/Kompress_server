@@ -1987,7 +1987,7 @@ async fn stored_allocations(
             share: row
                 .try_get::<Option<String>, _>("share")
                 .map_err(row_error)?
-                .map(|share| share.parse::<Decimal>().map_err(crate::error::data_loss))
+                .map(|share| common::decimal::parse_decimal_exact(&share).map_err(crate::error::data_loss))
                 .transpose()?,
             target: target.split('/').map(str::to_string).collect(),
             amount: stored_decimal::read(row, "amount").map_err(row_error)?,
@@ -2107,7 +2107,7 @@ async fn store(
             .bind(allocation.line_id)
             .bind(allocation.source.as_ref().map(|path| path.join("/")))
             .bind(allocation.source_amount)
-            .bind(allocation.share.as_ref().map(|share| share.to_string()))
+            .bind(allocation.share.as_ref().map(|share| format_decimal(share)))
             .bind(allocation.target.join("/"))
             .bind(allocation.amount)
             .bind(quantity)
@@ -2287,7 +2287,7 @@ fn report_allocation(
         share: allocation
             .share
             .as_ref()
-            .map(|share| share.to_string())
+            .map(|share| format_decimal(share))
             .unwrap_or_default(),
         target_account: path_text(&allocation.target)?,
         amount: format_decimal(&allocation.amount),
@@ -2311,8 +2311,9 @@ fn report_issue(
             amount,
             quantity,
         } => {
-            report.amount = format_decimal(&amount);
-            report.currency = currency.to_string();
+            report.amount = Some(common::iso_money::money_to_proto(
+                &common::iso_money::money_from_decimal(*amount, currency).map_err(Status::invalid_argument)?,
+            ));
             if let Some((denomination, quantity)) = quantity {
                 report.denomination_currency = denomination.clone();
                 report.quantity = format_decimal(&quantity);
@@ -2324,8 +2325,9 @@ fn report_issue(
             amount,
             line_ids,
         } => {
-            report.amount = format_decimal(&amount);
-            report.currency = currency.to_string();
+            report.amount = Some(common::iso_money::money_to_proto(
+                &common::iso_money::money_from_decimal(*amount, currency).map_err(Status::invalid_argument)?,
+            ));
             report.line_ids = line_ids.clone();
             (CarryForwardIssueKind::UsedTwice, Some(account))
         }

@@ -1,3 +1,4 @@
+use crate::column_types::money as amounts;
 use common::proto::komp_ac::single_entry_accounting as api;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
@@ -146,14 +147,14 @@ pub(super) async fn revalue(
         let account = storage::cash_account(&mut **tx, schema, id, Some(period.ends_on)).await?;
         (
             Target::Cash(id),
-            model::money(&account.balance, &account.currency)?,
-            model::money(&account.balance_accounting, &accounting)?,
+            model::validate_precision(amounts::money(&account.balance, &account.currency)?)?,
+            model::validate_precision(amounts::money(&account.balance_accounting, &accounting)?)?,
             String::new(),
         )
     } else {
         let obligation = storage::obligation(&mut **tx, schema, id, Some(period.ends_on)).await?;
-        let balance = model::money(&obligation.outstanding, &obligation.currency)?;
-        let balance_accounting = model::money(&obligation.outstanding_accounting, &accounting)?;
+        let balance = model::validate_precision(amounts::money(&obligation.outstanding, &obligation.currency)?)?;
+        let balance_accounting = model::validate_precision(amounts::money(&obligation.outstanding_accounting, &accounting)?)?;
         if balance.is_zero() && balance_accounting.is_zero() {
             return Err(Status::failed_precondition(
                 "A fully settled obligation does not need revaluation",
@@ -196,7 +197,7 @@ pub(super) async fn revalue(
     .await?;
     let document = model::text(&request.document_number, "valuation document", true, 256)?;
     let description = model::text(&request.description, "description", true, 4096)?;
-    let difference = model::subtract(value, balance_accounting)?;
+    let difference = amounts::subtract(value, balance_accounting)?;
     let mut lines = vec![
         Line::new(target.clone(), difference)?
             .with_foreign(IsoMoney::from_decimal(Decimal::ZERO, balance.currency()))?,
@@ -273,8 +274,8 @@ async fn valued(
     currency: &str,
     accounting: &str,
 ) -> Result<bool, Status> {
-    let balance = model::money(balance, currency)?;
-    let balance_accounting = model::money(balance_accounting, accounting)?;
+    let balance = model::validate_precision(amounts::money(balance, currency)?)?;
+    let balance_accounting = model::validate_precision(amounts::money(balance_accounting, accounting)?)?;
     if balance.is_zero() && balance_accounting.is_zero() {
         return Ok(true);
     }
@@ -294,7 +295,7 @@ async fn valued(
     let evidence: String = valuation
         .try_get("exchange_rate_evidence")
         .map_err(crate::error::internal)?;
-    model::same(
+    amounts::same(
         &stored_closing_value(balance, accounting, rate, &evidence)?,
         &balance_accounting,
     )
@@ -404,7 +405,7 @@ pub(super) async fn checklist(
     let mut disagreeing = Vec::new();
     for item in &workspace.register_items {
         let quantity = model::decimal(&item.quantity, "register quantity")?;
-        let value = model::money(&item.value_accounting, accounting)?;
+        let value = model::validate_precision(amounts::money(&item.value_accounting, accounting)?)?;
         let line = latest.and_then(|count| count.lines.iter().find(|line| line.item_id == item.id));
         let label = format!("{} {}", item.reference, item.name)
             .trim()
@@ -414,8 +415,8 @@ pub(super) async fn checklist(
             None => {}
             Some(line) => {
                 if model::decimal(&line.counted_quantity, "counted quantity")? != quantity
-                    || !model::same(
-                        &model::money(&line.counted_value_accounting, accounting)?,
+                    || !amounts::same(
+                        &model::validate_precision(amounts::money(&line.counted_value_accounting, accounting)?)?,
                         &value,
                     )?
                 {
@@ -437,7 +438,7 @@ pub(super) async fn checklist(
             == api::ObligationKind::Receivable
             && !obligation.due_on.is_empty()
             && model::date(&obligation.due_on, "due date")? < period.ends_on
-            && !model::money(&obligation.outstanding, &obligation.currency)?.is_zero()
+            && !model::validate_precision(amounts::money(&obligation.outstanding, &obligation.currency)?)?.is_zero()
         {
             overdue.push(format!(
                 "{} {}",

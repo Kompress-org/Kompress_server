@@ -25,9 +25,8 @@ class MoneyArchitecture(unittest.TestCase):
             with self.subTest(path=name):
                 self.assertIsNone(re.search(pattern, source), f"Monetary boundary bypass in {name}")
 
-    def test_native_money_is_owned_by_the_central_wrapper(self):
-        self.reject_pattern(r"rusty_money::(?:Money|ExchangeRate|Exchange)\b", ("column_types/money.rs",))
-        self.reject_pattern(r"use rusty_money::\{[^}]*\b(?:Money|ExchangeRate|Exchange)\b", ("column_types/money.rs",))
+    def test_money_construction_uses_decimal_values(self):
+        self.reject_pattern(r"(?:IsoMoney|Money)::(?:from_str|from_major|from_minor|try_from_major|try_from_minor)\(")
 
     def test_wrapper_cannot_delegate_financial_arithmetic_to_decimal(self):
         source = (SOURCE / "column_types/money.rs").read_text().split("#[cfg(test)]", 1)[0]
@@ -40,6 +39,22 @@ class MoneyArchitecture(unittest.TestCase):
     def test_decimal_value_boundaries_use_the_exact_parser(self):
         # Script validation only infers a literal's type; it does not construct money.
         self.reject_pattern(r"parse\s*::\s*<\s*(?:rust_decimal::)?Decimal\s*>", ("table_script/validation.rs",))
+
+    def test_decimal_native_parsing_is_confined_to_common(self):
+        self.reject_pattern(r"Decimal::(?:from_str|from_str_exact|from_scientific)\(")
+        common = SOURCE.parents[1] / "common" / "src"
+        decimal = (common / "decimal.rs").read_text().split("#[cfg(test)]", 1)[0]
+        self.assertIn("Decimal::from_str_exact(value)", decimal)
+        self.assertIn("value.to_string()", decimal)
+        self.assertNotIn("normalize()", decimal)
+
+    def test_inventory_uses_shared_serde_and_money_helpers(self):
+        codec = (SOURCE / "modules/inventory_valuation/snapshot_codec.rs").read_text()
+        self.assertNotIn("mod money", codec)
+        self.assertNotIn("mod decimal", codec)
+        for module in ("bank_reconciliation", "single_entry_accounting"):
+            model = (SOURCE / "modules" / module / "model.rs").read_text()
+            self.assertIsNone(re.search(r"fn (?:money|zero|add|subtract|sum|same)\(", model))
 
     def test_currency_lookup_uses_the_shared_validator(self):
         self.reject_pattern(r"(?:rusty_money::)?iso::find\(")

@@ -404,7 +404,7 @@ async fn hydrate_column_values(
                     .map_err(|error| {
                         crate::error::internal(format!("Invalid hydrated decimal value: {}", error))
                     })?
-                    .map(|amount| amount.to_string())
+                    .map(|amount| format_decimal(&amount))
                     .unwrap_or_default()
             } else {
                 row.try_get::<String, _>(value_name.as_str())

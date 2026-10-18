@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::column_types::money::IsoMoney;
 
-use super::snapshot_codec::{currency, date, decimal, instant, money};
+use super::snapshot_codec::{currency, date, instant};
+use common::{decimal::serde as decimal, iso_money::serde as money};
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(transparent)]

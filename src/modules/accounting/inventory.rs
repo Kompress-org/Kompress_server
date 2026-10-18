@@ -1,4 +1,5 @@
-use crate::modules::inventory_valuation::integration::{BusinessDate, RecordIdentity, money};
+use crate::modules::inventory_valuation::integration::{BusinessDate, RecordIdentity};
+use common::iso_money::serde as money;
 use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 

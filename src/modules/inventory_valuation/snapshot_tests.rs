@@ -117,7 +117,7 @@ fn retained_backdating_results_keep_both_allocations_and_costs() {
 }
 
 #[test]
-fn fingerprint_ignores_input_order_and_decimal_scale_but_tracks_finality() {
+fn fingerprint_ignores_input_order_but_tracks_decimal_scale_and_finality() {
     let (first, _) = Snapshot::calculate(Inputs::new(pool(), events(), vec![])).unwrap();
     let mut reordered = events();
     reordered.reverse();
@@ -125,8 +125,9 @@ fn fingerprint_ignores_input_order_and_decimal_scale_but_tracks_finality() {
         portions[0] = portion(dec!(10.000), dec!(70.00));
     }
     let (second, _) = Snapshot::calculate(Inputs::new(pool(), reordered.clone(), vec![])).unwrap();
-    assert_eq!(first.input_fingerprint(), second.input_fingerprint());
-    assert_eq!(first.saved_projection(), second.saved_projection());
+    assert_ne!(first.input_fingerprint(), second.input_fingerprint());
+    first.verify().unwrap();
+    second.verify().unwrap();
     if let Movement::Receipt { portions, .. } = &mut reordered[1].movement {
         portions[0].finality = CostFinality::Provisional {
             reason: "Supplier estimate".into(),

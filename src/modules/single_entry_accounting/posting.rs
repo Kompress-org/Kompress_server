@@ -1,3 +1,4 @@
+use crate::column_types::money as amounts;
 //! Policy-neutral single-entry postings, the counterpart of the double-entry
 //! `PostingLine` and `PostingPlan`. A line moves one book item or one income
 //! or expense category by a signed amount in the profile accounting currency;
@@ -197,7 +198,7 @@ impl Plan {
             ));
         }
         let mut categories = BTreeSet::new();
-        let mut money = model::zero(accounting)?;
+        let mut money = amounts::zero(accounting)?;
         let mut result = money;
         for line in &self.lines {
             if let Target::Category(id, flow) = line.target {

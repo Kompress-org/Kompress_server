@@ -11,7 +11,7 @@ use crate::column_types::money::require_iso_currency_code;
 use crate::column_types::stored_decimal;
 
 use super::configuration_model::*;
-use super::snapshot_codec::decimal;
+use common::decimal::serde as decimal;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

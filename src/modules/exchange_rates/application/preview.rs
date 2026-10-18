@@ -4,7 +4,7 @@ use common::proto::komp_ac::exchange_rates::{
 use sqlx::PgPool;
 use tonic::Status;
 
-use crate::column_types::money::{format_decimal, money_from_decimal, parse_decimal_exact};
+use crate::column_types::money::{format_decimal, money_to_proto, read_money_proto};
 use crate::currency_conversion::ConversionRequest;
 use common::proto::komp_ac::exchange_rates::{ExchangeRateDateRule, ExchangeRateSource};
 use common::proto::komp_ac::table_definition::MoneyRounding;
@@ -19,14 +19,7 @@ pub async fn preview_direct_conversion(
         "exchange_rates",
     )
     .await?;
-    if request.original_amount != request.original_amount.trim() {
-        return Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-e5a1af8b52eb",
-        ));
-    }
-    let amount = parse_decimal_exact(&request.original_amount)
-        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-906b3a101446"))?;
+    let original_money = read_money_proto(request.original.as_ref())?;
     if request.conversion_basis_date != request.conversion_basis_date.trim() {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
@@ -47,8 +40,6 @@ pub async fn preview_direct_conversion(
             "server-64a87b5c1606",
         ));
     }
-    let original_money =
-        money_from_decimal(amount, &request.original_currency).map_err(Status::invalid_argument)?;
     let mut tx = pool
         .begin()
         .await
@@ -85,19 +76,17 @@ pub async fn preview_direct_conversion(
     let details = &conversion.details;
     let evidence = &details.evidence;
     Ok(PreviewDirectConversionResponse {
-        original_amount: format_decimal(original_money.amount()),
-        original_currency: original_money.currency().iso_alpha_code.to_string(),
-        converted_amount: format_decimal(conversion.converted.amount()),
-        accounting_currency,
+        original: Some(money_to_proto(&original_money)),
+        converted: Some(money_to_proto(&conversion.converted)),
         conversion_basis_date: conversion_basis_date.to_string(),
         determination_method: details.method.clone(),
         rounding_method: MoneyRounding::None.into(),
         rate_date: details.rate_date.map(|date| date.to_string()),
-        accounting_units: details.target_units.map(|value| value.to_string()),
+        accounting_units: details.target_units.map(|value| format_decimal(&value)),
         foreign_currency: details
             .source_units
             .map(|_| original_money.currency().iso_alpha_code.to_string()),
-        foreign_units: details.source_units.map(|value| value.to_string()),
+        foreign_units: details.source_units.map(|value| format_decimal(&value)),
         source_id: details.source_id.clone(),
         official_observation_id: evidence["official_observation_id"].as_i64(),
         observation_hash: evidence_text(evidence, "observation_hash"),

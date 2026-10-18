@@ -1,3 +1,4 @@
+use crate::column_types::money as amounts;
 //! State of the books for a period (§ 8(4)(b) of the decree): the opening
 //! state, increases, decreases and closing state of every book item. Nothing
 //! is stored; the closing state is the next period's opening state.
@@ -25,7 +26,7 @@ struct Flow<T> {
 
 impl Flow<IsoMoney> {
     fn new(currency: &str) -> Result<Self, Status> {
-        let zero = model::zero(currency)?;
+        let zero = amounts::zero(currency)?;
         Ok(Self {
             opening: zero,
             increases: zero,
@@ -41,12 +42,12 @@ impl Flow<IsoMoney> {
         } else {
             (&mut self.decreases, -change)
         };
-        *total = model::add(*total, change)?;
+        *total = amounts::add(*total, change)?;
         Ok(())
     }
 
     fn closing_money(self) -> Result<IsoMoney, Status> {
-        model::subtract(model::add(self.opening, self.increases)?, self.decreases)
+        amounts::subtract(amounts::add(self.opening, self.increases)?, self.decreases)
     }
 
     fn is_empty(self) -> bool {

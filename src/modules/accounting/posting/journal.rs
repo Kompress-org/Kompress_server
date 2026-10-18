@@ -1566,12 +1566,7 @@ async fn load_journal(
                 .try_get::<Option<String>, _>("corrected_by_user_id")
                 .map_err(row_error)?
                 .unwrap_or_default(),
-            original_amount: original_money
-                .map(|money| format_decimal(money.amount()))
-                .unwrap_or_default(),
-            original_currency: original_money
-                .map(|money| money.currency().iso_alpha_code.to_string())
-                .unwrap_or_default(),
+            original: common::iso_money::optional_money_to_proto(original_money.as_ref()),
             conversion_table_definition_id: row
                 .try_get::<Option<i64>, _>("conversion_table_definition_id")
                 .map_err(row_error)?
@@ -1981,8 +1976,7 @@ mod tests {
         assert_eq!(posted.lines.len(), 2);
         for line in posted.lines {
             assert_eq!(line.amount, "100");
-            assert!(line.original_amount.is_empty());
-            assert!(line.original_currency.is_empty());
+            assert!(line.original.is_none());
             assert_eq!(line.conversion_evidence_id, 0);
             assert_eq!(line.conversion_table_definition_id, 0);
         }

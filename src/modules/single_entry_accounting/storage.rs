@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::model::{self, StoredChoice};
 use super::posting::{self, Flow, Line, Target};
-use crate::column_types::money::{IsoMoney, format_decimal};
+use crate::column_types::money::format_decimal;
 use crate::column_types::stored_decimal;
 use crate::column_types::stored_money::read_money;
 
@@ -59,10 +59,6 @@ where
 
 pub(super) fn amount(row: &PgRow, name: &str) -> Result<Decimal, Status> {
     stored_decimal::read(row, name).map_err(crate::error::internal)
-}
-
-pub(super) fn money(row: &PgRow, name: &str, currency: &str) -> Result<IsoMoney, Status> {
-    read_money(row, name, currency)
 }
 
 fn id_text(row: &PgRow, name: &str) -> Result<String, Status> {
@@ -450,10 +446,10 @@ pub(super) async fn lines(
             let accounting = accounting.ok_or_else(|| {
                 Status::data_loss("Single-entry books have no accounting currency")
             })?;
-            let mut line = Line::new(target, money(row, "amount_accounting", &accounting)?)?;
+            let mut line = Line::new(target, read_money(row, "amount_accounting", &accounting)?)?;
             let currency: String = field(row, "currency")?;
             if currency != accounting {
-                line = line.with_foreign(money(row, "amount", &currency)?)?;
+                line = line.with_foreign(read_money(row, "amount", &currency)?)?;
             }
             if let Some(quantity) =
                 stored_decimal::read_optional(row, "quantity").map_err(crate::error::internal)?

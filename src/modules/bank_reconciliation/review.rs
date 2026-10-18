@@ -1,3 +1,4 @@
+use crate::column_types::money as amounts;
 use jiff_sqlx::ToSqlx;
 use std::collections::{HashMap, HashSet};
 
@@ -53,7 +54,7 @@ fn propose(
         .collect();
     if references.len() == 1 {
         let candidate = references[0];
-        let available = model::money(&candidate.remaining_amount, currency)?;
+        let available = amounts::money(&candidate.remaining_amount, currency)?;
         let certain = kind != api::SourceKind::Invoice
             && available.eq(&remaining).map_err(crate::error::money)?
             && has(candidate, api::MatchEvidence::Date);
@@ -67,9 +68,9 @@ fn propose(
     if references.len() > 1 && references.len() <= 100 {
         let amounts = references
             .iter()
-            .map(|candidate| model::money(&candidate.remaining_amount, currency))
+            .map(|candidate| amounts::money(&candidate.remaining_amount, currency))
             .collect::<Result<Vec<_>, _>>()?;
-        if model::sum(currency, amounts.iter().copied())?
+        if amounts::sum(currency, amounts.iter().copied())?
             .eq(&remaining)
             .map_err(crate::error::money)?
         {
@@ -84,7 +85,7 @@ fn propose(
         }
     }
     if candidates.len() == 1 {
-        let available = model::money(&candidates[0].remaining_amount, currency)?;
+        let available = amounts::money(&candidates[0].remaining_amount, currency)?;
         let amount = if remaining.lte(&available).map_err(crate::error::money)? {
             remaining
         } else {
@@ -102,7 +103,7 @@ fn groups(
     matches: &[api::Match],
 ) -> Result<Vec<api::ReviewGroup>, Status> {
     let mut result = Vec::new();
-    let entry_money = model::money(&entry.amount, &entry.currency)?;
+    let entry_money = amounts::read_money_proto(entry.amount.as_ref())?;
     let mut payments: Vec<_> = matches
         .iter()
         .filter(|matching| {
@@ -125,9 +126,9 @@ fn groups(
             continue;
         }
         let current = state(entry, kind)?;
-        let remaining = model::subtract(
+        let remaining = amounts::subtract(
             entry_money.abs(),
-            matching::entry_allocated(&entry.currency, matches, kind)?,
+            matching::entry_allocated(amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code, matches, kind)?,
         )?;
         let mut group = api::ReviewGroup {
             kind: kind as i32,
@@ -145,11 +146,11 @@ fn groups(
         ) {
             group.candidates = index.candidates(entry, kind, remaining, "")?;
             (group.proposed_allocations, group.certain) =
-                propose(&entry.currency, &group.candidates, remaining, kind)?;
+                propose(amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code, &group.candidates, remaining, kind)?;
             if kind == api::SourceKind::Payment {
                 payments.extend(group.proposed_allocations.clone());
                 payments_certain = group.certain
-                    && model::allocation_total(&entry.currency, &payments)?
+                    && model::allocation_total(amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code, &payments)?
                         .eq(&entry_money.abs())
                         .map_err(crate::error::money)?;
             }
@@ -157,7 +158,7 @@ fn groups(
                 && current == api::EntryState::Unmatched
                 && payments_certain
             {
-                let linked = matching::linked_invoices(index, binding, &payments, &entry.currency)?;
+                let linked = matching::linked_invoices(index, binding, &payments, amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code)?;
                 if !linked.is_empty() {
                     group.proposed_purpose = api::MatchPurpose::LinkedInvoice as i32;
                     group.proposed_allocations = linked.iter().map(Linked::allocation).collect();
@@ -189,7 +190,7 @@ fn groups(
                 let mut linked = Vec::new();
                 for record in &index.records {
                     if record.key.kind == kind
-                        && record.currency() == entry.currency
+                        && record.currency() == amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code
                         && !index.has_currency_conflict(record)
                         && record.amount.is_negative() == entry_money.is_negative()
                         && record.links.iter().any(|link| payment_keys.contains(link))
@@ -203,7 +204,7 @@ fn groups(
                         .map(|record| index.remaining(record))
                         .collect::<Result<Vec<_>, _>>()?;
                     if amounts.iter().all(|amount| amount.is_positive())
-                        && model::sum(&entry.currency, amounts.iter().copied())?
+                        && amounts::sum(amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code, amounts.iter().copied())?
                             .eq(&remaining)
                             .map_err(crate::error::money)?
                     {
@@ -560,7 +561,7 @@ mod tests {
 
     #[test]
     fn matching_amount_alone_never_authorizes_automatic_resolution() {
-        let remaining = model::money("40", "EUR").unwrap();
+        let remaining = amounts::money("40", "EUR").unwrap();
         assert!(
             !propose(
                 "EUR",
@@ -595,7 +596,7 @@ mod tests {
 
     #[test]
     fn complete_invoice_splits_are_proposed_for_review_and_duplicates_are_not_guessed() {
-        let remaining = model::money("100", "EUR").unwrap();
+        let remaining = amounts::money("100", "EUR").unwrap();
         let (allocations, automatic) = propose(
             "EUR",
             &[candidate("60", true), candidate("40", true)],
@@ -642,10 +643,10 @@ mod tests {
             records: vec![
                 record(
                     payment,
-                    model::money("40", "EUR").unwrap(),
+                    amounts::money("40", "EUR").unwrap(),
                     vec![invoice.link()],
                 ),
-                record(invoice, model::zero("EUR").unwrap(), Vec::new()),
+                record(invoice, amounts::zero("EUR").unwrap(), Vec::new()),
             ],
             allocated: HashMap::new(),
         };
@@ -675,7 +676,7 @@ mod tests {
         index
             .consume(
                 &api::Entry {
-                    currency: "EUR".into(),
+                    amount: Some(common::proto::komp_ac::common::Money { amount: "0".into(), currency: "EUR".into() }),
                     ..Default::default()
                 },
                 &api::Match {

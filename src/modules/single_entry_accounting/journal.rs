@@ -1,3 +1,4 @@
+use crate::column_types::money as amounts;
 use common::proto::komp_ac::single_entry_accounting as api;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
@@ -212,12 +213,12 @@ async fn line_from_api(
             return Err(Status::invalid_argument("Select what the line moves"));
         }
     };
-    let amount_accounting = model::money(&input.amount_accounting, accounting)?;
+    let amount_accounting = model::validate_precision(amounts::money(&input.amount_accounting, accounting)?)?;
     let mut line = Line::new(target, amount_accounting)?;
     if currency != accounting {
-        line = line.with_foreign(model::money(&input.amount, &currency)?)?;
+        line = line.with_foreign(model::validate_precision(amounts::money(&input.amount, &currency)?)?)?;
     } else if !input.amount.is_empty()
-        && !model::same(&model::money(&input.amount, accounting)?, &amount_accounting)?
+        && !amounts::same(&model::validate_precision(amounts::money(&input.amount, accounting)?)?, &amount_accounting)?
     {
         return Err(Status::invalid_argument(
             "A line in the accounting currency has no separate currency amount",

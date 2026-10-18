@@ -1,3 +1,4 @@
+use crate::column_types::money as amounts;
 use common::proto::komp_ac::single_entry_accounting as api;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
@@ -87,34 +88,12 @@ pub(super) fn decimal(value: &str, label: &str) -> Result<Decimal, Status> {
     parse_decimal_exact(value).map_err(|_| Status::invalid_argument(format!("Invalid {label}")))
 }
 
-/// An amount in `currency` read at a boundary; it may not be more precise
-/// than the currency's minor unit.
-pub(super) fn money(value: &str, currency: &str) -> Result<IsoMoney, Status> {
-    let unit = require_iso_currency_code(currency).map_err(Status::invalid_argument)?;
-    let amount = decimal(value, "amount")?;
-    if amount.normalize().scale() > unit.exponent {
-        return Err(Status::invalid_argument(
-            "Amount exceeds the currency's precision",
-        ));
+/// Single-entry amounts must fit the currency's minor unit.
+pub(super) fn validate_precision(value: IsoMoney) -> Result<IsoMoney, Status> {
+    if value.amount().normalize().scale() > value.currency().exponent {
+        return Err(Status::invalid_argument("Amount exceeds the currency's precision"));
     }
-    Ok(IsoMoney::from_decimal(amount, unit))
-}
-
-pub(super) fn zero(currency: &str) -> Result<IsoMoney, Status> {
-    money_from_decimal(Decimal::ZERO, currency).map_err(Status::invalid_argument)
-}
-
-pub(super) fn add(left: IsoMoney, right: IsoMoney) -> Result<IsoMoney, Status> {
-    left.add(right).map_err(crate::error::money)
-}
-
-pub(super) fn subtract(left: IsoMoney, right: IsoMoney) -> Result<IsoMoney, Status> {
-    left.sub(right).map_err(crate::error::money)
-}
-
-/// Whether two values in a currency have exactly the same amount.
-pub(super) fn same(left: &IsoMoney, right: &IsoMoney) -> Result<bool, Status> {
-    left.eq(right).map_err(crate::error::money)
+    Ok(value)
 }
 
 pub(super) fn add_quantity(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
@@ -171,9 +150,9 @@ mod tests {
     fn boundaries_reject_unknown_choices_and_fractional_cents() {
         assert!(choice::<api::CategoryKind>(999, "category kind").is_err());
         assert!(choice::<api::CategoryKind>(0, "category kind").is_err());
-        assert!(money("0.001", "EUR").is_err());
-        assert!(money("0.5", "JPY").is_err());
-        assert!(money("10", "AAA").is_err());
+        assert!(validate_precision(amounts::money("0.001", "EUR").unwrap()).is_err());
+        assert!(validate_precision(amounts::money("0.5", "JPY").unwrap()).is_err());
+        assert!(amounts::money("10", "AAA").is_err());
         assert!(id("9007199254740993", "record").is_ok());
         assert!(id("9223372036854775808", "record").is_err());
         assert!(converted(of(Decimal::MAX, "USD"), "EUR", Decimal::from(2)).is_err());
@@ -212,11 +191,11 @@ mod tests {
             converted(of(dec!(10), "CZK"), "CZK", Decimal::ONE).unwrap(),
             of(dec!(10), "CZK")
         );
-        assert!(add(of(dec!(1.5), "JPY"), of(dec!(1), "JPY")).is_err());
+        assert!(amounts::add(of(dec!(1.5), "JPY"), of(dec!(1), "JPY")).is_err());
         assert_eq!(
-            add(of(dec!(1.5), "EUR"), of(dec!(1), "EUR")).unwrap(),
+            amounts::add(of(dec!(1.5), "EUR"), of(dec!(1), "EUR")).unwrap(),
             of(dec!(2.5), "EUR")
         );
-        assert!(same(&of(dec!(2.50), "EUR"), &of(dec!(2.5), "EUR")).unwrap());
+        assert!(amounts::same(&of(dec!(2.50), "EUR"), &of(dec!(2.5), "EUR")).unwrap());
     }
 }

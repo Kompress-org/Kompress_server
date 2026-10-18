@@ -1,3 +1,4 @@
+use crate::column_types::money as amounts;
 use common::proto::komp_ac::bank_reconciliation as api;
 use sqlx::{PgConnection, Row};
 use tonic::Status;
@@ -260,7 +261,7 @@ pub(super) async fn validate_account(
     crate::column_types::money::require_iso_currency_code(&binding.currency)
         .map_err(Status::invalid_argument)?;
     model::date(&binding.ledger_start_date)?;
-    model::money(&binding.ledger_opening_balance, &binding.currency)?;
+    amounts::money(&binding.ledger_opening_balance, &binding.currency)?;
     if !binding.account_link_column_id.is_empty() {
         let linked = column(&columns, &binding.account_link_column_id)?;
         if linked.linked.is_none() {
@@ -439,9 +440,9 @@ pub(super) fn record(
         let optional_amount = |column: &Column| {
             row.get(&column.physical)
                 .filter(|value| !value.is_empty())
-                .map(|value| model::money(value, currency))
+                .map(|value| amounts::money(value, currency))
                 .transpose()?
-                .map_or_else(|| model::zero(currency), Ok)
+                .map_or_else(|| amounts::zero(currency), Ok)
         };
         let debit = optional_amount(&source.amount)?;
         let credit = optional_amount(source.credit.as_ref().ok_or_else(|| {
@@ -453,9 +454,9 @@ pub(super) fn record(
                 "server-f83eb8a5e5ea",
             ));
         }
-        model::subtract(debit, credit)?
+        amounts::subtract(debit, credit)?
     } else {
-        model::signed(model::money(text(row, &source.amount)?, currency)?, source.flow)?
+        model::signed(amounts::money(text(row, &source.amount)?, currency)?, source.flow)?
     };
     let date = model::date(text(row, &source.date)?)?.to_string();
     let optional = |column: &Option<Column>| {
@@ -586,7 +587,7 @@ mod tests {
         let record = record(&source(), &row()).unwrap();
         assert_eq!(
             record.amount,
-            model::money("0.10000000000000000001", "EUR").unwrap()
+            amounts::money("0.10000000000000000001", "EUR").unwrap()
         );
         assert_eq!(record.payment_reference, "000123");
         assert_eq!(record.key.row_id, 9007199254740993);

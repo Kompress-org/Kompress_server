@@ -1,3 +1,4 @@
+use crate::column_types::money as amounts;
 use jiff_sqlx::ToSqlx;
 use std::collections::HashMap;
 
@@ -16,21 +17,25 @@ pub(super) fn fingerprint(entry: &api::Entry) -> String {
     stable.payment_state = 0;
     stable.invoice_state = 0;
     stable.ledger_state = 0;
-    if let Ok(amount) = model::money(&stable.amount, &stable.currency) {
-        stable.amount = format_decimal(amount.amount());
+    if let Ok(amount) = amounts::read_money_proto(stable.amount.as_ref()) {
+        let mut value = common::iso_money::money_to_proto(&amount);
+        value.amount = format_decimal(&amount.amount().normalize());
+        stable.amount = Some(value);
     }
     crate::digest::sha256_hex(&stable.encode_to_vec())
 }
 
 fn weak_fingerprint(entry: &api::Entry) -> String {
-    let amount = model::money(&entry.amount, &entry.currency)
-        .map(|amount| format_decimal(amount.amount()))
-        .unwrap_or_else(|_| entry.amount.clone());
+    let value = entry.amount.as_ref();
+    let amount = amounts::read_money_proto(value)
+        .map(|amount| format_decimal(&amount.amount().normalize()))
+        .unwrap_or_else(|_| value.map(|value| value.amount.clone()).unwrap_or_default());
+    let currency = value.map(|value| value.currency.as_str()).unwrap_or_default();
     crate::digest::sha256_hex(
         &serde_json::to_vec(&[
-            &entry.booking_date,
+            entry.booking_date.as_str(),
             &amount,
-            &entry.currency,
+            currency,
             &entry.reference,
             &entry.counterparty_iban,
         ])
@@ -580,8 +585,7 @@ mod tests {
     fn duplicate_identity_ignores_amount_scale_and_local_review_state() {
         let mut entry = api::Entry {
             booking_date: "2026-09-27".into(),
-            amount: "12.50".into(),
-            currency: "EUR".into(),
+            amount: Some(common::proto::komp_ac::common::Money { amount: "12.50".into(), currency: "EUR".into() }),
             reference: "000123".into(),
             bank_reference: "BANK-1".into(),
             ..Default::default()
@@ -590,7 +594,7 @@ mod tests {
         let weak = weak_fingerprint(&entry);
         entry.id = "42".into();
         entry.invoice_state = api::EntryState::Matched as i32;
-        entry.amount = "12.500".into();
+        entry.amount.as_mut().unwrap().amount = "12.500".into();
         assert_eq!(original, fingerprint(&entry));
         assert_eq!(weak, weak_fingerprint(&entry));
         entry.reference = "123".into();

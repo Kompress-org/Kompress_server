@@ -134,8 +134,7 @@ fn entry(day: &str, quantity: &str, amount: Option<&str>) -> wire::Entry {
             .map(|amount| {
                 vec![wire::CostPortion {
                     quantity: quantity.into(),
-                    amount: amount.into(),
-                    currency: "EUR".into(),
+                    total: Some(common::proto::komp_ac::common::Money { amount: amount.into(), currency: "EUR".into() }),
                     finality: wire::Finality::Final as i32,
                     ..Default::default()
                 }]
@@ -221,8 +220,7 @@ async fn public_stock_flow_creates_previews_posts_and_explains_corrected_and_rec
                     previous_revision_id: String::new(),
                     portions: vec![wire::CostPortion {
                         quantity: "10".into(),
-                        amount: "60".into(),
-                        currency: "EUR".into(),
+                        total: Some(common::proto::komp_ac::common::Money { amount: "60".into(), currency: "EUR".into() }),
                         finality: wire::Finality::Final as i32,
                         ..Default::default()
                     }],

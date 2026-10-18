@@ -10,7 +10,7 @@ use crate::auth::rbac::{self, action};
 use crate::catalog::shared::column_mapping::load_table_column_mappings;
 use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
 use crate::catalog::shared::{read_plan_cache, table_resolution, table_source};
-use crate::column_types::money::format_decimal;
+use crate::column_types::money::{money_from_strings, money_to_proto};
 use crate::db::DatabaseContext;
 use crate::tables_data::operations::link_projections;
 
@@ -405,7 +405,7 @@ pub(super) async fn preview(
                 } else {
                     api::PricingOutcome::NoMatch
                 } as i32;
-                result.suggested_price = suggested_money(&quote.evidence);
+                result.suggested_price = suggested_money(&quote.evidence)?;
                 result.rule = explanation(&mut tx, role, schema_id, &quote.evidence).await?;
                 result.conversion = quote
                     .evidence
@@ -420,14 +420,16 @@ pub(super) async fn preview(
     Ok(api::PreviewPricingResponse { prices })
 }
 
-fn suggested_money(quote: &QuoteEvidence) -> Option<api::MoneyAmount> {
+fn suggested_money(quote: &QuoteEvidence) -> Result<Option<common::proto::komp_ac::common::Money>, Status> {
     quote
         .suggested_amount
         .as_ref()
-        .map(|amount| api::MoneyAmount {
-            amount: amount.clone(),
-            currency: quote.input.currency.clone(),
+        .map(|amount| {
+            money_from_strings(&quote.input.currency, amount)
+                .map(|money| money_to_proto(&money))
+                .map_err(Status::data_loss)
         })
+        .transpose()
 }
 
 async fn explanation(
@@ -465,10 +467,9 @@ async fn explanation(
             String::new()
         },
         list_revision: rule.list_revision,
-        original_price: Some(api::MoneyAmount {
-            amount: rule.original_amount.clone(),
-            currency: rule.original_currency.clone(),
-        }),
+        original_price: Some(money_to_proto(
+            &money_from_strings(&rule.original_currency, &rule.original_amount).map_err(Status::data_loss)?,
+        )),
         entry,
         list,
     }))
@@ -566,11 +567,8 @@ pub(super) async fn history(
                 .try_get("sale_revision")
                 .map_err(crate::error::internal)?,
             origin: origin as i32,
-            accepted_price: Some(api::MoneyAmount {
-                amount: format_decimal(accepted.amount()),
-                currency: accepted.currency().iso_alpha_code.to_owned(),
-            }),
-            suggested_price: suggested_money(&evidence.quote),
+            accepted_price: Some(money_to_proto(&accepted)),
+            suggested_price: suggested_money(&evidence.quote)?,
             reason: row
                 .try_get::<Option<String>, _>("reason")
                 .map_err(crate::error::internal)?

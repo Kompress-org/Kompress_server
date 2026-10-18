@@ -1,3 +1,4 @@
+use crate::column_types::money as amounts;
 //! The profile's statement form, the counterpart of a double-entry report
 //! definition. Detail lines collect the items assigned to them; totals add or
 //! subtract other lines of their statement. Which items may feed which
@@ -297,16 +298,16 @@ impl<'a> Evaluation<'a> {
             Status::data_loss("A statement form total names a line that is not on its statement")
         })?;
         self.path.push(id);
-        let mut amount = model::zero(self.currency)?;
+        let mut amount = amounts::zero(self.currency)?;
         if line.section != 0 {
             amount = self.details.get(id).copied().unwrap_or(amount);
         } else {
             for part in &line.parts {
                 let value = self.amount(&part.line_id)?;
                 amount = if part.subtract {
-                    model::subtract(amount, value)?
+                    amounts::subtract(amount, value)?
                 } else {
-                    model::add(amount, value)?
+                    amounts::add(amount, value)?
                 };
             }
         }
@@ -384,7 +385,7 @@ pub(super) fn collect(
     amount: IsoMoney,
 ) -> Result<(), Status> {
     let total = match details.get(line) {
-        Some(total) => model::add(*total, amount)?,
+        Some(total) => amounts::add(*total, amount)?,
         None => amount,
     };
     details.insert(line.to_string(), total);

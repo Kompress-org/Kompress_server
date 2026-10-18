@@ -1,4 +1,4 @@
-use crate::column_types::money::{IsoMoney, money_from_decimal, money_from_strings};
+use crate::column_types::money::{IsoMoney, money, subtract, sum};
 use common::proto::komp_ac::bank_reconciliation as api;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
@@ -74,31 +74,6 @@ pub(super) fn date(value: &str) -> Result<Date, Status> {
     value
         .parse::<Date>()
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-466a497febf5"))
-}
-
-pub(super) fn money(value: &str, currency: &str) -> Result<IsoMoney, Status> {
-    money_from_strings(currency, value).map_err(Status::invalid_argument)
-}
-
-pub(super) fn zero(currency: &str) -> Result<IsoMoney, Status> {
-    money_from_decimal(Decimal::ZERO, currency).map_err(Status::invalid_argument)
-}
-
-pub(super) fn sum(
-    currency: &str,
-    values: impl IntoIterator<Item = IsoMoney>,
-) -> Result<IsoMoney, Status> {
-    values
-        .into_iter()
-        .try_fold(zero(currency)?, add)
-}
-
-pub(super) fn add(left: IsoMoney, right: IsoMoney) -> Result<IsoMoney, Status> {
-    left.add(right).map_err(crate::error::money)
-}
-
-pub(super) fn subtract(left: IsoMoney, right: IsoMoney) -> Result<IsoMoney, Status> {
-    left.sub(right).map_err(crate::error::money)
 }
 
 pub(super) fn kind(value: i32) -> Result<api::SourceKind, Status> {

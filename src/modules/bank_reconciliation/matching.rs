@@ -1,3 +1,4 @@
+use crate::column_types::money as amounts;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use common::proto::komp_ac::bank_reconciliation as api;
@@ -97,9 +98,9 @@ fn remaining_balance<'a>(
             "server-bank-allocation-currency-conflict",
         ));
     }
-    model::subtract(
+    amounts::subtract(
         record.amount.abs(),
-        model::sum(record.currency(), allocations.into_iter().copied())?,
+        amounts::sum(record.currency(), allocations.into_iter().copied())?,
     )
 }
 
@@ -108,7 +109,7 @@ pub(super) fn entry_allocated(
     matches: &[api::Match],
     kind: api::SourceKind,
 ) -> Result<IsoMoney, Status> {
-    model::sum(
+    amounts::sum(
         currency,
         matches
             .iter()
@@ -174,8 +175,8 @@ impl CandidateIndex {
             .entry(key)
             .or_default()
             .entry(amount.currency())
-            .or_insert(model::zero(amount.currency().iso_alpha_code)?);
-        *total = model::add(*total, amount)?;
+            .or_insert(amounts::zero(amount.currency().iso_alpha_code)?);
+        *total = amounts::add(*total, amount)?;
         Ok(())
     }
 
@@ -199,7 +200,7 @@ impl CandidateIndex {
         for allocation in &matching.allocations {
             self.add_allocation(
                 allocation_key(allocation, "server-42a8f7f57ddc")?,
-                model::money(&allocation.amount, &entry.currency)?,
+                amounts::money(&allocation.amount, amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code)?,
             )?;
         }
         Ok(())
@@ -219,14 +220,14 @@ impl CandidateIndex {
             ));
         }
         let query = query.trim().to_lowercase();
-        let entry_amount = model::money(&entry.amount, &entry.currency)?;
+        let entry_amount = amounts::read_money_proto(entry.amount.as_ref())?;
         let mut candidates = Vec::new();
         for record in self
             .records
             .iter()
             .filter(|record| record.key.kind == kind)
         {
-            if record.currency() != entry.currency || self.has_currency_conflict(record) {
+            if record.currency() != amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code || self.has_currency_conflict(record) {
                 continue;
             }
             let recorded = record.amount;
@@ -308,9 +309,9 @@ pub(super) async fn suggestions(
     let binding = storage::binding(connection, schema, &binding_id.to_string()).await?;
     bindings::authorize(connection, schema, role, &binding).await?;
     let previous = storage::matches(connection, schema, model::id(entry_id)?).await?;
-    let remaining = model::subtract(
-        model::money(&entry.amount, &entry.currency)?.abs(),
-        entry_allocated(&entry.currency, &previous, kind)?,
+    let remaining = amounts::subtract(
+        amounts::read_money_proto(entry.amount.as_ref())?.abs(),
+        entry_allocated(amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code, &previous, kind)?,
     )?;
     let index = CandidateIndex::load(connection, schema, role, &binding).await?;
     let mut candidates = index.candidates(&entry, kind, remaining, query)?;
@@ -433,9 +434,9 @@ pub(super) fn linked_invoices<'a>(
         };
         let entry = linked.entry(invoice.key).or_insert(Linked {
             invoice,
-            amount: model::zero(currency)?,
+            amount: amounts::zero(currency)?,
         });
-        entry.amount = model::add(entry.amount, model::money(&payment.amount, currency)?)?;
+        entry.amount = amounts::add(entry.amount, amounts::money(&payment.amount, currency)?)?;
     }
     Ok(linked.into_values().collect())
 }
@@ -506,7 +507,7 @@ fn follows_links(
     }
     for allocation in allocations {
         let key = allocation_key(allocation, missing)?;
-        let amount = model::money(&allocation.amount, currency)?;
+        let amount = amounts::money(&allocation.amount, currency)?;
         let Some(expected) = linked.iter().find(|linked| linked.invoice.key == key) else {
             return Ok(false);
         };
@@ -577,11 +578,11 @@ pub(super) async fn confirm(
         })
         .collect::<Result<Vec<_>, Status>>()?;
     allocations.sort_by_key(|(key, _)| *key);
-    let amount = model::money(&entry.amount, &entry.currency)?;
+    let amount = amounts::read_money_proto(entry.amount.as_ref())?;
     let previous = storage::matches(connection, schema, model::id(&input.entry_id)?).await?;
-    let remaining = model::subtract(
+    let remaining = amounts::subtract(
         amount.abs(),
-        entry_allocated(&entry.currency, &previous, kind)?,
+        entry_allocated(amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code, &previous, kind)?,
     )?;
     if previous.iter().any(|matching| {
         matching.kind == kind as i32
@@ -625,7 +626,7 @@ pub(super) async fn confirm(
     } else {
         model::require_allocation(
             remaining,
-            model::allocation_total(&entry.currency, &input.allocations)?,
+            model::allocation_total(amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code, &input.allocations)?,
         )?;
     }
     if purpose == api::MatchPurpose::LinkedInvoice {
@@ -637,7 +638,7 @@ pub(super) async fn confirm(
             })
             .flat_map(|matching| matching.allocations.clone())
             .collect();
-        if !model::allocation_total(&entry.currency, &payments)?
+        if !model::allocation_total(amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code, &payments)?
             .eq(&amount.abs())
             .map_err(crate::error::money)?
         {
@@ -647,11 +648,11 @@ pub(super) async fn confirm(
             ));
         }
         let index = link_evidence(connection, schema, role, &binding, &payments, true).await?;
-        let linked = linked_invoices(&index, &binding, &payments, &entry.currency)?;
+        let linked = linked_invoices(&index, &binding, &payments, amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code)?;
         if !follows_links(
             &linked,
             &input.allocations,
-            &entry.currency,
+            amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code,
             "server-22c235c21a06",
         )? {
             return Err(crate::i18n::status(
@@ -679,7 +680,7 @@ pub(super) async fn confirm(
                 "server-fe0b0f361173",
             ));
         }
-        if record.currency() != entry.currency
+        if record.currency() != amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code
             || (purpose == api::MatchPurpose::Allocation
                 && record.amount.is_negative() != amount.is_negative())
         {
@@ -693,7 +694,7 @@ pub(super) async fn confirm(
                 remaining_balance(&record, &allocated(connection, schema, *key).await?)?;
             model::require_allocation(
                 available,
-                model::money(&allocation.amount, &entry.currency)?,
+                amounts::money(&allocation.amount, amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code)?,
             )?;
         }
     }
@@ -733,7 +734,7 @@ pub(super) async fn confirm(
             .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-42a8f7f57ddc"))?
             .revision
             .as_str();
-        let amount = model::money(&allocation.amount, &entry.currency)?;
+        let amount = amounts::money(&allocation.amount, amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code)?;
         sqlx::query("INSERT INTO bank_allocations (match_id, schema_id, table_id, row_id, revision, amount, currency) VALUES ($1, $2, $3, $4, $5, $6, $7)")
             .bind(id).bind(schema).bind(key.table_id).bind(key.row_id).bind(model::id(revision)?)
             .bind(*amount.amount()).bind(amount.currency().iso_alpha_code)
@@ -859,16 +860,16 @@ pub(super) async fn states(
                     })
                     .flat_map(|matching| matching.allocations.clone())
                     .collect();
-                stale |= !model::allocation_total(&entry.currency, &payments)?
-                    .eq(&model::money(&entry.amount, &entry.currency)?.abs())
+                stale |= !model::allocation_total(amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code, &payments)?
+                    .eq(&amounts::read_money_proto(entry.amount.as_ref())?.abs())
                     .map_err(crate::error::money)?;
                 match link_evidence(connection, schema, role, binding, &payments, false).await {
                     Ok(evidence) => {
-                        let linked = linked_invoices(&evidence, binding, &payments, &entry.currency)?;
+                        let linked = linked_invoices(&evidence, binding, &payments, amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code)?;
                         stale |= !follows_links(
                             &linked,
                             &matching.allocations,
-                            &entry.currency,
+                            amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code,
                             "server-296494cfeedf",
                         )?;
                     }
@@ -889,7 +890,7 @@ pub(super) async fn states(
                         };
                         stale |= !settles(
                             &record,
-                            model::money(&entry.amount, &entry.currency)?,
+                            amounts::read_money_proto(entry.amount.as_ref())?,
                             allocated.as_deref(),
                         )?;
                     }
@@ -898,8 +899,8 @@ pub(super) async fn states(
                 }
             }
         }
-        let amount = entry_allocated(&entry.currency, matches, kind)?;
-        let total = model::money(&entry.amount, &entry.currency)?.abs();
+        let amount = entry_allocated(amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code, matches, kind)?;
+        let total = amounts::read_money_proto(entry.amount.as_ref())?.abs();
         let state = if stale || amount.gt(&total).map_err(crate::error::money)? {
             api::EntryState::Conflict
         } else if amount.eq(&total).map_err(crate::error::money)?
@@ -962,7 +963,7 @@ mod tests {
         bindings::Record {
             key: key(),
             revision: 4,
-            amount: model::money(amount, currency).unwrap(),
+            amount: amounts::money(amount, currency).unwrap(),
             date: "2026-09-01".into(),
             payment_reference: "FA-001".into(),
             counterparty: String::new(),
@@ -972,9 +973,9 @@ mod tests {
 
     #[test]
     fn edited_record_keeps_its_match_while_it_carries_the_settled_money() {
-        let paid = [model::money("100", "EUR").unwrap()];
+        let paid = [amounts::money("100", "EUR").unwrap()];
         let paid = Some(paid.as_slice());
-        let entry = model::money("100", "EUR").unwrap();
+        let entry = amounts::money("100", "EUR").unwrap();
         assert!(settles(&invoice("100", "EUR"), entry, paid).unwrap());
         assert!(settles(&invoice("150", "EUR"), entry, paid).unwrap());
         assert!(settles(&invoice("100", "EUR"), entry, None).unwrap());
@@ -983,8 +984,8 @@ mod tests {
         assert!(!settles(&invoice("100", "USD"), entry, paid).unwrap());
         assert!(!settles(&invoice("100", "USD"), entry, None).unwrap());
         let mixed = [
-            model::money("40", "EUR").unwrap(),
-            model::money("20", "USD").unwrap(),
+            amounts::money("40", "EUR").unwrap(),
+            amounts::money("20", "USD").unwrap(),
         ];
         assert!(!settles(&invoice("100", "USD"), entry, Some(mixed.as_slice())).unwrap());
     }
@@ -992,8 +993,7 @@ mod tests {
     fn entry(currency: &str) -> api::Entry {
         api::Entry {
             id: "1".into(),
-            amount: "60".into(),
-            currency: currency.into(),
+            amount: Some(common::proto::komp_ac::common::Money { amount: "60".into(), currency: currency.into() }),
             reference: "FA-001".into(),
             ..Default::default()
         }
@@ -1027,7 +1027,7 @@ mod tests {
                 row_id: 4,
             },
             revision: 7,
-            amount: model::money("40", "EUR").unwrap(),
+            amount: amounts::money("40", "EUR").unwrap(),
             date: "2026-09-01".into(),
             payment_reference: String::new(),
             counterparty: String::new(),
@@ -1044,12 +1044,12 @@ mod tests {
 
     #[test]
     fn changing_invoice_currency_never_relabels_existing_allocations() {
-        let paid = model::money("40", "EUR").unwrap();
+        let paid = amounts::money("40", "EUR").unwrap();
         let mut index = CandidateIndex {
             records: vec![invoice("100", "USD")],
             allocated: HashMap::from([(key(), totals(&[paid]))]),
         };
-        let usd = model::money("60", "USD").unwrap();
+        let usd = amounts::money("60", "USD").unwrap();
         assert!(index.has_currency_conflict(&index.records[0]));
         assert_eq!(
             index.remaining(&index.records[0]).unwrap_err().code(),
@@ -1064,7 +1064,7 @@ mod tests {
         index.allocated.remove(&key());
         assert_eq!(
             index.remaining(&index.records[0]).unwrap(),
-            model::money("100", "USD").unwrap()
+            amounts::money("100", "USD").unwrap()
         );
         assert_eq!(
             index
@@ -1081,7 +1081,7 @@ mod tests {
             records: vec![invoice("100", "EUR")],
             allocated: HashMap::from([(
                 key(),
-                totals(&[model::money("40", "EUR").unwrap()]),
+                totals(&[amounts::money("40", "EUR").unwrap()]),
             )]),
         };
         let matching = api::Match {
@@ -1097,12 +1097,12 @@ mod tests {
         assert_eq!(index.allocated[&key()].len(), 1);
         assert_eq!(
             index.allocated[&key()][&index.records[0].amount.currency()],
-            model::money("40.10000000000000000001", "EUR").unwrap()
+            amounts::money("40.10000000000000000001", "EUR").unwrap()
         );
         let remaining = index.remaining(&index.records[0]).unwrap();
         assert_eq!(
             remaining,
-            model::money("59.89999999999999999999", "EUR").unwrap()
+            amounts::money("59.89999999999999999999", "EUR").unwrap()
         );
         let candidates = index
             .candidates(&entry("EUR"), api::SourceKind::Invoice, remaining, "")
@@ -1119,8 +1119,8 @@ mod tests {
             allocated: HashMap::from([(
                 key(),
                 totals(&[
-                    model::money("40", "EUR").unwrap(),
-                    model::money("20", "USD").unwrap(),
+                    amounts::money("40", "EUR").unwrap(),
+                    amounts::money("20", "USD").unwrap(),
                 ]),
             )]),
         };
@@ -1131,7 +1131,7 @@ mod tests {
             .candidates(
                 &entry("USD"),
                 api::SourceKind::Invoice,
-                model::money("60", "USD").unwrap(),
+                amounts::money("60", "USD").unwrap(),
                 "",
             )
             .unwrap();
@@ -1169,8 +1169,8 @@ mod tests {
         assert_eq!(
             index.allocated[&key()],
             totals(&[
-                model::money("80", "EUR").unwrap(),
-                model::money("30", "USD").unwrap(),
+                amounts::money("80", "EUR").unwrap(),
+                amounts::money("30", "USD").unwrap(),
             ])
         );
         assert!(index.has_currency_conflict(&index.records[0]));
@@ -1182,7 +1182,7 @@ mod tests {
             records: vec![invoice("100", "USD")],
             allocated: HashMap::from([(
                 key(),
-                totals(&[model::money("0", "EUR").unwrap()]),
+                totals(&[amounts::money("0", "EUR").unwrap()]),
             )]),
         };
         assert!(index.has_currency_conflict(&index.records[0]));
@@ -1194,7 +1194,7 @@ mod tests {
 
     #[test]
     fn consuming_an_allocation_rejects_total_overflow() {
-        let maximum = model::money("79228162514264337593543950335", "EUR").unwrap();
+        let maximum = amounts::money("79228162514264337593543950335", "EUR").unwrap();
         let mut index = CandidateIndex {
             records: vec![invoice("100", "EUR")],
             allocated: HashMap::from([(key(), totals(&[maximum]))]),
@@ -1225,7 +1225,7 @@ mod tests {
                 row_id: 4,
             },
             revision: 1,
-            amount: model::money("40", "USD").unwrap(),
+            amount: amounts::money("40", "USD").unwrap(),
             date: "2026-09-01".into(),
             payment_reference: String::new(),
             counterparty: String::new(),
@@ -1312,7 +1312,7 @@ mod tests {
 
     #[test]
     fn mixed_currency_history_hides_linked_invoice_evidence() {
-        let paid = model::money("40", "USD").unwrap();
+        let paid = amounts::money("40", "USD").unwrap();
         let paying = payment(vec![key().link()]);
         let confirmed = api::Allocation {
             record: Some(paying.reference()),
