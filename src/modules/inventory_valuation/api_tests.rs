@@ -1,4 +1,3 @@
-use crate::quantity_ledger::QuantityAmount;
 use common::proto::komp_ac::{
     inventory_valuation as wire, table_definition as td, tables_data as data,
 };
@@ -307,12 +306,12 @@ async fn public_opening_adoption_attaches_existing_quantity_without_reposting_it
     let mut tx = pool.begin().await.unwrap();
     crate::quantity_ledger::ledger::post_quantity_entry_in_transaction(
         &mut tx,
-        crate::quantity_ledger::PostQuantityEntry {
+        crate::quantity_ledger::QuantityEntry {
             profile_name: actor.profile_name.into(),
             name: creation.ledger_name.clone(),
-            quantity_type: crate::quantity_ledger::QuantityType::Decimal,
+            kind: crate::quantity_ledger::QuantityKind::Decimal,
             unit: "kg".into(),
-            change: crate::quantity_ledger::QuantityChange::Add(QuantityAmount::Quantity(dec!(10))),
+            change: crate::quantity_ledger::QuantityChange::Add(dec!(10)),
         },
     )
     .await

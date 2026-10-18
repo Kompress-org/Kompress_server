@@ -1,4 +1,3 @@
-use crate::quantity_ledger::QuantityAmount;
 use crate::table_script::dependencies::AggregateOperation;
 use rust_decimal::Decimal;
 use std::cell::RefCell;
@@ -170,12 +169,18 @@ pub enum QuantityLedgerOperation {
     Subtract,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptLedgerAmount {
+    Quantity(Decimal),
+    Money(crate::column_types::money::IsoMoney),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuantityLedgerEffect {
     pub operation: QuantityLedgerOperation,
     pub target_table: String,
     pub target_column: String,
-    pub amount: QuantityAmount,
+    pub amount: ScriptLedgerAmount,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -255,7 +260,7 @@ impl SteelContext {
         value: &SteelVal,
     ) -> Result<(), String> {
         let amount = if let Ok(money) = ScriptMoney::from_steelval(value) {
-            QuantityAmount::Money(*money.inner())
+            ScriptLedgerAmount::Money(*money.inner())
         } else {
             let value = match value {
                 SteelVal::StringV(value) => value.to_string(),
@@ -268,7 +273,7 @@ impl SteelContext {
                 }
                 _ => return Err("Quantity ledger amount must be numeric or money".to_string()),
             };
-            QuantityAmount::Quantity(
+            ScriptLedgerAmount::Quantity(
                 parse_decimal_exact(&value).map_err(|_| {
                     crate::i18n::text_args(
                         "server-detail-9ffc7dcf28d3",
@@ -438,7 +443,7 @@ mod tests {
             &value,
         ).unwrap();
         assert_eq!(context.ledger_effects().unwrap().quantity[0].amount,
-            QuantityAmount::Money(money));
+            ScriptLedgerAmount::Money(money));
     }
 
     #[test]

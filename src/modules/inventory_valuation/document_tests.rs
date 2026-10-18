@@ -1,4 +1,3 @@
-use crate::quantity_ledger::QuantityAmount;
 use std::collections::HashMap;
 
 use common::proto::komp_ac::{
@@ -25,19 +24,19 @@ fn flag(value: bool) -> Value {
 
 #[sqlx::test(migrations = false)]
 async fn opening_documents_value_existing_erp_stock_without_writing_quantities(pool: PgPool) {
-    use crate::quantity_ledger::{PostQuantityEntry, QuantityChange, QuantityType};
+    use crate::quantity_ledger::{QuantityChange, QuantityEntry, QuantityKind};
     use rust_decimal::Decimal;
 
     let (actor, mut setup) = super::api_tests::setup(&pool).await;
     let item = setup.item.as_ref().unwrap().row_id.clone();
     let quantity = crate::quantity_ledger::post_quantity_entry(
         &pool,
-        PostQuantityEntry {
+        QuantityEntry {
             profile_name: actor.profile_name.into(),
             name: setup.ledger_name.clone(),
-            quantity_type: QuantityType::Decimal,
+            kind: QuantityKind::Decimal,
             unit: "kg".into(),
-            change: QuantityChange::Add(QuantityAmount::Quantity(Decimal::from(7))),
+            change: QuantityChange::Add(Decimal::from(7)),
         },
     )
     .await
@@ -336,12 +335,12 @@ async fn erp_saves_survive_invalid_inventory_and_refresh_retains_warnings(pool: 
     );
     crate::quantity_ledger::post_quantity_entry(
         &pool,
-        crate::quantity_ledger::PostQuantityEntry {
+        crate::quantity_ledger::QuantityEntry {
             profile_name: actor.profile_name.into(),
             name: failed.pools[0].ledger_name.clone(),
-            quantity_type: crate::quantity_ledger::QuantityType::Decimal,
+            kind: crate::quantity_ledger::QuantityKind::Decimal,
             unit: "kg".into(),
-            change: crate::quantity_ledger::QuantityChange::Add(QuantityAmount::Quantity(rust_decimal::Decimal::from(100))),
+            change: crate::quantity_ledger::QuantityChange::Add(rust_decimal::Decimal::from(100)),
         },
     )
     .await
@@ -357,7 +356,7 @@ async fn erp_saves_survive_invalid_inventory_and_refresh_retains_warnings(pool: 
     )
     .await
     .unwrap();
-    assert_eq!(quantity.balance, QuantityAmount::Quantity(rust_decimal::Decimal::from(100)));
+    assert_eq!(quantity.balance, rust_decimal::Decimal::from(100));
     super::api::refresh(&pool, &actor).await.unwrap();
     assert_eq!(
         crate::quantity_ledger::get_current_quantity(

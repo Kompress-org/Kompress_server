@@ -12,7 +12,7 @@ use crate::auth::rbac::{self, action};
 use crate::capabilities::contracts::OperationContext;
 use crate::catalog::shared::{table_resolution, table_source};
 use crate::column_types::money::format_decimal;
-use crate::quantity_ledger::QuantityType;
+use crate::quantity_ledger::QuantityKind;
 use crate::table_definition::managed_table::ManagedTableKind;
 
 async fn readable(
@@ -75,14 +75,8 @@ pub(super) async fn pool_description(
             } as i32,
             adopted_quantity: format_decimal(&target.adopted),
             quantity_type: match target.quantity_type {
-                QuantityType::Integer => api::StockQuantityType::Integer,
-                QuantityType::Decimal => api::StockQuantityType::Decimal,
-                QuantityType::Money => {
-                    return Err(crate::i18n::status(
-                        tonic::Code::DataLoss,
-                        "server-e89529ae29f7",
-                    ));
-                }
+                QuantityKind::Integer => api::StockQuantityType::Integer,
+                QuantityKind::Decimal => api::StockQuantityType::Decimal,
             } as i32,
         });
     }
@@ -122,9 +116,8 @@ pub(super) async fn pool_description(
             .unwrap_or_default(),
         quantity_type: unlocated
             .map(|target| match target.quantity_type {
-                QuantityType::Integer => api::StockQuantityType::Integer,
-                QuantityType::Decimal => api::StockQuantityType::Decimal,
-                QuantityType::Money => api::StockQuantityType::Unspecified,
+                QuantityKind::Integer => api::StockQuantityType::Integer,
+                QuantityKind::Decimal => api::StockQuantityType::Decimal,
             })
             .unwrap_or(api::StockQuantityType::Unspecified) as i32,
     })
@@ -860,9 +853,7 @@ async fn erp_snapshot(
         .await?;
         quantities.push((
             name,
-            entry.map(|entry| -> Result<_, Status> {
-                Ok((entry.id, format_decimal(&entry.balance.quantity()?), entry.unit))
-            }).transpose()?,
+            entry.map(|entry| (entry.id, format_decimal(&entry.balance), entry.unit)),
         ));
     }
     let bindings: Vec<(i64, i64)> = sqlx::query_as(
@@ -961,7 +952,8 @@ pub(super) async fn refresh(
             for target in quantity_target::load(&mut attempt, schema, pool_id).await? {
                 if matches!(target.location, Location::InTransit(_)) { continue; }
                 let entry = crate::quantity_ledger::ledger::read_current_quantity_in_transaction(&mut attempt, context.profile_name, &target.ledger_name).await?;
-                let actual = entry.as_ref().map(|entry| entry.balance.quantity()).transpose()?.unwrap_or(rust_decimal::Decimal::ZERO);
+                let actual = entry.as_ref().map(|entry| entry.balance)
+                    .unwrap_or(rust_decimal::Decimal::ZERO);
                 let expected = result.physical.get(&target.location).copied().unwrap_or_default();
                 if actual != expected {
                     let mut targets = quantity_warning_targets(&mut attempt, schema, &target, entry.as_ref().map(|entry| entry.id), &result).await?;

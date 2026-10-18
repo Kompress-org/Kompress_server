@@ -1,4 +1,3 @@
-use crate::quantity_ledger::QuantityAmount;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -7,7 +6,7 @@ use uuid::Uuid;
 
 use crate::capabilities::contracts::OperationContext;
 use crate::column_types::money::IsoMoney;
-use crate::quantity_ledger::{PostQuantityEntry, QuantityChange, QuantityType, ledger};
+use crate::quantity_ledger::{QuantityChange, QuantityEntry, QuantityKind, ledger};
 
 use super::calculation::{self, HistoricalRevision};
 use super::calculation_tests::{Fixture, fixture};
@@ -43,12 +42,12 @@ async fn setup_adoption(pool: &PgPool, mode: OpeningMode, quantity: Decimal) -> 
     if !quantity.is_zero() {
         ledger::post_quantity_entry_in_transaction(
             &mut tx,
-            PostQuantityEntry {
+            QuantityEntry {
                 profile_name: "inventory_first".into(),
                 name: "managed_stock".into(),
-                quantity_type: QuantityType::Decimal,
+                kind: QuantityKind::Decimal,
                 unit: "kg".into(),
-                change: QuantityChange::Add(QuantityAmount::Quantity(quantity)),
+                change: QuantityChange::Add(quantity),
             },
         )
         .await
@@ -62,7 +61,7 @@ async fn setup_adoption(pool: &PgPool, mode: OpeningMode, quantity: Decimal) -> 
             location: Location::Unlocated,
             target: TargetSpec::Ledger {
                 name: "managed_stock".into(),
-                quantity_type: QuantityType::Decimal,
+                quantity_type: QuantityKind::Decimal,
             },
             mode,
             expected_quantity: quantity,
@@ -695,7 +694,7 @@ async fn opening_adoption_activates_value_without_duplicating_existing_stock(poo
             .await
             .unwrap()
             .balance,
-        QuantityAmount::Quantity(dec!(10))
+        dec!(10)
     );
 }
 

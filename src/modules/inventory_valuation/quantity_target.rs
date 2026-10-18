@@ -6,7 +6,7 @@ use tonic::Status;
 
 use crate::catalog::shared::table_source;
 use crate::column_types::stored_decimal;
-use crate::quantity_ledger::{QuantityLedgerEntry, QuantityType, ledger};
+use crate::quantity_ledger::{QuantityLedgerEntry, QuantityKind, ledger};
 
 use super::calculation::Operation;
 use super::model::{Location, OpeningMode, RecordIdentity};
@@ -21,7 +21,7 @@ pub(super) struct ColumnTarget {
 pub(super) enum TargetSpec {
     Ledger {
         name: String,
-        quantity_type: QuantityType,
+        quantity_type: QuantityKind,
     },
     Column(ColumnTarget),
 }
@@ -38,7 +38,7 @@ pub(super) struct Adoption {
 pub(super) struct Projection {
     pub identity: ColumnTarget,
     physical: String,
-    pub quantity_type: QuantityType,
+    pub quantity_type: QuantityKind,
 }
 
 #[derive(Debug)]
@@ -46,7 +46,7 @@ pub(super) struct Target {
     pub id: i64,
     pub location: Location,
     pub ledger_name: String,
-    pub quantity_type: QuantityType,
+    pub quantity_type: QuantityKind,
     pub unit: String,
     pub adopted: Decimal,
     pub mode: OpeningMode,
@@ -91,8 +91,8 @@ impl Projection {
             ));
         }
         let quantity_type = match field_type.to_ascii_lowercase().as_str() {
-            "int" | "bigint" => QuantityType::Integer,
-            "numeric" => QuantityType::Decimal,
+            "int" | "bigint" => QuantityKind::Integer,
+            "numeric" => QuantityKind::Decimal,
             _ => {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
@@ -129,13 +129,12 @@ impl Projection {
 
 pub(super) fn check_balance(
     entry: Option<&QuantityLedgerEntry>,
-    quantity_type: QuantityType,
+    quantity_type: QuantityKind,
     unit: &str,
     expected: Decimal,
 ) -> Result<(), Status> {
-    if quantity_type == QuantityType::Money
-        || expected < Decimal::ZERO
-        || (quantity_type == QuantityType::Integer && !expected.fract().is_zero())
+    if expected < Decimal::ZERO
+        || (quantity_type == QuantityKind::Integer && !expected.fract().is_zero())
     {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
@@ -143,13 +142,13 @@ pub(super) fn check_balance(
         ));
     }
     if let Some(entry) = entry {
-        if entry.quantity_type != quantity_type || entry.unit != unit {
+        if entry.kind != quantity_type || entry.unit != unit {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
                 "server-1da32d7ea429",
             ));
         }
-        if entry.balance.quantity()? != expected {
+        if entry.balance != expected {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
                 "server-731e0aea203c",
@@ -384,15 +383,17 @@ pub(super) async fn load(
                 ));
             }
         };
-        let quantity_type = QuantityType::from_code(
+        let quantity_type = QuantityKind::from_code(
             row.try_get("quantity_type")
                 .map_err(crate::error::internal)?,
-        )?;
+        )?
+        .ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-712d73b565f3")
+        })?;
         let ledger_name: String = row.try_get("ledger_name").map_err(crate::error::internal)?;
-        if quantity_type == QuantityType::Money
-            || projection.as_ref().is_some_and(|column| {
-                column.quantity_type != quantity_type || column.ledger_name() != ledger_name
-            })
+        if projection.as_ref().is_some_and(|column| {
+            column.quantity_type != quantity_type || column.ledger_name() != ledger_name
+        })
         {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,

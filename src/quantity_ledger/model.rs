@@ -1,15 +1,15 @@
 use rust_decimal::Decimal;
-use rusty_money::Round;
 use tonic::Status;
 
-use crate::column_types::money::IsoMoney;
+use crate::column_types::money::{IsoMoney, round_money};
+use common::proto::komp_ac::table_definition::MoneyRounding;
 
 const MAX_QUANTITY_NAME_LENGTH: usize = 128;
 const MAX_QUANTITY_UNIT_LENGTH: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i16)]
-pub enum QuantityType {
+pub(super) enum QuantityType {
     Integer = 1,
     Decimal = 2,
     Money = 3,
@@ -31,105 +31,57 @@ impl QuantityType {
             ))),
         }
     }
+
+    /// The plain-quantity kind; `None` for the money ledger.
+    pub(super) fn kind(self) -> Option<QuantityKind> {
+        match self {
+            Self::Integer => Some(QuantityKind::Integer),
+            Self::Decimal => Some(QuantityKind::Decimal),
+            Self::Money => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QuantityAmount {
-    Quantity(Decimal),
-    Money(IsoMoney),
+#[repr(i16)]
+pub enum QuantityKind {
+    Integer = 1,
+    Decimal = 2,
 }
 
-impl QuantityAmount {
-    pub(crate) fn storage_amount(self) -> Decimal {
-        match self {
-            Self::Quantity(amount) => amount,
-            Self::Money(money) => *money.amount(),
-        }
+impl QuantityKind {
+    pub(crate) fn code(self) -> i16 {
+        self as i16
     }
 
-    pub(crate) fn quantity(self) -> Result<Decimal, Status> {
-        match self {
-            Self::Quantity(amount) => Ok(amount),
-            Self::Money(_) => Err(Status::invalid_argument("Expected a plain quantity")),
-        }
-    }
-
-    pub(crate) fn validate(self, quantity_type: QuantityType, unit: &str) -> Result<(), Status> {
-        match (self, quantity_type) {
-            (Self::Money(money), QuantityType::Money)
-                if money.currency().iso_alpha_code == unit => Ok(()),
-            (Self::Quantity(_), QuantityType::Integer | QuantityType::Decimal) => Ok(()),
-            _ => Err(Status::invalid_argument("Quantity amount type or currency mismatch")),
-        }
-    }
-
-    pub(crate) fn zero(self) -> Self {
-        match self {
-            Self::Quantity(_) => Self::Quantity(Decimal::ZERO),
-            Self::Money(money) => {
-                Self::Money(IsoMoney::from_decimal(Decimal::ZERO, money.currency()))
-            }
-        }
-    }
-
-    pub(crate) fn is_zero(self) -> bool {
-        match self {
-            Self::Quantity(amount) => amount.is_zero(),
-            Self::Money(money) => money.is_zero(),
-        }
-    }
-
-    pub(crate) fn is_positive(self) -> bool {
-        match self {
-            Self::Quantity(amount) => amount > Decimal::ZERO,
-            Self::Money(money) => money.is_positive(),
-        }
-    }
-
-    pub(crate) fn negate(self) -> Self {
-        match self {
-            Self::Quantity(amount) => Self::Quantity(-amount),
-            Self::Money(money) => Self::Money(-money),
-        }
-    }
-
-    pub(crate) fn add(self, other: Self) -> Result<Self, Status> {
-        match (self, other) {
-            (Self::Money(left), Self::Money(right)) => {
-                left.add(right).map(Self::Money).map_err(crate::error::money)
-            }
-            (Self::Quantity(left), Self::Quantity(right)) => {
-                super::ledger::exact_quantity_add(left, right)
-                    .map(Self::Quantity)
-                    .ok_or_else(|| {
-                        crate::i18n::status(tonic::Code::OutOfRange, "server-75167732b564")
-                    })
-            }
-            _ => Err(Status::invalid_argument("Cannot combine money and a plain quantity")),
-        }
-    }
-
-    pub(crate) fn subtract(self, other: Self) -> Result<Self, Status> {
-        match (self, other) {
-            (Self::Money(left), Self::Money(right)) => {
-                left.sub(right).map(Self::Money).map_err(crate::error::money)
-            }
-            (Self::Quantity(left), Self::Quantity(right)) => {
-                Self::Quantity(left).add(Self::Quantity(-right))
-            }
-            _ => Err(Status::invalid_argument("Cannot combine money and a plain quantity")),
-        }
+    /// A stored quantity type code; `None` when it is the money ledger's code.
+    pub(crate) fn from_code(value: i16) -> Result<Option<Self>, Status> {
+        QuantityType::from_code(value).map(QuantityType::kind)
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuantityChange {
-    Add(QuantityAmount),
-    Subtract(QuantityAmount),
+    Add(Decimal),
+    Subtract(Decimal),
 }
 
 impl QuantityChange {
-    pub fn amount(self) -> QuantityAmount {
+    pub fn amount(self) -> Decimal {
+        match self {
+            Self::Add(amount) | Self::Subtract(amount) => amount,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoneyChange {
+    Add(IsoMoney),
+    Subtract(IsoMoney),
+}
+
+impl MoneyChange {
+    pub fn amount(self) -> IsoMoney {
         match self {
             Self::Add(amount) | Self::Subtract(amount) => amount,
         }
@@ -137,12 +89,19 @@ impl QuantityChange {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PostQuantityEntry {
+pub struct QuantityEntry {
     pub profile_name: String,
     pub name: String,
-    pub quantity_type: QuantityType,
+    pub kind: QuantityKind,
     pub unit: String,
     pub change: QuantityChange,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoneyEntry {
+    pub profile_name: String,
+    pub name: String,
+    pub change: MoneyChange,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,41 +109,52 @@ pub struct QuantityLedgerEntry {
     pub id: i64,
     pub profile_name: String,
     pub name: String,
-    pub quantity_type: QuantityType,
+    pub kind: QuantityKind,
     pub unit: String,
-    pub subtract: Option<QuantityAmount>,
-    pub add: Option<QuantityAmount>,
-    pub balance: QuantityAmount,
+    pub subtract: Option<Decimal>,
+    pub add: Option<Decimal>,
+    pub balance: Decimal,
     pub created_at: String,
 }
 
-pub(crate) fn validate_entry(entry: PostQuantityEntry) -> Result<PostQuantityEntry, Status> {
-    if entry.profile_name.is_empty() {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoneyLedgerEntry {
+    pub id: i64,
+    pub profile_name: String,
+    pub name: String,
+    pub subtract: Option<IsoMoney>,
+    pub add: Option<IsoMoney>,
+    pub balance: IsoMoney,
+    pub created_at: String,
+}
+
+pub(super) fn validate_names(profile_name: &str, name: &str, unit: &str) -> Result<(), Status> {
+    if profile_name.is_empty() {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-3a939a125c00",
         ));
     }
-    if entry.name.is_empty() || entry.name != entry.name.trim() {
+    if name.is_empty() || name != name.trim() {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-d8ca2d39e605",
         ));
     }
-    if entry.name.chars().count() > MAX_QUANTITY_NAME_LENGTH {
+    if name.chars().count() > MAX_QUANTITY_NAME_LENGTH {
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-f50afe287ea4",
             &[("v0", format!("{}", MAX_QUANTITY_NAME_LENGTH))],
         ));
     }
-    if entry.unit.is_empty() || entry.unit != entry.unit.trim() {
+    if unit.is_empty() || unit != unit.trim() {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-282385142c3b",
         ));
     }
-    if entry.unit.chars().count() > MAX_QUANTITY_UNIT_LENGTH {
+    if unit.chars().count() > MAX_QUANTITY_UNIT_LENGTH {
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-8b5a33174a14",
@@ -192,128 +162,87 @@ pub(crate) fn validate_entry(entry: PostQuantityEntry) -> Result<PostQuantityEnt
         ));
     }
 
-    let amount = entry.change.amount();
-    amount.validate(entry.quantity_type, &entry.unit)?;
-    let positive = amount.is_positive();
+    Ok(())
+}
+
+pub(super) fn validate_quantity(amount: Decimal, kind: QuantityKind) -> Result<(), Status> {
+    validate_positive(amount > Decimal::ZERO)?;
+    if kind == QuantityKind::Integer && !amount.fract().is_zero() {
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-30b823152c90",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_money(money: IsoMoney) -> Result<(), Status> {
+    validate_positive(money.is_positive())?;
+    if round_money(money, MoneyRounding::HalfUp) != money {
+        let currency = money.currency();
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-4482cb874b03",
+            &[
+                ("v0", format!("{}", currency.exponent)),
+                ("v1", format!("{}", currency.iso_alpha_code)),
+            ],
+        ));
+    }
+    Ok(())
+}
+
+fn validate_positive(positive: bool) -> Result<(), Status> {
     if !positive {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-38d6de93f1b6",
         ));
     }
-
-    match entry.quantity_type {
-        QuantityType::Integer if !amount.quantity()?.fract().is_zero() => {
-            return Err(crate::i18n::status(
-                tonic::Code::InvalidArgument,
-                "server-30b823152c90",
-            ));
-        }
-        QuantityType::Money => {
-            let QuantityAmount::Money(money) = amount else { unreachable!() };
-            let currency = money.currency();
-            if !money
-                .round(currency.exponent, Round::HalfUp)
-                .eq(&money)
-                .map_err(crate::error::money)?
-            {
-                return Err(crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-template-4482cb874b03",
-                    &[
-                        ("v0", format!("{}", currency.exponent)),
-                        ("v1", format!("{}", currency.iso_alpha_code)),
-                    ],
-                ));
-            }
-        }
-        QuantityType::Integer | QuantityType::Decimal => {}
-    }
-
-    Ok(entry)
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rust_decimal_macros::dec;
     use crate::column_types::money::money_from_decimal;
-
-    fn entry(quantity_type: QuantityType, unit: &str, change: Decimal) -> PostQuantityEntry {
-        PostQuantityEntry {
-            profile_name: "company".to_string(),
-            name: "stock".to_string(),
-            quantity_type,
-            unit: unit.to_string(),
-            change: QuantityChange::Add(if quantity_type == QuantityType::Money {
-                QuantityAmount::Money(money_from_decimal(change, "EUR").unwrap())
-            } else {
-                QuantityAmount::Quantity(change)
-            }),
-        }
-    }
+    use rust_decimal_macros::dec;
 
     #[test]
     fn integer_requires_whole_change() {
-        assert!(validate_entry(entry(QuantityType::Integer, "piece", dec!(2))).is_ok());
-        assert!(validate_entry(entry(QuantityType::Integer, "piece", dec!(2.5))).is_err());
+        assert!(validate_quantity(dec!(2), QuantityKind::Integer).is_ok());
+        assert!(validate_quantity(dec!(2.5), QuantityKind::Integer).is_err());
+        assert!(validate_quantity(dec!(2.5), QuantityKind::Decimal).is_ok());
     }
 
     #[test]
-    fn money_requires_currency_unit_and_currency_precision() {
-        assert!(validate_entry(entry(QuantityType::Money, "EUR", dec!(2.50))).is_ok());
-        assert!(validate_entry(entry(QuantityType::Money, "kg", dec!(2.50))).is_err());
-        assert!(validate_entry(entry(QuantityType::Money, "EUR", dec!(2.501))).is_err());
-        assert!(validate_entry(entry(QuantityType::Money, "USD", dec!(2.50))).is_err());
-        let mut wrong_type = entry(QuantityType::Decimal, "EUR", dec!(2.50));
-        wrong_type.change = QuantityChange::Add(QuantityAmount::Money(
-            money_from_decimal(dec!(2.50), "EUR").unwrap(),
-        ));
-        assert!(validate_entry(wrong_type).is_err());
+    fn money_requires_currency_precision() {
+        for (currency, valid, invalid) in [
+            ("EUR", dec!(2.50), dec!(2.501)),
+            ("JPY", dec!(2), dec!(2.5)),
+            ("KWD", dec!(2.501), dec!(2.5011)),
+        ] {
+            assert!(validate_money(money_from_decimal(valid, currency).unwrap()).is_ok());
+            assert!(validate_money(money_from_decimal(invalid, currency).unwrap()).is_err());
+        }
     }
 
     #[test]
     fn change_must_be_positive() {
-        assert!(validate_entry(entry(QuantityType::Decimal, "kg", Decimal::ZERO)).is_err());
-        assert!(validate_entry(entry(QuantityType::Decimal, "kg", dec!(-1))).is_err());
-    }
-
-    #[test]
-    fn amounts_reject_mixed_types_and_currencies() {
-        let eur = QuantityAmount::Money(money_from_decimal(dec!(2), "EUR").unwrap());
-        let usd = QuantityAmount::Money(money_from_decimal(dec!(2), "USD").unwrap());
-        let quantity = QuantityAmount::Quantity(dec!(2));
-        for (left, right) in [(eur, usd), (eur, quantity), (quantity, eur)] {
-            assert!(left.add(right).is_err());
-            assert!(left.subtract(right).is_err());
+        for amount in [Decimal::ZERO, dec!(-1)] {
+            assert!(validate_quantity(amount, QuantityKind::Decimal).is_err());
+            assert!(validate_money(money_from_decimal(amount, "EUR").unwrap()).is_err());
         }
-        assert!(eur.validate(QuantityType::Money, "USD").is_err());
-        assert!(eur.validate(QuantityType::Decimal, "EUR").is_err());
-        assert!(quantity.validate(QuantityType::Money, "EUR").is_err());
-        assert!(QuantityAmount::Money(money_from_decimal(Decimal::ZERO, "USD").unwrap())
-            .add(eur.zero()).is_err());
     }
 
     #[test]
-    fn money_arithmetic_preserves_its_currency() {
-        let amount = QuantityAmount::Money(money_from_decimal(dec!(2.50), "EUR").unwrap());
-        assert_eq!(amount.add(amount).unwrap(),
-            QuantityAmount::Money(money_from_decimal(dec!(5), "EUR").unwrap()));
-        assert_eq!(amount.subtract(amount).unwrap(), amount.zero());
-        assert_eq!(amount.negate(),
-            QuantityAmount::Money(money_from_decimal(dec!(-2.50), "EUR").unwrap()));
-    }
-
-    #[test]
-    fn quantity_type_uses_stable_numeric_codes() {
-        for (quantity_type, code) in [
-            (QuantityType::Integer, 1),
-            (QuantityType::Decimal, 2),
-            (QuantityType::Money, 3),
-        ] {
-            assert_eq!(quantity_type.code(), code);
-            assert_eq!(QuantityType::from_code(code).unwrap(), quantity_type);
+    fn storage_codes_stay_stable() {
+        for (kind, code) in [(QuantityKind::Integer, 1), (QuantityKind::Decimal, 2)] {
+            assert_eq!(kind.code(), code);
+            assert_eq!(QuantityKind::from_code(code).unwrap(), Some(kind));
         }
+        assert_eq!(QuantityType::Money.code(), 3);
+        assert_eq!(QuantityKind::from_code(3).unwrap(), None);
         assert!(QuantityType::from_code(0).is_err());
     }
 }

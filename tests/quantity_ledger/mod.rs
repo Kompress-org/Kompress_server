@@ -3,8 +3,8 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::db::DatabaseContext;
 use server::quantity_ledger::{
-    PostQuantityEntry, QuantityAmount, QuantityChange, QuantityType, get_current_quantity,
-    post_quantity_entry,
+    MoneyChange, MoneyEntry, QuantityChange, QuantityEntry, QuantityKind, get_current_money,
+    get_current_quantity, post_money_entry, post_quantity_entry,
 };
 use server::column_types::money_from_decimal;
 use sqlx::Row;
@@ -19,14 +19,14 @@ async fn setup_quantity_ledger() -> (DatabaseContext, String) {
 fn entry(
     profile_name: &str,
     name: &str,
-    quantity_type: QuantityType,
+    kind: QuantityKind,
     unit: &str,
     change: QuantityChange,
-) -> PostQuantityEntry {
-    PostQuantityEntry {
+) -> QuantityEntry {
+    QuantityEntry {
         profile_name: profile_name.to_string(),
         name: name.to_string(),
-        quantity_type,
+        kind,
         unit: unit.to_string(),
         change,
     }
@@ -42,36 +42,36 @@ async fn quantity_entries_keep_running_balance_in_one_system_table() {
         entry(
             &profile_name,
             "steel",
-            QuantityType::Decimal,
+            QuantityKind::Decimal,
             "kg",
-            QuantityChange::Add(QuantityAmount::Quantity(dec!(100))),
+            QuantityChange::Add(dec!(100)),
         ),
     )
     .await
     .expect("first quantity addition must post");
-    assert_eq!(first.balance, QuantityAmount::Quantity(dec!(100)));
+    assert_eq!(first.balance, dec!(100));
 
     let second = post_quantity_entry(
         &pool,
         entry(
             &profile_name,
             "steel",
-            QuantityType::Decimal,
+            QuantityKind::Decimal,
             "kg",
-            QuantityChange::Subtract(QuantityAmount::Quantity(dec!(20))),
+            QuantityChange::Subtract(dec!(20)),
         ),
     )
     .await
     .expect("quantity subtraction must post");
-    assert_eq!(second.balance, QuantityAmount::Quantity(dec!(80)));
-    assert_eq!(second.subtract, Some(QuantityAmount::Quantity(dec!(20))));
+    assert_eq!(second.balance, dec!(80));
+    assert_eq!(second.subtract, Some(dec!(20)));
     assert_eq!(second.add, None);
 
     let current = get_current_quantity(&pool, &profile_name, "steel")
         .await
         .expect("current quantity must be readable");
     assert_eq!(current.id, second.id);
-    assert_eq!(current.balance, QuantityAmount::Quantity(dec!(80)));
+    assert_eq!(current.balance, dec!(80));
 
     let metadata = sqlx::query(
         r#"SELECT definition.table_kind, definition.row_display_columns
@@ -127,9 +127,9 @@ async fn quantity_name_cannot_mix_units_or_types() {
         entry(
             &profile_name,
             "stock",
-            QuantityType::Integer,
+            QuantityKind::Integer,
             "piece",
-            QuantityChange::Add(QuantityAmount::Quantity(dec!(10))),
+            QuantityChange::Add(dec!(10)),
         ),
     )
     .await
@@ -139,16 +139,16 @@ async fn quantity_name_cannot_mix_units_or_types() {
         entry(
             &profile_name,
             "stock",
-            QuantityType::Integer,
+            QuantityKind::Integer,
             "box",
-            QuantityChange::Add(QuantityAmount::Quantity(dec!(1))),
+            QuantityChange::Add(dec!(1)),
         ),
         entry(
             &profile_name,
             "stock",
-            QuantityType::Decimal,
+            QuantityKind::Decimal,
             "piece",
-            QuantityChange::Add(QuantityAmount::Quantity(dec!(1))),
+            QuantityChange::Add(dec!(1)),
         ),
     ] {
         let error = post_quantity_entry(&pool, invalid)
@@ -156,6 +156,87 @@ async fn quantity_name_cannot_mix_units_or_types() {
             .expect_err("mixing quantity definitions must fail");
         assert_eq!(error.code(), Code::FailedPrecondition);
     }
+}
+
+#[tokio::test]
+#[serial]
+async fn money_entries_keep_currency_and_share_the_quantity_namespace() {
+    let (pool, profile_name) = setup_quantity_ledger().await;
+    let eur = |amount| money_from_decimal(amount, "EUR").unwrap();
+    let money_entry = |name: &str, change| MoneyEntry {
+        profile_name: profile_name.clone(),
+        name: name.to_string(),
+        change,
+    };
+    let first = post_money_entry(&pool, money_entry("cash", MoneyChange::Add(eur(dec!(10)))))
+        .await
+        .unwrap();
+    assert_eq!(first.add, Some(eur(dec!(10))));
+    assert_eq!(first.subtract, None);
+    let second = post_money_entry(
+        &pool,
+        money_entry("cash", MoneyChange::Subtract(eur(dec!(12.50)))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(second.balance, eur(dec!(-2.50)));
+    assert_eq!(second.subtract, Some(eur(dec!(12.50))));
+    assert_eq!(second.add, None);
+    assert_eq!(
+        get_current_money(&pool, &profile_name, "cash").await.unwrap(),
+        second
+    );
+    assert_eq!(
+        get_current_quantity(&pool, &profile_name, "cash")
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
+    assert_eq!(
+        post_money_entry(
+            &pool,
+            money_entry(
+                "cash",
+                MoneyChange::Add(money_from_decimal(dec!(1), "USD").unwrap()),
+            ),
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        Code::FailedPrecondition
+    );
+    let quantity = |name| {
+        entry(
+            &profile_name,
+            name,
+            QuantityKind::Decimal,
+            "EUR",
+            QuantityChange::Add(dec!(1)),
+        )
+    };
+    assert_eq!(
+        post_quantity_entry(&pool, quantity("cash"))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
+    post_quantity_entry(&pool, quantity("stock")).await.unwrap();
+    assert_eq!(
+        get_current_money(&pool, &profile_name, "stock")
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
+    assert_eq!(
+        post_money_entry(&pool, money_entry("stock", MoneyChange::Add(eur(dec!(1)))))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
 }
 
 #[tokio::test]
@@ -191,9 +272,9 @@ async fn concurrent_first_entries_do_not_lose_a_change() {
                 entry(
                     &profile_name,
                     "concurrent",
-                    QuantityType::Integer,
+                    QuantityKind::Integer,
                     "piece",
-                    QuantityChange::Add(QuantityAmount::Quantity(dec!(1))),
+                    QuantityChange::Add(dec!(1)),
                 ),
             )
             .await
@@ -252,54 +333,46 @@ async fn concurrent_first_entries_do_not_lose_a_change() {
     let current = get_current_quantity(&pool, &profile_name, "concurrent")
         .await
         .expect("concurrent quantity must exist");
-    assert_eq!(current.balance, QuantityAmount::Quantity(Decimal::from(WRITERS as u32)));
+    assert_eq!(current.balance, Decimal::from(WRITERS as u32));
 }
 
 #[tokio::test]
 #[serial]
 async fn money_balance_follows_rusty_money_rounding_at_decimal_precision_limit() {
     let (pool, profile_name) = setup_quantity_ledger().await;
-    let initial = post_quantity_entry(
+    let initial = post_money_entry(
         &pool,
-        entry(
-            &profile_name,
-            "exact-money",
-            QuantityType::Money,
-            "EUR",
-            QuantityChange::Add(QuantityAmount::Money(
+        MoneyEntry {
+            profile_name: profile_name.clone(),
+            name: "exact-money".to_string(),
+            change: MoneyChange::Add(
                 money_from_decimal(dec!(792281625142643375935439503.35), "EUR").unwrap(),
-            )),
-        ),
+            ),
+        },
     )
     .await
     .unwrap();
-    let rounded = post_quantity_entry(
+    let rounded = post_money_entry(
         &pool,
-        entry(
-            &profile_name,
-            "exact-money",
-            QuantityType::Money,
-            "EUR",
-            QuantityChange::Add(QuantityAmount::Money(
-                money_from_decimal(dec!(0.01), "EUR").unwrap(),
-            )),
-        ),
+        MoneyEntry {
+            profile_name: profile_name.clone(),
+            name: "exact-money".to_string(),
+            change: MoneyChange::Add(money_from_decimal(dec!(0.01), "EUR").unwrap()),
+        },
     )
     .await
     .unwrap();
     assert_eq!(
         rounded.balance,
-        QuantityAmount::Money(
-            money_from_decimal(dec!(792281625142643375935439503.4), "EUR").unwrap()
-        )
+        money_from_decimal(dec!(792281625142643375935439503.4), "EUR").unwrap()
     );
-    let current = get_current_quantity(&pool, &profile_name, "exact-money")
+    let current = get_current_money(&pool, &profile_name, "exact-money")
         .await
         .unwrap();
     assert_ne!(current.id, initial.id);
     assert_eq!(current.id, rounded.id);
     assert_eq!(current.balance, rounded.balance);
-    assert_eq!(current.unit, "EUR");
+    assert_eq!(current.balance.currency().iso_alpha_code, "EUR");
 }
 
 #[tokio::test]
@@ -316,9 +389,9 @@ async fn shared_quantity_storage_isolates_profiles_and_search_jobs() {
             entry(
                 profile,
                 "stock",
-                QuantityType::Integer,
+                QuantityKind::Integer,
                 "piece",
-                QuantityChange::Add(QuantityAmount::Quantity(amount)),
+                QuantityChange::Add(amount),
             ),
         )
         .await
@@ -330,7 +403,7 @@ async fn shared_quantity_storage_isolates_profiles_and_search_jobs() {
                 .await
                 .unwrap()
                 .balance,
-            QuantityAmount::Quantity(expected)
+            expected
         );
         let table_id: i64 = sqlx::query_scalar(
             "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id

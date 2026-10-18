@@ -1,4 +1,3 @@
-use crate::quantity_ledger::QuantityAmount;
 use sqlx::PgPool;
 
 #[sqlx::test(migrations = false)]
@@ -7,15 +6,15 @@ async fn inventory_adoption_does_not_block_erp_quantities(pool: PgPool) {
     let stock = super::api::create_pool(&pool, &actor, setup).await.unwrap();
     let entry = crate::quantity_ledger::post_quantity_entry(
         &pool,
-        crate::quantity_ledger::PostQuantityEntry {
+        crate::quantity_ledger::QuantityEntry {
             profile_name: actor.profile_name.into(),
             name: stock.ledger_name,
-            quantity_type: crate::quantity_ledger::QuantityType::Decimal,
+            kind: crate::quantity_ledger::QuantityKind::Decimal,
             unit: "kg".into(),
-            change: crate::quantity_ledger::QuantityChange::Subtract(QuantityAmount::Quantity(rust_decimal::Decimal::ONE)),
+            change: crate::quantity_ledger::QuantityChange::Subtract(rust_decimal::Decimal::ONE),
         },
     )
     .await
     .unwrap();
-    assert_eq!(entry.balance, QuantityAmount::Quantity(-rust_decimal::Decimal::ONE));
+    assert_eq!(entry.balance, -rust_decimal::Decimal::ONE);
 }

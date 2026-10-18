@@ -8,7 +8,6 @@ use super::operation_model::{AppliedOperation, AppliedPool, OperationKind, Prepa
 use super::{calculation, operations, quantity_target, snapshot, tables};
 use crate::auth::rbac::{self, action};
 use crate::capabilities::contracts::OperationContext;
-use crate::quantity_ledger::QuantityType;
 
 pub(super) async fn adopt(
     pool: &PgPool,

@@ -3,15 +3,104 @@ use crate::catalog::shared::schema_qualifier::quote_identifier;
 use std::collections::HashMap;
 
 use common::proto::komp_ac::table_definition::ColumnDefinition;
+use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
+use crate::column_types::money::IsoMoney;
 use crate::script_support::link_resolution::LinkResolver;
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
-use crate::steel::builtins::functions::{QuantityLedgerEffect, QuantityLedgerOperation};
+use crate::steel::builtins::functions::{
+    QuantityLedgerEffect, QuantityLedgerOperation, ScriptLedgerAmount,
+};
 
-use super::ledger::post_quantity_entry_in_transaction;
-use super::{PostQuantityEntry, QuantityAmount, QuantityChange, QuantityType};
+use super::ledger::{post_money_entry_in_transaction, post_quantity_entry_in_transaction};
+use super::model::QuantityType;
+use super::{MoneyChange, MoneyEntry, QuantityChange, QuantityEntry, QuantityKind};
+
+#[derive(Clone, Debug)]
+enum Contribution {
+    Money(IsoMoney),
+    Quantity {
+        kind: QuantityKind,
+        unit: String,
+        amount: Decimal,
+    },
+}
+
+impl Contribution {
+    fn quantity_type(&self) -> QuantityType {
+        match self {
+            Self::Money(_) => QuantityType::Money,
+            Self::Quantity { kind, .. } => match kind {
+                QuantityKind::Integer => QuantityType::Integer,
+                QuantityKind::Decimal => QuantityType::Decimal,
+            },
+        }
+    }
+
+    fn unit(&self) -> &str {
+        match self {
+            Self::Money(money) => money.currency().iso_alpha_code,
+            Self::Quantity { unit, .. } => unit,
+        }
+    }
+
+    fn storage_amount(&self) -> Decimal {
+        match self {
+            Self::Money(money) => *money.amount(),
+            Self::Quantity { amount, .. } => *amount,
+        }
+    }
+
+    fn is_zero(&self) -> bool {
+        match self {
+            Self::Money(money) => money.is_zero(),
+            Self::Quantity { amount, .. } => amount.is_zero(),
+        }
+    }
+
+    fn negate(&self) -> Self {
+        match self {
+            Self::Money(money) => Self::Money(-*money),
+            Self::Quantity { kind, unit, amount } => Self::Quantity {
+                kind: *kind,
+                unit: unit.clone(),
+                amount: -*amount,
+            },
+        }
+    }
+
+    fn subtract(&self, other: &Self) -> Result<Self, Status> {
+        match (self, other) {
+            (Self::Money(left), Self::Money(right)) => {
+                left.sub(*right).map(Self::Money).map_err(crate::error::money)
+            }
+            (
+                Self::Quantity {
+                    kind,
+                    unit,
+                    amount: left,
+                },
+                Self::Quantity {
+                    kind: other_kind,
+                    unit: other_unit,
+                    amount: right,
+                },
+            ) if kind == other_kind && unit == other_unit => {
+                let amount = super::ledger::exact_quantity_add(*left, -*right).ok_or_else(|| {
+                    crate::i18n::status(tonic::Code::OutOfRange, "server-75167732b564")
+                })?;
+                Ok(Self::Quantity {
+                    kind: *kind,
+                    unit: unit.clone(),
+                    amount,
+                })
+            }
+            _ => Err(Status::invalid_argument("Quantity contribution type or unit mismatch")),
+        }
+    }
+}
 
 #[derive(Debug)]
 struct StoredContribution {
@@ -19,9 +108,7 @@ struct StoredContribution {
     target_table_definition_id: i64,
     target_row_id: i64,
     target_physical_column: String,
-    quantity_type: QuantityType,
-    unit: String,
-    signed_amount: QuantityAmount,
+    signed_amount: Contribution,
 }
 
 struct ResolvedTarget {
@@ -29,8 +116,7 @@ struct ResolvedTarget {
     table_name: String,
     row_id: i64,
     physical_column: String,
-    quantity_type: QuantityType,
-    unit: String,
+    contribution: Contribution,
 }
 
 pub async fn reconcile_script_effects(
@@ -82,20 +168,13 @@ pub async fn reconcile_script_effects(
         )
         .await?;
         let signed_amount = match effect.operation {
-            QuantityLedgerOperation::Add => effect.amount,
-            QuantityLedgerOperation::Subtract => {
-                negate(effect.amount, target.quantity_type, &target.unit)?
-            }
+            QuantityLedgerOperation::Add => target.contribution.clone(),
+            QuantityLedgerOperation::Subtract => target.contribution.negate(),
         };
 
         if let Some(previous) = existing.remove(&effect_index) {
             if same_target(&previous, &target) {
-                let delta = subtract(
-                    signed_amount,
-                    previous.signed_amount,
-                    target.quantity_type,
-                    &target.unit,
-                )?;
+                let delta = signed_amount.subtract(&previous.signed_amount)?;
                 apply_delta(tx, profile_name, &target, delta).await?;
             } else {
                 let previous_target = resolve_stored_target(
@@ -103,25 +182,20 @@ pub async fn reconcile_script_effects(
                     previous.target_table_definition_id,
                     previous.target_row_id,
                     previous.target_physical_column.clone(),
-                    previous.quantity_type,
-                    previous.unit.clone(),
+                    previous.signed_amount.clone(),
                 )
                 .await?;
                 apply_delta(
                     tx,
                     profile_name,
                     &previous_target,
-                    negate(
-                        previous.signed_amount,
-                        previous_target.quantity_type,
-                        &previous_target.unit,
-                    )?,
+                    previous.signed_amount.negate(),
                 )
                 .await?;
-                apply_delta(tx, profile_name, &target, signed_amount).await?;
+                apply_delta(tx, profile_name, &target, signed_amount.clone()).await?;
             }
         } else {
-            apply_delta(tx, profile_name, &target, signed_amount).await?;
+            apply_delta(tx, profile_name, &target, signed_amount.clone()).await?;
         }
 
         sqlx::query(
@@ -146,8 +220,8 @@ pub async fn reconcile_script_effects(
         .bind(target.table_definition_id)
         .bind(target.row_id)
         .bind(&target.physical_column)
-        .bind(target.quantity_type.code())
-        .bind(&target.unit)
+        .bind(signed_amount.quantity_type().code())
+        .bind(signed_amount.unit())
         .bind(signed_amount.storage_amount())
         .execute(&mut **tx)
         .await
@@ -164,19 +238,14 @@ pub async fn reconcile_script_effects(
             previous.target_table_definition_id,
             previous.target_row_id,
             previous.target_physical_column,
-            previous.quantity_type,
-            previous.unit,
+            previous.signed_amount.clone(),
         )
         .await?;
         apply_delta(
             tx,
             profile_name,
             &previous_target,
-            negate(
-                previous.signed_amount,
-                previous_target.quantity_type,
-                &previous_target.unit,
-            )?,
+            previous.signed_amount.negate(),
         )
         .await?;
         sqlx::query(
@@ -232,19 +301,14 @@ pub async fn reverse_row_effects(
             contribution.target_table_definition_id,
             contribution.target_row_id,
             contribution.target_physical_column,
-            contribution.quantity_type,
-            contribution.unit,
+            contribution.signed_amount.clone(),
         )
         .await?;
         apply_delta(
             tx,
             profile_name,
             &target,
-            negate(
-                contribution.signed_amount,
-                target.quantity_type,
-                &target.unit,
-            )?,
+            contribution.signed_amount.negate(),
         )
         .await?;
     }
@@ -379,18 +443,13 @@ async fn resolve_target(
             ],
         ));
     }
-    let (quantity_type, unit) = quantity_metadata(
-        column,
-        currency.as_deref(),
-        effect.amount,
-    )?;
+    let contribution = quantity_metadata(column, currency.as_deref(), effect.amount)?;
     let target = ResolvedTarget {
         table_definition_id,
         table_name,
         row_id,
         physical_column,
-        quantity_type,
-        unit,
+        contribution,
     };
     Ok(target)
 }
@@ -400,8 +459,7 @@ async fn resolve_stored_target(
     table_definition_id: i64,
     row_id: i64,
     physical_column: String,
-    quantity_type: QuantityType,
-    unit: String,
+    contribution: Contribution,
 ) -> Result<ResolvedTarget, Status> {
     let table_name =
         sqlx::query_scalar::<_, String>("SELECT table_name FROM table_definitions WHERE id = $1")
@@ -418,34 +476,41 @@ async fn resolve_stored_target(
         table_name,
         row_id,
         physical_column,
-        quantity_type,
-        unit,
+        contribution,
     })
 }
 
 fn quantity_metadata(
     column: &ColumnDefinition,
     column_currency: Option<&str>,
-    effect_amount: QuantityAmount,
-) -> Result<(QuantityType, String), Status> {
+    effect_amount: ScriptLedgerAmount,
+) -> Result<Contribution, Status> {
     let field_type = column.field_type.to_ascii_lowercase();
     if matches!(field_type.as_str(), "int" | "bigint") {
-        if matches!(effect_amount, QuantityAmount::Money(_)) {
+        let ScriptLedgerAmount::Quantity(amount) = effect_amount else {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
                 "server-d38fc7bae3cc",
             ));
-        }
-        return Ok((QuantityType::Integer, "unit".to_string()));
+        };
+        return Ok(Contribution::Quantity {
+            kind: QuantityKind::Integer,
+            unit: "unit".to_string(),
+            amount,
+        });
     }
     if field_type == "numeric" {
-        if matches!(effect_amount, QuantityAmount::Money(_)) {
+        let ScriptLedgerAmount::Quantity(amount) = effect_amount else {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
                 "server-88550ac7f859",
             ));
-        }
-        return Ok((QuantityType::Decimal, "unit".to_string()));
+        };
+        return Ok(Contribution::Quantity {
+            kind: QuantityKind::Decimal,
+            unit: "unit".to_string(),
+            amount,
+        });
     }
     if field_type == "money" {
         let currency = column_currency.ok_or_else(|| {
@@ -453,17 +518,16 @@ fn quantity_metadata(
         })?;
         crate::column_types::money::require_iso_currency_code(currency)
             .map_err(Status::failed_precondition)?;
-        if !matches!(
-            effect_amount,
-            QuantityAmount::Money(money) if money.currency().iso_alpha_code == currency
-        ) {
-            return Err(crate::i18n::status_args(
+        return match effect_amount {
+            ScriptLedgerAmount::Money(money) if money.currency().iso_alpha_code == currency => {
+                Ok(Contribution::Money(money))
+            }
+            _ => Err(crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
                 "server-template-3be1318feacb",
                 &[("v0", format!("{}", currency))],
-            ));
-        }
-        return Ok((QuantityType::Money, currency.to_string()));
+            )),
+        };
     }
     Err(crate::i18n::status_args(
         tonic::Code::FailedPrecondition,
@@ -527,30 +591,54 @@ async fn apply_delta(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     target: &ResolvedTarget,
-    delta: QuantityAmount,
+    delta: Contribution,
 ) -> Result<(), Status> {
-    delta.validate(target.quantity_type, &target.unit)?;
     if delta.is_zero() {
         return Ok(());
     }
     lock_target_row(tx, profile_name, target).await?;
-    let positive = delta.is_positive();
-    let change = if positive {
-        QuantityChange::Add(delta)
-    } else {
-        QuantityChange::Subtract(negate(delta, target.quantity_type, &target.unit)?)
+    let name = format!(
+        "column:{}:{}:{}",
+        target.table_definition_id, target.row_id, target.physical_column
+    );
+    let balance = match delta {
+        Contribution::Money(amount) => {
+            let change = if amount.is_positive() {
+                MoneyChange::Add(amount)
+            } else {
+                MoneyChange::Subtract(-amount)
+            };
+            let entry = post_money_entry_in_transaction(
+                tx,
+                MoneyEntry {
+                    profile_name: profile_name.to_string(),
+                    name,
+                    change,
+                },
+            )
+            .await?;
+            *entry.balance.amount()
+        }
+        Contribution::Quantity { kind, unit, amount } => {
+            let change = if amount > Decimal::ZERO {
+                QuantityChange::Add(amount)
+            } else {
+                QuantityChange::Subtract(-amount)
+            };
+            post_quantity_entry_in_transaction(
+                tx,
+                QuantityEntry {
+                    profile_name: profile_name.to_string(),
+                    name,
+                    kind,
+                    unit,
+                    change,
+                },
+            )
+            .await?
+            .balance
+        }
     };
-    let request = PostQuantityEntry {
-        profile_name: profile_name.to_string(),
-        name: format!(
-            "column:{}:{}:{}",
-            target.table_definition_id, target.row_id, target.physical_column
-        ),
-        quantity_type: target.quantity_type,
-        unit: target.unit.clone(),
-        change,
-    };
-    let entry = post_quantity_entry_in_transaction(tx, request).await?;
     let sql = format!(
         "UPDATE {}.{} SET {} = $1 WHERE id = $2",
         quote_identifier(profile_name),
@@ -558,7 +646,7 @@ async fn apply_delta(
         quote_identifier(&target.physical_column)
     );
     sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(entry.balance.storage_amount())
+        .bind(balance)
         .bind(target.row_id)
         .execute(&mut **tx)
         .await
@@ -587,36 +675,25 @@ fn same_target(previous: &StoredContribution, target: &ResolvedTarget) -> bool {
     previous.target_table_definition_id == target.table_definition_id
         && previous.target_row_id == target.row_id
         && previous.target_physical_column == target.physical_column
-        && previous.quantity_type == target.quantity_type
-        && previous.unit == target.unit
-}
-
-fn subtract(
-    left: QuantityAmount,
-    right: QuantityAmount,
-    quantity_type: QuantityType,
-    unit: &str,
-) -> Result<QuantityAmount, Status> {
-    left.validate(quantity_type, unit)?;
-    right.validate(quantity_type, unit)?;
-    left.subtract(right)
-}
-
-fn negate(
-    value: QuantityAmount,
-    quantity_type: QuantityType,
-    unit: &str,
-) -> Result<QuantityAmount, Status> {
-    value.validate(quantity_type, unit)?;
-    Ok(value.negate())
+        && previous.signed_amount.quantity_type() == target.contribution.quantity_type()
+        && previous.signed_amount.unit() == target.contribution.unit()
 }
 
 fn stored_contribution_from_row(row: sqlx::postgres::PgRow) -> Result<StoredContribution, Status> {
     let quantity_type =
         QuantityType::from_code(row.try_get("quantity_type").map_err(internal_row_error)?)?;
     let unit: String = row.try_get("unit").map_err(internal_row_error)?;
-    let signed_amount =
-        super::ledger::read_quantity_amount(&row, "signed_amount", quantity_type, &unit)?;
+    let signed_amount = match quantity_type.kind() {
+        None => Contribution::Money(
+            crate::column_types::stored_money::read_money(&row, "signed_amount", &unit)?,
+        ),
+        Some(kind) => Contribution::Quantity {
+            kind,
+            unit,
+            amount: crate::column_types::stored_decimal::read(&row, "signed_amount")
+                .map_err(internal_row_error)?,
+        },
+    };
     Ok(StoredContribution {
         effect_index: row.try_get("effect_index").map_err(internal_row_error)?,
         target_table_definition_id: row
@@ -626,8 +703,6 @@ fn stored_contribution_from_row(row: sqlx::postgres::PgRow) -> Result<StoredCont
         target_physical_column: row
             .try_get("target_physical_column")
             .map_err(internal_row_error)?,
-        quantity_type,
-        unit,
         signed_amount,
     })
 }
@@ -636,4 +711,97 @@ fn internal_row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!(
         "Failed to read quantity ledger contribution: {error}"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::column_types::money::money_from_decimal;
+    use rust_decimal_macros::dec;
+
+    fn column(field_type: &str) -> ColumnDefinition {
+        ColumnDefinition {
+            name: "stock".to_string(),
+            field_type: field_type.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn script_boundary_selects_one_typed_ledger() {
+        let money = money_from_decimal(dec!(2.50), "EUR").unwrap();
+        for field_type in ["int", "bigint", "numeric"] {
+            assert!(
+                quantity_metadata(
+                    &column(field_type),
+                    None,
+                    ScriptLedgerAmount::Money(money),
+                )
+                .is_err()
+            );
+            let contribution = quantity_metadata(
+                &column(field_type),
+                None,
+                ScriptLedgerAmount::Quantity(dec!(2)),
+            )
+            .unwrap();
+            assert!(matches!(
+                contribution,
+                Contribution::Quantity { amount, .. } if amount == dec!(2)
+            ));
+        }
+        let contribution = quantity_metadata(
+            &column("money"),
+            Some("EUR"),
+            ScriptLedgerAmount::Money(money),
+        )
+        .unwrap();
+        assert!(matches!(contribution, Contribution::Money(value) if value == money));
+        for currency in [None, Some("USD"), Some("kg")] {
+            assert!(
+                quantity_metadata(
+                    &column("money"),
+                    currency,
+                    ScriptLedgerAmount::Money(money),
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            quantity_metadata(
+                &column("money"),
+                Some("EUR"),
+                ScriptLedgerAmount::Quantity(dec!(2)),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn contribution_deltas_keep_typed_arithmetic() {
+        let money = money_from_decimal(dec!(2.50), "EUR").unwrap();
+        let contribution = Contribution::Money(money);
+        assert!(matches!(contribution.negate(), Contribution::Money(value) if value == -money));
+        assert!(contribution.subtract(&contribution).unwrap().is_zero());
+        let quantity = Contribution::Quantity {
+            kind: QuantityKind::Decimal,
+            unit: "unit".to_string(),
+            amount: dec!(2.50),
+        };
+        assert!(quantity.subtract(&quantity).unwrap().is_zero());
+        assert!(quantity.subtract(&contribution).is_err());
+        let other_currency = Contribution::Money(money_from_decimal(dec!(2.50), "USD").unwrap());
+        assert!(contribution.subtract(&other_currency).is_err());
+        let large = Contribution::Quantity {
+            kind: QuantityKind::Decimal,
+            unit: "unit".to_string(),
+            amount: dec!(792281625142643375935439503.35),
+        };
+        let small = Contribution::Quantity {
+            kind: QuantityKind::Decimal,
+            unit: "unit".to_string(),
+            amount: dec!(-0.01),
+        };
+        assert!(large.subtract(&small).is_err());
+    }
 }
