@@ -5,7 +5,7 @@ use rust_decimal::Decimal;
 use tonic::Status;
 
 use super::model::EventId;
-use crate::column_types::money::{IsoMoney, round_money, to_shares};
+use crate::column_types::money::{IsoMoney, quantity_share, round_money};
 
 #[derive(Clone, Debug)]
 pub(super) struct ValueBalance {
@@ -33,10 +33,13 @@ impl ValueBalance {
         Ok(if quantity == available {
             self.remaining
         } else {
-            let weights = vec![quantity, subtract(self.original_quantity, quantity)?];
+            let shares = vec![
+                quantity_share(quantity)?,
+                quantity_share(subtract(self.original_quantity, quantity)?)?,
+            ];
             let first = self
                 .original
-                .allocate(to_shares(&weights)?)
+                .allocate(shares)
                 .map_err(crate::error::money)?[0];
             if first.lte(&self.remaining).map_err(crate::error::money)? {
                 first

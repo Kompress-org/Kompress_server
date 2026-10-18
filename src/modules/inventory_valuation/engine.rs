@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rust_decimal::Decimal;
 use tonic::Status;
 
-use crate::column_types::money::{IsoMoney, format_decimal};
+use crate::column_types::money::{IsoMoney, format_decimal, money_share, quantity_share};
 
 use super::allocation::{CostBalance, CostSlice, add, positive, subtract, validate_amount};
 use super::model::*;
@@ -683,7 +683,16 @@ impl Replay<'_> {
                 ));
             }
         }
-        let shares = crate::column_types::money::to_shares(&weights)?;
+        let shares = weights
+            .iter()
+            .map(|&weight| {
+                if reversal.is_none() && matches!(basis, AllocationBasis::Quantity) {
+                    quantity_share(weight)
+                } else {
+                    money_share(IsoMoney::from_decimal(weight, amount.currency()))
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let allocated = amount.abs().allocate(shares).map_err(crate::error::money)?;
         let mut layers = Vec::new();
         for (index, magnitude) in selected.into_iter().zip(allocated) {

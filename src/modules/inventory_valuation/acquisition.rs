@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use rust_decimal::Decimal;
 use tonic::Status;
 
-use crate::column_types::money::IsoMoney;
+use crate::column_types::money::{IsoMoney, money_share, quantity_share};
 
 use super::allocation::{positive, validate_amount};
 use super::model::{EventId, LayerId};
@@ -75,14 +75,13 @@ pub(super) fn allocate_charge(
     }
     let deltas = match allocation {
         ChargeAllocation::Proportional(basis) => {
-            let weights = targets
+            let shares = targets
                 .iter()
                 .map(|target| match basis {
-                    AcquisitionBasis::Quantity => target.quantity,
-                    AcquisitionBasis::AcceptedValue => *target.accepted_total.amount(),
+                    AcquisitionBasis::Quantity => quantity_share(target.quantity),
+                    AcquisitionBasis::AcceptedValue => money_share(target.accepted_total),
                 })
-                .collect::<Vec<_>>();
-            let shares = crate::column_types::money::to_shares(&weights)?;
+                .collect::<Result<Vec<_>, _>>()?;
             let allocated = amount.abs().allocate(shares).map_err(crate::error::money)?;
             targets
                 .iter()

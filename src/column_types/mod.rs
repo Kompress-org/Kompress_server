@@ -15,8 +15,8 @@ pub use email_address::validate_email_address_values;
 pub use gtin::validate_gtin_values;
 pub use iban::{NormalizedIban, enrich_iban_values, normalize_iban};
 pub use money::{
-    IsoMoney, money_from_decimal, money_from_strings, normalize_currency_code,
-    require_iso_currency_code, round_money, to_shares,
+    IsoMoney, money_from_decimal, money_from_strings, money_share, normalize_currency_code,
+    quantity_share, require_iso_currency_code, round_money,
 };
 pub use phone_number::{
     NormalizedPhoneNumber, enrich_phone_values, normalize_phone_number, validate_phone_country,

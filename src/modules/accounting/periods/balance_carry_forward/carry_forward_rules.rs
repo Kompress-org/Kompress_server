@@ -31,7 +31,7 @@ use super::{
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::column_types::money::{
-    IsoMoney, format_decimal, money_from_decimal, round_money,
+    IsoMoney, format_decimal, money_from_decimal, money_share, quantity_share, round_money,
 };
 use crate::column_types::{stored_decimal, stored_money};
 use crate::modules::accounting::account_values::StatementClass;
@@ -1197,12 +1197,11 @@ fn apportion_fixed(
         if indices.is_empty() {
             continue;
         }
-        let weights = indices
+        let shares = indices
             .iter()
-            .map(|&index| *values[index].abs().amount())
-            .collect::<Vec<_>>();
-        let parts = total.allocate(crate::column_types::money::to_shares(&weights)?)
-            .map_err(crate::error::money)?;
+            .map(|&index| money_share(values[index].abs()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let parts = total.allocate(shares).map_err(crate::error::money)?;
         for (&index, part) in indices.iter().zip(parts) {
             assigned.insert(index, if credit { -part } else { part });
         }
@@ -1252,19 +1251,17 @@ fn allocate_requests(
             remaining
         }
     };
-    let mut weights = requests
+    let mut shares = requests
         .iter()
-        .map(|value| *value.abs().amount())
-        .collect::<Vec<_>>();
-    weights.push(*remainder.amount());
+        .map(|value| money_share(value.abs()))
+        .collect::<Result<Vec<_>, _>>()?;
+    shares.push(money_share(remainder)?);
     let budget = if original.is_negative() {
         -budget
     } else {
         budget
     };
-    budget
-        .allocate(crate::column_types::money::to_shares(&weights)?)
-        .map_err(crate::error::money)
+    budget.allocate(shares).map_err(crate::error::money)
 }
 
 struct PlannedTargets {
@@ -1417,28 +1414,28 @@ fn planned_targets(
         let mut weights = if basis.is_zero() {
             requests
                 .iter()
-                .map(|(_, share, _)| *share)
-                .collect::<Vec<_>>()
+                .map(|(_, share, _)| quantity_share(*share))
+                .collect::<Result<Vec<_>, _>>()?
         } else {
             requests
                 .iter()
-                .map(|(_, _, wanted)| *wanted.abs().amount())
-                .collect::<Vec<_>>()
+                .map(|(_, _, wanted)| money_share(wanted.abs()))
+                .collect::<Result<Vec<_>, _>>()?
         };
         let remainder = if basis.is_zero() {
             let remainder = Decimal::ONE - shares;
             if remainder <= Decimal::ZERO {
-                Decimal::ZERO
+                0
             } else {
-                remainder
+                quantity_share(remainder)?
             }
         } else {
             let demand = sum_money(requests.iter().map(|(_, _, wanted)| wanted.abs()), currency)?;
             let remaining = basis.sub(demand).map_err(crate::error::money)?;
             if remaining.is_negative() {
-                Decimal::ZERO
+                0
             } else {
-                *remaining.amount()
+                money_share(remaining)?
             }
         };
         weights.push(remainder);
@@ -1454,7 +1451,7 @@ fn planned_targets(
             vec![total; requests.len() + 1]
         } else {
             budget
-                .allocate(crate::column_types::money::to_shares(&weights)?)
+                .allocate(weights)
                 .map_err(crate::error::money)?
         };
         for ((id, _, _), part) in requests.into_iter().zip(parts) {

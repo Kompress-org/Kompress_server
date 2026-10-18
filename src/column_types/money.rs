@@ -3,52 +3,22 @@ use rust_decimal::Decimal;
 use tonic::Status;
 pub use common::iso_money::*;
 
-pub fn to_shares(weights: &[Decimal]) -> Result<Vec<u32>, Status> {
-    use num_bigint::BigUint;
-    use num_traits::{ToPrimitive, Zero};
+/// The `Money::allocate` share of a money weight: its whole minor units.
+pub fn money_share(weight: IsoMoney) -> Result<u32, Status> {
+    weight
+        .round(weight.currency().exponent, rusty_money::Round::HalfUp)
+        .try_to_minor_units()
+        .ok()
+        .and_then(|units| u32::try_from(units).ok())
+        .ok_or_else(|| Status::out_of_range("Allocation weight does not fit a share"))
+}
 
-    if weights.iter().any(|weight| weight.is_sign_negative() && !weight.is_zero()) {
-        return Err(Status::invalid_argument("Allocation weights must be nonnegative"));
-    }
-    let scale = weights.iter().map(Decimal::scale).max().unwrap_or_default();
-    let mut shares = weights
-        .iter()
-        .map(|weight| {
-            BigUint::from(weight.mantissa().unsigned_abs())
-                * BigUint::from(10u32).pow(scale - weight.scale())
-        })
-        .collect::<Vec<_>>();
-    let mut divisor = BigUint::zero();
-    for share in &shares {
-        let mut other = share.clone();
-        while !other.is_zero() {
-            let remainder = &divisor % &other;
-            divisor = other;
-            other = remainder;
-        }
-    }
-    if divisor.is_zero() {
-        return Err(Status::invalid_argument("Allocation requires a positive weight"));
-    }
-    for share in &mut shares {
-        *share /= &divisor;
-    }
-    let maximum = shares.iter().max().expect("positive allocation weight");
-    let limit = BigUint::from(u32::MAX);
-    shares
-        .iter()
-        .map(|share| {
-            let scaled = if maximum > &limit {
-                (share * &limit + maximum / 2u32) / maximum
-            } else {
-                share.clone()
-            };
-            scaled
-                .to_u32()
-                .map(|value| if share.is_zero() { 0 } else { value.max(1) })
-                .ok_or_else(|| Status::out_of_range("Allocation share exceeds u32 range"))
-        })
-        .collect()
+/// The `Money::allocate` share of a quantity or ratio weight, in thousandths.
+pub fn quantity_share(weight: Decimal) -> Result<u32, Status> {
+    weight
+        .checked_mul(Decimal::ONE_THOUSAND)
+        .and_then(|thousandths| u32::try_from(thousandths.round()).ok())
+        .ok_or_else(|| Status::out_of_range("Allocation weight does not fit a share"))
 }
 
 pub fn normalize_currency_code(currency_code: &str) -> Result<String, Status> {
@@ -119,22 +89,17 @@ mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     #[test]
-    fn allocation_shares_preserve_fractional_proportions() {
-        assert_eq!(to_shares(&[dec!(0.25), dec!(0.75)]).unwrap(), vec![1, 3]);
-        assert_eq!(to_shares(&[dec!(1.5), dec!(2.5)]).unwrap(), vec![3, 5]);
-        assert_eq!(to_shares(&[dec!(0), dec!(1), dec!(1)]).unwrap(), vec![0, 1, 1]);
-        assert_eq!(to_shares(&[dec!(4294967296), dec!(8589934592)]).unwrap(), vec![1, 2]);
-        assert_eq!(
-            to_shares(&[dec!(4294967296), dec!(4294967295)]).unwrap(),
-            vec![u32::MAX, u32::MAX - 1]
-        );
-        assert_eq!(
-            to_shares(&[Decimal::MAX, dec!(0.0000000000000000000000000001)]).unwrap(),
-            vec![u32::MAX, 1]
-        );
-        assert!(to_shares(&[dec!(-1), dec!(2)]).is_err());
-        assert!(to_shares(&[Decimal::ZERO]).is_err());
-        assert!(to_shares(&[]).is_err());
+    fn allocation_shares_count_minor_units_and_thousandths() {
+        let eur = |amount| money_from_decimal(amount, "EUR").unwrap();
+        assert_eq!(money_share(eur(dec!(1234.56))).unwrap(), 123456);
+        assert_eq!(money_share(eur(dec!(0.005))).unwrap(), 1);
+        assert_eq!(money_share(eur(dec!(0))).unwrap(), 0);
+        assert!(money_share(eur(dec!(-1))).is_err());
+        assert!(money_share(eur(dec!(42949673))).is_err());
+        assert_eq!(quantity_share(dec!(0.25)).unwrap(), 250);
+        assert_eq!(quantity_share(dec!(2.5)).unwrap(), 2500);
+        assert!(quantity_share(dec!(-0.25)).is_err());
+        assert!(quantity_share(dec!(4294968)).is_err());
     }
 
     #[test]
