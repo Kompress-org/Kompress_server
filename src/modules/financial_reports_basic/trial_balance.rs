@@ -2,7 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use crate::column_types::money::{IsoMoney, add_money, money_from_decimal, subtract_money};
+use crate::column_types::money::{
+    IsoMoney, add_money, format_decimal, money_from_decimal, subtract_money,
+};
 use common::proto::komp_ac::accounting::{
     GetTrialBalanceRequest, GetTrialBalanceResponse, TrialBalanceRow, TrialBalanceTotals,
 };
@@ -113,12 +115,12 @@ pub(super) fn build_trial_balance(
             depth: balance.account_segments.len() as u32,
             is_summary: summary_accounts.contains(&balance.account_segments),
             currency: balance.currency,
-            opening_debit: decimal_text(opening_debit),
-            opening_credit: decimal_text(opening_credit),
-            period_debit: decimal_text(debit),
-            period_credit: decimal_text(credit),
-            closing_debit: decimal_text(closing_debit),
-            closing_credit: decimal_text(closing_credit),
+            opening_debit: format_decimal(opening_debit.amount()),
+            opening_credit: format_decimal(opening_credit.amount()),
+            period_debit: format_decimal(debit.amount()),
+            period_credit: format_decimal(credit.amount()),
+            closing_debit: format_decimal(closing_debit.amount()),
+            closing_credit: format_decimal(closing_credit.amount()),
         });
     }
 
@@ -127,12 +129,12 @@ pub(super) fn build_trial_balance(
         currency: snapshot.currency,
         rows,
         totals: Some(TrialBalanceTotals {
-            opening_debit: decimal_text(totals.opening_debit),
-            opening_credit: decimal_text(totals.opening_credit),
-            period_debit: decimal_text(totals.period_debit),
-            period_credit: decimal_text(totals.period_credit),
-            closing_debit: decimal_text(totals.closing_debit),
-            closing_credit: decimal_text(totals.closing_credit),
+            opening_debit: format_decimal(totals.opening_debit.amount()),
+            opening_credit: format_decimal(totals.opening_credit.amount()),
+            period_debit: format_decimal(totals.period_debit.amount()),
+            period_credit: format_decimal(totals.period_credit.amount()),
+            closing_debit: format_decimal(totals.closing_debit.amount()),
+            closing_credit: format_decimal(totals.closing_credit.amount()),
         }),
     })
 }
@@ -149,10 +151,6 @@ fn split_signed_balance(amount: IsoMoney) -> Result<(IsoMoney, IsoMoney), Status
 fn add_amount(total: &mut IsoMoney, amount: IsoMoney) -> Result<(), Status> {
     *total = add_money(*total, amount).map_err(crate::error::internal)?;
     Ok(())
-}
-
-fn decimal_text(amount: IsoMoney) -> String {
-    amount.amount().normalize().to_string()
 }
 
 #[cfg(test)]

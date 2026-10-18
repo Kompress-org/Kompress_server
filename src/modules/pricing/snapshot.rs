@@ -2,7 +2,7 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use tonic::Status;
 
-use crate::column_types::money::{money_from_strings, parse_decimal_exact};
+use crate::column_types::money::{format_decimal, money_from_strings, parse_decimal_exact};
 
 use super::{engine, model::*};
 
@@ -39,8 +39,8 @@ impl RevisionSnapshot {
                 id: entry.id,
                 item: entry.item,
                 customer: entry.customer,
-                minimum_quantity: entry.minimum_quantity.normalize().to_string(),
-                unit_price: entry.unit_price.amount().normalize().to_string(),
+                minimum_quantity: format_decimal(&entry.minimum_quantity),
+                unit_price: format_decimal(entry.unit_price.amount()),
                 valid_from: entry.validity.from.map(|date| date.to_string()),
                 valid_until: entry.validity.until.map(|date| date.to_string()),
             })

@@ -5,7 +5,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::{accounting, model::*, operation_model as operation};
-use crate::column_types::money::{IsoMoney, require_iso_currency_code};
+use crate::column_types::money::{IsoMoney, format_decimal, require_iso_currency_code};
 
 pub(super) fn id(value: &str) -> Result<i64, Status> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -483,8 +483,8 @@ pub(super) fn amounts(
     provisional: bool,
 ) -> api::Amounts {
     api::Amounts {
-        acquisition: acquisition.amount().normalize().to_string(),
-        carrying: carrying.amount().normalize().to_string(),
+        acquisition: format_decimal(acquisition.amount()),
+        carrying: format_decimal(carrying.amount()),
         currency: carrying.currency().iso_alpha_code.into(),
         provisional,
     }
@@ -529,7 +529,7 @@ pub(super) fn movements(events: &[Event], result: &ReplayResult) -> Vec<api::Mov
                     incoming_event_id: allocation.layer.incoming.0.to_string(),
                     portion: allocation.layer.portion,
                     receipt_event_id: allocation.receipt.0.to_string(),
-                    quantity: allocation.quantity.normalize().to_string(),
+                    quantity: format_decimal(&allocation.quantity),
                     amounts: Some(amounts(
                         allocation.acquisition,
                         allocation.carrying,
@@ -549,7 +549,7 @@ pub(super) fn movements(events: &[Event], result: &ReplayResult) -> Vec<api::Mov
                 .flat_map(|effects| effects.iter())
                 .map(|(location, quantity)| api::PhysicalQuantity {
                     location: Some(location_value(*location)),
-                    quantity: quantity.normalize().to_string(),
+                    quantity: format_decimal(&quantity),
                 })
                 .collect(),
         })
@@ -648,8 +648,8 @@ pub(super) fn cost_portion(value: &CostPortion) -> api::CostPortion {
         ),
     };
     api::CostPortion {
-        quantity: value.quantity.normalize().to_string(),
-        amount: value.total.amount().normalize().to_string(),
+        quantity: format_decimal(&value.quantity),
+        amount: format_decimal(value.total.amount()),
         currency: value.total.currency().iso_alpha_code.into(),
         finality: finality as i32,
         estimate_reason,
@@ -750,7 +750,7 @@ pub(super) fn editable_entry(event: &Event) -> Option<api::Entry> {
     entry.kind = kind as i32;
     entry.location = location.map(location_value);
     entry.quantity = quantity
-        .map(|value| value.normalize().to_string())
+        .map(|value| format_decimal(&value))
         .unwrap_or_default();
     Some(entry)
 }

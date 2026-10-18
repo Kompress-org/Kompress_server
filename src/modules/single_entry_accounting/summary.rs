@@ -11,6 +11,7 @@ use sqlx::PgConnection;
 use tonic::Status;
 
 use super::{books, model, statements, storage};
+use crate::column_types::money::format_decimal;
 use crate::column_types::stored_decimal::StoredDecimal;
 
 /// One measure of a book item over a period. Opening balances recorded in the
@@ -80,10 +81,6 @@ struct Item {
     quantity: Flow,
 }
 
-fn text(value: Decimal) -> String {
-    value.normalize().to_string()
-}
-
 fn line(
     base: api::BookLine,
     item: &Item,
@@ -91,21 +88,21 @@ fn line(
     accounting: &str,
 ) -> Result<api::BookLine, Status> {
     Ok(api::BookLine {
-        opening: text(item.amount.opening),
-        increases: text(item.amount.increases),
-        decreases: text(item.amount.decreases),
-        closing: text(item.amount.closing_money(&base.currency)?),
-        opening_accounting: text(item.accounting.opening),
-        increases_accounting: text(item.accounting.increases),
-        decreases_accounting: text(item.accounting.decreases),
-        closing_accounting: text(item.accounting.closing_money(accounting)?),
+        opening: format_decimal(&item.amount.opening),
+        increases: format_decimal(&item.amount.increases),
+        decreases: format_decimal(&item.amount.decreases),
+        closing: format_decimal(&item.amount.closing_money(&base.currency)?),
+        opening_accounting: format_decimal(&item.accounting.opening),
+        increases_accounting: format_decimal(&item.accounting.increases),
+        decreases_accounting: format_decimal(&item.accounting.decreases),
+        closing_accounting: format_decimal(&item.accounting.closing_money(accounting)?),
         opening_quantity: if quantities {
-            text(item.quantity.opening)
+            format_decimal(&item.quantity.opening)
         } else {
             String::new()
         },
         closing_quantity: if quantities {
-            text(item.quantity.closing_quantity()?)
+            format_decimal(&item.quantity.closing_quantity()?)
         } else {
             String::new()
         },

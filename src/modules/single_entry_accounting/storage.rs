@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use super::model::{self, StoredChoice};
 use super::posting::{self, Flow, Line, Target};
+use crate::column_types::money::format_decimal;
 use crate::column_types::stored_decimal;
 
 pub(super) async fn profile(connection: &mut PgConnection, name: &str) -> Result<i64, Status> {
@@ -59,9 +60,6 @@ pub(super) fn amount(row: &PgRow, name: &str) -> Result<Decimal, Status> {
     stored_decimal::read(row, name).map_err(crate::error::internal)
 }
 
-fn amount_text(row: &PgRow, name: &str) -> Result<String, Status> {
-    Ok(amount(row, name)?.normalize().to_string())
-}
 fn id_text(row: &PgRow, name: &str) -> Result<String, Status> {
     Ok(field::<i64>(row, name)?.to_string())
 }
@@ -229,8 +227,8 @@ pub(super) async fn cash_account(
         kind: api::CashAccountKind::from_storage(&field::<String>(&row, "kind")?)? as i32,
         currency: field(&row, "currency")?,
         iban: field(&row, "iban")?,
-        balance: amount_text(&row, "balance")?,
-        balance_accounting: amount_text(&row, "balance_accounting")?,
+        balance: format_decimal(&amount(&row, "balance")?),
+        balance_accounting: format_decimal(&amount(&row, "balance_accounting")?),
     })
 }
 
@@ -464,14 +462,14 @@ pub(super) async fn lines(
 
 pub(super) fn line_to_proto(line: &Line) -> api::PostingLine {
     let mut result = api::PostingLine {
-        amount_accounting: line.amount_accounting().normalize().to_string(),
+        amount_accounting: format_decimal(&line.amount_accounting()),
         amount: line
             .foreign()
-            .map(|foreign| foreign.amount.amount().normalize().to_string())
+            .map(|foreign| format_decimal(foreign.amount.amount()))
             .unwrap_or_default(),
         quantity: line
             .quantity()
-            .map(|quantity| quantity.normalize().to_string())
+            .map(|quantity| format_decimal(&quantity))
             .unwrap_or_default(),
         ..Default::default()
     };
@@ -523,7 +521,7 @@ pub(super) async fn posting(
         lines: lines.iter().map(line_to_proto).collect(),
         exchange_rate: stored_decimal::read_optional(&row, "exchange_rate")
             .map_err(crate::error::internal)?
-            .map(|rate| rate.normalize().to_string())
+            .map(|rate| format_decimal(&rate))
             .unwrap_or_default(),
         exchange_rate_evidence: field(&row, "exchange_rate_evidence")?,
         reverses_posting_id: optional_id_text(&row, "reverses_posting_id")?,
@@ -573,8 +571,8 @@ pub(super) async fn obligation(
         due_on: date_text(&row, "due_on")?,
         description: field(&row, "description")?,
         currency: field(&row, "currency")?,
-        outstanding: amount_text(&row, "outstanding")?,
-        outstanding_accounting: amount_text(&row, "outstanding_accounting")?,
+        outstanding: format_decimal(&amount(&row, "outstanding")?),
+        outstanding_accounting: format_decimal(&amount(&row, "outstanding_accounting")?),
         line_id: optional_id_text(&row, "line_id")?,
         class_id: id_text(&row, "class_id")?,
         source: source(&row)?,
@@ -603,8 +601,8 @@ pub(super) async fn register_item(
         reference: field(&row, "reference")?,
         description: field(&row, "description")?,
         quantity_unit: field(&row, "quantity_unit")?,
-        quantity: amount_text(&row, "quantity")?,
-        value_accounting: amount_text(&row, "value_accounting")?,
+        quantity: format_decimal(&amount(&row, "quantity")?),
+        value_accounting: format_decimal(&amount(&row, "value_accounting")?),
     })
 }
 

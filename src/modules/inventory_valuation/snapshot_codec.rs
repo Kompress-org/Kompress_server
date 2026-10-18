@@ -1,13 +1,15 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
-use crate::column_types::money::{IsoMoney, parse_decimal_exact, require_iso_currency_code};
+use crate::column_types::money::{
+    IsoMoney, format_decimal, parse_decimal_exact, require_iso_currency_code,
+};
 
 pub(super) mod decimal {
     use super::*;
     use rust_decimal::Decimal;
 
     pub fn serialize<S: Serializer>(value: &Decimal, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&value.normalize().to_string())
+        serializer.serialize_str(&format_decimal(value))
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Decimal, D::Error> {

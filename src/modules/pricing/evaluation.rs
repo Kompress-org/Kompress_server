@@ -4,7 +4,7 @@ use tonic::Status;
 
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::column_types::money::{
-    MoneyCalculation, parse_decimal_exact, require_iso_currency_code,
+    MoneyCalculation, format_decimal, parse_decimal_exact, require_iso_currency_code,
 };
 use crate::currency_conversion::{
     self, ConversionPurpose, ConversionRequest, ConversionResult, CurrencyConversionOptions,
@@ -103,7 +103,7 @@ impl InputEvidence {
         Self {
             item: input.item,
             customer: input.customer,
-            quantity: input.quantity.normalize().to_string(),
+            quantity: format_decimal(&input.quantity),
             date: input.date.to_string(),
             currency: currency.to_owned(),
         }
@@ -164,10 +164,10 @@ impl ConversionEvidence {
             rate_date: details.rate_date.map(|date| date.to_string()),
             target_units: details
                 .target_units
-                .map(|amount| amount.normalize().to_string()),
+                .map(|amount| format_decimal(&amount)),
             source_units: details
                 .source_units
-                .map(|amount| amount.normalize().to_string()),
+                .map(|amount| format_decimal(&amount)),
             reason: details.reason.clone(),
             provider_evidence: details.evidence.clone(),
         }
@@ -277,8 +277,8 @@ pub(super) async fn quote(
             entry_table_id: binding.source.table_id,
             entry_id: selected.entry_id,
             customer_specific: selected.customer_specific,
-            minimum_quantity: selected.minimum_quantity.normalize().to_string(),
-            original_amount: selected.unit_price.amount().normalize().to_string(),
+            minimum_quantity: format_decimal(&selected.minimum_quantity),
+            original_amount: format_decimal(selected.unit_price.amount()),
             original_currency: selected.unit_price.currency().iso_alpha_code.to_owned(),
         });
         if selected.unit_price.currency() == target_currency {
@@ -306,7 +306,7 @@ pub(super) async fn quote(
             selected.unit_price = result.converted;
             conversion_request = Some(request);
         }
-        evidence.suggested_amount = Some(selected.unit_price.amount().normalize().to_string());
+        evidence.suggested_amount = Some(format_decimal(selected.unit_price.amount()));
     } else if conversion_options.is_some() {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,

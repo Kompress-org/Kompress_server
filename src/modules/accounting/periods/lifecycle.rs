@@ -1,6 +1,7 @@
 //! Accounting-period lifecycle and snapshots.
 
 use super::PeriodStatus;
+use crate::column_types::money::format_decimal;
 use crate::column_types::stored_money::read_money;
 use common::proto::komp_ac::accounting::{
     AccountingPeriod, AccountingPeriodStatus, AccountingPeriodType, ApproveProfileRequest,
@@ -802,10 +803,14 @@ pub async fn list_period_balances(
             .map_err(crate::error::internal)?
             .as_external(),
             currency: currency.clone(),
-            opening_balance: money_text(&row, "opening_balance", &currency)?,
-            period_debit: money_text(&row, "period_debit", &currency)?,
-            period_credit: money_text(&row, "period_credit", &currency)?,
-            closing_balance: money_text(&row, "closing_balance", &currency)?,
+            opening_balance: format_decimal(
+                read_money(&row, "opening_balance", &currency)?.amount(),
+            ),
+            period_debit: format_decimal(read_money(&row, "period_debit", &currency)?.amount()),
+            period_credit: format_decimal(read_money(&row, "period_credit", &currency)?.amount()),
+            closing_balance: format_decimal(
+                read_money(&row, "closing_balance", &currency)?.amount(),
+            ),
         });
     }
     let denomination_rows = sqlx::query(
@@ -837,10 +842,18 @@ pub async fn list_period_balances(
             .map_err(crate::error::internal)?
             .as_external(),
             denomination_currency: currency.clone(),
-            opening_quantity: money_text(&row, "opening_quantity", &currency)?,
-            period_debit_quantity: money_text(&row, "period_debit_quantity", &currency)?,
-            period_credit_quantity: money_text(&row, "period_credit_quantity", &currency)?,
-            closing_quantity: money_text(&row, "closing_quantity", &currency)?,
+            opening_quantity: format_decimal(
+                read_money(&row, "opening_quantity", &currency)?.amount(),
+            ),
+            period_debit_quantity: format_decimal(
+                read_money(&row, "period_debit_quantity", &currency)?.amount(),
+            ),
+            period_credit_quantity: format_decimal(
+                read_money(&row, "period_credit_quantity", &currency)?.amount(),
+            ),
+            closing_quantity: format_decimal(
+                read_money(&row, "closing_quantity", &currency)?.amount(),
+            ),
         });
     }
     Ok(ListPeriodBalancesResponse {
@@ -1254,13 +1267,6 @@ fn configure_period_error(error: sqlx::Error) -> Status {
     } else {
         crate::error::internal(format!("Failed to configure accounting period: {error}"))
     }
-}
-
-fn money_text(row: &sqlx::postgres::PgRow, column: &str, currency: &str) -> Result<String, Status> {
-    Ok(read_money(row, column, currency)?
-        .amount()
-        .normalize()
-        .to_string())
 }
 
 fn period_row_error(error: sqlx::Error) -> Status {

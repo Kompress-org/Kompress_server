@@ -3,6 +3,7 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
 use crate::auth::rbac;
+use crate::column_types::money::format_decimal;
 
 use super::binding::{Binding, Column};
 use super::configuration_model::{AmountSemantics, BindingEffect, Ownership, PostingTrigger};
@@ -76,8 +77,8 @@ pub(super) async fn read(
         ownership: ownership_value(binding.ownership),
         base_unit: binding.units.base,
         input_unit: binding.units.input,
-        unit_numerator: binding.units.numerator.normalize().to_string(),
-        unit_denominator: binding.units.denominator.normalize().to_string(),
+        unit_numerator: format_decimal(&binding.units.numerator),
+        unit_denominator: format_decimal(&binding.units.denominator),
         enabled: binding.enabled,
     })
 }

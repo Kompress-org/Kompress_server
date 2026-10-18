@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tonic::Status;
 
-use crate::column_types::money::IsoMoney;
+use crate::column_types::money::{IsoMoney, format_decimal};
 
 use super::engine::{CALCULATION_POLICY_VERSION, replay};
 use super::impact::{CorrectionImpact, CostSummary};
@@ -218,7 +218,7 @@ pub(super) fn fingerprint(value: &Value) -> Result<String, Status> {
 }
 
 fn amount(value: IsoMoney) -> Value {
-    json!({ "amount": value.amount().normalize().to_string(), "currency": value.currency().iso_alpha_code })
+    json!({ "amount": format_decimal(value.amount()), "currency": value.currency().iso_alpha_code })
 }
 
 fn summary(value: &CostSummary) -> Value {
@@ -232,7 +232,7 @@ pub(super) fn projection(result: &ReplayResult) -> Value {
         }).collect::<Vec<_>>();
         json!({ "id": layer.id, "receipt": layer.receipt, "order": layer.order,
             "available_from": layer.available_from, "finality": layer.finality,
-            "quantity": layer.balance.available().normalize().to_string(),
+            "quantity": format_decimal(&layer.balance.available()),
             "acquisition": amount(layer.balance.acquisition()), "carrying": amount(layer.balance.carrying()),
             "adjustments": adjustments })
     }).collect::<Vec<_>>();
@@ -242,14 +242,14 @@ pub(super) fn projection(result: &ReplayResult) -> Value {
                 json!({ "event": event, "delta": amount(*delta) })
             }).collect::<Vec<_>>();
             json!({ "layer": allocation.layer, "receipt": allocation.receipt, "finality": allocation.finality,
-                "quantity": allocation.quantity.normalize().to_string(), "acquisition": amount(allocation.acquisition),
+                "quantity": format_decimal(&allocation.quantity), "acquisition": amount(allocation.acquisition),
                 "carrying": amount(allocation.carrying), "adjustments": adjustments })
         }).collect::<Vec<_>>();
         json!({ "event": movement.event, "kind": movement.kind, "allocations": allocations,
             "acquisition": amount(movement.acquisition), "carrying": amount(movement.carrying), "provisional": movement.provisional })
     }).collect::<Vec<_>>();
     let physical = result.physical.iter().map(|(location, quantity)| {
-        json!({ "location": location, "quantity": quantity.normalize().to_string() })
+        json!({ "location": location, "quantity": format_decimal(&quantity) })
     }).collect::<Vec<_>>();
     let revisions = result
         .accepted_cost_revisions
@@ -261,7 +261,7 @@ pub(super) fn projection(result: &ReplayResult) -> Value {
         .iter()
         .map(|(event, effects)| {
             let effects = effects.iter().map(|(location, quantity)| {
-            json!({ "location": location, "quantity": quantity.normalize().to_string() })
+            json!({ "location": location, "quantity": format_decimal(&quantity) })
         }).collect::<Vec<_>>();
             json!({ "event": event, "effects": effects })
         })
@@ -293,8 +293,8 @@ pub(super) fn impact_projection(impact: &CorrectionImpact) -> Value {
             "carrying_delta": amount(movement.carrying_delta), "allocation_changed": movement.allocation_changed })
     }).collect::<Vec<_>>();
     let physical = impact.physical.iter().map(|location| {
-        json!({ "location": location.location, "before": location.before.normalize().to_string(),
-            "after": location.after.normalize().to_string(), "delta": location.delta.normalize().to_string() })
+        json!({ "location": location.location, "before": format_decimal(&location.before),
+            "after": format_decimal(&location.after), "delta": format_decimal(&location.delta) })
     }).collect::<Vec<_>>();
     json!({ "movements": movements, "physical": physical, "remaining_before": summary(&impact.remaining_before),
         "remaining_after": summary(&impact.remaining_after), "remaining_acquisition_delta": amount(impact.remaining_acquisition_delta),

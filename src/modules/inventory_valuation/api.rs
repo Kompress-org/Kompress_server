@@ -11,6 +11,7 @@ use super::{accounting, calculation, impact, operations, quantity_target, snapsh
 use crate::auth::rbac::{self, action};
 use crate::capabilities::contracts::OperationContext;
 use crate::catalog::shared::{table_resolution, table_source};
+use crate::column_types::money::format_decimal;
 use crate::quantity_ledger::QuantityType;
 use crate::table_definition::managed_table::ManagedTableKind;
 
@@ -72,7 +73,7 @@ pub(super) async fn pool_description(
                 OpeningMode::CreateQuantity => api::OpeningMode::CreateQuantity,
                 OpeningMode::AttachExistingQuantity => api::OpeningMode::AttachExisting,
             } as i32,
-            adopted_quantity: target.adopted.normalize().to_string(),
+            adopted_quantity: format_decimal(&target.adopted),
             quantity_type: match target.quantity_type {
                 QuantityType::Integer => api::StockQuantityType::Integer,
                 QuantityType::Decimal => api::StockQuantityType::Decimal,
@@ -117,7 +118,7 @@ pub(super) async fn pool_description(
             })
             .unwrap_or(api::OpeningMode::Unspecified) as i32,
         adopted_quantity: unlocated
-            .map(|target| target.adopted.normalize().to_string())
+            .map(|target| format_decimal(&target.adopted))
             .unwrap_or_default(),
         quantity_type: unlocated
             .map(|target| match target.quantity_type {
@@ -578,7 +579,7 @@ pub(super) async fn preview_on(
                     after: change.after.as_ref().map(|value| {
                         contract::amounts(value.acquisition, value.carrying, value.provisional)
                     }),
-                    carrying_delta: change.carrying_delta.amount().normalize().to_string(),
+                    carrying_delta: format_decimal(change.carrying_delta.amount()),
                     allocations_changed: change.allocation_changed,
                     evidence: evidence.get(&change.event).cloned(),
                 })
@@ -602,7 +603,7 @@ pub(super) async fn preview_on(
                 .iter()
                 .map(|(location, quantity)| api::PhysicalQuantity {
                     location: Some(contract::location_value(*location)),
-                    quantity: quantity.normalize().to_string(),
+                    quantity: format_decimal(&quantity),
                 })
                 .collect(),
             physical_after: after
@@ -610,7 +611,7 @@ pub(super) async fn preview_on(
                 .iter()
                 .map(|(location, quantity)| api::PhysicalQuantity {
                     location: Some(contract::location_value(*location)),
-                    quantity: quantity.normalize().to_string(),
+                    quantity: format_decimal(&quantity),
                 })
                 .collect(),
             accounting: plan
@@ -620,13 +621,8 @@ pub(super) async fn preview_on(
                     Ok(api::AccountingEffect {
                         event_id: value.change.event.0.to_string(),
                         obligation_id: value.id.to_string(),
-                        carrying_delta: value
-                            .change
-                            .carrying_delta
-                            .amount()
-                            .normalize()
-                            .to_string(),
-                        posting_delta: value.posting_delta()?.amount().normalize().to_string(),
+                        carrying_delta: format_decimal(value.change.carrying_delta.amount()),
+                        posting_delta: format_decimal(value.posting_delta()?.amount()),
                         currency: value.change.carrying_delta.currency().iso_alpha_code.into(),
                         state: match value.state {
                             accounting::ObligationState::Pending => api::AccountingState::Pending,
@@ -798,7 +794,7 @@ pub(super) async fn position(
             .iter()
             .map(|(location, quantity)| api::PhysicalQuantity {
                 location: Some(contract::location_value(*location)),
-                quantity: quantity.normalize().to_string(),
+                quantity: format_decimal(&quantity),
             })
             .collect();
         result.layers = replay
@@ -809,7 +805,7 @@ pub(super) async fn position(
                 incoming_event_id: layer.id.incoming.0.to_string(),
                 portion: layer.id.portion,
                 receipt_event_id: layer.receipt.0.to_string(),
-                quantity: layer.balance.available().normalize().to_string(),
+                quantity: format_decimal(&layer.balance.available()),
                 amounts: Some(contract::amounts(
                     layer.balance.acquisition(),
                     layer.balance.carrying(),

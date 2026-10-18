@@ -8,6 +8,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::{bindings, camt, model, storage};
+use crate::column_types::money::format_decimal;
 
 pub(super) fn fingerprint(entry: &api::Entry) -> String {
     let mut stable = entry.clone();
@@ -16,14 +17,14 @@ pub(super) fn fingerprint(entry: &api::Entry) -> String {
     stable.invoice_state = 0;
     stable.ledger_state = 0;
     if let Ok(amount) = model::decimal(&stable.amount) {
-        stable.amount = amount.normalize().to_string();
+        stable.amount = format_decimal(&amount);
     }
     crate::digest::sha256_hex(&stable.encode_to_vec())
 }
 
 fn weak_fingerprint(entry: &api::Entry) -> String {
     let amount = model::decimal(&entry.amount)
-        .map(|amount| amount.normalize().to_string())
+        .map(|amount| format_decimal(&amount))
         .unwrap_or_else(|_| entry.amount.clone());
     crate::digest::sha256_hex(
         &serde_json::to_vec(&[

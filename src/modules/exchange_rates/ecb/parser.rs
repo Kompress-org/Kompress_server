@@ -4,6 +4,7 @@ use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 
+use crate::column_types::money::format_decimal;
 use crate::digest::sha256_hex;
 
 use super::{
@@ -192,7 +193,7 @@ fn parse_row(
             observation: None,
         });
     };
-    let normalized = units_per_eur.normalize().to_string();
+    let normalized = format_decimal(&units_per_eur);
     let observation_hash =
         sha256_hex(format!("{}|{}|{}", rate_date, currency.code(), normalized).as_bytes());
     Ok(ParsedCsvRow {

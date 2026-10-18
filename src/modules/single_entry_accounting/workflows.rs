@@ -14,6 +14,7 @@ use super::{journal, model, obligations, storage};
 use crate::auth::rbac::{self, action};
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 use crate::catalog::shared::{column_mapping::load_table_column_mappings, row_data::PhysicalRow};
+use crate::column_types::money::format_decimal;
 
 pub(super) async fn authorize(
     connection: &mut PgConnection,
@@ -454,7 +455,7 @@ fn lines(
         };
     let text = |value: Option<Decimal>| {
         value
-            .map(|number| number.normalize().to_string())
+            .map(|number| format_decimal(&number))
             .unwrap_or_default()
     };
     let mut result = Vec::new();
@@ -643,9 +644,7 @@ pub(super) async fn row(
                 "DATE" => storage::field::<jiff_sqlx::Date>(&row, &column.physical_name)?
                     .to_jiff()
                     .to_string(),
-                "NUMERIC" => storage::amount(&row, &column.physical_name)?
-                    .normalize()
-                    .to_string(),
+                "NUMERIC" => format_decimal(&storage::amount(&row, &column.physical_name)?),
                 "INT8" => storage::field::<i64>(&row, &column.physical_name)?.to_string(),
                 "INT4" => storage::field::<i32>(&row, &column.physical_name)?.to_string(),
                 "BOOL" => storage::field::<bool>(&row, &column.physical_name)?.to_string(),

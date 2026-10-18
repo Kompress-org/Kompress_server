@@ -1076,10 +1076,6 @@ fn zero_money(currency: &str) -> Result<IsoMoney, Status> {
     money_from_decimal(Decimal::ZERO, currency).map_err(crate::error::internal)
 }
 
-fn money_text(value: IsoMoney) -> String {
-    value.amount().normalize().to_string()
-}
-
 fn row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Failed to read opening balance data: {error}"))
 }

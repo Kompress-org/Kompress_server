@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use super::model::{self, StoredChoice};
 use super::storage;
+use crate::column_types::money::format_decimal;
 
 /// The statement whose detail lines a section holds.
 pub(super) fn section_statement(section: api::LineSection) -> Option<api::Statement> {
@@ -358,7 +359,7 @@ pub(super) fn evaluate(
         .copied()
         .map(|line| {
             Ok(api::StatementLine {
-                amount_accounting: evaluation.amount(&line.id)?.normalize().to_string(),
+                amount_accounting: format_decimal(&evaluation.amount(&line.id)?),
                 previous_amount_accounting: previous
                     .map(|values| {
                         values

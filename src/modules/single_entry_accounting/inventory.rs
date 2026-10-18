@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use super::model;
 use super::storage::{self, Operation, RequestKey};
+use crate::column_types::money::format_decimal;
 
 pub(super) async fn counts(
     connection: &mut PgConnection,
@@ -57,7 +58,7 @@ async fn count(
     .map_err(crate::error::internal)?
     .iter()
     .map(|line| {
-        let number = |name| Ok::<_, Status>(storage::amount(line, name)?.normalize().to_string());
+        let number = |name| Ok::<_, Status>(format_decimal(&storage::amount(line, name)?));
         Ok(api::InventoryCountLine {
             item_id: storage::field::<i64>(line, "item_id")?.to_string(),
             book_quantity: number("book_quantity")?,
