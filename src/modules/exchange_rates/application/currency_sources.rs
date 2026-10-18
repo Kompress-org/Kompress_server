@@ -106,11 +106,13 @@ pub(super) async fn prepare_write<O>(
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    if !has_default {
+    // An insert that left the flag out is not the default when one exists.
+    let omitted = matches!(input.mutation, RowMutation::Insert) && requested.is_none();
+    if !has_default || omitted {
         input.data.insert(
             "is_default".to_string(),
             Value {
-                kind: Some(Kind::BoolValue(true)),
+                kind: Some(Kind::BoolValue(!has_default)),
             },
         );
     }

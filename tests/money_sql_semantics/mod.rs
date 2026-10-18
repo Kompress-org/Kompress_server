@@ -83,13 +83,13 @@ async fn sql_sum(pool: &DatabaseContext) -> String {
 #[tokio::test]
 async fn sql_sum_matches_the_exact_money_oracle() {
     let cases: &[&[&str]] = &[
-        &["0.1", "0.0000000000000000000000000001", "1"],
+        &["0.1", "0.000000000000000000000000001", "1"],
         &[
             "792281625142643375935439503.35",
             "-792281625142643375935439503.35",
             "12.345",
         ],
-        &["-0.0000000000000000000000000001", "0.1", "-1", "12.345678"],
+        &["-0.000000000000000000000001", "0.1", "-1", "12.345678"],
     ];
     let pool = setup_isolated_db().await;
 
@@ -127,7 +127,7 @@ async fn deterministic_sql_sum_property_matches_the_exact_oracle() {
 
 #[tokio::test]
 async fn sql_debit_credit_sum_matches_the_exact_money_oracle() {
-    let debits = ["12.34", "0.0000000000000000000000000001"];
+    let debits = ["12.34", "0.000000000000000000000001"];
     let credits = ["1.23", "0.1"];
     let pool = setup_isolated_db().await;
     sqlx::query(

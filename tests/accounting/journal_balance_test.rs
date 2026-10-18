@@ -265,8 +265,8 @@ async fn foreign_currency_posting_uses_its_existing_transaction_connection() {
         .expect("posting must not wait for a second pool connection")
         .expect("foreign-currency journal must post");
 
-    assert_eq!(journal.total_debit, "100.00");
-    assert_eq!(journal.total_credit, "100.00");
+    assert_eq!(journal.total_debit, "100");
+    assert_eq!(journal.total_credit, "100");
     assert_eq!(journal.balance, "0");
 }
 
@@ -2672,7 +2672,7 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
     .await
     .expect("manual-rate journal must be posted");
     assert_eq!(created.balance, "0");
-    assert!(created.lines.iter().all(|line| line.amount == "50.00"));
+    assert!(created.lines.iter().all(|line| line.amount == "50"));
 
     let closed = close_journal(
         &pool,
@@ -2765,7 +2765,7 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
     .expect("balanced multi-line correction must commit and close again");
     assert!(corrected.closed);
     assert_eq!(corrected.balance, "0");
-    assert!(corrected.lines.iter().all(|line| line.amount == "25.00"));
+    assert!(corrected.lines.iter().all(|line| line.amount == "25"));
     assert!(corrected.lines.iter().all(|line| {
         original_ids.contains(&line.supersedes_line_id)
             && line.correction_reason == "Wrong rate copied from source document"

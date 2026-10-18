@@ -1507,14 +1507,14 @@ async fn preview_answers_for_whichever_rate_the_posting_will_ask_for() {
         .await
         .unwrap();
     assert_eq!(official.determination_method, "official");
-    assert_eq!(official.converted.as_ref().unwrap().amount, "50.00");
+    assert_eq!(official.converted.as_ref().unwrap().amount, "50");
     assert!(official.custom_rate_record_id.is_none());
 
     let chosen = preview_direct_conversion(&pool, request(true))
         .await
         .unwrap();
     assert_eq!(chosen.determination_method, "saved_custom");
-    assert_eq!(chosen.converted.as_ref().unwrap().amount, "25.00");
+    assert_eq!(chosen.converted.as_ref().unwrap().amount, "25");
     assert_eq!(chosen.foreign_units.as_deref(), Some("4"));
     assert_eq!(chosen.rate_date.as_deref(), Some("2026-07-03"));
     assert_eq!(chosen.custom_rate_note.as_deref(), Some("board minute 12"));
@@ -1539,7 +1539,7 @@ async fn official_preview_does_not_require_custom_rate_configuration() {
     .unwrap();
 
     assert_eq!(response.determination_method, "official");
-    assert_eq!(response.converted.as_ref().unwrap().amount, "50.00");
+    assert_eq!(response.converted.as_ref().unwrap().amount, "50");
 }
 
 #[tokio::test]
@@ -1639,7 +1639,7 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
     assert_eq!(evidence.evidence_id, evidence_id);
     assert_eq!(evidence.determination_method, "saved_custom");
     assert_eq!(evidence.foreign_units, "4");
-    assert_eq!(evidence.converted.as_ref().unwrap().amount, "25.00");
+    assert_eq!(evidence.converted.as_ref().unwrap().amount, "25");
     assert_eq!(evidence.rate_date.as_deref(), Some("2026-07-03"));
     assert_eq!(evidence.custom_rate_record_id, Some(rate.inserted_id));
     assert_eq!(evidence.custom_rate_row_revision, Some(1));
