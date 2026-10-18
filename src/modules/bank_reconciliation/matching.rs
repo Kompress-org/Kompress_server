@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use common::proto::komp_ac::bank_reconciliation as api;
 use prost::Message;
+use rusty_money::iso::Currency;
 use sqlx::{PgConnection, Row};
 use tonic::Status;
 use uuid::Uuid;
@@ -74,20 +75,23 @@ pub(super) async fn allocated(
 }
 
 /// Whether a record has allocations made in a currency it no longer has.
-fn currency_conflict(record: &bindings::Record, allocations: &[IsoMoney]) -> bool {
+fn currency_conflict<'a>(
+    record: &bindings::Record,
+    allocations: impl IntoIterator<Item = &'a IsoMoney>,
+) -> bool {
     allocations
-        .iter()
+        .into_iter()
         .any(|allocation| allocation.currency() != record.amount.currency())
 }
 
 /// What is left of a record after its allocations. Allocations in another
 /// currency are an error: they cannot be counted in the record's currency,
 /// and leaving them out would offer money that was already settled.
-fn remaining_balance(
+fn remaining_balance<'a>(
     record: &bindings::Record,
-    allocations: &[IsoMoney],
+    allocations: impl IntoIterator<Item = &'a IsoMoney> + Clone,
 ) -> Result<IsoMoney, Status> {
-    if currency_conflict(record, allocations) {
+    if currency_conflict(record, allocations.clone()) {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
             "server-bank-allocation-currency-conflict",
@@ -95,7 +99,7 @@ fn remaining_balance(
     }
     model::subtract(
         record.amount.abs(),
-        model::sum(record.currency(), allocations.iter().copied())?,
+        model::sum(record.currency(), allocations.into_iter().copied())?,
     )
 }
 
@@ -118,8 +122,8 @@ pub(super) fn entry_allocated(
 
 pub(super) struct CandidateIndex {
     pub records: Vec<bindings::Record>,
-    /// Confirmed allocations per record, each in its own currency.
-    pub allocated: HashMap<RecordKey, Vec<IsoMoney>>,
+    /// Confirmed allocation totals per record and currency.
+    pub allocated: HashMap<RecordKey, HashMap<&'static Currency, IsoMoney>>,
 }
 
 impl CandidateIndex {
@@ -134,29 +138,45 @@ impl CandidateIndex {
             let source = bindings::source(connection, schema, Some(role), binding, mapping).await?;
             records.extend(bindings::records(connection, &source).await?);
         }
-        let rows = sqlx::query("SELECT matching.kind, allocation.table_id, allocation.row_id, allocation.amount, allocation.currency
+        let rows = sqlx::query("SELECT matching.kind, allocation.table_id, allocation.row_id, allocation.currency, SUM(allocation.amount) AS amount
             FROM bank_allocations allocation JOIN bank_matches matching ON matching.id = allocation.match_id AND matching.schema_id = allocation.schema_id
-            WHERE allocation.schema_id = $1 AND matching.state = $2")
+            WHERE allocation.schema_id = $1 AND matching.state = $2
+            GROUP BY matching.kind, allocation.table_id, allocation.row_id, allocation.currency")
             .bind(schema).bind(api::MatchState::Confirmed as i32).fetch_all(connection).await.map_err(crate::error::internal)?;
-        let mut allocated: HashMap<_, Vec<IsoMoney>> = HashMap::new();
+        let mut index = Self {
+            records,
+            allocated: HashMap::new(),
+        };
         for row in rows {
-            allocated
-                .entry(RecordKey {
+            let amount = read_money_pair(&row, "amount", "currency")?;
+            index.add_allocation(
+                RecordKey {
                     kind: model::kind(row.try_get("kind").map_err(crate::error::internal)?)?,
                     table_id: row.try_get("table_id").map_err(crate::error::internal)?,
                     row_id: row.try_get("row_id").map_err(crate::error::internal)?,
-                })
-                .or_default()
-                .push(read_money_pair(&row, "amount", "currency")?);
+                },
+                amount,
+            )?;
         }
-        Ok(Self { records, allocated })
+        Ok(index)
     }
 
-    fn allocations(&self, record: &bindings::Record) -> &[IsoMoney] {
+    fn allocations(&self, record: &bindings::Record) -> impl Iterator<Item = &IsoMoney> + Clone {
         self.allocated
             .get(&record.key)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
+            .into_iter()
+            .flat_map(HashMap::values)
+    }
+
+    fn add_allocation(&mut self, key: RecordKey, amount: IsoMoney) -> Result<(), Status> {
+        let total = self
+            .allocated
+            .entry(key)
+            .or_default()
+            .entry(amount.currency())
+            .or_insert(model::zero(amount.currency().iso_alpha_code)?);
+        *total = model::add(*total, amount)?;
+        Ok(())
     }
 
     /// A record with allocations in another currency is left to the user, who
@@ -177,10 +197,10 @@ impl CandidateIndex {
             return Ok(());
         }
         for allocation in &matching.allocations {
-            self.allocated
-                .entry(allocation_key(allocation, "server-42a8f7f57ddc")?)
-                .or_default()
-                .push(model::money(&allocation.amount, &entry.currency)?);
+            self.add_allocation(
+                allocation_key(allocation, "server-42a8f7f57ddc")?,
+                model::money(&allocation.amount, &entry.currency)?,
+            )?;
         }
         Ok(())
     }
@@ -457,7 +477,9 @@ async fn link_evidence(
     }
     for key in keys {
         let allocations = allocated(connection, schema, key).await?;
-        index.allocated.insert(key, allocations);
+        for amount in allocations {
+            index.add_allocation(key, amount)?;
+        }
     }
     Ok(index)
 }
@@ -1013,12 +1035,19 @@ mod tests {
         }
     }
 
+    fn totals(amounts: &[IsoMoney]) -> HashMap<&'static Currency, IsoMoney> {
+        amounts
+            .iter()
+            .map(|amount| (amount.currency(), *amount))
+            .collect()
+    }
+
     #[test]
     fn changing_invoice_currency_never_relabels_existing_allocations() {
         let paid = model::money("40", "EUR").unwrap();
         let mut index = CandidateIndex {
             records: vec![invoice("100", "USD")],
-            allocated: HashMap::from([(key(), vec![paid])]),
+            allocated: HashMap::from([(key(), totals(&[paid]))]),
         };
         let usd = model::money("60", "USD").unwrap();
         assert!(index.has_currency_conflict(&index.records[0]));
@@ -1048,16 +1077,28 @@ mod tests {
 
     #[test]
     fn allocations_across_bank_entries_keep_the_exact_remaining_balance() {
-        let index = CandidateIndex {
+        let mut index = CandidateIndex {
             records: vec![invoice("100", "EUR")],
             allocated: HashMap::from([(
                 key(),
-                vec![
-                    model::money("40", "EUR").unwrap(),
-                    model::money("0.10000000000000000001", "EUR").unwrap(),
-                ],
+                totals(&[model::money("40", "EUR").unwrap()]),
             )]),
         };
+        let matching = api::Match {
+            purpose: api::MatchPurpose::Allocation as i32,
+            state: api::MatchState::Confirmed as i32,
+            allocations: vec![api::Allocation {
+                record: Some(index.records[0].reference()),
+                amount: "0.10000000000000000001".into(),
+            }],
+            ..Default::default()
+        };
+        index.consume(&entry("EUR"), &matching).unwrap();
+        assert_eq!(index.allocated[&key()].len(), 1);
+        assert_eq!(
+            index.allocated[&key()][&index.records[0].amount.currency()],
+            model::money("40.10000000000000000001", "EUR").unwrap()
+        );
         let remaining = index.remaining(&index.records[0]).unwrap();
         assert_eq!(
             remaining,
@@ -1077,10 +1118,10 @@ mod tests {
             records: vec![invoice("100", "USD"), other],
             allocated: HashMap::from([(
                 key(),
-                vec![
+                totals(&[
                     model::money("40", "EUR").unwrap(),
                     model::money("20", "USD").unwrap(),
-                ],
+                ]),
             )]),
         };
         for currency in ["EUR", "USD"] {
@@ -1122,6 +1163,56 @@ mod tests {
         index.consume(&entry("EUR"), &matching).unwrap();
         assert!(index.has_currency_conflict(&index.records[0]));
         assert!(index.remaining(&index.records[0]).is_err());
+        index.consume(&entry("EUR"), &matching).unwrap();
+        matching.allocations[0].amount = "30".into();
+        index.consume(&entry("USD"), &matching).unwrap();
+        assert_eq!(
+            index.allocated[&key()],
+            totals(&[
+                model::money("80", "EUR").unwrap(),
+                model::money("30", "USD").unwrap(),
+            ])
+        );
+        assert!(index.has_currency_conflict(&index.records[0]));
+    }
+
+    #[test]
+    fn zero_foreign_currency_total_still_blocks_the_record() {
+        let index = CandidateIndex {
+            records: vec![invoice("100", "USD")],
+            allocated: HashMap::from([(
+                key(),
+                totals(&[model::money("0", "EUR").unwrap()]),
+            )]),
+        };
+        assert!(index.has_currency_conflict(&index.records[0]));
+        assert_eq!(
+            index.remaining(&index.records[0]).unwrap_err().code(),
+            tonic::Code::FailedPrecondition
+        );
+    }
+
+    #[test]
+    fn consuming_an_allocation_rejects_total_overflow() {
+        let maximum = model::money("79228162514264337593543950335", "EUR").unwrap();
+        let mut index = CandidateIndex {
+            records: vec![invoice("100", "EUR")],
+            allocated: HashMap::from([(key(), totals(&[maximum]))]),
+        };
+        let matching = api::Match {
+            purpose: api::MatchPurpose::Allocation as i32,
+            state: api::MatchState::Confirmed as i32,
+            allocations: vec![api::Allocation {
+                record: Some(index.records[0].reference()),
+                amount: "1".into(),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            index.consume(&entry("EUR"), &matching).unwrap_err().code(),
+            tonic::Code::OutOfRange
+        );
+        assert_eq!(index.allocated[&key()], totals(&[maximum]));
     }
 
     #[test]
@@ -1237,7 +1328,7 @@ mod tests {
                 .len()
         };
         assert_eq!(linked(HashMap::new()), 1);
-        assert_eq!(linked(HashMap::from([(key(), vec![paid])])), 0);
-        assert_eq!(linked(HashMap::from([(paying.key, vec![paid])])), 0);
+        assert_eq!(linked(HashMap::from([(key(), totals(&[paid]))])), 0);
+        assert_eq!(linked(HashMap::from([(paying.key, totals(&[paid]))])), 0);
     }
 }
