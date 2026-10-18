@@ -89,6 +89,7 @@ CREATE TABLE bank_allocations (
     row_id BIGINT NOT NULL,
     version BIGINT NOT NULL,
     amount NUMERIC NOT NULL,
+    currency TEXT NOT NULL,
     PRIMARY KEY (match_id, table_id, row_id)
 );
 

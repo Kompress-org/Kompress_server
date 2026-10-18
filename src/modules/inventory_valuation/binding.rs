@@ -12,6 +12,7 @@ use crate::column_types::money_calculation::{exact_decimal, rational};
 use crate::column_types::stored_decimal;
 
 use super::configuration_model::*;
+use super::snapshot_codec::decimal;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -53,7 +54,9 @@ impl Column {
 pub(super) struct UnitConversion {
     pub base: String,
     pub input: String,
+    #[serde(with = "decimal")]
     pub numerator: Decimal,
+    #[serde(with = "decimal")]
     pub denominator: Decimal,
 }
 

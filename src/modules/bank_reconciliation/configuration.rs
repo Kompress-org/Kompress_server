@@ -162,6 +162,9 @@ pub(super) async fn source(
         return storage::lock(&mut **tx, schema).await;
     }
     let id = record_id(context)?;
+    if context.mutation != RowMutation::Insert {
+        guard_matched_source(tx, context, id).await?;
+    }
     let owner: i64 = sqlx::query_scalar(
         "SELECT binding_id FROM bank_binding_sources WHERE schema_id = $1 AND id = $2",
     )
@@ -208,6 +211,76 @@ pub(super) async fn source(
     for owner in owners {
         let binding = storage::binding(&mut **tx, schema, &owner.to_string()).await?;
         audit(tx, context, owner, &binding.encode_to_vec()).await?;
+    }
+    Ok(())
+}
+
+/// Confirmed matches were made against the amounts this source read, so it
+/// keeps its binding, table, kind, amount, currency and flow, and stays,
+/// until they are reversed. `previous` only holds the columns this write changed.
+async fn guard_matched_source(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &RowContext<'_, Deferred>,
+    id: i64,
+) -> Result<(), Status> {
+    let schema = context.table.schema_id;
+    let (binding, table, kind, amount, credit, currency, flow): (
+        i64,
+        i64,
+        String,
+        i64,
+        Option<i64>,
+        Option<i64>,
+        String,
+    ) = sqlx::query_as(
+        "SELECT binding_id, table_id, kind, amount_column_id, credit_column_id, currency_column_id, flow
+         FROM bank_binding_sources WHERE schema_id = $1 AND id = $2",
+    )
+    .bind(schema)
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let optional = |value: Option<i64>| value.map(|value| value.to_string()).unwrap_or_default();
+    let current = [
+        ("binding_id", binding.to_string()),
+        ("table_id", table.to_string()),
+        ("kind", kind),
+        ("amount_column_id", amount.to_string()),
+        ("credit_column_id", optional(credit)),
+        ("currency_column_id", optional(currency)),
+        ("flow", flow),
+    ];
+    let previous = |column: &str| context.previous.and_then(|previous| previous.get(column));
+    let changed = context.mutation == RowMutation::Delete
+        || current
+            .iter()
+            .any(|(column, value)| previous(column).is_some_and(|old| old != value));
+    if !changed {
+        return Ok(());
+    }
+    let id_before = |column: &str, current: i64| match previous(column) {
+        Some(old) => old.parse::<i64>().map_err(crate::error::internal),
+        None => Ok(current),
+    };
+    let matched: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM bank_allocations allocation
+            JOIN bank_matches matching ON matching.id = allocation.match_id AND matching.schema_id = allocation.schema_id
+            JOIN bank_entries entry ON entry.id = matching.entry_id
+            WHERE allocation.schema_id = $1 AND entry.binding_id = $2 AND allocation.table_id = $3 AND matching.state = $4)",
+    )
+    .bind(schema)
+    .bind(id_before("binding_id", binding)?)
+    .bind(id_before("table_id", table)?)
+    .bind(api::MatchState::Confirmed as i32)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    if matched {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-bank-matched-source-locked",
+        ));
     }
     Ok(())
 }

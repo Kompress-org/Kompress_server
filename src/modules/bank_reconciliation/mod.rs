@@ -16,11 +16,87 @@ use crate::capabilities::contracts::{
     ModuleContext, RowContext, RowMutation, RowPhase,
 };
 use crate::catalog::module_tables::exposure::ExposedTable;
+use crate::column_types::money::parse_decimal_exact;
 use crate::column_types::registry::ColumnTypeSpec;
+use common::proto::komp_ac::bank_reconciliation as api;
 use sqlx::{Postgres, Transaction};
+use std::collections::HashSet;
 use tonic::Status;
 
 pub(crate) const ID: &str = "bank_reconciliation";
+
+/// A confirmed match settled the amount of a record in its currency, so both
+/// stay as they were and the record stays until the match is reversed.
+async fn guard_matched_record(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &RowContext<'_, configuration::Deferred>,
+) -> Result<(), Status> {
+    let sources: Vec<(Option<i64>, Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT DISTINCT source.amount_column_id, source.credit_column_id, source.currency_column_id
+         FROM bank_allocations allocation
+         JOIN bank_matches matching ON matching.id = allocation.match_id AND matching.schema_id = allocation.schema_id
+         JOIN bank_entries entry ON entry.id = matching.entry_id
+         LEFT JOIN bank_binding_sources source ON source.binding_id = entry.binding_id AND source.table_id = allocation.table_id
+         WHERE allocation.schema_id = $1 AND allocation.table_id = $2 AND allocation.row_id = $3 AND matching.state = $4",
+    )
+    .bind(context.table.schema_id)
+    .bind(context.table.table_definition_id)
+    .bind(context.record_id)
+    .bind(api::MatchState::Confirmed as i32)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    if sources.is_empty() {
+        return Ok(());
+    }
+    let locked = || {
+        crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-bank-matched-record-locked",
+        )
+    };
+    if context.mutation == RowMutation::Delete {
+        return Err(locked());
+    }
+    let ids: HashSet<i64> = sources
+        .into_iter()
+        .flat_map(|(amount, credit, currency)| [amount, credit, currency])
+        .flatten()
+        .collect();
+    let columns = bindings::columns(&mut **tx, context.table.table_definition_id).await?;
+    for column in columns.iter().filter(|column| ids.contains(&column.id)) {
+        if let Some(value) = context
+            .changes
+            .and_then(|changes| changes.get(&column.physical))
+        {
+            let prior = context
+                .previous
+                .and_then(|previous| previous.get(&column.physical));
+            if changes_value(prior, value) {
+                return Err(locked());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a write changes a stored value; amounts compare as numbers, so
+/// `12.50` written over `12.5` is no change.
+fn changes_value(previous: Option<&String>, value: &prost_types::Value) -> bool {
+    use prost_types::value::Kind;
+    let previous = previous.map(String::as_str).unwrap_or_default();
+    let next = match &value.kind {
+        None | Some(Kind::NullValue(_)) => String::new(),
+        Some(Kind::StringValue(value)) => value.clone(),
+        Some(Kind::NumberValue(value)) => value.to_string(),
+        _ => return true,
+    };
+    previous != next
+        && !matches!(
+            (parse_decimal_exact(previous), parse_decimal_exact(&next)),
+            (Ok(before), Ok(after)) if before == after
+        )
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct BankReconciliationCapability;
@@ -250,6 +326,7 @@ impl Capability for BankReconciliationCapability {
                 }
             }
         }
+        guard_matched_record(tx, context).await?;
         Ok(None)
     }
 

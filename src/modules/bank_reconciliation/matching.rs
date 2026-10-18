@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::{bindings, model, storage};
 use crate::column_types::money::{IsoMoney, format_decimal};
-use crate::column_types::stored_money::read_money;
+use crate::column_types::stored_money::{read_money, read_money_pair};
 
 fn mapping_fingerprint(binding: &api::Binding, kind: api::SourceKind) -> String {
     let mut evidence = api::Binding {
@@ -45,8 +45,8 @@ pub(super) async fn allocated(
 ) -> Result<IsoMoney, Status> {
     let row = sqlx::query("SELECT COALESCE(SUM(allocation.amount), 0) AS amount FROM bank_allocations allocation
         JOIN bank_matches matching ON matching.id = allocation.match_id AND matching.schema_id = allocation.schema_id
-        WHERE allocation.schema_id = $1 AND allocation.table_id = $2 AND allocation.row_id = $3 AND matching.kind = $4 AND matching.state = $5")
-        .bind(schema).bind(model::id(&record.table_id)?).bind(model::id(&record.row_id)?).bind(model::kind(record.kind)? as i32).bind(api::MatchState::Confirmed as i32)
+        WHERE allocation.schema_id = $1 AND allocation.table_id = $2 AND allocation.row_id = $3 AND matching.kind = $4 AND matching.state = $5 AND allocation.currency = $6")
+        .bind(schema).bind(model::id(&record.table_id)?).bind(model::id(&record.row_id)?).bind(model::kind(record.kind)? as i32).bind(api::MatchState::Confirmed as i32).bind(currency)
         .fetch_one(connection).await.map_err(crate::error::internal)?;
     read_money(&row, "amount", currency)
 }
@@ -71,7 +71,8 @@ pub(super) fn entry_allocated(
 pub(super) struct CandidateIndex {
     pub currency: String,
     pub records: Vec<bindings::Record>,
-    pub allocated: HashMap<(i32, String, String), IsoMoney>,
+    /// Confirmed allocations per record and currency.
+    pub allocated: HashMap<(i32, String, String, String), IsoMoney>,
 }
 
 impl CandidateIndex {
@@ -86,9 +87,9 @@ impl CandidateIndex {
             let source = bindings::source(connection, schema, Some(role), binding, mapping).await?;
             records.extend(bindings::records(connection, &source, binding).await?);
         }
-        let rows = sqlx::query("SELECT matching.kind, allocation.table_id, allocation.row_id, SUM(allocation.amount) AS amount
+        let rows = sqlx::query("SELECT matching.kind, allocation.table_id, allocation.row_id, allocation.currency, SUM(allocation.amount) AS amount
             FROM bank_allocations allocation JOIN bank_matches matching ON matching.id = allocation.match_id AND matching.schema_id = allocation.schema_id
-            WHERE allocation.schema_id = $1 AND matching.state = $2 GROUP BY matching.kind, allocation.table_id, allocation.row_id")
+            WHERE allocation.schema_id = $1 AND matching.state = $2 GROUP BY matching.kind, allocation.table_id, allocation.row_id, allocation.currency")
             .bind(schema).bind(api::MatchState::Confirmed as i32).fetch_all(connection).await.map_err(crate::error::internal)?;
         let mut allocated = HashMap::new();
         for row in rows {
@@ -101,8 +102,9 @@ impl CandidateIndex {
                     row.try_get::<i64, _>("row_id")
                         .map_err(crate::error::internal)?
                         .to_string(),
+                    row.try_get("currency").map_err(crate::error::internal)?,
                 ),
-                read_money(&row, "amount", &binding.currency)?,
+                read_money_pair(&row, "amount", "currency")?,
             );
         }
         Ok(Self {
@@ -117,6 +119,7 @@ impl CandidateIndex {
             record.reference.kind,
             record.reference.table_id.clone(),
             record.reference.row_id.clone(),
+            record.currency().to_string(),
         )) {
             Some(allocated) => *allocated,
             None => model::zero(record.currency())?,
@@ -140,6 +143,7 @@ impl CandidateIndex {
                     reference.kind,
                     reference.table_id.clone(),
                     reference.row_id.clone(),
+                    self.currency.clone(),
                 ))
                 .or_insert(zero);
             *amount = model::add(*amount, model::money(&allocation.amount, &self.currency)?)?;
@@ -646,8 +650,10 @@ pub(super) async fn confirm(
             .record
             .as_ref()
             .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-42a8f7f57ddc"))?;
-        sqlx::query("INSERT INTO bank_allocations (match_id, schema_id, table_id, row_id, version, amount) VALUES ($1, $2, $3, $4, $5, $6)")
-            .bind(id).bind(schema).bind(model::id(&reference.table_id)?).bind(model::id(&reference.row_id)?).bind(model::id(&reference.version)?).bind(*model::money(&allocation.amount, &entry.currency)?.amount())
+        let amount = model::money(&allocation.amount, &entry.currency)?;
+        sqlx::query("INSERT INTO bank_allocations (match_id, schema_id, table_id, row_id, version, amount, currency) VALUES ($1, $2, $3, $4, $5, $6, $7)")
+            .bind(id).bind(schema).bind(model::id(&reference.table_id)?).bind(model::id(&reference.row_id)?).bind(model::id(&reference.version)?)
+            .bind(*amount.amount()).bind(amount.currency().iso_alpha_code)
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
     }
     storage::audit(

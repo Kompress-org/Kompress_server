@@ -450,12 +450,22 @@ impl BlueprintOperation for AccountingOperation {
         let mut provisioned = BlueprintTableIds::new();
         match self {
             Self::SetCurrency { currency } => {
-                sqlx::query("UPDATE schemas SET accounting_currency = $2 WHERE id = $1")
-                    .bind(context.target_schema_id)
-                    .bind(currency)
-                    .execute(&mut **tx)
-                    .await
-                    .map_err(internal("Failed to import profile currency"))?;
+                // Planned for a profile without a currency; one set since then
+                // is never overwritten.
+                let updated = sqlx::query(
+                    "UPDATE schemas SET accounting_currency = $2 WHERE id = $1 AND accounting_currency IS NULL",
+                )
+                .bind(context.target_schema_id)
+                .bind(currency)
+                .execute(&mut **tx)
+                .await
+                .map_err(internal("Failed to import profile currency"))?;
+                if updated.rows_affected() != 1 {
+                    return Err(crate::i18n::status(
+                        tonic::Code::FailedPrecondition,
+                        "server-d7b24c6abe33",
+                    ));
+                }
             }
             Self::Provision { currency } => {
                 provision_journal_system_table(
