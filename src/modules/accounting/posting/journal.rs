@@ -50,9 +50,8 @@ const DEFAULT_JOURNAL_PAGE_SIZE: i32 = 50;
 const MAX_JOURNAL_PAGE_SIZE: i32 = 500;
 
 pub(super) struct PreparedJournalAmount {
-    pub(super) amount: Decimal,
-    pub(super) original_amount: Option<Decimal>,
-    pub(super) original_currency: Option<String>,
+    pub(super) amount: IsoMoney,
+    pub(super) original: Option<IsoMoney>,
     pub(super) conversion_evidence_id: Option<i64>,
     pub(super) conversion_table_definition_id: Option<i64>,
 }
@@ -265,10 +264,10 @@ async fn post_journal_changes(
         .bind(line_number)
         .bind(account_id)
         .bind(line.side().as_str())
-        .bind(prepared_amount.amount)
+        .bind(*prepared_amount.amount.amount())
         .bind(line.description())
-        .bind(prepared_amount.original_amount)
-        .bind(prepared_amount.original_currency)
+        .bind(prepared_amount.original.map(|money| *money.amount()))
+        .bind(prepared_amount.original.map(|money| money.currency().iso_alpha_code))
         .bind(prepared_amount.conversion_evidence_id)
         .bind(prepared_amount.conversion_table_definition_id)
         .execute(&mut **tx)
@@ -990,10 +989,10 @@ pub async fn correct_journal(
         .bind(line_number)
         .bind(account_id)
         .bind(replacement.side().as_str())
-        .bind(prepared.amount)
+        .bind(*prepared.amount.amount())
         .bind(replacement.description())
-        .bind(prepared.original_amount)
-        .bind(prepared.original_currency)
+        .bind(prepared.original.map(|money| *money.amount()))
+        .bind(prepared.original.map(|money| money.currency().iso_alpha_code))
         .bind(prepared.conversion_evidence_id)
         .bind(prepared.conversion_table_definition_id)
         .execute(&mut *tx)
@@ -1756,9 +1755,8 @@ pub(super) async fn prepare_journal_amount(
             ));
         }
         return Ok(PreparedJournalAmount {
-            amount: *money.amount(),
-            original_amount: None,
-            original_currency: None,
+            amount: *money,
+            original: None,
             conversion_evidence_id: None,
             conversion_table_definition_id: None,
         });
@@ -1791,9 +1789,8 @@ pub(super) async fn prepare_journal_amount(
     )
     .await?;
     Ok(PreparedJournalAmount {
-        amount: *conversion.conversion.converted.amount(),
-        original_amount: Some(*money.amount()),
-        original_currency: Some(money.currency().iso_alpha_code.to_string()),
+        amount: conversion.conversion.converted,
+        original: Some(*money),
         conversion_evidence_id: Some(conversion.evidence_id),
         conversion_table_definition_id: Some(conversion.table_definition_id),
     })

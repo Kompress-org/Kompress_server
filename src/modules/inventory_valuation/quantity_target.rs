@@ -149,7 +149,7 @@ pub(super) fn check_balance(
                 "server-1da32d7ea429",
             ));
         }
-        if entry.balance != expected {
+        if entry.balance.quantity()? != expected {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
                 "server-731e0aea203c",

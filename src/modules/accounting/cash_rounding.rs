@@ -5,7 +5,6 @@ use tonic::Status;
 use super::{AccountSide, PostingLine, PostingPlan, ValidatedPosting};
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 use crate::catalog::shared::table_source::{load, quote};
-use crate::column_types::money::money_from_decimal;
 
 pub(super) const ACCOUNTS: &str = "accounting_cash_rounding_accounts";
 pub(super) const RULES: &str = "accounting_cash_rounding_rules";
@@ -294,11 +293,11 @@ fn require_superadmin(role: Option<&str>) -> Result<(), Status> {
 }
 
 fn difference(
-    due: Decimal,
-    paid: Option<Decimal>,
+    due: crate::column_types::money::IsoMoney,
+    paid: Option<crate::column_types::money::IsoMoney>,
     method: PaymentMethod,
     increment: Decimal,
-) -> Result<Option<Decimal>, Status> {
+) -> Result<Option<crate::column_types::money::IsoMoney>, Status> {
     validate_increment(increment)?;
     if method != PaymentMethod::Cash {
         return Ok(None);
@@ -306,10 +305,6 @@ fn difference(
     let Some(paid) = paid else {
         return Ok(None);
     };
-    let due = crate::column_types::money::money_from_decimal(due, "EUR")
-        .map_err(Status::invalid_argument)?;
-    let paid = crate::column_types::money::money_from_decimal(paid, "EUR")
-        .map_err(Status::invalid_argument)?;
     if !due
         .eq(&due.round(2, rusty_money::Round::HalfUp))
         .map_err(crate::error::money)?
@@ -331,15 +326,14 @@ fn difference(
     if !paid.eq(&rounded).map_err(crate::error::money)? || adjustment.is_zero() {
         return Ok(None);
     }
-    Ok(Some(*adjustment.amount()))
+    Ok(Some(adjustment))
 }
 
-fn adjustment_sides(side: AccountSide, difference: Decimal) -> (AccountSide, AccountSide) {
-    let settlement = match (
-        side,
-        crate::column_types::money::IsoMoney::from_decimal(difference, rusty_money::iso::EUR)
-            .is_negative(),
-    ) {
+fn adjustment_sides(
+    side: AccountSide,
+    difference: crate::column_types::money::IsoMoney,
+) -> (AccountSide, AccountSide) {
+    let settlement = match (side, difference.is_negative()) {
         (AccountSide::Debit, false) | (AccountSide::Credit, true) => AccountSide::Debit,
         _ => AccountSide::Credit,
     };
@@ -414,8 +408,8 @@ pub(super) async fn prepare(
             Status::invalid_argument("Cash settlement requires an invoice amount due")
         })?;
     let Some(delta) = difference(
-        *due.amount(),
-        paid.map(|money| *money.amount()),
+        due,
+        paid,
         method,
         rule.increment.0,
     )?
@@ -454,9 +448,7 @@ pub(super) async fn prepare(
     .await
     .map_err(crate::error::internal)?;
     let result_path = super::AccountPath::parse(&path).map_err(Status::invalid_argument)?;
-    let amount = money_from_decimal(delta, "EUR")
-        .map_err(Status::invalid_argument)?
-        .abs();
+    let amount = delta.abs();
     let make = |path, side| -> Result<ValidatedPosting, Status> {
         let line = match side {
             AccountSide::Debit => PostingLine::debit(path, amount, "Cash rounding".into()),
@@ -497,6 +489,10 @@ mod tests {
         value.parse().unwrap()
     }
 
+    fn m(value: &str) -> crate::column_types::money::IsoMoney {
+        crate::column_types::money::money_from_decimal(d(value), "EUR").unwrap()
+    }
+
     #[test]
     fn only_exact_cash_settlements_are_rounded() {
         for (due, paid, expected) in [
@@ -510,8 +506,8 @@ mod tests {
             ("0.02", "0.00", Some("-0.02")),
         ] {
             assert_eq!(
-                difference(d(due), Some(d(paid)), PaymentMethod::Cash, d("0.05")).unwrap(),
-                expected.map(d)
+                difference(m(due), Some(m(paid)), PaymentMethod::Cash, d("0.05")).unwrap(),
+                expected.map(m)
             );
         }
         for method in [
@@ -520,12 +516,12 @@ mod tests {
             PaymentMethod::Other,
         ] {
             assert_eq!(
-                difference(d("130.23"), Some(d("130.25")), method, d("0.05")).unwrap(),
+                difference(m("130.23"), Some(m("130.25")), method, d("0.05")).unwrap(),
                 None
             );
         }
         assert_eq!(
-            difference(d("130.23"), None, PaymentMethod::Cash, d("0.05")).unwrap(),
+            difference(m("130.23"), None, PaymentMethod::Cash, d("0.05")).unwrap(),
             None
         );
     }
@@ -536,33 +532,33 @@ mod tests {
             assert!(validate_increment(d(increment)).is_err());
         }
         assert_eq!(
-            difference(d("1.25"), Some(d("1.30")), PaymentMethod::Cash, d("0.10")).unwrap(),
-            Some(d("0.05"))
+            difference(m("1.25"), Some(m("1.30")), PaymentMethod::Cash, d("0.10")).unwrap(),
+            Some(m("0.05"))
         );
         assert_eq!(
-            difference(d("-1.25"), Some(d("-1.30")), PaymentMethod::Cash, d("0.10")).unwrap(),
-            Some(d("-0.05"))
+            difference(m("-1.25"), Some(m("-1.30")), PaymentMethod::Cash, d("0.10")).unwrap(),
+            Some(m("-0.05"))
         );
-        assert!(difference(d("1.231"), Some(d("1.25")), PaymentMethod::Cash, d("0.05")).is_err());
+        assert!(difference(m("1.231"), Some(m("1.25")), PaymentMethod::Cash, d("0.05")).is_err());
         assert!(PaymentMethod::parse("Cash").is_err());
     }
 
     #[test]
     fn receivables_payables_and_refunds_choose_opposite_balanced_sides() {
         assert_eq!(
-            adjustment_sides(AccountSide::Debit, d("0.02")),
+            adjustment_sides(AccountSide::Debit, m("0.02")),
             (AccountSide::Debit, AccountSide::Credit)
         );
         assert_eq!(
-            adjustment_sides(AccountSide::Debit, d("-0.02")),
+            adjustment_sides(AccountSide::Debit, m("-0.02")),
             (AccountSide::Credit, AccountSide::Debit)
         );
         assert_eq!(
-            adjustment_sides(AccountSide::Credit, d("0.02")),
+            adjustment_sides(AccountSide::Credit, m("0.02")),
             (AccountSide::Credit, AccountSide::Debit)
         );
         assert_eq!(
-            adjustment_sides(AccountSide::Credit, d("-0.02")),
+            adjustment_sides(AccountSide::Credit, m("-0.02")),
             (AccountSide::Debit, AccountSide::Credit)
         );
     }

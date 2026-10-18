@@ -1,3 +1,4 @@
+use crate::quantity_ledger::QuantityAmount;
 use crate::table_script::dependencies::AggregateOperation;
 use rust_decimal::Decimal;
 use std::cell::RefCell;
@@ -174,8 +175,7 @@ pub struct QuantityLedgerEffect {
     pub operation: QuantityLedgerOperation,
     pub target_table: String,
     pub target_column: String,
-    pub amount: Decimal,
-    pub money_currency: Option<String>,
+    pub amount: QuantityAmount,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -254,11 +254,8 @@ impl SteelContext {
         target_column: String,
         value: &SteelVal,
     ) -> Result<(), String> {
-        let (amount, money_currency) = if let Ok(money) = ScriptMoney::from_steelval(value) {
-            (
-                *money.inner().amount(),
-                Some(money.inner().currency().iso_alpha_code.to_string()),
-            )
+        let amount = if let Ok(money) = ScriptMoney::from_steelval(value) {
+            QuantityAmount::Money(*money.inner())
         } else {
             let value = match value {
                 SteelVal::StringV(value) => value.to_string(),
@@ -271,17 +268,16 @@ impl SteelContext {
                 }
                 _ => return Err("Quantity ledger amount must be numeric or money".to_string()),
             };
-            (
+            QuantityAmount::Quantity(
                 parse_decimal_exact(&value).map_err(|_| {
                     crate::i18n::text_args(
                         "server-detail-9ffc7dcf28d3",
                         &[("v0", format!("{}", value))],
                     )
                 })?,
-                None,
             )
         };
-        if amount <= Decimal::ZERO {
+        if !amount.is_positive() {
             return Err("Quantity ledger amount must be greater than zero".to_string());
         }
         self.ledger_effects
@@ -293,7 +289,6 @@ impl SteelContext {
                 target_table,
                 target_column,
                 amount,
-                money_currency,
             });
         Ok(())
     }
@@ -429,6 +424,22 @@ impl SteelContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn money_quantity_effect_keeps_its_money_value() {
+        let context = SteelContext::default();
+        let money =
+            crate::column_types::money::money_from_decimal(Decimal::new(125, 2), "USD").unwrap();
+        let value = SteelValue::new(money).into_steelval().unwrap();
+        context.record_quantity_effect(
+            QuantityLedgerOperation::Add,
+            "products".to_string(),
+            "value".to_string(),
+            &value,
+        ).unwrap();
+        assert_eq!(context.ledger_effects().unwrap().quantity[0].amount,
+            QuantityAmount::Money(money));
+    }
 
     #[test]
     fn native_float_quantity_effects_are_rejected() {

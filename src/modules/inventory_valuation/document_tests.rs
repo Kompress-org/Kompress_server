@@ -1,3 +1,4 @@
+use crate::quantity_ledger::QuantityAmount;
 use std::collections::HashMap;
 
 use common::proto::komp_ac::{
@@ -36,7 +37,7 @@ async fn opening_documents_value_existing_erp_stock_without_writing_quantities(p
             name: setup.ledger_name.clone(),
             quantity_type: QuantityType::Decimal,
             unit: "kg".into(),
-            change: QuantityChange::Add(Decimal::from(7)),
+            change: QuantityChange::Add(QuantityAmount::Quantity(Decimal::from(7))),
         },
     )
     .await
@@ -340,7 +341,7 @@ async fn erp_saves_survive_invalid_inventory_and_refresh_retains_warnings(pool: 
             name: failed.pools[0].ledger_name.clone(),
             quantity_type: crate::quantity_ledger::QuantityType::Decimal,
             unit: "kg".into(),
-            change: crate::quantity_ledger::QuantityChange::Add(rust_decimal::Decimal::from(100)),
+            change: crate::quantity_ledger::QuantityChange::Add(QuantityAmount::Quantity(rust_decimal::Decimal::from(100))),
         },
     )
     .await
@@ -356,7 +357,7 @@ async fn erp_saves_survive_invalid_inventory_and_refresh_retains_warnings(pool: 
     )
     .await
     .unwrap();
-    assert_eq!(quantity.balance, rust_decimal::Decimal::from(100));
+    assert_eq!(quantity.balance, QuantityAmount::Quantity(rust_decimal::Decimal::from(100)));
     super::api::refresh(&pool, &actor).await.unwrap();
     assert_eq!(
         crate::quantity_ledger::get_current_quantity(

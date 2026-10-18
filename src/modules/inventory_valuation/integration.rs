@@ -41,8 +41,8 @@ pub(super) struct InventoryResult {
     pub kind: EffectKind,
     pub effective: super::model::EffectiveTime,
     pub quantity: rust_decimal::Decimal,
-    pub acquisition: rust_decimal::Decimal,
-    pub carrying: rust_decimal::Decimal,
+    pub acquisition: crate::column_types::money::IsoMoney,
+    pub carrying: crate::column_types::money::IsoMoney,
     pub provisional: bool,
 }
 
@@ -97,8 +97,14 @@ impl InventoryResult {
                         kind,
                         effective: event.order.time,
                         quantity: Decimal::ZERO,
-                        acquisition: Decimal::ZERO,
-                        carrying: Decimal::ZERO,
+                        acquisition: crate::column_types::money::IsoMoney::from_decimal(
+                            Decimal::ZERO,
+                            after.pool.currency,
+                        ),
+                        carrying: crate::column_types::money::IsoMoney::from_decimal(
+                            Decimal::ZERO,
+                            after.pool.currency,
+                        ),
                         provisional: false,
                     });
                 let signed = |value: Decimal| {
@@ -117,20 +123,11 @@ impl InventoryResult {
                 } else {
                     effect.carrying
                 };
-                change.acquisition = *crate::column_types::money::IsoMoney::from_decimal(
-                    change.acquisition,
-                    acquisition.currency(),
-                )
-                .add(acquisition)
-                .map_err(crate::error::money)?
-                .amount();
-                change.carrying = *crate::column_types::money::IsoMoney::from_decimal(
-                    change.carrying,
-                    carrying.currency(),
-                )
-                .add(carrying)
-                .map_err(crate::error::money)?
-                .amount();
+                change.acquisition = change
+                    .acquisition
+                    .add(acquisition)
+                    .map_err(crate::error::money)?;
+                change.carrying = change.carrying.add(carrying).map_err(crate::error::money)?;
                 change.provisional = effect.provisional;
             }
         }
@@ -177,7 +174,7 @@ impl InventoryResult {
              FROM inventory_events WHERE schema_id = $1 AND id = $5",
         ).bind(operation.schema_id).bind(operation.id).bind(calculation.id).bind(calculation.pool_id)
             .bind(self.event.0).bind(previous_result).bind(self.kind.storage()).bind(date).bind(instant)
-            .bind(self.quantity).bind(self.acquisition).bind(self.carrying)
+            .bind(self.quantity).bind(*self.acquisition.amount()).bind(*self.carrying.amount())
             .bind(inputs.pool().currency.iso_alpha_code).bind(&inputs.pool().unit).bind(self.provisional)
             .bind(format!("inventory/{}/{}", calculation.id, self.event.0)).bind(reason).bind(operation.actor_id)
             .execute(&mut **tx).await.map_err(crate::error::internal)?.rows_affected();

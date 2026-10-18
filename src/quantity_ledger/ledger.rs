@@ -4,7 +4,8 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 
 use super::model::{
-    PostQuantityEntry, QuantityChange, QuantityLedgerEntry, QuantityType, validate_entry,
+    PostQuantityEntry, QuantityAmount, QuantityChange, QuantityLedgerEntry, QuantityType,
+    validate_entry,
 };
 use super::relations::{
     resolve_quantity_ledger_relation, resolve_quantity_ledger_relation_in_transaction,
@@ -75,7 +76,7 @@ pub(crate) async fn post_quantity_entry_in_transaction(
         }
         read_quantity_amount(&previous, "balance", previous_type, &previous_unit)?
     } else {
-        Decimal::ZERO
+        entry.change.amount().zero()
     };
 
     let (subtract, add) = match entry.change {
@@ -93,9 +94,9 @@ pub(crate) async fn post_quantity_entry_in_transaction(
     .bind(&entry.name)
     .bind(i32::from(entry.quantity_type.code()))
     .bind(&entry.unit)
-    .bind(subtract)
-    .bind(add)
-    .bind(balance)
+    .bind(subtract.map(QuantityAmount::storage_amount))
+    .bind(add.map(QuantityAmount::storage_amount))
+    .bind(balance.storage_amount())
     .bind(relation.schema_id())
     .fetch_one(&mut **tx)
     .await
@@ -103,27 +104,14 @@ pub(crate) async fn post_quantity_entry_in_transaction(
     entry_from_row(relation.profile_name(), &row)
 }
 
-fn calculate_balance(previous: Decimal, entry: &PostQuantityEntry) -> Result<Decimal, Status> {
-    if entry.quantity_type == QuantityType::Money {
-        let previous = crate::column_types::money::money_from_decimal(previous, &entry.unit)
-            .map_err(Status::invalid_argument)?;
-        let amount =
-            crate::column_types::money::money_from_decimal(entry.change.amount(), &entry.unit)
-                .map_err(Status::invalid_argument)?;
-        let next = match entry.change {
-            QuantityChange::Add(_) => previous.add(amount),
-            QuantityChange::Subtract(_) => {
-                previous.sub(amount)
-            }
-        }
-        .map_err(crate::error::money)?;
-        return Ok(*next.amount());
-    }
+fn calculate_balance(
+    previous: QuantityAmount,
+    entry: &PostQuantityEntry,
+) -> Result<QuantityAmount, Status> {
     match entry.change {
-        QuantityChange::Add(amount) => exact_quantity_add(previous, amount),
-        QuantityChange::Subtract(amount) => exact_quantity_add(previous, -amount),
+        QuantityChange::Add(amount) => previous.add(amount),
+        QuantityChange::Subtract(amount) => previous.subtract(amount),
     }
-    .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-75167732b564"))
 }
 
 pub(crate) fn exact_quantity_add(left: Decimal, right: Decimal) -> Option<Decimal> {
@@ -224,11 +212,12 @@ pub(super) fn read_quantity_amount(
     column: &str,
     quantity_type: QuantityType,
     unit: &str,
-) -> Result<Decimal, Status> {
+) -> Result<QuantityAmount, Status> {
     if quantity_type == QuantityType::Money {
-        return read_money(row, column, unit).map(|money| *money.amount());
+        return read_money(row, column, unit).map(QuantityAmount::Money);
     }
     crate::column_types::stored_decimal::read(row, column)
+        .map(QuantityAmount::Quantity)
         .map_err(|error| crate::error::internal(format!("Failed to read quantity amount: {error}")))
 }
 
@@ -237,14 +226,16 @@ fn read_optional_quantity_amount(
     column: &str,
     quantity_type: QuantityType,
     unit: &str,
-) -> Result<Option<Decimal>, Status> {
+) -> Result<Option<QuantityAmount>, Status> {
     if quantity_type == QuantityType::Money {
         return read_optional_money(row, column, unit)
-            .map(|money| money.map(|money| *money.amount()));
+            .map(|money| money.map(QuantityAmount::Money));
     }
-    crate::column_types::stored_decimal::read_optional(row, column).map_err(|error| {
-        crate::error::internal(format!("Failed to read optional quantity amount: {error}"))
-    })
+    crate::column_types::stored_decimal::read_optional(row, column)
+        .map(|amount| amount.map(QuantityAmount::Quantity))
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to read optional quantity amount: {error}"))
+        })
 }
 
 #[cfg(test)]
@@ -275,11 +266,14 @@ mod tests {
         assert!(read_optional_quantity_amount(&row, "change", QuantityType::Money, "kg").is_err());
         assert_eq!(
             read_quantity_amount(&row, "balance", QuantityType::Decimal, "kg").unwrap(),
-            Decimal::new(125, 2)
+            QuantityAmount::Quantity(Decimal::new(125, 2))
         );
         assert_eq!(
             read_quantity_amount(&row, "balance", QuantityType::Money, "EUR").unwrap(),
-            Decimal::new(125, 2)
+            QuantityAmount::Money(
+                crate::column_types::money::money_from_decimal(Decimal::new(125, 2), "EUR")
+                    .unwrap()
+            )
         );
     }
 }

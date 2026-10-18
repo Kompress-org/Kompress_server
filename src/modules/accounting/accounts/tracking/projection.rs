@@ -13,7 +13,8 @@ use crate::modules::accounting::AccountSide;
 use crate::modules::accounting::accounts::AccountPath;
 use crate::modules::accounting::relations::{AccountingRelations, accounting_currency};
 use crate::quantity_ledger::{
-    PostQuantityEntry, QuantityChange, QuantityType, ledger::post_quantity_entry_in_transaction,
+    PostQuantityEntry, QuantityAmount, QuantityChange, QuantityType,
+    ledger::post_quantity_entry_in_transaction,
 };
 
 use super::relations::resolve_account_tracking_relation;
@@ -695,9 +696,9 @@ async fn post_account_change(
         return Ok(());
     }
     let change = if amount.is_positive() {
-        QuantityChange::Add(*amount.amount())
+        QuantityChange::Add(QuantityAmount::Money(amount))
     } else {
-        QuantityChange::Subtract(-*amount.amount())
+        QuantityChange::Subtract(QuantityAmount::Money(-amount))
     };
     let balance = post_quantity_entry_in_transaction(
         tx,
@@ -718,7 +719,7 @@ async fn post_account_change(
         profile_id = accounts.schema_id()
     )))
     .bind(account_id)
-    .bind(balance)
+    .bind(balance.storage_amount())
     .execute(&mut **tx)
     .await
     .map_err(|error| {

@@ -628,7 +628,10 @@ mod tests {
         );
         assert_eq!(effects.quantity[0].target_table, "product");
         assert_eq!(effects.quantity[0].target_column, "stock");
-        assert_eq!(effects.quantity[0].amount, Decimal::from(5));
+        assert_eq!(
+            effects.quantity[0].amount,
+            crate::quantity_ledger::QuantityAmount::Quantity(Decimal::from(5))
+        );
         assert!(effects.boolean.is_empty());
     }
 

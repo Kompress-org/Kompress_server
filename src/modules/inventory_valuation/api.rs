@@ -860,7 +860,9 @@ async fn erp_snapshot(
         .await?;
         quantities.push((
             name,
-            entry.map(|entry| (entry.id, format_decimal(&entry.balance), entry.unit)),
+            entry.map(|entry| -> Result<_, Status> {
+                Ok((entry.id, format_decimal(&entry.balance.quantity()?), entry.unit))
+            }).transpose()?,
         ));
     }
     let bindings: Vec<(i64, i64)> = sqlx::query_as(
@@ -959,7 +961,7 @@ pub(super) async fn refresh(
             for target in quantity_target::load(&mut attempt, schema, pool_id).await? {
                 if matches!(target.location, Location::InTransit(_)) { continue; }
                 let entry = crate::quantity_ledger::ledger::read_current_quantity_in_transaction(&mut attempt, context.profile_name, &target.ledger_name).await?;
-                let actual = entry.as_ref().map_or(rust_decimal::Decimal::ZERO, |entry| entry.balance);
+                let actual = entry.as_ref().map(|entry| entry.balance.quantity()).transpose()?.unwrap_or(rust_decimal::Decimal::ZERO);
                 let expected = result.physical.get(&target.location).copied().unwrap_or_default();
                 if actual != expected {
                     let mut targets = quantity_warning_targets(&mut attempt, schema, &target, entry.as_ref().map(|entry| entry.id), &result).await?;

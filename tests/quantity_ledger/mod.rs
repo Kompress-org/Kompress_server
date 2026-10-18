@@ -3,8 +3,10 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::db::DatabaseContext;
 use server::quantity_ledger::{
-    PostQuantityEntry, QuantityChange, QuantityType, get_current_quantity, post_quantity_entry,
+    PostQuantityEntry, QuantityAmount, QuantityChange, QuantityType, get_current_quantity,
+    post_quantity_entry,
 };
+use server::column_types::money_from_decimal;
 use sqlx::Row;
 use tonic::Code;
 
@@ -42,12 +44,12 @@ async fn quantity_entries_keep_running_balance_in_one_system_table() {
             "steel",
             QuantityType::Decimal,
             "kg",
-            QuantityChange::Add(dec!(100)),
+            QuantityChange::Add(QuantityAmount::Quantity(dec!(100))),
         ),
     )
     .await
     .expect("first quantity addition must post");
-    assert_eq!(first.balance, dec!(100));
+    assert_eq!(first.balance, QuantityAmount::Quantity(dec!(100)));
 
     let second = post_quantity_entry(
         &pool,
@@ -56,20 +58,20 @@ async fn quantity_entries_keep_running_balance_in_one_system_table() {
             "steel",
             QuantityType::Decimal,
             "kg",
-            QuantityChange::Subtract(dec!(20)),
+            QuantityChange::Subtract(QuantityAmount::Quantity(dec!(20))),
         ),
     )
     .await
     .expect("quantity subtraction must post");
-    assert_eq!(second.balance, dec!(80));
-    assert_eq!(second.subtract, Some(dec!(20)));
+    assert_eq!(second.balance, QuantityAmount::Quantity(dec!(80)));
+    assert_eq!(second.subtract, Some(QuantityAmount::Quantity(dec!(20))));
     assert_eq!(second.add, None);
 
     let current = get_current_quantity(&pool, &profile_name, "steel")
         .await
         .expect("current quantity must be readable");
     assert_eq!(current.id, second.id);
-    assert_eq!(current.balance, dec!(80));
+    assert_eq!(current.balance, QuantityAmount::Quantity(dec!(80)));
 
     let metadata = sqlx::query(
         r#"SELECT definition.table_kind, definition.row_display_columns
@@ -127,7 +129,7 @@ async fn quantity_name_cannot_mix_units_or_types() {
             "stock",
             QuantityType::Integer,
             "piece",
-            QuantityChange::Add(dec!(10)),
+            QuantityChange::Add(QuantityAmount::Quantity(dec!(10))),
         ),
     )
     .await
@@ -139,14 +141,14 @@ async fn quantity_name_cannot_mix_units_or_types() {
             "stock",
             QuantityType::Integer,
             "box",
-            QuantityChange::Add(dec!(1)),
+            QuantityChange::Add(QuantityAmount::Quantity(dec!(1))),
         ),
         entry(
             &profile_name,
             "stock",
             QuantityType::Decimal,
             "piece",
-            QuantityChange::Add(dec!(1)),
+            QuantityChange::Add(QuantityAmount::Quantity(dec!(1))),
         ),
     ] {
         let error = post_quantity_entry(&pool, invalid)
@@ -191,7 +193,7 @@ async fn concurrent_first_entries_do_not_lose_a_change() {
                     "concurrent",
                     QuantityType::Integer,
                     "piece",
-                    QuantityChange::Add(dec!(1)),
+                    QuantityChange::Add(QuantityAmount::Quantity(dec!(1))),
                 ),
             )
             .await
@@ -250,7 +252,7 @@ async fn concurrent_first_entries_do_not_lose_a_change() {
     let current = get_current_quantity(&pool, &profile_name, "concurrent")
         .await
         .expect("concurrent quantity must exist");
-    assert_eq!(current.balance, Decimal::from(WRITERS as u32));
+    assert_eq!(current.balance, QuantityAmount::Quantity(Decimal::from(WRITERS as u32)));
 }
 
 #[tokio::test]
@@ -264,7 +266,9 @@ async fn money_balance_follows_rusty_money_rounding_at_decimal_precision_limit()
             "exact-money",
             QuantityType::Money,
             "EUR",
-            QuantityChange::Add(dec!(792281625142643375935439503.35)),
+            QuantityChange::Add(QuantityAmount::Money(
+                money_from_decimal(dec!(792281625142643375935439503.35), "EUR").unwrap(),
+            )),
         ),
     )
     .await
@@ -276,12 +280,19 @@ async fn money_balance_follows_rusty_money_rounding_at_decimal_precision_limit()
             "exact-money",
             QuantityType::Money,
             "EUR",
-            QuantityChange::Add(dec!(0.01)),
+            QuantityChange::Add(QuantityAmount::Money(
+                money_from_decimal(dec!(0.01), "EUR").unwrap(),
+            )),
         ),
     )
     .await
     .unwrap();
-    assert_eq!(rounded.balance, dec!(792281625142643375935439503.4));
+    assert_eq!(
+        rounded.balance,
+        QuantityAmount::Money(
+            money_from_decimal(dec!(792281625142643375935439503.4), "EUR").unwrap()
+        )
+    );
     let current = get_current_quantity(&pool, &profile_name, "exact-money")
         .await
         .unwrap();
@@ -307,7 +318,7 @@ async fn shared_quantity_storage_isolates_profiles_and_search_jobs() {
                 "stock",
                 QuantityType::Integer,
                 "piece",
-                QuantityChange::Add(amount),
+                QuantityChange::Add(QuantityAmount::Quantity(amount)),
             ),
         )
         .await
@@ -319,7 +330,7 @@ async fn shared_quantity_storage_isolates_profiles_and_search_jobs() {
                 .await
                 .unwrap()
                 .balance,
-            expected
+            QuantityAmount::Quantity(expected)
         );
         let table_id: i64 = sqlx::query_scalar(
             "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id

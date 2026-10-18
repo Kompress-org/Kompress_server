@@ -3,7 +3,6 @@ use crate::catalog::shared::schema_qualifier::quote_identifier;
 use std::collections::HashMap;
 
 use common::proto::komp_ac::table_definition::ColumnDefinition;
-use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
@@ -12,7 +11,7 @@ use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::steel::builtins::functions::{QuantityLedgerEffect, QuantityLedgerOperation};
 
 use super::ledger::post_quantity_entry_in_transaction;
-use super::{PostQuantityEntry, QuantityChange, QuantityType};
+use super::{PostQuantityEntry, QuantityAmount, QuantityChange, QuantityType};
 
 #[derive(Debug)]
 struct StoredContribution {
@@ -22,7 +21,7 @@ struct StoredContribution {
     target_physical_column: String,
     quantity_type: QuantityType,
     unit: String,
-    signed_amount: Decimal,
+    signed_amount: QuantityAmount,
 }
 
 struct ResolvedTarget {
@@ -149,7 +148,7 @@ pub async fn reconcile_script_effects(
         .bind(&target.physical_column)
         .bind(target.quantity_type.code())
         .bind(&target.unit)
-        .bind(signed_amount)
+        .bind(signed_amount.storage_amount())
         .execute(&mut **tx)
         .await
         .map_err(|error| {
@@ -383,7 +382,7 @@ async fn resolve_target(
     let (quantity_type, unit) = quantity_metadata(
         column,
         currency.as_deref(),
-        effect.money_currency.as_deref(),
+        effect.amount,
     )?;
     let target = ResolvedTarget {
         table_definition_id,
@@ -427,11 +426,11 @@ async fn resolve_stored_target(
 fn quantity_metadata(
     column: &ColumnDefinition,
     column_currency: Option<&str>,
-    effect_currency: Option<&str>,
+    effect_amount: QuantityAmount,
 ) -> Result<(QuantityType, String), Status> {
     let field_type = column.field_type.to_ascii_lowercase();
     if matches!(field_type.as_str(), "int" | "bigint") {
-        if effect_currency.is_some() {
+        if matches!(effect_amount, QuantityAmount::Money(_)) {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
                 "server-d38fc7bae3cc",
@@ -440,7 +439,7 @@ fn quantity_metadata(
         return Ok((QuantityType::Integer, "unit".to_string()));
     }
     if field_type == "numeric" {
-        if effect_currency.is_some() {
+        if matches!(effect_amount, QuantityAmount::Money(_)) {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
                 "server-88550ac7f859",
@@ -454,7 +453,10 @@ fn quantity_metadata(
         })?;
         crate::column_types::money::require_iso_currency_code(currency)
             .map_err(Status::failed_precondition)?;
-        if effect_currency != Some(currency) {
+        if !matches!(
+            effect_amount,
+            QuantityAmount::Money(money) if money.currency().iso_alpha_code == currency
+        ) {
             return Err(crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
                 "server-template-3be1318feacb",
@@ -525,19 +527,14 @@ async fn apply_delta(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     target: &ResolvedTarget,
-    delta: Decimal,
+    delta: QuantityAmount,
 ) -> Result<(), Status> {
+    delta.validate(target.quantity_type, &target.unit)?;
     if delta.is_zero() {
         return Ok(());
     }
     lock_target_row(tx, profile_name, target).await?;
-    let positive = if target.quantity_type == QuantityType::Money {
-        crate::column_types::money::money_from_decimal(delta, &target.unit)
-            .map_err(Status::invalid_argument)?
-            .is_positive()
-    } else {
-        delta.is_sign_positive()
-    };
+    let positive = delta.is_positive();
     let change = if positive {
         QuantityChange::Add(delta)
     } else {
@@ -561,7 +558,7 @@ async fn apply_delta(
         quote_identifier(&target.physical_column)
     );
     sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(entry.balance)
+        .bind(entry.balance.storage_amount())
         .bind(target.row_id)
         .execute(&mut **tx)
         .await
@@ -595,29 +592,23 @@ fn same_target(previous: &StoredContribution, target: &ResolvedTarget) -> bool {
 }
 
 fn subtract(
-    left: Decimal,
-    right: Decimal,
+    left: QuantityAmount,
+    right: QuantityAmount,
     quantity_type: QuantityType,
     unit: &str,
-) -> Result<Decimal, Status> {
-    if quantity_type == QuantityType::Money {
-        let left = crate::column_types::money::money_from_decimal(left, unit)
-            .map_err(Status::invalid_argument)?;
-        let right = crate::column_types::money::money_from_decimal(right, unit)
-            .map_err(Status::invalid_argument)?;
-        return Ok(*left.sub(right).map_err(crate::error::money)?.amount());
-    }
-    super::ledger::exact_quantity_add(left, -right)
-        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-809bfc37da46"))
+) -> Result<QuantityAmount, Status> {
+    left.validate(quantity_type, unit)?;
+    right.validate(quantity_type, unit)?;
+    left.subtract(right)
 }
 
-fn negate(value: Decimal, quantity_type: QuantityType, unit: &str) -> Result<Decimal, Status> {
-    if quantity_type == QuantityType::Money {
-        let money = crate::column_types::money::money_from_decimal(value, unit)
-            .map_err(Status::invalid_argument)?;
-        return Ok(*(-money).amount());
-    }
-    subtract(Decimal::ZERO, value, quantity_type, unit)
+fn negate(
+    value: QuantityAmount,
+    quantity_type: QuantityType,
+    unit: &str,
+) -> Result<QuantityAmount, Status> {
+    value.validate(quantity_type, unit)?;
+    Ok(value.negate())
 }
 
 fn stored_contribution_from_row(row: sqlx::postgres::PgRow) -> Result<StoredContribution, Status> {

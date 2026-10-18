@@ -432,7 +432,7 @@ fn source_values(
 fn transfer_lines(
     transfer: &Transfer,
     reverse: bool,
-) -> Result<Vec<(i64, &'static str, Decimal)>, Status> {
+) -> Result<Vec<(i64, &'static str, crate::column_types::money::IsoMoney)>, Status> {
     let mut lines = Vec::new();
     for &(source, balance) in &transfer.balances {
         let (balance, quantity) = source_values(transfer, source, balance)?;
@@ -443,12 +443,12 @@ fn transfer_lines(
         lines.push((
             source,
             if debit_source { "debit" } else { "credit" },
-            *balance.abs().amount(),
+            balance.abs(),
         ));
         lines.push((
             transfer.result_account,
             if debit_source { "credit" } else { "debit" },
-            *balance.abs().amount(),
+            balance.abs(),
         ));
     }
     Ok(lines)
@@ -487,25 +487,24 @@ async fn post_transfer(
         let original = transfer
             .denominations
             .get(&account)
-            .map(|(currency, _)| -> Result<_, Status> {
+            .map(|_| -> Result<_, Status> {
                 let (balance, quantity) = source_values(
                     transfer,
                     account,
                     source_balances.get(&account).copied().unwrap_or_default(),
                 )?;
-                let quantity = if source_is_credit(balance, quantity) {
+                Ok(if source_is_credit(balance, quantity) {
                     -quantity
                 } else {
                     quantity
-                };
-                Ok((currency.as_str(), *quantity.amount()))
+                })
             })
             .transpose()?;
         let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "INSERT INTO {} (schema_id, journal_entry_id, line_number, account_ref, side, amount, description, original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id", relations.journal_lines_storage(),
         ))).bind(relations.schema_id()).bind(journal).bind(i32::try_from(index + 1).map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-718c6afaef6f"))?)
-            .bind(account).bind(side).bind(amount).bind(&description)
-            .bind(original.map(|(currency, _)| currency)).bind(original.map(|(_, amount)| amount))
+            .bind(account).bind(side).bind(*amount.amount()).bind(&description)
+            .bind(original.map(|money| money.currency().iso_alpha_code)).bind(original.map(|money| *money.amount()))
             .bind(original.map(|_| run)).bind(original.map(|_| evidence_table))
             .fetch_one(&mut **tx).await.map_err(db)?;
         ids.push(id);
@@ -566,6 +565,7 @@ mod tests {
             };
             let mut posted = BTreeMap::<i64, Decimal>::new();
             for (account, side, amount) in transfer_lines(&transfer, false).unwrap() {
+                let amount = *amount.amount();
                 assert!(amount > Decimal::ZERO);
                 *posted.entry(account).or_default() +=
                     if side == "debit" { amount } else { -amount };
@@ -582,6 +582,7 @@ mod tests {
                 Decimal::from(amounts[0] + amounts[1])
             );
             for (account, side, amount) in transfer_lines(&transfer, true).unwrap() {
+                let amount = *amount.amount();
                 *posted.entry(account).or_default() +=
                     if side == "debit" { amount } else { -amount };
             }
@@ -644,7 +645,7 @@ mod tests {
             } else {
                 -Decimal::ONE
             };
-            assert_eq!(book + sign * lines[0].2, Decimal::ZERO);
+            assert_eq!(book + sign * *lines[0].2.amount(), Decimal::ZERO);
             assert_eq!(quantity + sign * original, Decimal::ZERO);
             let reversal = transfer_lines(&transfer, true).unwrap();
             assert_ne!(lines[0].1, reversal[0].1);

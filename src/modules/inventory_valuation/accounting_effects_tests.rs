@@ -102,7 +102,7 @@ fn neutral_results_include_quantity_only_changes_and_separate_date_corrections()
         super::integration::InventoryResult::between(&[], &empty, &original, &before).unwrap();
     assert_eq!(initial.len(), 1);
     assert_eq!(initial[0].quantity, dec!(10));
-    assert_eq!(initial[0].carrying, dec!(0));
+    assert_eq!(*initial[0].carrying.amount(), dec!(0));
     let changed = vec![event(
         1,
         3,
@@ -139,12 +139,12 @@ fn neutral_results_restate_consumed_cost_without_repeating_quantities() {
         super::integration::InventoryResult::between(&events, &before, &events, &after).unwrap();
     assert_eq!(changes.len(), 2);
     assert!(changes.iter().all(|change| change.quantity.is_zero()));
-    assert_eq!(changes[0].carrying, dec!(10));
-    assert_eq!(changes[1].carrying, dec!(-6));
+    assert_eq!(*changes[0].carrying.amount(), dec!(10));
+    assert_eq!(*changes[1].carrying.amount(), dec!(-6));
     assert_eq!(
         changes
             .iter()
-            .map(|change| change.carrying)
+            .map(|change| *change.carrying.amount())
             .sum::<Decimal>(),
         dec!(4)
     );

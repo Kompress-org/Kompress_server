@@ -175,7 +175,7 @@ enum Take {
     All,
     Percent(Decimal),
     /// A part in this profile's currency, taken with the value's sign.
-    Fixed(Decimal),
+    Fixed(IsoMoney),
     /// What the other lines leave of each account, including rounding.
     Rest,
 }
@@ -338,8 +338,8 @@ enum Body {
     /// Amount entered by the user, already in this profile's currency. The
     /// quantity belongs to a target kept in a foreign currency.
     Typed {
-        amount: Decimal,
-        quantity: Option<Decimal>,
+        amount: IsoMoney,
+        quantity: Option<IsoMoney>,
         target: Vec<String>,
     },
     Read {
@@ -372,11 +372,11 @@ struct Transfer {
 struct Allocation {
     line_id: i64,
     source: Option<Vec<String>>,
-    source_amount: Option<Decimal>,
+    source_amount: Option<IsoMoney>,
     share: Option<Decimal>,
     target: Vec<String>,
-    amount: Decimal,
-    quantity: Option<(String, Decimal)>,
+    amount: IsoMoney,
+    quantity: Option<IsoMoney>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -384,13 +384,13 @@ enum Issue {
     /// Part of an account no line takes, in this profile's currency.
     LeftBehind {
         account: Vec<String>,
-        amount: Decimal,
-        quantity: Option<(String, Decimal)>,
+        amount: IsoMoney,
+        quantity: Option<IsoMoney>,
     },
     /// Lines take more of an account than it holds; `amount` is the excess.
     UsedTwice {
         account: Vec<String>,
-        amount: Decimal,
+        amount: IsoMoney,
         line_ids: Vec<i64>,
     },
     /// Rest lines that name an account equally precisely; none takes it.
@@ -406,8 +406,7 @@ enum Issue {
     QuantityNotCarried {
         line_id: i64,
         account: Vec<String>,
-        currency: String,
-        quantity: Decimal,
+        quantity: IsoMoney,
     },
     FixedFromZero {
         line_id: i64,
@@ -492,6 +491,19 @@ fn add(total: &mut IsoMoney, amount: IsoMoney) -> Result<(), Status> {
     Ok(())
 }
 
+/// An amount the accountant typed on a line, in `currency`. It must already
+/// be a whole number of the currency's minor units: it is carried as entered.
+fn typed_money(line_id: i64, amount: Decimal, currency: &str) -> Result<IsoMoney, Status> {
+    let money = money_from_decimal(amount, currency).map_err(invalid)?;
+    if round_money(money, MoneyRounding::HalfUp) != money {
+        return Err(invalid(format!(
+            "Carry-forward line {line_id}: {} has more decimal places than {currency} allows",
+            format_decimal(&amount)
+        )));
+    }
+    Ok(money)
+}
+
 fn present(text: Option<String>) -> Option<String> {
     text.filter(|value| !value.trim().is_empty())
 }
@@ -518,13 +530,20 @@ fn parse_choice<T: Copy>(
         })
 }
 
-fn parse_take(id: i64, take: &str, amount: Option<Decimal>) -> Result<Take, Status> {
+fn parse_take(
+    id: i64,
+    take: &str,
+    amount: Option<Decimal>,
+    currency: &str,
+) -> Result<Take, Status> {
     let refuse = |what: &str| invalid(format!("Carry-forward line {id}: {what}"));
     match (take, amount) {
         ("all", None) => Ok(Take::All),
         ("rest", None) => Ok(Take::Rest),
         ("all" | "rest", Some(_)) => Err(refuse("this take has no amount")),
-        ("fixed", Some(amount)) if amount > Decimal::ZERO => Ok(Take::Fixed(amount)),
+        ("fixed", Some(amount)) if amount > Decimal::ZERO => {
+            Ok(Take::Fixed(typed_money(id, amount, currency)?))
+        }
         ("percent", Some(percent))
             if percent > Decimal::ZERO && percent <= Decimal::ONE_HUNDRED =>
         {
@@ -601,7 +620,12 @@ struct LineRow {
     rewrite_from: Option<String>,
 }
 
-fn parse_line(row: LineRow, conditions: Vec<Condition>) -> Result<Line, Status> {
+fn parse_line(
+    row: LineRow,
+    conditions: Vec<Condition>,
+    currency: &str,
+    denominations: &BTreeMap<Vec<String>, String>,
+) -> Result<Line, Status> {
     let id = row.id;
     let refuse = |what: &str| invalid(format!("Carry-forward line {id}: {what}"));
     let kind = parse_choice(
@@ -677,8 +701,8 @@ fn parse_line(row: LineRow, conditions: Vec<Condition>) -> Result<Line, Status> 
             id,
             label: present(row.label),
             body: Body::Typed {
-                amount,
-                quantity: row.take_quantity,
+                amount: typed_money(id, amount, currency)?,
+                quantity: typed_quantity(id, row.take_quantity, &target, currency, denominations)?,
                 target,
             },
         });
@@ -691,7 +715,7 @@ fn parse_line(row: LineRow, conditions: Vec<Condition>) -> Result<Line, Status> 
             "the same account and a rewrite need group_by account",
         ));
     }
-    let take = parse_take(id, row.take.trim(), row.take_amount)?;
+    let take = parse_take(id, row.take.trim(), row.take_amount, currency)?;
     let body = if conditions.is_empty() {
         Body::Incomplete
     } else {
@@ -717,6 +741,7 @@ async fn load_transfers(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     profile_name: &str,
+    year: &PeriodContext,
 ) -> Result<Vec<Transfer>, Status> {
     let transfer_rows = sqlx::query(
         "SELECT id, source_period_id, conversion_rate, conversion_reason
@@ -771,6 +796,7 @@ async fn load_transfers(
     let paths =
         crate::modules::accounting::accounts::tracking::load_account_paths(&mut **tx, &tracking)
             .await?;
+    let denominations = load_account_denomination_currencies(tx, year).await?;
     let mut lines = BTreeMap::<i64, Vec<Line>>::new();
     for row in &line_rows {
         let id: i64 = row.try_get("id").map_err(row_error)?;
@@ -802,6 +828,8 @@ async fn load_transfers(
                 rewrite_from: row.try_get("rewrite_from").map_err(row_error)?,
             },
             conditions.remove(&id).unwrap_or_default(),
+            &year.currency,
+            &denominations,
         )?;
         let transfer_id: i64 = row.try_get("transfer_id").map_err(row_error)?;
         lines.entry(transfer_id).or_default().push(line);
@@ -862,14 +890,14 @@ fn typed_quantity(
     target: &[String],
     currency: &str,
     denominations: &BTreeMap<Vec<String>, String>,
-) -> Result<Option<(String, Decimal)>, Status> {
+) -> Result<Option<IsoMoney>, Status> {
     let refuse = |what: String| invalid(format!("Carry-forward line {line_id}: {what}"));
     let denomination = denominations
         .get(target)
         .ok_or_else(|| missing_target(target))?;
     match (quantity, denomination == currency) {
         (None, true) => Ok(None),
-        (Some(quantity), false) => Ok(Some((denomination.clone(), quantity))),
+        (Some(quantity), false) => Ok(Some(typed_money(line_id, quantity, denomination)?)),
         (None, false) => Err(refuse(format!(
             "its target is kept in {denomination}; enter the quantity"
         ))),
@@ -886,19 +914,10 @@ async fn validate(
     year: &PeriodContext,
     transfers: &[Transfer],
 ) -> Result<(), Status> {
-    let denominations = load_account_denomination_currencies(tx, year).await?;
     let mut sources = BTreeSet::new();
     for transfer in transfers {
         let refuse =
             |what: &str| invalid(format!("Carry-forward transfer {}: {what}", transfer.id));
-        for line in &transfer.lines {
-            if let Body::Typed {
-                quantity, target, ..
-            } = &line.body
-            {
-                typed_quantity(line.id, *quantity, target, &year.currency, &denominations)?;
-            }
-        }
         let Some(source_id) = transfer.source_period_id else {
             if transfer
                 .lines
@@ -1300,8 +1319,7 @@ fn planned_targets(
                 Take::Percent(percent) => percent / Decimal::from(100),
                 Take::Fixed(_) if total.is_zero() => continue,
                 Take::Fixed(amount) => {
-                    let wanted = money_from_decimal(amount, currency).map_err(invalid)?;
-                    wanted
+                    amount
                         .abs()
                         .amount()
                         .checked_div(*total.abs().amount())
@@ -1311,11 +1329,10 @@ fn planned_targets(
             };
             let wanted = match *take {
                 Take::Fixed(amount) => {
-                    let wanted = money_from_decimal(amount, currency).map_err(invalid)?;
                     if total.is_negative() {
-                        -wanted
+                        -amount
                     } else {
-                        wanted
+                        amount
                     }
                 }
                 _ => total.mul(share).map_err(crate::error::money)?,
@@ -1573,7 +1590,7 @@ fn evaluate(
             share: None,
             target: target.clone(),
             amount: *amount,
-            quantity: typed_quantity(line.id, *quantity, target, currency, denominations)?,
+            quantity: *quantity,
         });
     }
     let take = |evaluation: &mut Evaluation,
@@ -1596,14 +1613,13 @@ fn evaluate(
         let target_denomination = &denominations[target];
         let quantity =
             if record.denomination == *target_denomination && *target_denomination != currency {
-                Some((target_denomination.clone(), *quantity.amount()))
+                Some(quantity)
             } else {
                 if !quantity.is_zero() && record.denomination != currency {
                     evaluation.issues.push(Issue::QuantityNotCarried {
                         line_id,
                         account: target.to_vec(),
-                        currency: record.denomination.clone(),
-                        quantity: *quantity.amount(),
+                        quantity,
                     });
                 }
                 None
@@ -1611,10 +1627,10 @@ fn evaluate(
         evaluation.allocations.push(Allocation {
             line_id,
             source: Some(record.account.clone()),
-            source_amount: Some(*record.amount.amount()),
+            source_amount: Some(record.amount),
             share: Some(share),
             target: target.to_vec(),
-            amount: *amount.amount(),
+            amount,
             quantity,
         });
         Ok(())
@@ -1684,8 +1700,7 @@ fn evaluate(
                     continue;
                 }
                 Take::Fixed(amount) => {
-                    let wanted = money_from_decimal(amount, currency).map_err(invalid)?;
-                    wanted
+                    amount
                         .abs()
                         .amount()
                         .checked_div(*total.abs().amount())
@@ -1914,15 +1929,14 @@ fn evaluate(
         {
             evaluation.issues.push(Issue::UsedTwice {
                 account: record.account.clone(),
-                amount: -*amount.amount(),
+                amount: -amount,
                 line_ids: evaluation.takers[index].clone(),
             });
         } else if !amount.is_zero() || !quantity.is_zero() {
             evaluation.issues.push(Issue::LeftBehind {
                 account: record.account.clone(),
-                amount: *amount.amount(),
-                quantity: (!quantity.is_zero())
-                    .then(|| (record.denomination.clone(), *quantity.amount())),
+                amount,
+                quantity: (!quantity.is_zero()).then_some(quantity),
             });
         }
     }
@@ -1951,11 +1965,13 @@ async fn evaluate_live(
 async fn stored_allocations(
     tx: &mut Transaction<'_, Postgres>,
     transfer: &Transfer,
+    currency: &str,
 ) -> Result<Option<(Vec<Allocation>, jiff::Timestamp)>, Status> {
     let Some(source_id) = transfer.source_period_id else {
         return Ok(None);
     };
-    if load_period_context(tx, source_id).await?.status != PeriodStatus::Closed {
+    let source_period = load_period_context(tx, source_id).await?;
+    if source_period.status != PeriodStatus::Closed {
         return Ok(None);
     }
     let rows = sqlx::query(
@@ -1982,17 +1998,19 @@ async fn stored_allocations(
         allocations.push(Allocation {
             line_id: row.try_get("line_id").map_err(row_error)?,
             source: source.map(|path| path.split('/').map(str::to_string).collect()),
-            source_amount: stored_decimal::read_optional(row, "source_amount")
-                .map_err(row_error)?,
+            source_amount: stored_money::read_optional_money(
+                row,
+                "source_amount",
+                &source_period.currency,
+            )?,
             share: row
                 .try_get::<Option<String>, _>("share")
                 .map_err(row_error)?
                 .map(|share| common::decimal::parse_decimal_exact(&share).map_err(crate::error::data_loss))
                 .transpose()?,
             target: target.split('/').map(str::to_string).collect(),
-            amount: stored_decimal::read(row, "amount").map_err(row_error)?,
-            quantity: quantity
-                .map(|money| (money.currency().iso_alpha_code.to_owned(), *money.amount())),
+            amount: stored_money::read_money(row, "amount", currency)?,
+            quantity,
         });
     }
     Ok(stored_at.map(|at| (allocations, at)))
@@ -2011,14 +2029,14 @@ pub(super) async fn year_openings(
     tx: &mut Transaction<'_, Postgres>,
     period: &PeriodContext,
 ) -> Result<Option<YearOpenings>, Status> {
-    let transfers = load_transfers(tx, period.schema_id, &period.profile_name).await?;
+    let transfers = load_transfers(tx, period.schema_id, &period.profile_name, period).await?;
     if transfers.is_empty() {
         return Ok(None);
     }
     let denominations = load_account_denomination_currencies(tx, period).await?;
     let mut openings = YearOpenings::default();
     for transfer in &transfers {
-        let allocations = match stored_allocations(tx, transfer).await? {
+        let allocations = match stored_allocations(tx, transfer, &period.currency).await? {
             Some((allocations, _)) => allocations,
             None => {
                 evaluate_live(tx, transfer, period, &denominations)
@@ -2035,25 +2053,18 @@ pub(super) async fn year_openings(
                 Some(book) => *book,
                 None => zero_money(&period.currency)?,
             };
-            add(
-                &mut book,
-                money_from_decimal(allocation.amount, &period.currency)
-                    .map_err(crate::error::internal)?,
-            )?;
+            add(&mut book, allocation.amount)?;
             openings.book.insert(allocation.target.clone(), book);
-            if let Some((currency, quantity)) = allocation
+            if let Some(quantity) = allocation
                 .quantity
-                .filter(|(_, quantity)| !quantity.is_zero())
+                .filter(|quantity| !quantity.is_zero())
             {
-                let key = (allocation.target, currency);
+                let key = (allocation.target, quantity.currency().iso_alpha_code.to_owned());
                 let mut total = match openings.quantities.get(&key) {
                     Some(total) => *total,
                     None => zero_money(&key.1)?,
                 };
-                add(
-                    &mut total,
-                    money_from_decimal(quantity, &key.1).map_err(crate::error::internal)?,
-                )?;
+                add(&mut total, quantity)?;
                 openings.quantities.insert(key, total);
             }
         }
@@ -2067,7 +2078,7 @@ async fn refresh(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<(
     let Some(year) = profile_year(tx, schema_id).await? else {
         return Ok(());
     };
-    let transfers = load_transfers(tx, schema_id, &year.profile_name).await?;
+    let transfers = load_transfers(tx, schema_id, &year.profile_name, &year).await?;
     validate(tx, &year, &transfers).await?;
     store(tx, &year, &transfers).await
 }
@@ -2095,7 +2106,10 @@ async fn store(
         }
         let evaluation = evaluate_live(tx, transfer, year, &denominations).await?;
         for allocation in &evaluation.allocations {
-            let (quantity_currency, quantity) = allocation.quantity.clone().unzip();
+            let (quantity_currency, quantity) = allocation
+                .quantity
+                .map(|quantity| (quantity.currency().iso_alpha_code, *quantity.amount()))
+                .unzip();
             sqlx::query(
                 r#"INSERT INTO accounting_carry_forward_allocations (
                        schema_id, transfer_id, line_id, source_account, source_amount, share,
@@ -2106,10 +2120,10 @@ async fn store(
             .bind(transfer.id)
             .bind(allocation.line_id)
             .bind(allocation.source.as_ref().map(|path| path.join("/")))
-            .bind(allocation.source_amount)
+            .bind(allocation.source_amount.map(|amount| *amount.amount()))
             .bind(allocation.share.as_ref().map(|share| format_decimal(share)))
             .bind(allocation.target.join("/"))
-            .bind(allocation.amount)
+            .bind(*allocation.amount.amount())
             .bind(quantity)
             .bind(quantity_currency)
             .execute(&mut **tx)
@@ -2142,7 +2156,7 @@ pub(crate) async fn store_after_close(
             .execute(&mut **tx)
             .await
             .map_err(write_error)?;
-        let stored = match load_transfers(tx, schema_id, &year.profile_name).await {
+        let stored = match load_transfers(tx, schema_id, &year.profile_name, &year).await {
             Ok(transfers) => store(tx, &year, &transfers).await,
             Err(error) => Err(error),
         };
@@ -2262,7 +2276,10 @@ fn report_allocation(
     allocation: &Allocation,
 ) -> Result<CarryForwardAllocation, Status> {
     let (denomination_currency, quantity) = match &allocation.quantity {
-        Some((currency, quantity)) => (currency.clone(), format_decimal(&quantity)),
+        Some(quantity) => (
+            quantity.currency().iso_alpha_code.to_owned(),
+            format_decimal(quantity.amount()),
+        ),
         None => (String::new(), String::new()),
     };
     Ok(CarryForwardAllocation {
@@ -2282,7 +2299,7 @@ fn report_allocation(
             .unwrap_or_default(),
         source_amount: allocation
             .source_amount
-            .map(|amount| format_decimal(&amount))
+            .map(|amount| format_decimal(amount.amount()))
             .unwrap_or_default(),
         share: allocation
             .share
@@ -2290,17 +2307,13 @@ fn report_allocation(
             .map(|share| format_decimal(share))
             .unwrap_or_default(),
         target_account: path_text(&allocation.target)?,
-        amount: format_decimal(&allocation.amount),
+        amount: format_decimal(allocation.amount.amount()),
         denomination_currency,
         quantity,
     })
 }
 
-fn report_issue(
-    transfer_id: i64,
-    issue: &Issue,
-    currency: &str,
-) -> Result<CarryForwardIssue, Status> {
+fn report_issue(transfer_id: i64, issue: &Issue) -> Result<CarryForwardIssue, Status> {
     let mut report = CarryForwardIssue {
         transfer_id,
         ..Default::default()
@@ -2311,12 +2324,10 @@ fn report_issue(
             amount,
             quantity,
         } => {
-            report.amount = Some(common::iso_money::money_to_proto(
-                &common::iso_money::money_from_decimal(*amount, currency).map_err(Status::invalid_argument)?,
-            ));
-            if let Some((denomination, quantity)) = quantity {
-                report.denomination_currency = denomination.clone();
-                report.quantity = format_decimal(&quantity);
+            report.amount = Some(common::iso_money::money_to_proto(amount));
+            if let Some(quantity) = quantity {
+                report.denomination_currency = quantity.currency().iso_alpha_code.to_owned();
+                report.quantity = format_decimal(quantity.amount());
             }
             (CarryForwardIssueKind::LeftBehind, Some(account))
         }
@@ -2325,9 +2336,7 @@ fn report_issue(
             amount,
             line_ids,
         } => {
-            report.amount = Some(common::iso_money::money_to_proto(
-                &common::iso_money::money_from_decimal(*amount, currency).map_err(Status::invalid_argument)?,
-            ));
+            report.amount = Some(common::iso_money::money_to_proto(amount));
             report.line_ids = line_ids.clone();
             (CarryForwardIssueKind::UsedTwice, Some(account))
         }
@@ -2342,12 +2351,11 @@ fn report_issue(
         Issue::QuantityNotCarried {
             line_id,
             account,
-            currency,
             quantity,
         } => {
             report.line_ids = vec![*line_id];
-            report.denomination_currency = currency.clone();
-            report.quantity = format_decimal(&quantity);
+            report.denomination_currency = quantity.currency().iso_alpha_code.to_owned();
+            report.quantity = format_decimal(quantity.amount());
             (CarryForwardIssueKind::QuantityNotCarried, Some(account))
         }
         Issue::FixedFromZero { line_id } => {
@@ -2403,7 +2411,7 @@ async fn carry_forward_report(
     tx: &mut Transaction<'_, Postgres>,
     year: &PeriodContext,
 ) -> Result<ListCarryForwardResponse, Status> {
-    let transfers = load_transfers(tx, year.schema_id, &year.profile_name).await?;
+    let transfers = load_transfers(tx, year.schema_id, &year.profile_name, year).await?;
     let denominations = load_account_denomination_currencies(tx, year).await?;
     let mut response = ListCarryForwardResponse {
         target_period_id: year.id,
@@ -2417,17 +2425,13 @@ async fn carry_forward_report(
             None => None,
         };
         let live = evaluate_live(tx, transfer, year, &denominations).await?;
-        let stored = stored_allocations(tx, transfer).await?;
+        let stored = stored_allocations(tx, transfer, &year.currency).await?;
         let allocations = stored
             .as_ref()
             .map(|(allocations, _)| allocations)
             .unwrap_or(&live.allocations);
         for allocation in allocations {
-            add(
-                &mut total,
-                money_from_decimal(allocation.amount, &year.currency)
-                    .map_err(crate::error::internal)?,
-            )?;
+            add(&mut total, allocation.amount)?;
             response
                 .allocations
                 .push(report_allocation(transfer, allocation)?);
@@ -2435,7 +2439,7 @@ async fn carry_forward_report(
         for issue in &live.issues {
             response
                 .issues
-                .push(report_issue(transfer.id, issue, &year.currency)?);
+                .push(report_issue(transfer.id, issue)?);
         }
         response.sources.push(CarryForwardSource {
             transfer_id: transfer.id,
@@ -2504,19 +2508,19 @@ mod tests {
             .collect()
     }
 
-    fn d(value: i64) -> Decimal {
-        Decimal::from(value)
+    fn d(value: i64) -> IsoMoney {
+        money_from_decimal(Decimal::from(value), "EUR").unwrap()
     }
 
-    fn cents(value: i64) -> Decimal {
-        Decimal::new(value, 2)
+    fn cents(value: i64) -> IsoMoney {
+        money_from_decimal(Decimal::new(value, 2), "EUR").unwrap()
     }
 
     fn record(account: &[&str], amount: i64) -> Record {
         Record {
             account: path(account),
-            amount: money_from_decimal(d(amount), "EUR").unwrap(),
-            converted: money_from_decimal(d(amount), "EUR").unwrap(),
+            amount: d(amount),
+            converted: d(amount),
             denomination: "EUR".into(),
             quantity: money_from_decimal(Decimal::ZERO, "EUR").unwrap(),
             class: None,
@@ -2584,7 +2588,8 @@ mod tests {
             label: None,
             body: Body::Typed {
                 amount: d(amount),
-                quantity: quantity.map(d),
+                quantity: quantity
+                    .map(|quantity| money_from_decimal(Decimal::from(quantity), "CZK").unwrap()),
                 target: path(target),
             },
         }
@@ -2597,7 +2602,7 @@ mod tests {
             .collect()
     }
 
-    fn landed(evaluation: &Evaluation) -> Vec<(i64, Vec<String>, Decimal)> {
+    fn landed(evaluation: &Evaluation) -> Vec<(i64, Vec<String>, IsoMoney)> {
         evaluation
             .allocations
             .iter()
@@ -2658,7 +2663,7 @@ mod tests {
                 2,
                 vec![under(&["311"])],
                 GroupBy::Total,
-                Take::Percent(d(33)),
+                Take::Percent(Decimal::from(33)),
                 When::Any,
                 Target::Fixed(path(&["311", "02"])),
             ),
@@ -2693,7 +2698,7 @@ mod tests {
                 1,
                 vec![under(&["311"])],
                 GroupBy::Total,
-                Take::Percent(d(50)),
+                Take::Percent(Decimal::from(50)),
                 When::Any,
                 Target::Fixed(path(&["315"])),
             ),
@@ -2701,13 +2706,13 @@ mod tests {
                 2,
                 vec![under(&["311"])],
                 GroupBy::Total,
-                Take::Percent(d(50)),
+                Take::Percent(Decimal::from(50)),
                 When::Any,
                 Target::Fixed(path(&["316"])),
             ),
         ];
         for sign in [Decimal::ONE, Decimal::NEGATIVE_ONE] {
-            let money = money_from_decimal(cents(3) * sign, "EUR").unwrap();
+            let money = cents(3).mul(sign).unwrap();
             let source = Record {
                 amount: money,
                 converted: money,
@@ -2722,7 +2727,7 @@ mod tests {
                     .iter()
                     .map(|allocation| allocation.amount)
                     .collect::<Vec<_>>(),
-                native.iter().map(|part| *part.amount()).collect::<Vec<_>>()
+                native
             );
             assert!(evaluation.issues.is_empty());
         }
@@ -2748,7 +2753,7 @@ mod tests {
                 Target::Same,
             ),
         ];
-        let cent = money_from_decimal(cents(1), "EUR").unwrap();
+        let cent = cents(1);
         let sources = ["01", "02"]
             .into_iter()
             .map(|leaf| Record {
@@ -2770,7 +2775,8 @@ mod tests {
                 .iter()
                 .filter(|allocation| allocation.line_id == 1)
                 .map(|allocation| allocation.amount)
-                .sum::<Decimal>(),
+                .try_fold(zero_money("EUR").unwrap(), |total, amount| total.add(amount))
+                .unwrap(),
             cents(1)
         );
         assert!(evaluation.issues.is_empty());
@@ -2783,7 +2789,7 @@ mod tests {
                 1,
                 vec![under(&["311"])],
                 GroupBy::Total,
-                Take::Percent(d(50)),
+                Take::Percent(Decimal::from(50)),
                 When::Any,
                 Target::Fixed(path(&["315"])),
             ),
@@ -2791,13 +2797,13 @@ mod tests {
                 2,
                 vec![under(&["311"])],
                 GroupBy::Total,
-                Take::Percent(d(50)),
+                Take::Percent(Decimal::from(50)),
                 When::Any,
                 Target::Fixed(path(&["316"])),
             ),
         ];
         for sign in [Decimal::ONE, Decimal::NEGATIVE_ONE] {
-            let cent = money_from_decimal(cents(1) * sign, "EUR").unwrap();
+            let cent = cents(1).mul(sign).unwrap();
             let sources = ["01", "02", "03"]
                 .into_iter()
                 .map(|leaf| Record {
@@ -2807,7 +2813,7 @@ mod tests {
                 })
                 .collect();
             let evaluation = evaluate(&lines, sources, "EUR", &eur(&[&["315"], &["316"]])).unwrap();
-            let native = cent.mul(d(3)).unwrap().allocate(vec![1, 1]).unwrap();
+            let native = cent.mul(Decimal::from(3)).unwrap().allocate(vec![1, 1]).unwrap();
             for (line_id, wanted) in [1, 2].into_iter().zip(native) {
                 assert_eq!(
                     evaluation
@@ -2815,8 +2821,9 @@ mod tests {
                         .iter()
                         .filter(|allocation| allocation.line_id == line_id)
                         .map(|allocation| allocation.amount)
-                        .sum::<Decimal>(),
-                    *wanted.amount()
+                        .try_fold(zero_money("EUR").unwrap(), |total, amount| total.add(amount))
+                        .unwrap(),
+                    wanted
                 );
             }
             assert!(evaluation.issues.is_empty());
@@ -2843,14 +2850,14 @@ mod tests {
                 Target::Fixed(path(&["316"])),
             ),
         ];
-        let cent = money_from_decimal(cents(1), "EUR").unwrap();
+        let cent = cents(1);
         let sources = ["01", "02"]
             .into_iter()
             .map(|leaf| Record {
                 amount: cent,
                 converted: cent,
                 denomination: "CZK".into(),
-                quantity: money_from_decimal(d(100), "CZK").unwrap(),
+                quantity: money_from_decimal(Decimal::from(100), "CZK").unwrap(),
                 ..record(&["311", leaf], 0)
             })
             .collect();
@@ -2869,15 +2876,17 @@ mod tests {
                 allocations
                     .iter()
                     .map(|allocation| allocation.amount)
-                    .sum::<Decimal>(),
+                    .try_fold(zero_money("EUR").unwrap(), |total, amount| total.add(amount))
+                    .unwrap(),
                 cents(1)
             );
             assert_eq!(
                 allocations
                     .iter()
-                    .map(|allocation| allocation.quantity.as_ref().unwrap().1)
-                    .sum::<Decimal>(),
-                d(100)
+                    .map(|allocation| allocation.quantity.unwrap())
+                    .try_fold(zero_money("CZK").unwrap(), |total, amount| total.add(amount))
+                    .unwrap(),
+                money_from_decimal(Decimal::from(100), "CZK").unwrap()
             );
         }
         assert!(evaluation.issues.is_empty());
@@ -2898,7 +2907,7 @@ mod tests {
                 2,
                 vec![under(&["311"])],
                 GroupBy::Total,
-                Take::Percent(d(25)),
+                Take::Percent(Decimal::from(25)),
                 When::Any,
                 Target::Fixed(path(&["316"])),
             ),
@@ -2911,7 +2920,7 @@ mod tests {
                 Target::Fixed(path(&["317"])),
             ),
         ];
-        let money = money_from_decimal(cents(3), "EUR").unwrap();
+        let money = cents(3);
         let source = Record {
             amount: money,
             converted: money,
@@ -2942,7 +2951,7 @@ mod tests {
                 1,
                 vec![under(&["311"])],
                 GroupBy::Total,
-                Take::Percent(d(50)),
+                Take::Percent(Decimal::from(50)),
                 When::Any,
                 Target::Fixed(path(&["315"])),
             ),
@@ -2950,7 +2959,7 @@ mod tests {
                 2,
                 vec![under(&["311"])],
                 GroupBy::Total,
-                Take::Percent(d(50)),
+                Take::Percent(Decimal::from(50)),
                 When::Any,
                 Target::Fixed(path(&["316"])),
             ),
@@ -2964,10 +2973,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             evaluation.taken,
-            vec![
-                money_from_decimal(d(100), "EUR").unwrap(),
-                money_from_decimal(d(-100), "EUR").unwrap()
-            ]
+            vec![d(100), d(-100)]
         );
         assert!(evaluation.issues.is_empty());
     }
@@ -3315,7 +3321,7 @@ mod tests {
         let mut source = SourceData::empty("CZK");
         source.direct.insert(
             path(&["211"]),
-            money_from_decimal(d(251_000), "CZK").unwrap(),
+            money_from_decimal(Decimal::from(251_000), "CZK").unwrap(),
         );
         let read_records = records(&source, Some(Decimal::new(251, 1)), "EUR").unwrap();
 
@@ -3331,13 +3337,17 @@ mod tests {
             landed(&evaluation),
             vec![(2, path(&["411"]), d(5)), (1, path(&["211"]), d(10_000))]
         );
+        assert_eq!(
+            evaluation.allocations[1].source_amount,
+            Some(money_from_decimal(Decimal::from(251_000), "CZK").unwrap())
+        );
     }
 
     #[test]
     fn foreign_quantities_follow_the_share_and_land_only_on_their_currency() {
         let foreign = Record {
             denomination: "CZK".into(),
-            quantity: money_from_decimal(d(25_000), "CZK").unwrap(),
+            quantity: money_from_decimal(Decimal::from(25_000), "CZK").unwrap(),
             ..record(&["221"], 1000)
         };
         let lines = [
@@ -3345,7 +3355,7 @@ mod tests {
                 1,
                 vec![under(&["221"])],
                 GroupBy::Total,
-                Take::Percent(d(40)),
+                Take::Percent(Decimal::from(40)),
                 When::Any,
                 Target::Fixed(path(&["221", "01"])),
             ),
@@ -3371,15 +3381,14 @@ mod tests {
                 .iter()
                 .map(|allocation| allocation.quantity.clone())
                 .collect::<Vec<_>>(),
-            vec![Some(("CZK".to_string(), d(10_000))), None]
+            vec![Some(money_from_decimal(Decimal::from(10_000), "CZK").unwrap()), None]
         );
         assert_eq!(
             evaluation.issues,
             vec![Issue::QuantityNotCarried {
                 line_id: 2,
                 account: path(&["221", "02"]),
-                currency: "CZK".into(),
-                quantity: d(15_000),
+                quantity: money_from_decimal(Decimal::from(15_000), "CZK").unwrap(),
             }]
         );
     }
@@ -3400,17 +3409,57 @@ mod tests {
 
         assert_eq!(
             accepted.allocations[0].quantity,
-            Some(("CZK".to_string(), d(25_000)))
+            Some(money_from_decimal(Decimal::from(25_000), "CZK").unwrap())
         );
-        for refused in [
-            typed(1, 1000, Some(500), &["211"]),
-            typed(1, 1000, None, &["221", "01"]),
+        for (quantity, target) in [
+            (Some(Decimal::from(500)), &["211"][..]),
+            (None, &["221", "01"][..]),
         ] {
-            let error = evaluate(&[refused], Vec::new(), "EUR", &kept_in)
-                .err()
-                .unwrap();
+            let refused = LineRow {
+                kind: "manual".into(),
+                group_by: "total".into(),
+                take_quantity: quantity,
+                ..row("fixed", Some(Decimal::from(1000)), "fixed", Some(target), None)
+            };
+            let error = parse_line(refused, Vec::new(), "EUR", &kept_in).unwrap_err();
             assert_eq!(error.code(), tonic::Code::InvalidArgument);
         }
+    }
+
+    #[test]
+    fn typed_amounts_finer_than_their_currency_are_refused() {
+        let kept_in = BTreeMap::from([
+            (path(&["211"]), "EUR".to_string()),
+            (path(&["221", "01"]), "JPY".to_string()),
+        ]);
+        let manual = |amount, quantity, target: &[&str]| LineRow {
+            kind: "manual".into(),
+            group_by: "total".into(),
+            take_quantity: quantity,
+            ..row("fixed", Some(amount), "fixed", Some(target), None)
+        };
+        for (row, conditions) in [
+            (manual(Decimal::new(10_005, 3), None, &["211"]), Vec::new()),
+            (
+                manual(Decimal::from(10), Some(Decimal::new(15, 1)), &["221", "01"]),
+                Vec::new(),
+            ),
+            (
+                row("fixed", Some(Decimal::new(1, 3)), "fixed", Some(&["211"]), None),
+                vec![under(&["311"])],
+            ),
+        ] {
+            let error = parse_line(row, conditions, "EUR", &kept_in).unwrap_err();
+            assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        }
+        assert!(
+            parse_line(manual(Decimal::from(10), None, &["211"]), Vec::new(), "EUR", &kept_in)
+                .is_ok()
+        );
+    }
+
+    fn parse(row: LineRow, conditions: Vec<Condition>) -> Result<Line, Status> {
+        parse_line(row, conditions, "EUR", &eur(&[&["411"]]))
     }
 
     fn row(
@@ -3439,10 +3488,10 @@ mod tests {
     fn deleting_fixed_query_conditions_does_not_create_a_manual_amount() {
         let query_row = || LineRow {
             group_by: "total".into(),
-            ..row("fixed", Some(d(600)), "fixed", Some(&["411"]), None)
+            ..row("fixed", Some(Decimal::from(600)), "fixed", Some(&["411"]), None)
         };
-        let selected = parse_line(query_row(), vec![under(&["311"])]).unwrap();
-        let cleared = parse_line(query_row(), Vec::new()).unwrap();
+        let selected = parse(query_row(), vec![under(&["311"])]).unwrap();
+        let cleared = parse(query_row(), Vec::new()).unwrap();
         let targets = eur(&[&["411"]]);
 
         let selected =
@@ -3468,40 +3517,44 @@ mod tests {
     #[test]
     fn lines_and_conditions_are_parsed_strictly() {
         let conditions = || vec![under(&["311"])];
-        assert!(parse_line(row("all", None, "same", None, None), conditions()).is_ok());
+        assert!(parse(row("all", None, "same", None, None), conditions()).is_ok());
         assert!(
-            parse_line(
+            parse(
                 row("rewrite", None, "rewrite", Some(&["315"]), Some("311")),
                 conditions()
             )
             .is_err()
         );
         assert!(
-            parse_line(
+            parse(
                 row("all", None, "rewrite", Some(&["315"]), Some("311")),
                 conditions()
             )
             .is_ok()
         );
         assert!(
-            parse_line(
+            parse(
                 row("all", None, "rewrite", Some(&["315"]), None),
                 conditions()
             )
             .is_err()
         );
-        assert!(parse_line(row("all", None, "same", Some(&["311"]), None), conditions()).is_err());
-        assert!(parse_line(row("all", Some(d(1)), "same", None, None), conditions()).is_err());
+        assert!(parse(row("all", None, "same", Some(&["311"]), None), conditions()).is_err());
         assert!(
-            parse_line(
-                row("percent", Some(d(101)), "same", None, None),
+            parse(row("all", Some(Decimal::from(1)), "same", None, None), conditions()).is_err()
+        );
+        assert!(
+            parse(
+                row("percent", Some(Decimal::from(101)), "same", None, None),
                 conditions()
             )
             .is_err()
         );
-        assert!(parse_line(row("fixed", Some(d(-5)), "same", None, None), conditions()).is_err());
         assert!(
-            parse_line(
+            parse(row("fixed", Some(Decimal::from(-5)), "same", None, None), conditions()).is_err()
+        );
+        assert!(
+            parse(
                 LineRow {
                     group_by: "total".into(),
                     ..row("all", None, "same", None, None)
@@ -3511,7 +3564,7 @@ mod tests {
             .is_err()
         );
         assert!(
-            parse_line(
+            parse(
                 LineRow {
                     kind: "steel".into(),
                     ..row("all", None, "same", None, None)
@@ -3524,10 +3577,10 @@ mod tests {
         let typed_row = || LineRow {
             kind: "manual".into(),
             group_by: "total".into(),
-            ..row("fixed", Some(d(-1500)), "fixed", Some(&["411"]), None)
+            ..row("fixed", Some(Decimal::from(-1500)), "fixed", Some(&["411"]), None)
         };
         assert_eq!(
-            parse_line(typed_row(), Vec::new()).unwrap().body,
+            parse(typed_row(), Vec::new()).unwrap().body,
             Body::Typed {
                 amount: d(-1500),
                 quantity: None,
@@ -3535,7 +3588,7 @@ mod tests {
             }
         );
         assert!(
-            parse_line(
+            parse(
                 LineRow {
                     take: "all".into(),
                     ..typed_row()
@@ -3544,9 +3597,9 @@ mod tests {
             )
             .is_err()
         );
-        assert!(parse_line(typed_row(), conditions()).is_err());
+        assert!(parse(typed_row(), conditions()).is_err());
         assert!(
-            parse_line(
+            parse(
                 LineRow {
                     take_amount: None,
                     ..typed_row()
@@ -3556,7 +3609,7 @@ mod tests {
             .is_err()
         );
         assert!(
-            parse_line(
+            parse(
                 LineRow {
                     group_by: "account".into(),
                     ..typed_row()
@@ -3566,7 +3619,7 @@ mod tests {
             .is_err()
         );
         assert!(
-            parse_line(
+            parse(
                 LineRow {
                     when: "negative".into(),
                     ..typed_row()
@@ -3576,7 +3629,7 @@ mod tests {
             .is_err()
         );
         assert!(
-            parse_line(
+            parse(
                 LineRow {
                     target_mode: "same".into(),
                     target_account: None,
@@ -3587,9 +3640,9 @@ mod tests {
             .is_err()
         );
         assert!(
-            parse_line(
+            parse(
                 LineRow {
-                    take_quantity: Some(d(1)),
+                    take_quantity: Some(Decimal::from(1)),
                     ..typed_row()
                 },
                 conditions()

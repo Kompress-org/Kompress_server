@@ -1,3 +1,4 @@
+use crate::quantity_ledger::QuantityAmount;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -47,7 +48,7 @@ async fn setup_adoption(pool: &PgPool, mode: OpeningMode, quantity: Decimal) -> 
                 name: "managed_stock".into(),
                 quantity_type: QuantityType::Decimal,
                 unit: "kg".into(),
-                change: QuantityChange::Add(quantity),
+                change: QuantityChange::Add(QuantityAmount::Quantity(quantity)),
             },
         )
         .await
@@ -694,7 +695,7 @@ async fn opening_adoption_activates_value_without_duplicating_existing_stock(poo
             .await
             .unwrap()
             .balance,
-        dec!(10)
+        QuantityAmount::Quantity(dec!(10))
     );
 }
 
