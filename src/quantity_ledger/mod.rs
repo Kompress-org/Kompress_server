@@ -1,4 +1,6 @@
 mod contribution;
+#[cfg(test)]
+mod legacy_oracle;
 pub(crate) mod ledger;
 mod model;
 mod provisioning;

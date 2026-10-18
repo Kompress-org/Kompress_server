@@ -694,17 +694,12 @@ async fn post_account_change(
     if amount.is_zero() {
         return Ok(());
     }
-    let change = if amount.is_positive() {
-        MoneyChange::Add(amount)
-    } else {
-        MoneyChange::Subtract(-amount)
-    };
     let balance = post_money_entry_in_transaction(
         tx,
         MoneyEntry {
             profile_name: accounts.profile_name().to_string(),
             name: format!("accounts:{account_id}:{column}"),
-            change,
+            change: MoneyChange::from_signed(amount),
         },
     )
     .await?

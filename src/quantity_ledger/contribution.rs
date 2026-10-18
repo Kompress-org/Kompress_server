@@ -603,28 +603,18 @@ async fn apply_delta(
     );
     let balance = match delta {
         Contribution::Money(amount) => {
-            let change = if amount.is_positive() {
-                MoneyChange::Add(amount)
-            } else {
-                MoneyChange::Subtract(-amount)
-            };
             let entry = post_money_entry_in_transaction(
                 tx,
                 MoneyEntry {
                     profile_name: profile_name.to_string(),
                     name,
-                    change,
+                    change: MoneyChange::from_signed(amount),
                 },
             )
             .await?;
             *entry.balance.amount()
         }
         Contribution::Quantity { kind, unit, amount } => {
-            let change = if amount > Decimal::ZERO {
-                QuantityChange::Add(amount)
-            } else {
-                QuantityChange::Subtract(-amount)
-            };
             post_quantity_entry_in_transaction(
                 tx,
                 QuantityEntry {
@@ -632,7 +622,7 @@ async fn apply_delta(
                     name,
                     kind,
                     unit,
-                    change,
+                    change: QuantityChange::from_signed(amount),
                 },
             )
             .await?
@@ -714,94 +704,5 @@ fn internal_row_error(error: sqlx::Error) -> Status {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::column_types::money::money_from_decimal;
-    use rust_decimal_macros::dec;
-
-    fn column(field_type: &str) -> ColumnDefinition {
-        ColumnDefinition {
-            name: "stock".to_string(),
-            field_type: field_type.to_string(),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn script_boundary_selects_one_typed_ledger() {
-        let money = money_from_decimal(dec!(2.50), "EUR").unwrap();
-        for field_type in ["int", "bigint", "numeric"] {
-            assert!(
-                quantity_metadata(
-                    &column(field_type),
-                    None,
-                    ScriptLedgerAmount::Money(money),
-                )
-                .is_err()
-            );
-            let contribution = quantity_metadata(
-                &column(field_type),
-                None,
-                ScriptLedgerAmount::Quantity(dec!(2)),
-            )
-            .unwrap();
-            assert!(matches!(
-                contribution,
-                Contribution::Quantity { amount, .. } if amount == dec!(2)
-            ));
-        }
-        let contribution = quantity_metadata(
-            &column("money"),
-            Some("EUR"),
-            ScriptLedgerAmount::Money(money),
-        )
-        .unwrap();
-        assert!(matches!(contribution, Contribution::Money(value) if value == money));
-        for currency in [None, Some("USD"), Some("kg")] {
-            assert!(
-                quantity_metadata(
-                    &column("money"),
-                    currency,
-                    ScriptLedgerAmount::Money(money),
-                )
-                .is_err()
-            );
-        }
-        assert!(
-            quantity_metadata(
-                &column("money"),
-                Some("EUR"),
-                ScriptLedgerAmount::Quantity(dec!(2)),
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn contribution_deltas_keep_typed_arithmetic() {
-        let money = money_from_decimal(dec!(2.50), "EUR").unwrap();
-        let contribution = Contribution::Money(money);
-        assert!(matches!(contribution.negate(), Contribution::Money(value) if value == -money));
-        assert!(contribution.subtract(&contribution).unwrap().is_zero());
-        let quantity = Contribution::Quantity {
-            kind: QuantityKind::Decimal,
-            unit: "unit".to_string(),
-            amount: dec!(2.50),
-        };
-        assert!(quantity.subtract(&quantity).unwrap().is_zero());
-        assert!(quantity.subtract(&contribution).is_err());
-        let other_currency = Contribution::Money(money_from_decimal(dec!(2.50), "USD").unwrap());
-        assert!(contribution.subtract(&other_currency).is_err());
-        let large = Contribution::Quantity {
-            kind: QuantityKind::Decimal,
-            unit: "unit".to_string(),
-            amount: dec!(792281625142643375935439503.35),
-        };
-        let small = Contribution::Quantity {
-            kind: QuantityKind::Decimal,
-            unit: "unit".to_string(),
-            amount: dec!(-0.01),
-        };
-        assert!(large.subtract(&small).is_err());
-    }
-}
+#[path = "contribution_tests.rs"]
+mod tests;

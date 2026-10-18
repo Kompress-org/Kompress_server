@@ -72,6 +72,16 @@ impl QuantityChange {
             Self::Add(amount) | Self::Subtract(amount) => amount,
         }
     }
+
+    /// The change that moves a balance by `delta`. Callers skip a zero delta:
+    /// it would become `Subtract(0)`, which posting refuses.
+    pub(crate) fn from_signed(delta: Decimal) -> Self {
+        if delta > Decimal::ZERO {
+            Self::Add(delta)
+        } else {
+            Self::Subtract(-delta)
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +94,16 @@ impl MoneyChange {
     pub fn amount(self) -> IsoMoney {
         match self {
             Self::Add(amount) | Self::Subtract(amount) => amount,
+        }
+    }
+
+    /// The change that moves a balance by `delta`. Callers skip a zero delta:
+    /// it would become `Subtract(0)`, which posting refuses.
+    pub(crate) fn from_signed(delta: IsoMoney) -> Self {
+        if delta.is_positive() {
+            Self::Add(delta)
+        } else {
+            Self::Subtract(-delta)
         }
     }
 }

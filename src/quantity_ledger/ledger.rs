@@ -292,10 +292,7 @@ async fn post_in_transaction<A: LedgerValue>(
         entry.change.amount().zero()
     };
 
-    let (subtract, add, balance) = match entry.change {
-        LedgerChange::Add(amount) => (None, Some(amount), previous_balance.plus(amount)?),
-        LedgerChange::Subtract(amount) => (Some(amount), None, previous_balance.minus(amount)?),
-    };
+    let (subtract, add, balance) = apply_change(previous_balance, entry.change)?;
 
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO {} (name, quantity_type, unit, subtracted_amount, added_amount, balance, schema_id)
@@ -314,6 +311,18 @@ async fn post_in_transaction<A: LedgerValue>(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to post quantity entry: {error}")))?;
     entry_from_row::<A>(relation.profile_name(), &row)
+}
+
+/// What a posting writes: the subtracted amount, the added amount and the new
+/// balance.
+fn apply_change<A: LedgerValue>(
+    previous: A,
+    change: LedgerChange<A>,
+) -> Result<(Option<A>, Option<A>, A), Status> {
+    match change {
+        LedgerChange::Add(amount) => Ok((None, Some(amount), previous.plus(amount)?)),
+        LedgerChange::Subtract(amount) => Ok((Some(amount), None, previous.minus(amount)?)),
+    }
 }
 
 pub(crate) fn exact_quantity_add(left: Decimal, right: Decimal) -> Option<Decimal> {
@@ -461,6 +470,10 @@ fn entry_from_row<A: LedgerValue>(
     };
     Ok(entry)
 }
+
+#[cfg(test)]
+#[path = "ledger_parity_tests.rs"]
+mod parity_tests;
 
 #[cfg(test)]
 mod tests {
