@@ -3,13 +3,12 @@ use std::collections::{HashMap, HashSet};
 
 use common::proto::komp_ac::bank_reconciliation as api;
 use prost::Message;
-use rust_decimal::Decimal;
 use sqlx::{PgConnection, Row};
 use tonic::Status;
 use uuid::Uuid;
 
 use super::{bindings, matching, model, storage};
-use crate::column_types::money::format_decimal;
+use crate::column_types::money::{IsoMoney, format_decimal};
 
 pub(super) async fn run(
     connection: &mut PgConnection,
@@ -50,7 +49,7 @@ pub(super) async fn run(
             if record.date < binding.ledger_start_date || record.date > input.through_date {
                 continue;
             }
-            if record.currency != binding.currency {
+            if record.currency() != binding.currency {
                 return Err(crate::i18n::status(
                     tonic::Code::FailedPrecondition,
                     "server-eeb690d8e362",
@@ -68,12 +67,12 @@ pub(super) async fn run(
     let mut fingerprint = binding.encode_to_vec();
     for record in &ledger {
         fingerprint.extend(record.reference.encode_to_vec());
-        fingerprint.extend(format_decimal(&record.amount).as_bytes());
+        fingerprint.extend(format_decimal(record.amount.amount()).as_bytes());
         fingerprint.extend(record.date.as_bytes());
     }
     let rows = sqlx::query("SELECT id, statement, issues FROM bank_statements WHERE schema_id = $1 AND binding_id = $2 AND from_date >= $3 AND to_date <= $4 ORDER BY from_date, to_date, id")
         .bind(schema).bind(model::id(&binding.id)?).bind(start.to_sqlx()).bind(end.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
-    let opening = model::decimal(&binding.ledger_opening_balance)?;
+    let opening = model::money(&binding.ledger_opening_balance, &binding.currency)?;
     let closing = model::sum(
         &binding.currency,
         std::iter::once(opening).chain(ledger.iter().map(|record| record.amount)),
@@ -81,13 +80,13 @@ pub(super) async fn run(
     let mut report = api::Reconciliation {
         binding_id: binding.id.clone(),
         through_date: input.through_date.clone(),
-        ledger_opening_balance: format_decimal(&opening),
-        ledger_closing_balance: format_decimal(&closing),
+        ledger_opening_balance: format_decimal(opening.amount()),
+        ledger_closing_balance: format_decimal(closing.amount()),
         created_at: storage::timestamp(connection).await?,
         ..Default::default()
     };
     let mut coverage = model::Coverage::new(start);
-    let mut covered_ledger = HashMap::<(String, String), Decimal>::new();
+    let mut covered_ledger = HashMap::<(String, String), IsoMoney>::new();
     let mut seen_entries = HashSet::new();
     for row in rows {
         let statement: api::Statement = storage::decode(
@@ -149,12 +148,9 @@ pub(super) async fn run(
                     .map(|record| record.amount),
             ),
         )?;
-        if !model::money(
-            model::decimal(&statement.opening_balance)?,
-            &binding.currency,
-        )?
-        .eq(&model::money(ledger_opening, &binding.currency)?)
-        .map_err(Status::out_of_range)?
+        if !model::money(&statement.opening_balance, &binding.currency)?
+            .eq(&ledger_opening)
+            .map_err(Status::out_of_range)?
         {
             report.issues.push(model::issue(
                 api::IssueKind::BalanceDifference,
@@ -163,18 +159,15 @@ pub(super) async fn run(
                     &[
                         ("reference", statement.bank_reference.clone()),
                         ("bank", statement.opening_balance.clone()),
-                        ("ledger", format_decimal(&ledger_opening)),
+                        ("ledger", format_decimal(ledger_opening.amount())),
                     ],
                 ),
                 true,
             ));
         }
-        if !model::money(
-            model::decimal(&statement.closing_balance)?,
-            &binding.currency,
-        )?
-        .eq(&model::money(ledger_closing, &binding.currency)?)
-        .map_err(Status::out_of_range)?
+        if !model::money(&statement.closing_balance, &binding.currency)?
+            .eq(&ledger_closing)
+            .map_err(Status::out_of_range)?
         {
             report.issues.push(model::issue(
                 api::IssueKind::BalanceDifference,
@@ -183,7 +176,7 @@ pub(super) async fn run(
                     &[
                         ("reference", statement.bank_reference.clone()),
                         ("bank", statement.closing_balance.clone()),
-                        ("ledger", format_decimal(&ledger_closing)),
+                        ("ledger", format_decimal(ledger_closing.amount())),
                     ],
                 ),
                 true,
@@ -202,7 +195,7 @@ pub(super) async fn run(
         .fetch_all(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
-        let mut statement_ledger = HashMap::<(String, String), Decimal>::new();
+        let mut statement_ledger = HashMap::<(String, String), IsoMoney>::new();
         for entry_id in entry_ids {
             let (_, mut entry) = storage::entry(connection, schema, &entry_id.to_string()).await?;
             let matches = storage::matches(connection, schema, entry_id).await?;
@@ -252,12 +245,13 @@ pub(super) async fn run(
                         crate::i18n::status(tonic::Code::DataLoss, "server-ae0f8bb7b39b")
                     })?;
                     let key = (reference.table_id.clone(), reference.row_id.clone());
-                    let amount = model::decimal(&allocation.amount)?;
-                    let current = statement_ledger.entry(key.clone()).or_default();
-                    *current = model::sum(&binding.currency, [*current, amount])?;
+                    let amount = model::money(&allocation.amount, &binding.currency)?;
+                    let zero = model::zero(&binding.currency)?;
+                    let current = statement_ledger.entry(key.clone()).or_insert(zero);
+                    *current = model::add(*current, amount)?;
                     if first_seen {
-                        let current = covered_ledger.entry(key).or_default();
-                        *current = model::sum(&binding.currency, [*current, amount])?;
+                        let current = covered_ledger.entry(key).or_insert(zero);
+                        *current = model::add(*current, amount)?;
                     }
                     if !ledger.iter().any(|record| {
                         record.reference.table_id == reference.table_id
@@ -282,15 +276,14 @@ pub(super) async fn run(
             .iter()
             .filter(|record| record.date >= statement.from_date && record.date <= statement.to_date)
         {
-            let amount = statement_ledger
-                .get(&(
-                    record.reference.table_id.clone(),
-                    record.reference.row_id.clone(),
-                ))
-                .copied()
-                .unwrap_or_default();
-            let record_amount = model::money(record.amount, &record.currency)?.abs();
-            let allocated = model::money(amount, &record.currency)?;
+            let allocated = match statement_ledger.get(&(
+                record.reference.table_id.clone(),
+                record.reference.row_id.clone(),
+            )) {
+                Some(allocated) => *allocated,
+                None => model::zero(record.currency())?,
+            };
+            let record_amount = record.amount.abs();
             if !allocated.eq(&record_amount).map_err(Status::out_of_range)? {
                 let kind = if allocated.is_zero() {
                     api::IssueKind::MissingBank
@@ -306,7 +299,7 @@ pub(super) async fn run(
                             &[
                                 ("id", record.reference.row_id.clone()),
                                 ("record", format_decimal(record_amount.amount())),
-                                ("allocated", format_decimal(&amount)),
+                                ("allocated", format_decimal(allocated.amount())),
                             ],
                         ),
                         true,

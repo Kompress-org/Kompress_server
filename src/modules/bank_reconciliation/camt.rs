@@ -2,11 +2,10 @@ use std::collections::HashMap;
 
 use common::proto::komp_ac::bank_reconciliation as api;
 use quick_xml::{NsReader, escape::resolve_xml_entity, events::Event, name::ResolveResult};
-use rust_decimal::Decimal;
 use tonic::Status;
 
 use super::model;
-use crate::column_types::money::format_decimal;
+use crate::column_types::money::{IsoMoney, format_decimal};
 
 pub(super) const PARSER_VERSION: &str = "camt053-v1";
 pub(super) const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
@@ -226,14 +225,14 @@ fn append(stack: &mut [Node], root: &mut Option<Node>, node: Node) -> Result<(),
     Ok(())
 }
 
-fn amount(node: &Node, currency: &str) -> Result<Decimal, Status> {
+fn amount(node: &Node, currency: &str) -> Result<IsoMoney, Status> {
     if node.attributes.get("Ccy").map(String::as_str) != Some(currency) {
         return Err(invalid(
             crate::i18n::text("server-extra-336bd04466be").as_str(),
         ));
     }
-    let value = model::decimal(node.text.trim())?;
-    if model::money(value, currency)?.is_negative() {
+    let value = model::money(node.text.trim(), currency)?;
+    if value.is_negative() {
         return Err(invalid(
             crate::i18n::text("server-extra-72e14a84cdbb").as_str(),
         ));
@@ -241,10 +240,10 @@ fn amount(node: &Node, currency: &str) -> Result<Decimal, Status> {
     Ok(value)
 }
 
-fn direction(node: &Node, amount: Decimal, currency: &str) -> Result<Decimal, Status> {
+fn direction(node: &Node, amount: IsoMoney) -> Result<IsoMoney, Status> {
     match node.required("CdtDbtInd")? {
         "CRDT" => Ok(amount),
-        "DBIT" => Ok(*model::money(amount, currency)?.negated().amount()),
+        "DBIT" => Ok(amount.negated()),
         _ => Err(invalid(
             crate::i18n::text("server-extra-d06c6cb4d109").as_str(),
         )),
@@ -269,7 +268,7 @@ fn calendar(node: &Node, path: &str) -> Result<String, Status> {
     Ok(model::date(value)?.to_string())
 }
 
-fn balance(statement: &Node, code: &str, currency: &str) -> Result<(Decimal, String), Status> {
+fn balance(statement: &Node, code: &str, currency: &str) -> Result<(IsoMoney, String), Status> {
     let mut balances = statement
         .children("Bal")
         .filter(|node| node.text("Tp/CdOrPrtry/Cd") == code);
@@ -291,10 +290,7 @@ fn balance(statement: &Node, code: &str, currency: &str) -> Result<(Decimal, Str
             .ok_or_else(|| invalid(crate::i18n::text("server-extra-fdcbdddf4da6").as_str()))?,
         currency,
     )?;
-    Ok((
-        direction(balance, value, currency)?,
-        calendar(balance, "Dt")?,
-    ))
+    Ok((direction(balance, value)?, calendar(balance, "Dt")?))
 }
 
 fn reference(node: &Node) -> String {
@@ -409,6 +405,7 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
             ));
         }
         let mut entries = Vec::new();
+        let mut total = model::zero(currency)?;
         for entry in statement.children("Ntry") {
             let status = if entry.text("Sts/Cd").is_empty() {
                 entry.text("Sts")
@@ -428,7 +425,6 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                     })?,
                     currency,
                 )?,
-                currency,
             )?;
             let booking_date = calendar(entry, "BookgDt")?;
             if booking_date < from_date || booking_date > to_date {
@@ -446,6 +442,7 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                 .flat_map(|node| node.children("TxDtls"))
                 .collect();
             let mut normalized = Vec::new();
+            let mut normalized_total = model::zero(currency)?;
             let items: Vec<Option<&Node>> = if details.is_empty() {
                 vec![None]
             } else {
@@ -468,9 +465,9 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                         currency,
                     )?;
                     if detail.at("CdtDbtInd").is_some() {
-                        direction(detail, value, currency)?
-                    } else if model::money(entry_amount, currency)?.is_negative() {
-                        *model::money(value, currency)?.negated().amount()
+                        direction(detail, value)?
+                    } else if entry_amount.is_negative() {
+                        value.negated()
                     } else {
                         value
                     }
@@ -486,7 +483,8 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                         reference
                     }
                 };
-                let party = if model::money(value, currency)?.is_negative() {
+                normalized_total = model::add(normalized_total, value)?;
+                let party = if value.is_negative() {
                     "Cdtr"
                 } else {
                     "Dbtr"
@@ -517,7 +515,7 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                     },
                     booking_date: booking_date.clone(),
                     value_date: value_date.clone(),
-                    amount: format_decimal(&value),
+                    amount: format_decimal(value.amount()),
                     currency: currency.into(),
                     reference: detail.map(reference).unwrap_or_default(),
                     counterparty: counterparty.into(),
@@ -542,23 +540,15 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                     ..Default::default()
                 });
             }
-            if !model::money(
-                model::sum(
-                    currency,
-                    normalized
-                        .iter()
-                        .map(|entry| model::decimal(&entry.amount))
-                        .collect::<Result<Vec<_>, _>>()?,
-                )?,
-                currency,
-            )?
-            .eq(&model::money(entry_amount, currency)?)
-            .map_err(Status::out_of_range)?
+            if !normalized_total
+                .eq(&entry_amount)
+                .map_err(Status::out_of_range)?
             {
                 return Err(invalid(
                     crate::i18n::text("server-extra-42ca4c23f0dd").as_str(),
                 ));
             }
+            total = model::add(total, normalized_total)?;
             entries.extend(normalized);
             if entries.len() > 20_000 {
                 return Err(invalid(
@@ -566,15 +556,8 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                 ));
             }
         }
-        let total = model::sum(
-            currency,
-            entries
-                .iter()
-                .map(|entry| model::decimal(&entry.amount))
-                .collect::<Result<Vec<_>, _>>()?,
-        )?;
-        if !model::money(model::sum(currency, [opening, total])?, currency)?
-            .eq(&model::money(closing, currency)?)
+        if !model::add(opening, total)?
+            .eq(&closing)
             .map_err(Status::out_of_range)?
         {
             return Err(invalid(
@@ -588,8 +571,8 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                 currency: currency.into(),
                 from_date,
                 to_date,
-                opening_balance: format_decimal(&opening),
-                closing_balance: format_decimal(&closing),
+                opening_balance: format_decimal(opening.amount()),
+                closing_balance: format_decimal(closing.amount()),
                 parser_version: PARSER_VERSION.into(),
                 ..Default::default()
             }),

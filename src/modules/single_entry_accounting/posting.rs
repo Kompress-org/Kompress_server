@@ -18,7 +18,7 @@ use common::proto::komp_ac::single_entry_accounting as api;
 use rust_decimal::Decimal;
 use tonic::Status;
 
-use crate::column_types::money::{IsoMoney, require_iso_currency_code};
+use crate::column_types::money::IsoMoney;
 
 use super::model;
 
@@ -60,24 +60,17 @@ impl Target {
     }
 }
 
-/// The currency amount of a foreign book item beside its accounting value.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Foreign {
-    pub currency: String,
-    pub amount: IsoMoney,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Line {
     target: Target,
     amount_accounting: IsoMoney,
-    foreign: Option<Foreign>,
+    /// The currency amount of a foreign book item beside its accounting value.
+    foreign: Option<IsoMoney>,
     quantity: Option<Decimal>,
 }
 
-fn precise(amount: Decimal, currency: &str) -> Result<(), Status> {
-    let unit = require_iso_currency_code(currency).map_err(Status::invalid_argument)?;
-    if amount.normalize().scale() > unit.exponent {
+fn precise(amount: IsoMoney) -> Result<(), Status> {
+    if amount.amount().normalize().scale() > amount.currency().exponent {
         return Err(Status::invalid_argument(
             "Amount exceeds the currency's precision",
         ));
@@ -86,13 +79,9 @@ fn precise(amount: Decimal, currency: &str) -> Result<(), Status> {
 }
 
 impl Line {
-    /// A line valued in `accounting`, the profile accounting currency.
-    pub(super) fn new(
-        target: Target,
-        amount_accounting: Decimal,
-        accounting: &str,
-    ) -> Result<Self, Status> {
-        precise(amount_accounting, accounting)?;
+    /// A line valued in the profile accounting currency.
+    pub(super) fn new(target: Target, amount_accounting: IsoMoney) -> Result<Self, Status> {
+        precise(amount_accounting)?;
         match &target {
             Target::Transit(reference) if reference.trim().is_empty() => {
                 return Err(Status::invalid_argument(
@@ -103,7 +92,7 @@ impl Line {
         }
         Ok(Self {
             target,
-            amount_accounting: model::money(amount_accounting, accounting)?,
+            amount_accounting,
             foreign: None,
             quantity: None,
         })
@@ -111,19 +100,16 @@ impl Line {
 
     /// The amount in the item's own currency. A revaluation changes the
     /// accounting value with a zero currency amount.
-    pub(super) fn with_foreign(mut self, currency: &str, amount: Decimal) -> Result<Self, Status> {
+    pub(super) fn with_foreign(mut self, amount: IsoMoney) -> Result<Self, Status> {
         if !matches!(self.target, Target::Cash(_) | Target::Obligation(_))
-            || currency == self.accounting_currency()
+            || amount.currency() == self.amount_accounting.currency()
         {
             return Err(Status::invalid_argument(
                 "Only a foreign cash account or obligation has a currency amount",
             ));
         }
-        precise(amount, currency)?;
-        self.foreign = Some(Foreign {
-            currency: currency.into(),
-            amount: model::money(amount, currency)?,
-        });
+        precise(amount)?;
+        self.foreign = Some(amount);
         Ok(self)
     }
 
@@ -141,16 +127,16 @@ impl Line {
         &self.target
     }
 
-    pub(super) fn amount_accounting(&self) -> Decimal {
-        *self.amount_accounting.amount()
+    pub(super) fn amount_accounting(&self) -> IsoMoney {
+        self.amount_accounting
     }
 
     pub(super) fn accounting_currency(&self) -> &'static str {
         self.amount_accounting.currency().iso_alpha_code
     }
 
-    pub(super) fn foreign(&self) -> Option<&Foreign> {
-        self.foreign.as_ref()
+    pub(super) fn foreign(&self) -> Option<IsoMoney> {
+        self.foreign
     }
 
     pub(super) fn quantity(&self) -> Option<Decimal> {
@@ -162,20 +148,14 @@ impl Line {
         Self {
             target: self.target.clone(),
             amount_accounting: self.amount_accounting.negated(),
-            foreign: self.foreign.as_ref().map(|foreign| Foreign {
-                currency: foreign.currency.clone(),
-                amount: foreign.amount.negated(),
-            }),
+            foreign: self.foreign.map(|foreign| foreign.negated()),
             quantity: self.quantity.map(|quantity| -quantity),
         }
     }
 
     pub(super) fn moves_nothing(&self) -> bool {
         self.amount_accounting.is_zero()
-            && self
-                .foreign
-                .as_ref()
-                .is_none_or(|foreign| foreign.amount.is_zero())
+            && self.foreign.is_none_or(|foreign| foreign.is_zero())
             && self.quantity.is_none_or(|quantity| quantity.is_zero())
     }
 }
@@ -217,7 +197,7 @@ impl Plan {
             ));
         }
         let mut categories = BTreeSet::new();
-        let mut money = model::money(Decimal::ZERO, accounting)?;
+        let mut money = model::zero(accounting)?;
         let mut result = money;
         for line in &self.lines {
             if let Target::Category(id, flow) = line.target {
@@ -263,10 +243,7 @@ impl Plan {
                 let valid = match (items.next(), items.next()) {
                     (Some(line), None) => {
                         matches!(line.target, Target::Cash(_) | Target::Obligation(_))
-                            && line
-                                .foreign
-                                .as_ref()
-                                .is_some_and(|foreign| foreign.amount.is_zero())
+                            && line.foreign.is_some_and(|foreign| foreign.is_zero())
                     }
                     _ => false,
                 };
@@ -369,7 +346,12 @@ impl Posting {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::column_types::money::money_from_decimal;
     use rust_decimal_macros::dec;
+
+    fn of(amount: Decimal, currency: &str) -> IsoMoney {
+        money_from_decimal(amount, currency).unwrap()
+    }
 
     /// Category ids of the tests.
     #[derive(Clone, Copy)]
@@ -383,7 +365,7 @@ mod tests {
     }
 
     fn line(target: Target, amount: Decimal) -> Line {
-        Line::new(target, amount, "EUR").unwrap()
+        Line::new(target, of(amount, "EUR")).unwrap()
     }
 
     fn category(category: T, amount: Decimal) -> Line {
@@ -455,7 +437,7 @@ mod tests {
             .is_ok()
         );
         assert!(post(vec![line(Target::Cash(1), dec!(-100))]).is_err());
-        assert!(Line::new(Target::Transit(" ".into()), dec!(100), "EUR").is_err());
+        assert!(Line::new(Target::Transit(" ".into()), of(dec!(100), "EUR")).is_err());
     }
 
     #[test]
@@ -488,10 +470,10 @@ mod tests {
     #[test]
     fn a_settlement_exchange_difference_stays_in_the_classified_money() {
         let bank = line(Target::Cash(3), dec!(1210))
-            .with_foreign("USD", dec!(1300))
+            .with_foreign(of(dec!(1300), "USD"))
             .unwrap();
         let invoice = line(Target::Obligation(7), dec!(-1200))
-            .with_foreign("USD", dec!(-1300))
+            .with_foreign(of(dec!(-1300), "USD"))
             .unwrap();
         assert!(
             post(vec![
@@ -507,7 +489,7 @@ mod tests {
     fn a_revaluation_changes_accounting_value_without_currency_amount() {
         let bank = || {
             line(Target::Cash(3), dec!(20))
-                .with_foreign("USD", Decimal::ZERO)
+                .with_foreign(of(Decimal::ZERO, "USD"))
                 .unwrap()
         };
         assert!(
@@ -519,15 +501,15 @@ mod tests {
         );
         assert!(post_as(Kind::Revaluation, vec![bank()]).is_err());
         let debt = line(Target::Obligation(7), dec!(-15))
-            .with_foreign("USD", Decimal::ZERO)
+            .with_foreign(of(Decimal::ZERO, "USD"))
             .unwrap();
         assert!(post_as(Kind::Revaluation, vec![debt]).is_ok());
         let unchanged = line(Target::Cash(3), Decimal::ZERO)
-            .with_foreign("USD", Decimal::ZERO)
+            .with_foreign(of(Decimal::ZERO, "USD"))
             .unwrap();
         assert!(post_as(Kind::Revaluation, vec![unchanged]).is_ok());
         let moved = line(Target::Cash(3), dec!(20))
-            .with_foreign("USD", dec!(1))
+            .with_foreign(of(dec!(1), "USD"))
             .unwrap();
         assert!(
             post_as(
@@ -583,7 +565,7 @@ mod tests {
     fn a_reversal_is_the_opposite_of_a_valid_posting() {
         let original = vec![line(Target::Cash(1), dec!(1000))];
         let reversal: Vec<_> = original.iter().map(Line::negated).collect();
-        assert_eq!(reversal[0].amount_accounting(), dec!(-1000));
+        assert_eq!(reversal[0].amount_accounting(), of(dec!(-1000), "EUR"));
         assert!(post_as(Kind::Reversal, reversal).is_ok());
         let stock = line(Target::Register(4), dec!(300))
             .with_quantity(dec!(10))
@@ -595,14 +577,13 @@ mod tests {
     #[test]
     fn native_money_reversals_preserve_both_currency_values() {
         let original = line(Target::Cash(1), dec!(85))
-            .with_foreign("USD", dec!(100))
+            .with_foreign(of(dec!(100), "USD"))
             .unwrap();
         let reversed = original.negated();
-        assert_eq!(reversed.amount_accounting(), dec!(-85));
+        assert_eq!(reversed.amount_accounting(), of(dec!(-85), "EUR"));
         let foreign = reversed.foreign().unwrap();
-        assert_eq!(foreign.currency, "USD");
-        assert_eq!(foreign.amount.currency().iso_alpha_code, "USD");
-        assert_eq!(*foreign.amount.amount(), dec!(-100));
+        assert_eq!(foreign.currency().iso_alpha_code, "USD");
+        assert_eq!(*foreign.amount(), dec!(-100));
         assert_eq!(reversed.negated(), original);
     }
 
@@ -635,12 +616,12 @@ mod tests {
     fn lines_reject_foreign_parts_they_cannot_have() {
         assert!(
             category(T::Services, dec!(1))
-                .with_foreign("USD", dec!(1))
+                .with_foreign(of(dec!(1), "USD"))
                 .is_err()
         );
         assert!(
             line(Target::Cash(1), dec!(1))
-                .with_foreign("EUR", dec!(1))
+                .with_foreign(of(dec!(1), "EUR"))
                 .is_err()
         );
         assert!(
@@ -650,11 +631,11 @@ mod tests {
         );
         assert!(
             line(Target::Cash(1), dec!(1))
-                .with_foreign("USD", dec!(0.001))
+                .with_foreign(of(dec!(0.001), "USD"))
                 .is_err()
         );
-        assert!(Line::new(Target::Cash(1), dec!(0.001), "EUR").is_err());
-        assert!(Line::new(Target::Cash(1), dec!(0.5), "JPY").is_err());
+        assert!(Line::new(Target::Cash(1), of(dec!(0.001), "EUR")).is_err());
+        assert!(Line::new(Target::Cash(1), of(dec!(0.5), "JPY")).is_err());
         assert!(Flow::from_api(api::CategoryKind::Unspecified).is_err());
     }
 
@@ -674,7 +655,7 @@ mod tests {
 
     #[test]
     fn postings_follow_the_profile_accounting_currency() {
-        let czk = |target, amount| Line::new(target, amount, "CZK").unwrap();
+        let czk = |target, amount| Line::new(target, of(amount, "CZK")).unwrap();
         assert!(
             post(vec![
                 czk(Target::Cash(1), dec!(-100)),
@@ -684,12 +665,12 @@ mod tests {
         );
         assert!(
             czk(Target::Cash(1), dec!(1))
-                .with_foreign("CZK", dec!(1))
+                .with_foreign(of(dec!(1), "CZK"))
                 .is_err()
         );
         assert!(
             czk(Target::Cash(1), dec!(25))
-                .with_foreign("EUR", dec!(1))
+                .with_foreign(of(dec!(1), "EUR"))
                 .is_ok()
         );
         let mixed = post(vec![

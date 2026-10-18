@@ -2,13 +2,13 @@ use std::collections::{HashMap, HashSet};
 
 use common::proto::komp_ac::bank_reconciliation as api;
 use prost::Message;
-use rust_decimal::Decimal;
 use sqlx::{PgConnection, Row};
 use tonic::Status;
 use uuid::Uuid;
 
 use super::{bindings, model, storage};
-use crate::column_types::money::format_decimal;
+use crate::column_types::money::{IsoMoney, format_decimal};
+use crate::column_types::stored_money::read_money;
 
 fn mapping_fingerprint(binding: &api::Binding, kind: api::SourceKind) -> String {
     let mut evidence = api::Binding {
@@ -41,20 +41,21 @@ pub(super) async fn allocated(
     connection: &mut PgConnection,
     schema: i64,
     record: &api::RecordReference,
-) -> Result<Decimal, Status> {
-    let value: String = sqlx::query_scalar("SELECT COALESCE(SUM(allocation.amount), 0)::TEXT FROM bank_allocations allocation
+    currency: &str,
+) -> Result<IsoMoney, Status> {
+    let row = sqlx::query("SELECT COALESCE(SUM(allocation.amount), 0) AS amount FROM bank_allocations allocation
         JOIN bank_matches matching ON matching.id = allocation.match_id AND matching.schema_id = allocation.schema_id
         WHERE allocation.schema_id = $1 AND allocation.table_id = $2 AND allocation.row_id = $3 AND matching.kind = $4 AND matching.state = $5")
         .bind(schema).bind(model::id(&record.table_id)?).bind(model::id(&record.row_id)?).bind(model::kind(record.kind)? as i32).bind(api::MatchState::Confirmed as i32)
         .fetch_one(connection).await.map_err(crate::error::internal)?;
-    model::decimal(&value)
+    read_money(&row, "amount", currency)
 }
 
 pub(super) fn entry_allocated(
     currency: &str,
     matches: &[api::Match],
     kind: api::SourceKind,
-) -> Result<Decimal, Status> {
+) -> Result<IsoMoney, Status> {
     model::sum(
         currency,
         matches
@@ -70,7 +71,7 @@ pub(super) fn entry_allocated(
 pub(super) struct CandidateIndex {
     pub currency: String,
     pub records: Vec<bindings::Record>,
-    pub allocated: HashMap<(i32, String, String), Decimal>,
+    pub allocated: HashMap<(i32, String, String), IsoMoney>,
 }
 
 impl CandidateIndex {
@@ -85,7 +86,7 @@ impl CandidateIndex {
             let source = bindings::source(connection, schema, Some(role), binding, mapping).await?;
             records.extend(bindings::records(connection, &source, binding).await?);
         }
-        let rows = sqlx::query("SELECT matching.kind, allocation.table_id, allocation.row_id, SUM(allocation.amount)::TEXT AS amount
+        let rows = sqlx::query("SELECT matching.kind, allocation.table_id, allocation.row_id, SUM(allocation.amount) AS amount
             FROM bank_allocations allocation JOIN bank_matches matching ON matching.id = allocation.match_id AND matching.schema_id = allocation.schema_id
             WHERE allocation.schema_id = $1 AND matching.state = $2 GROUP BY matching.kind, allocation.table_id, allocation.row_id")
             .bind(schema).bind(api::MatchState::Confirmed as i32).fetch_all(connection).await.map_err(crate::error::internal)?;
@@ -101,10 +102,7 @@ impl CandidateIndex {
                         .map_err(crate::error::internal)?
                         .to_string(),
                 ),
-                model::decimal(
-                    &row.try_get::<String, _>("amount")
-                        .map_err(crate::error::internal)?,
-                )?,
+                read_money(&row, "amount", &binding.currency)?,
             );
         }
         Ok(Self {
@@ -114,21 +112,16 @@ impl CandidateIndex {
         })
     }
 
-    pub fn remaining(&self, record: &bindings::Record) -> Result<Decimal, Status> {
-        model::subtract(
-            &record.currency,
-            *model::money(record.amount, &record.currency)?
-                .abs()
-                .amount(),
-            self.allocated
-                .get(&(
-                    record.reference.kind,
-                    record.reference.table_id.clone(),
-                    record.reference.row_id.clone(),
-                ))
-                .copied()
-                .unwrap_or_default(),
-        )
+    pub fn remaining(&self, record: &bindings::Record) -> Result<IsoMoney, Status> {
+        let allocated = match self.allocated.get(&(
+            record.reference.kind,
+            record.reference.table_id.clone(),
+            record.reference.row_id.clone(),
+        )) {
+            Some(allocated) => *allocated,
+            None => model::zero(record.currency())?,
+        };
+        model::subtract(record.amount.abs(), allocated)
     }
 
     pub fn consume(&mut self, matching: &api::Match) -> Result<(), Status> {
@@ -140,6 +133,7 @@ impl CandidateIndex {
                 .record
                 .as_ref()
                 .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-42a8f7f57ddc"))?;
+            let zero = model::zero(&self.currency)?;
             let amount = self
                 .allocated
                 .entry((
@@ -147,11 +141,8 @@ impl CandidateIndex {
                     reference.table_id.clone(),
                     reference.row_id.clone(),
                 ))
-                .or_default();
-            *amount = model::sum(
-                &self.currency,
-                [*amount, model::decimal(&allocation.amount)?],
-            )?;
+                .or_insert(zero);
+            *amount = model::add(*amount, model::money(&allocation.amount, &self.currency)?)?;
         }
         Ok(())
     }
@@ -160,7 +151,7 @@ impl CandidateIndex {
         &self,
         entry: &api::Entry,
         kind: api::SourceKind,
-        remaining: Decimal,
+        remaining: IsoMoney,
         query: &str,
     ) -> Result<Vec<api::Candidate>, Status> {
         if query.len() > 200 {
@@ -170,21 +161,21 @@ impl CandidateIndex {
             ));
         }
         let query = query.trim().to_lowercase();
-        let entry_amount = model::money(model::decimal(&entry.amount)?, &entry.currency)?;
+        let entry_amount = model::money(&entry.amount, &entry.currency)?;
         let mut candidates = Vec::new();
         for record in self
             .records
             .iter()
             .filter(|record| record.reference.kind == kind as i32)
         {
-            if record.currency != entry.currency {
+            if record.currency() != entry.currency {
                 continue;
             }
-            let recorded = model::money(record.amount, &record.currency)?;
+            let recorded = record.amount;
             if recorded.is_negative() != entry_amount.is_negative() {
                 continue;
             }
-            let available = model::money(self.remaining(record)?, &record.currency)?;
+            let available = self.remaining(record)?;
             if !available.is_positive() {
                 continue;
             }
@@ -197,9 +188,7 @@ impl CandidateIndex {
                     || record
                         .counterparty
                         .eq_ignore_ascii_case(&entry.counterparty_iban));
-            let amount = available
-                .eq(&model::money(remaining, &entry.currency)?)
-                .map_err(Status::out_of_range)?;
+            let amount = available.eq(&remaining).map_err(Status::out_of_range)?;
             let searched = !query.is_empty()
                 && (record.payment_reference.to_lowercase().contains(&query)
                     || record.counterparty.to_lowercase().contains(&query)
@@ -271,10 +260,7 @@ pub(super) async fn suggestions(
     bindings::authorize(connection, schema, role, &binding).await?;
     let previous = storage::matches(connection, schema, model::id(entry_id)?).await?;
     let remaining = model::subtract(
-        &entry.currency,
-        *model::money(model::decimal(&entry.amount)?, &entry.currency)?
-            .abs()
-            .amount(),
+        model::money(&entry.amount, &entry.currency)?.abs(),
         entry_allocated(&entry.currency, &previous, kind)?,
     )?;
     let index = CandidateIndex::load(connection, schema, role, &binding).await?;
@@ -327,7 +313,7 @@ pub(super) fn linked_invoices(
     index: &CandidateIndex,
     payments: &[api::Allocation],
 ) -> Result<Vec<api::Allocation>, Status> {
-    let mut linked = HashMap::<(String, String), api::Allocation>::new();
+    let mut linked = HashMap::<(String, String), (api::RecordReference, IsoMoney)>::new();
     for payment in payments {
         let reference = payment
             .record
@@ -345,7 +331,7 @@ pub(super) fn linked_invoices(
             .iter()
             .filter(|invoice| {
                 invoice.reference.kind == api::SourceKind::Invoice as i32
-                    && invoice.currency == record.currency
+                    && invoice.currency() == record.currency()
                     && record.links.contains(&(
                         invoice.reference.table_id.clone(),
                         invoice.reference.row_id.clone(),
@@ -356,24 +342,22 @@ pub(super) fn linked_invoices(
             return Ok(Vec::new());
         }
         let invoice = invoices[0];
-        let allocation = linked
+        let zero = model::zero(record.currency())?;
+        let (_, amount) = linked
             .entry((
                 invoice.reference.table_id.clone(),
                 invoice.reference.row_id.clone(),
             ))
-            .or_insert(api::Allocation {
-                record: Some(invoice.reference.clone()),
-                amount: "0".into(),
-            });
-        allocation.amount = format_decimal(&model::sum(
-            &record.currency,
-            [
-                model::decimal(&allocation.amount)?,
-                model::decimal(&payment.amount)?,
-            ],
-        )?);
+            .or_insert((invoice.reference.clone(), zero));
+        *amount = model::add(*amount, model::money(&payment.amount, record.currency())?)?;
     }
-    let mut result: Vec<_> = linked.into_values().collect();
+    let mut result: Vec<_> = linked
+        .into_values()
+        .map(|(record, amount)| api::Allocation {
+            record: Some(record),
+            amount: format_decimal(amount.amount()),
+        })
+        .collect();
     result.sort_by_key(|allocation| {
         allocation
             .record
@@ -432,11 +416,10 @@ pub(super) async fn confirm(
             "server-9930411ed275",
         ));
     }
-    let amount = model::decimal(&entry.amount)?;
+    let amount = model::money(&entry.amount, &entry.currency)?;
     let previous = storage::matches(connection, schema, model::id(&input.entry_id)?).await?;
     let remaining = model::subtract(
-        &entry.currency,
-        *model::money(amount, &entry.currency)?.abs().amount(),
+        amount.abs(),
         entry_allocated(&entry.currency, &previous, kind)?,
     )?;
     if previous.iter().any(|matching| {
@@ -484,7 +467,6 @@ pub(super) async fn confirm(
         }
     } else {
         model::require_allocation(
-            &entry.currency,
             remaining,
             model::allocation_total(&entry.currency, &input.allocations)?,
         )?;
@@ -498,12 +480,9 @@ pub(super) async fn confirm(
             })
             .flat_map(|matching| matching.allocations.clone())
             .collect();
-        if !model::money(
-            model::allocation_total(&entry.currency, &payments)?,
-            &entry.currency,
-        )?
-        .eq(&model::money(amount, &entry.currency)?.abs())
-        .map_err(Status::out_of_range)?
+        if !model::allocation_total(&entry.currency, &payments)?
+            .eq(&amount.abs())
+            .map_err(Status::out_of_range)?
         {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
@@ -565,13 +544,13 @@ pub(super) async fn confirm(
         let linked = linked_invoices(&index, &payments)?;
         let mut differs = linked.len() != input.allocations.len();
         for allocation in &input.allocations {
-            let amount = model::money(model::decimal(&allocation.amount)?, &entry.currency)?;
+            let amount = model::money(&allocation.amount, &entry.currency)?;
             let mut found = false;
             for expected in linked
                 .iter()
                 .filter(|expected| expected.record == allocation.record)
             {
-                found |= model::money(model::decimal(&expected.amount)?, &entry.currency)?
+                found |= model::money(&expected.amount, &entry.currency)?
                     .eq(&amount)
                     .map_err(Status::out_of_range)?;
             }
@@ -616,10 +595,9 @@ pub(super) async fn confirm(
                 "server-fe0b0f361173",
             ));
         }
-        if record.currency != entry.currency
+        if record.currency() != entry.currency
             || (purpose == api::MatchPurpose::Allocation
-                && model::money(record.amount, &record.currency)?.is_negative()
-                    != model::money(amount, &entry.currency)?.is_negative())
+                && record.amount.is_negative() != amount.is_negative())
         {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
@@ -628,16 +606,12 @@ pub(super) async fn confirm(
         }
         if purpose == api::MatchPurpose::Allocation {
             let available = model::subtract(
-                &record.currency,
-                *model::money(record.amount, &record.currency)?
-                    .abs()
-                    .amount(),
-                allocated(connection, schema, reference).await?,
+                record.amount.abs(),
+                allocated(connection, schema, reference, &entry.currency).await?,
             )?;
             model::require_allocation(
-                &entry.currency,
                 available,
-                model::decimal(&allocation.amount)?,
+                model::money(&allocation.amount, &entry.currency)?,
             )?;
         }
     }
@@ -673,7 +647,7 @@ pub(super) async fn confirm(
             .as_ref()
             .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-42a8f7f57ddc"))?;
         sqlx::query("INSERT INTO bank_allocations (match_id, schema_id, table_id, row_id, version, amount) VALUES ($1, $2, $3, $4, $5, $6)")
-            .bind(id).bind(schema).bind(model::id(&reference.table_id)?).bind(model::id(&reference.row_id)?).bind(model::id(&reference.version)?).bind(model::decimal(&allocation.amount)?)
+            .bind(id).bind(schema).bind(model::id(&reference.table_id)?).bind(model::id(&reference.row_id)?).bind(model::id(&reference.version)?).bind(*model::money(&allocation.amount, &entry.currency)?.amount())
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
     }
     storage::audit(
@@ -815,12 +789,9 @@ pub(super) async fn states(
                     records: Vec::new(),
                     allocated: HashMap::new(),
                 };
-                stale |= !model::money(
-                    model::allocation_total(&entry.currency, &payments)?,
-                    &entry.currency,
-                )?
-                .eq(&model::money(model::decimal(&entry.amount)?, &entry.currency)?.abs())
-                .map_err(Status::out_of_range)?;
+                stale |= !model::allocation_total(&entry.currency, &payments)?
+                    .eq(&model::money(&entry.amount, &entry.currency)?.abs())
+                    .map_err(Status::out_of_range)?;
                 for allocation in payments.iter().chain(matching.allocations.iter()) {
                     let reference = allocation.record.as_ref().ok_or_else(|| {
                         crate::i18n::status(tonic::Code::DataLoss, "server-296494cfeedf")
@@ -853,14 +824,13 @@ pub(super) async fn states(
                 let linked = linked_invoices(&evidence, &payments)?;
                 stale |= linked.len() != matching.allocations.len();
                 for allocation in &matching.allocations {
-                    let amount =
-                        model::money(model::decimal(&allocation.amount)?, &entry.currency)?;
+                    let amount = model::money(&allocation.amount, &entry.currency)?;
                     let mut found = false;
                     for expected in linked
                         .iter()
                         .filter(|expected| expected.record == allocation.record)
                     {
-                        found |= model::money(model::decimal(&expected.amount)?, &entry.currency)?
+                        found |= model::money(&expected.amount, &entry.currency)?
                             .eq(&amount)
                             .map_err(Status::out_of_range)?;
                     }
@@ -874,20 +844,15 @@ pub(super) async fn states(
                 match current_record(connection, schema, role, binding, reference, false).await {
                     Ok(record) => {
                         stale |= record.reference.version != reference.version
-                            || record.currency != entry.currency
+                            || record.currency() != entry.currency
                             || (matching.purpose == api::MatchPurpose::Allocation as i32
-                                && (model::money(record.amount, &record.currency)?.is_negative()
-                                    != model::money(
-                                        model::decimal(&entry.amount)?,
-                                        &entry.currency,
-                                    )?
-                                    .is_negative()
-                                    || model::money(
-                                        allocated(connection, schema, reference).await?,
-                                        &record.currency,
-                                    )?
-                                    .gt(&model::money(record.amount, &record.currency)?.abs())
-                                    .map_err(Status::out_of_range)?));
+                                && (record.amount.is_negative()
+                                    != model::money(&entry.amount, &entry.currency)?
+                                        .is_negative()
+                                    || allocated(connection, schema, reference, &entry.currency)
+                                        .await?
+                                        .gt(&record.amount.abs())
+                                        .map_err(Status::out_of_range)?));
                     }
                     Err(error)
                         if matches!(
@@ -904,11 +869,7 @@ pub(super) async fn states(
             }
         }
         let amount = entry_allocated(&entry.currency, matches, kind)?;
-        let total = *model::money(model::decimal(&entry.amount)?, &entry.currency)?
-            .abs()
-            .amount();
-        let amount = model::money(amount, &entry.currency)?;
-        let total = model::money(total, &entry.currency)?;
+        let total = model::money(&entry.amount, &entry.currency)?.abs();
         let state = if stale || amount.gt(&total).map_err(Status::out_of_range)? {
             api::EntryState::Conflict
         } else if amount.eq(&total).map_err(Status::out_of_range)?

@@ -2,13 +2,12 @@ use jiff_sqlx::ToSqlx;
 use std::collections::{HashMap, HashSet};
 
 use common::proto::komp_ac::bank_reconciliation as api;
-use rust_decimal::Decimal;
 use sqlx::PgConnection;
 use tonic::Status;
 use uuid::Uuid;
 
 use super::{bindings, matching, model, reconciliation, storage};
-use crate::column_types::money::format_decimal;
+use crate::column_types::money::{IsoMoney, format_decimal};
 
 fn state(entry: &api::Entry, kind: api::SourceKind) -> Result<api::EntryState, Status> {
     let value = match kind {
@@ -26,10 +25,10 @@ fn state(entry: &api::Entry, kind: api::SourceKind) -> Result<api::EntryState, S
         .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-f78e1bd6a4a7"))
 }
 
-fn allocation(candidate: &api::Candidate, amount: Decimal) -> api::Allocation {
+fn allocation(candidate: &api::Candidate, amount: IsoMoney) -> api::Allocation {
     api::Allocation {
         record: candidate.record.clone(),
-        amount: format_decimal(&amount),
+        amount: format_decimal(amount.amount()),
     }
 }
 
@@ -40,11 +39,10 @@ fn has(candidate: &api::Candidate, evidence: api::MatchEvidence) -> bool {
 fn propose(
     currency: &str,
     candidates: &[api::Candidate],
-    remaining: Decimal,
+    remaining: IsoMoney,
     kind: api::SourceKind,
 ) -> Result<(Vec<api::Allocation>, bool), Status> {
-    let remaining_money = model::money(remaining, currency)?;
-    if !remaining_money.is_positive() {
+    if !remaining.is_positive() {
         return Ok((Vec::new(), false));
     }
     let references: Vec<_> = candidates
@@ -53,59 +51,44 @@ fn propose(
         .collect();
     if references.len() == 1 {
         let candidate = references[0];
-        let available = model::money(model::decimal(&candidate.remaining_amount)?, currency)?;
+        let available = model::money(&candidate.remaining_amount, currency)?;
         let certain = kind != api::SourceKind::Invoice
-            && available
-                .eq(&remaining_money)
-                .map_err(Status::out_of_range)?
+            && available.eq(&remaining).map_err(Status::out_of_range)?
             && has(candidate, api::MatchEvidence::Date);
-        let amount = if remaining_money
-            .lte(&available)
-            .map_err(Status::out_of_range)?
-        {
-            remaining_money
+        let amount = if remaining.lte(&available).map_err(Status::out_of_range)? {
+            remaining
         } else {
             available
         };
-        return Ok((vec![allocation(candidate, *amount.amount())], certain));
+        return Ok((vec![allocation(candidate, amount)], certain));
     }
     if references.len() > 1 && references.len() <= 100 {
-        let total = model::sum(
-            currency,
-            references
-                .iter()
-                .map(|candidate| model::decimal(&candidate.remaining_amount))
-                .collect::<Result<Vec<_>, _>>()?,
-        )?;
-        if model::money(total, currency)?
-            .eq(&remaining_money)
+        let amounts = references
+            .iter()
+            .map(|candidate| model::money(&candidate.remaining_amount, currency))
+            .collect::<Result<Vec<_>, _>>()?;
+        if model::sum(currency, amounts.iter().copied())?
+            .eq(&remaining)
             .map_err(Status::out_of_range)?
         {
             return Ok((
                 references
                     .into_iter()
-                    .map(|candidate| {
-                        Ok(allocation(
-                            candidate,
-                            model::decimal(&candidate.remaining_amount)?,
-                        ))
-                    })
-                    .collect::<Result<_, Status>>()?,
+                    .zip(amounts)
+                    .map(|(candidate, amount)| allocation(candidate, amount))
+                    .collect(),
                 false,
             ));
         }
     }
     if candidates.len() == 1 {
-        let available = model::money(model::decimal(&candidates[0].remaining_amount)?, currency)?;
-        let amount = if remaining_money
-            .lte(&available)
-            .map_err(Status::out_of_range)?
-        {
-            remaining_money
+        let available = model::money(&candidates[0].remaining_amount, currency)?;
+        let amount = if remaining.lte(&available).map_err(Status::out_of_range)? {
+            remaining
         } else {
             available
         };
-        return Ok((vec![allocation(&candidates[0], *amount.amount())], false));
+        return Ok((vec![allocation(&candidates[0], amount)], false));
     }
     Ok((Vec::new(), false))
 }
@@ -117,7 +100,7 @@ fn groups(
     matches: &[api::Match],
 ) -> Result<Vec<api::ReviewGroup>, Status> {
     let mut result = Vec::new();
-    let entry_money = model::money(model::decimal(&entry.amount)?, &entry.currency)?;
+    let entry_money = model::money(&entry.amount, &entry.currency)?;
     let mut payments: Vec<_> = matches
         .iter()
         .filter(|matching| {
@@ -141,14 +124,13 @@ fn groups(
         }
         let current = state(entry, kind)?;
         let remaining = model::subtract(
-            &entry.currency,
-            *entry_money.abs().amount(),
+            entry_money.abs(),
             matching::entry_allocated(&entry.currency, matches, kind)?,
         )?;
         let mut group = api::ReviewGroup {
             kind: kind as i32,
             state: current as i32,
-            remaining_amount: format_decimal(&remaining),
+            remaining_amount: format_decimal(remaining.amount()),
             proposed_purpose: api::MatchPurpose::Allocation as i32,
             ..Default::default()
         };
@@ -165,12 +147,9 @@ fn groups(
             if kind == api::SourceKind::Payment {
                 payments.extend(group.proposed_allocations.clone());
                 payments_certain = group.certain
-                    && model::money(
-                        model::allocation_total(&entry.currency, &payments)?,
-                        &entry.currency,
-                    )?
-                    .eq(&entry_money.abs())
-                    .map_err(Status::out_of_range)?;
+                    && model::allocation_total(&entry.currency, &payments)?
+                        .eq(&entry_money.abs())
+                        .map_err(Status::out_of_range)?;
             }
             if kind == api::SourceKind::Invoice
                 && current == api::EntryState::Unmatched
@@ -220,9 +199,8 @@ fn groups(
                 let mut linked = Vec::new();
                 for record in &index.records {
                     if record.reference.kind == kind as i32
-                        && record.currency == entry.currency
-                        && model::money(record.amount, &record.currency)?.is_negative()
-                            == entry_money.is_negative()
+                        && record.currency() == entry.currency
+                        && record.amount.is_negative() == entry_money.is_negative()
                         && record.links.iter().any(|link| payment_keys.contains(link))
                     {
                         linked.push(record);
@@ -233,24 +211,17 @@ fn groups(
                         .iter()
                         .map(|record| index.remaining(record))
                         .collect::<Result<Vec<_>, _>>()?;
-                    let monies = amounts
-                        .iter()
-                        .map(|amount| model::money(*amount, &entry.currency))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    if monies.iter().all(|amount| amount.is_positive())
-                        && model::money(
-                            model::sum(&entry.currency, amounts.iter().copied())?,
-                            &entry.currency,
-                        )?
-                        .eq(&model::money(remaining, &entry.currency)?)
-                        .map_err(Status::out_of_range)?
+                    if amounts.iter().all(|amount| amount.is_positive())
+                        && model::sum(&entry.currency, amounts.iter().copied())?
+                            .eq(&remaining)
+                            .map_err(Status::out_of_range)?
                     {
                         group.proposed_allocations = linked
                             .iter()
                             .zip(&amounts)
                             .map(|(record, amount)| api::Allocation {
                                 record: Some(record.reference.clone()),
-                                amount: format_decimal(&amount),
+                                amount: format_decimal(amount.amount()),
                             })
                             .collect();
                         group.candidates = linked
@@ -259,12 +230,8 @@ fn groups(
                             .map(|(record, amount)| {
                                 Ok(api::Candidate {
                                     record: Some(record.reference.clone()),
-                                    amount: format_decimal(
-                                        model::money(record.amount, &record.currency)?
-                                            .abs()
-                                            .amount(),
-                                    ),
-                                    remaining_amount: format_decimal(&amount),
+                                    amount: format_decimal(record.amount.abs().amount()),
+                                    remaining_amount: format_decimal(amount.amount()),
                                     reference: record.payment_reference.clone(),
                                     counterparty: record.counterparty.clone(),
                                     date: record.date.clone(),
@@ -602,7 +569,7 @@ mod tests {
 
     #[test]
     fn matching_amount_alone_never_authorizes_automatic_resolution() {
-        let remaining = model::decimal("40").unwrap();
+        let remaining = model::money("40", "EUR").unwrap();
         assert!(
             !propose(
                 "EUR",
@@ -637,7 +604,7 @@ mod tests {
 
     #[test]
     fn complete_invoice_splits_are_proposed_for_review_and_duplicates_are_not_guessed() {
-        let remaining = model::decimal("100").unwrap();
+        let remaining = model::money("100", "EUR").unwrap();
         let (allocations, automatic) = propose(
             "EUR",
             &[candidate("60", true), candidate("40", true)],
@@ -646,10 +613,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(allocations.len(), 2);
-        assert_eq!(
-            model::allocation_total("EUR", &allocations).unwrap(),
-            remaining
-        );
+        assert_eq!(model::allocation_total("EUR", &allocations).unwrap(), remaining);
         assert!(!automatic);
         let (allocations, automatic) = propose(
             "EUR",
@@ -680,7 +644,6 @@ mod tests {
             reference,
             amount,
             links,
-            currency: "EUR".into(),
             date: "2026-09-01".into(),
             payment_reference: "R1".into(),
             counterparty: "Customer".into(),
@@ -690,10 +653,10 @@ mod tests {
             records: vec![
                 record(
                     payment.clone(),
-                    model::decimal("40").unwrap(),
+                    model::money("40", "EUR").unwrap(),
                     vec![("2".into(), "20".into())],
                 ),
-                record(invoice.clone(), Decimal::ZERO, Vec::new()),
+                record(invoice.clone(), model::zero("EUR").unwrap(), Vec::new()),
             ],
             allocated: HashMap::new(),
         };

@@ -16,15 +16,15 @@ pub(super) fn fingerprint(entry: &api::Entry) -> String {
     stable.payment_state = 0;
     stable.invoice_state = 0;
     stable.ledger_state = 0;
-    if let Ok(amount) = model::decimal(&stable.amount) {
-        stable.amount = format_decimal(&amount);
+    if let Ok(amount) = model::money(&stable.amount, &stable.currency) {
+        stable.amount = format_decimal(amount.amount());
     }
     crate::digest::sha256_hex(&stable.encode_to_vec())
 }
 
 fn weak_fingerprint(entry: &api::Entry) -> String {
-    let amount = model::decimal(&entry.amount)
-        .map(|amount| format_decimal(&amount))
+    let amount = model::money(&entry.amount, &entry.currency)
+        .map(|amount| format_decimal(amount.amount()))
         .unwrap_or_else(|_| entry.amount.clone());
     crate::digest::sha256_hex(
         &serde_json::to_vec(&[

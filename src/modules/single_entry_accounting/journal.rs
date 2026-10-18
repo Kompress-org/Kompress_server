@@ -212,16 +212,12 @@ async fn line_from_api(
             return Err(Status::invalid_argument("Select what the line moves"));
         }
     };
-    let amount_accounting = model::currency_amount(&input.amount_accounting, accounting)?;
-    let mut line = Line::new(target, amount_accounting, accounting)?;
+    let amount_accounting = model::money(&input.amount_accounting, accounting)?;
+    let mut line = Line::new(target, amount_accounting)?;
     if currency != accounting {
-        line = line.with_foreign(&currency, model::currency_amount(&input.amount, &currency)?)?;
+        line = line.with_foreign(model::money(&input.amount, &currency)?)?;
     } else if !input.amount.is_empty()
-        && !model::same(
-            model::currency_amount(&input.amount, accounting)?,
-            amount_accounting,
-            accounting,
-        )?
+        && !model::same(&model::money(&input.amount, accounting)?, &amount_accounting)?
     {
         return Err(Status::invalid_argument(
             "A line in the accounting currency has no separate currency amount",
@@ -418,15 +414,13 @@ async fn store(
             Target::Register(id) => (None, None, None, Some(id), None),
             Target::Category(id, _) => (None, None, None, None, Some(id)),
         };
-        let amount = line
-            .foreign()
-            .map_or(line.amount_accounting(), |foreign| *foreign.amount.amount());
+        let amount = line.foreign().unwrap_or(line.amount_accounting());
         sqlx::query(
             "INSERT INTO single_entry_posting_lines
                  (schema_id, posting_id, cash_account_id, transfer_reference, obligation_id, register_item_id, category_id, amount, amount_accounting, quantity)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         ).bind(schema).bind(id).bind(cash).bind(transit).bind(obligation).bind(register).bind(category)
-            .bind(amount).bind(line.amount_accounting()).bind(line.quantity())
+            .bind(*amount.amount()).bind(*line.amount_accounting().amount()).bind(line.quantity())
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
     }
     Ok(id)

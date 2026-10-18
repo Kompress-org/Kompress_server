@@ -7,14 +7,13 @@
 use std::collections::BTreeMap;
 
 use common::proto::komp_ac::single_entry_accounting as api;
-use rust_decimal::Decimal;
 use sqlx::PgConnection;
 use tonic::Status;
 use uuid::Uuid;
 
 use super::model::{self, StoredChoice};
 use super::storage;
-use crate::column_types::money::format_decimal;
+use crate::column_types::money::{IsoMoney, format_decimal};
 
 /// The statement whose detail lines a section holds.
 pub(super) fn section_statement(section: api::LineSection) -> Option<api::Statement> {
@@ -280,14 +279,14 @@ pub(super) async fn save_form_line(
 
 struct Evaluation<'a> {
     lines: BTreeMap<&'a str, &'a api::FormLine>,
-    details: &'a BTreeMap<String, Decimal>,
-    amounts: BTreeMap<&'a str, Decimal>,
+    details: &'a BTreeMap<String, IsoMoney>,
+    amounts: BTreeMap<&'a str, IsoMoney>,
     path: Vec<&'a str>,
     currency: &'a str,
 }
 
 impl<'a> Evaluation<'a> {
-    fn amount(&mut self, id: &'a str) -> Result<Decimal, Status> {
+    fn amount(&mut self, id: &'a str) -> Result<IsoMoney, Status> {
         if let Some(amount) = self.amounts.get(id) {
             return Ok(*amount);
         }
@@ -298,16 +297,16 @@ impl<'a> Evaluation<'a> {
             Status::data_loss("A statement form total names a line that is not on its statement")
         })?;
         self.path.push(id);
-        let mut amount = Decimal::ZERO;
+        let mut amount = model::zero(self.currency)?;
         if line.section != 0 {
-            amount = self.details.get(id).copied().unwrap_or_default();
+            amount = self.details.get(id).copied().unwrap_or(amount);
         } else {
             for part in &line.parts {
                 let value = self.amount(&part.line_id)?;
                 amount = if part.subtract {
-                    model::subtract(amount, value, self.currency)?
+                    model::subtract(amount, value)?
                 } else {
-                    model::add(amount, value, self.currency)?
+                    model::add(amount, value)?
                 };
             }
         }
@@ -324,7 +323,7 @@ impl<'a> Evaluation<'a> {
 pub(super) fn evaluate(
     lines: &[api::FormLine],
     statement: api::Statement,
-    details: &BTreeMap<String, Decimal>,
+    details: &BTreeMap<String, IsoMoney>,
     previous: Option<&[api::StatementLine]>,
     currency: &str,
 ) -> Result<Vec<api::StatementLine>, Status> {
@@ -359,7 +358,7 @@ pub(super) fn evaluate(
         .copied()
         .map(|line| {
             Ok(api::StatementLine {
-                amount_accounting: format_decimal(&evaluation.amount(&line.id)?),
+                amount_accounting: format_decimal(evaluation.amount(&line.id)?.amount()),
                 previous_amount_accounting: previous
                     .map(|values| {
                         values
@@ -380,13 +379,15 @@ pub(super) fn evaluate(
 
 /// Adds an amount to the detail line it feeds.
 pub(super) fn collect(
-    details: &mut BTreeMap<String, Decimal>,
+    details: &mut BTreeMap<String, IsoMoney>,
     line: &str,
-    amount: Decimal,
-    currency: &str,
+    amount: IsoMoney,
 ) -> Result<(), Status> {
-    let total = details.entry(line.to_string()).or_default();
-    *total = model::add(*total, amount, currency)?;
+    let total = match details.get(line) {
+        Some(total) => model::add(*total, amount)?,
+        None => amount,
+    };
+    details.insert(line.to_string(), total);
     Ok(())
 }
 
@@ -489,7 +490,12 @@ pub(super) fn standard_form() -> Vec<api::FormLine> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rust_decimal::Decimal;
     use rust_decimal_macros::dec;
+
+    fn eur(amount: Decimal) -> IsoMoney {
+        IsoMoney::from_decimal(amount, rusty_money::iso::EUR)
+    }
 
     fn detail(id: &str, row: i32, section: api::LineSection) -> api::FormLine {
         api::FormLine {
@@ -538,7 +544,7 @@ mod tests {
             },
             detail("12", 1, S::Asset),
         ];
-        let details = BTreeMap::from([("7".to_string(), dec!(100)), ("8".to_string(), dec!(30))]);
+        let details = BTreeMap::from([("7".to_string(), eur(dec!(100))), ("8".to_string(), eur(dec!(30)))]);
         let result = evaluate(&lines, St::IncomeAndExpenses, &details, None, "EUR").unwrap();
         assert_eq!(
             result
@@ -575,7 +581,7 @@ mod tests {
             detail("3", 1, S::Asset),
         ];
         for line in ["2", "3", "4"] {
-            let details = BTreeMap::from([(line.to_string(), dec!(1))]);
+            let details = BTreeMap::from([(line.to_string(), eur(dec!(1)))]);
             assert!(
                 evaluate(&lines, St::IncomeAndExpenses, &details, None, "EUR").is_err(),
                 "line {line}"

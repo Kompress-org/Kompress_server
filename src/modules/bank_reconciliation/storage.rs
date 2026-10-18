@@ -5,6 +5,8 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::model;
+use crate::column_types::money::format_decimal;
+use crate::column_types::stored_decimal;
 
 #[derive(Clone, Copy)]
 pub(super) enum AuditAction {
@@ -62,7 +64,7 @@ pub(super) async fn binding(
     let row = sqlx::query(
         "SELECT binding.row_revision, binding.name, binding.bank, binding.account_table_id, binding.account_row_id,
                 binding.iban_column_id, binding.currency_column_id, binding.account_link_column_id,
-                binding.ledger_start_date, binding.ledger_opening_balance::TEXT AS ledger_opening_balance,
+                binding.ledger_start_date, binding.ledger_opening_balance,
                 account.iban, account.currency
          FROM bank_bindings binding
          LEFT JOIN bank_binding_accounts account ON account.binding_id = binding.id
@@ -116,7 +118,10 @@ pub(super) async fn binding(
             .map_err(crate::error::internal)?
             .to_jiff()
             .to_string(),
-        ledger_opening_balance: text(&row, "ledger_opening_balance")?,
+        ledger_opening_balance: format_decimal(
+            &stored_decimal::read(&row, "ledger_opening_balance")
+                .map_err(crate::error::internal)?,
+        ),
         // Recorded from the account row when the binding is written.
         iban: row
             .try_get::<Option<String>, _>("iban")

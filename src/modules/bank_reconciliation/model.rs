@@ -1,4 +1,4 @@
-use crate::column_types::money::{IsoMoney, money_from_decimal};
+use crate::column_types::money::{IsoMoney, money_from_decimal, money_from_strings};
 use common::proto::komp_ac::bank_reconciliation as api;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
@@ -21,10 +21,6 @@ pub(super) fn id(value: &str) -> Result<i64, Status> {
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-59a5f931c5ca"))
 }
 
-pub(super) fn decimal(value: &str) -> Result<Decimal, Status> {
-    common::decimal::parse_decimal_exact(value).map_err(Status::invalid_argument)
-}
-
 pub(super) fn date(value: &str) -> Result<Date, Status> {
     if value.len() != 10
         || value.as_bytes()[4] != b'-'
@@ -45,29 +41,29 @@ pub(super) fn date(value: &str) -> Result<Date, Status> {
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-466a497febf5"))
 }
 
-pub(super) fn money(value: Decimal, currency: &str) -> Result<IsoMoney, Status> {
-    money_from_decimal(value, currency).map_err(Status::invalid_argument)
+pub(super) fn money(value: &str, currency: &str) -> Result<IsoMoney, Status> {
+    money_from_strings(currency, value).map_err(Status::invalid_argument)
+}
+
+pub(super) fn zero(currency: &str) -> Result<IsoMoney, Status> {
+    money_from_decimal(Decimal::ZERO, currency).map_err(Status::invalid_argument)
 }
 
 pub(super) fn sum(
     currency: &str,
-    values: impl IntoIterator<Item = Decimal>,
-) -> Result<Decimal, Status> {
-    let total = values
+    values: impl IntoIterator<Item = IsoMoney>,
+) -> Result<IsoMoney, Status> {
+    values
         .into_iter()
-        .try_fold(money(Decimal::ZERO, currency)?, |total, value| {
-            total
-                .add(money(value, currency)?)
-                .map_err(Status::out_of_range)
-        })?;
-    Ok(*total.amount())
+        .try_fold(zero(currency)?, add)
 }
 
-pub(super) fn subtract(currency: &str, left: Decimal, right: Decimal) -> Result<Decimal, Status> {
-    Ok(*money(left, currency)?
-        .sub(money(right, currency)?)
-        .map_err(Status::out_of_range)?
-        .amount())
+pub(super) fn add(left: IsoMoney, right: IsoMoney) -> Result<IsoMoney, Status> {
+    left.add(right).map_err(Status::out_of_range)
+}
+
+pub(super) fn subtract(left: IsoMoney, right: IsoMoney) -> Result<IsoMoney, Status> {
+    left.sub(right).map_err(Status::out_of_range)
 }
 
 pub(super) fn kind(value: i32) -> Result<api::SourceKind, Status> {
@@ -139,12 +135,11 @@ pub(super) fn flow_code(value: &str) -> Result<api::Flow, Status> {
     }
 }
 
-pub(super) fn signed(currency: &str, amount: Decimal, flow: api::Flow) -> Result<Decimal, Status> {
-    let money = money(amount, currency)?;
+pub(super) fn signed(amount: IsoMoney, flow: api::Flow) -> Result<IsoMoney, Status> {
     match flow {
         api::Flow::Signed => Ok(amount),
-        api::Flow::Incoming if !money.is_negative() => Ok(amount),
-        api::Flow::Outgoing if !money.is_negative() => Ok(*money.negated().amount()),
+        api::Flow::Incoming if !amount.is_negative() => Ok(amount),
+        api::Flow::Outgoing if !amount.is_negative() => Ok(amount.negated()),
         _ => Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-e0f862b4f7be",
@@ -172,26 +167,18 @@ pub(super) fn issue(
 pub(super) fn allocation_total(
     currency: &str,
     allocations: &[api::Allocation],
-) -> Result<Decimal, Status> {
+) -> Result<IsoMoney, Status> {
     sum(
         currency,
         allocations
             .iter()
-            .map(|allocation| decimal(&allocation.amount))
+            .map(|allocation| money(&allocation.amount, currency))
             .collect::<Result<Vec<_>, _>>()?,
     )
 }
 
-pub(super) fn require_allocation(
-    currency: &str,
-    available: Decimal,
-    amount: Decimal,
-) -> Result<(), Status> {
-    let amount = money(amount, currency)?;
-    if !amount.is_positive()
-        || amount
-            .gt(&money(available, currency)?)
-            .map_err(Status::out_of_range)?
+pub(super) fn require_allocation(available: IsoMoney, amount: IsoMoney) -> Result<(), Status> {
+    if !amount.is_positive() || amount.gt(&available).map_err(Status::out_of_range)?
     {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
@@ -261,29 +248,23 @@ mod tests {
 
     #[test]
     fn allocations_are_exact_and_bounded() {
-        assert_eq!(
-            sum("EUR", [decimal("0.1").unwrap(), decimal("0.2").unwrap()]).unwrap(),
-            decimal("0.3").unwrap()
-        );
+        let eur = |value| money(value, "EUR").unwrap();
+        let max = IsoMoney::from_decimal(Decimal::MAX, rusty_money::iso::EUR);
+        assert!(sum("EUR", [eur("0.1"), eur("0.2")]).unwrap().eq(&eur("0.3")).unwrap());
+        assert!(require_allocation(eur("12.50"), eur("12.51")).is_err());
+        assert!(require_allocation(eur("1"), eur("0")).is_err());
+        assert!(sum("EUR", [max, eur("1")]).is_err());
+        assert!(sum("AAA", []).is_err());
+        assert!(money("1", "AAA").is_err());
+        assert!(sum("EUR", [max, eur("0.1")]).is_err());
+        assert!(subtract(max, eur("0.1")).is_err());
         assert!(
-            require_allocation("EUR", decimal("12.50").unwrap(), decimal("12.51").unwrap())
-                .is_err()
+            sum("EUR", [eur("7922816251426433759354395033.5"); 2])
+                .unwrap()
+                .eq(&eur("15845632502852867518708790067"))
+                .unwrap()
         );
-        assert!(require_allocation("EUR", Decimal::ONE, Decimal::ZERO).is_err());
-        assert!(sum("EUR", [Decimal::MAX, Decimal::ONE]).is_err());
-        assert!(sum("AAA", [Decimal::ONE]).is_err());
-        assert!(subtract("AAA", Decimal::ONE, Decimal::ZERO).is_err());
-        assert!(sum("EUR", [Decimal::MAX, decimal("0.1").unwrap()]).is_err());
-        assert!(subtract("EUR", Decimal::MAX, decimal("0.1").unwrap()).is_err());
-        assert_eq!(
-            sum(
-                "EUR",
-                [decimal("7922816251426433759354395033.5").unwrap(); 2]
-            )
-            .unwrap(),
-            decimal("15845632502852867518708790067").unwrap()
-        );
-        assert!(decimal("1e2").is_err());
+        assert!(money("1e2", "EUR").is_err());
         assert!(kind(99).is_err());
         assert!(flow(0).is_err());
         assert_eq!(bank_code("tatra").unwrap(), api::Bank::Tatra);
@@ -292,7 +273,7 @@ mod tests {
         assert!(kind_code("").is_err());
         assert_eq!(flow_code("debit_credit").unwrap(), api::Flow::DebitCredit);
         assert!(flow_code("credit").is_err());
-        assert!(signed("EUR", -Decimal::ONE, api::Flow::Incoming).is_err());
+        assert!(signed(money("-1", "EUR").unwrap(), api::Flow::Incoming).is_err());
     }
 
     #[test]

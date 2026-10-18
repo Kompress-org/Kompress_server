@@ -11,21 +11,29 @@ use sqlx::PgConnection;
 use tonic::Status;
 
 use super::{books, model, statements, storage};
-use crate::column_types::money::format_decimal;
+use crate::column_types::money::{IsoMoney, format_decimal, money_from_decimal};
 use crate::column_types::stored_decimal::StoredDecimal;
 
 /// One measure of a book item over a period. Opening balances recorded in the
 /// period belong to the opening state, not to its increases.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Flow {
-    opening: Decimal,
-    increases: Decimal,
-    decreases: Decimal,
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Flow<T> {
+    opening: T,
+    increases: T,
+    decreases: T,
 }
 
-impl Flow {
-    fn add_money(&mut self, change: Decimal, opening: bool, currency: &str) -> Result<(), Status> {
-        let change = model::money(change, currency)?;
+impl Flow<IsoMoney> {
+    fn new(currency: &str) -> Result<Self, Status> {
+        let zero = model::zero(currency)?;
+        Ok(Self {
+            opening: zero,
+            increases: zero,
+            decreases: zero,
+        })
+    }
+
+    fn add_money(&mut self, change: IsoMoney, opening: bool) -> Result<(), Status> {
         let (total, change) = if opening {
             (&mut self.opening, change)
         } else if change.is_positive() {
@@ -33,24 +41,20 @@ impl Flow {
         } else {
             (&mut self.decreases, change.negated())
         };
-        *total = *model::money(*total, currency)?
-            .add(change)
-            .map_err(Status::out_of_range)?
-            .amount();
+        *total = model::add(*total, change)?;
         Ok(())
     }
 
-    fn closing_money(self, currency: &str) -> Result<Decimal, Status> {
-        let opening = model::money(self.opening, currency)?;
-        let increases = model::money(self.increases, currency)?;
-        let decreases = model::money(self.decreases, currency)?;
-        Ok(*opening
-            .add(increases)
-            .and_then(|value| value.sub(decreases))
-            .map_err(Status::out_of_range)?
-            .amount())
+    fn closing_money(self) -> Result<IsoMoney, Status> {
+        model::subtract(model::add(self.opening, self.increases)?, self.decreases)
     }
 
+    fn is_empty(self) -> bool {
+        self.opening.is_zero() && self.increases.is_zero() && self.decreases.is_zero()
+    }
+}
+
+impl Flow<Decimal> {
     fn add_quantity(&mut self, change: Decimal, opening: bool) -> Result<(), Status> {
         if opening {
             self.opening = model::add_quantity(self.opening, change)?;
@@ -74,28 +78,36 @@ impl Flow {
     }
 }
 
-#[derive(Default)]
 struct Item {
-    amount: Flow,
-    accounting: Flow,
-    quantity: Flow,
+    amount: Flow<IsoMoney>,
+    accounting: Flow<IsoMoney>,
+    quantity: Flow<Decimal>,
+}
+
+impl Item {
+    fn new(currency: &str, accounting: &str) -> Result<Self, Status> {
+        Ok(Self {
+            amount: Flow::new(currency)?,
+            accounting: Flow::new(accounting)?,
+            quantity: Flow::default(),
+        })
+    }
 }
 
 fn line(
     base: api::BookLine,
     item: &Item,
     quantities: bool,
-    accounting: &str,
 ) -> Result<api::BookLine, Status> {
     Ok(api::BookLine {
-        opening: format_decimal(&item.amount.opening),
-        increases: format_decimal(&item.amount.increases),
-        decreases: format_decimal(&item.amount.decreases),
-        closing: format_decimal(&item.amount.closing_money(&base.currency)?),
-        opening_accounting: format_decimal(&item.accounting.opening),
-        increases_accounting: format_decimal(&item.accounting.increases),
-        decreases_accounting: format_decimal(&item.accounting.decreases),
-        closing_accounting: format_decimal(&item.accounting.closing_money(accounting)?),
+        opening: format_decimal(item.amount.opening.amount()),
+        increases: format_decimal(item.amount.increases.amount()),
+        decreases: format_decimal(item.amount.decreases.amount()),
+        closing: format_decimal(item.amount.closing_money()?.amount()),
+        opening_accounting: format_decimal(item.accounting.opening.amount()),
+        increases_accounting: format_decimal(item.accounting.increases.amount()),
+        decreases_accounting: format_decimal(item.accounting.decreases.amount()),
+        closing_accounting: format_decimal(item.accounting.closing_money()?.amount()),
         opening_quantity: if quantities {
             format_decimal(&item.quantity.opening)
         } else {
@@ -149,20 +161,24 @@ pub(super) async fn summary(
         opening,
     ) in rows
     {
+        let new = || Item::new(&currency, &accounting);
         let item = match (account, reference, obligation, register) {
-            (Some(id), _, _, _) => cash.entry(id).or_default(),
-            (_, Some(reference), _, _) => transit.entry(reference).or_default(),
-            (_, _, Some(id), _) => obligations.entry(id).or_default(),
-            (_, _, _, Some(id)) => registers.entry(id).or_default(),
+            (Some(id), _, _, _) => cash.entry(id).or_insert(new()?),
+            (_, Some(reference), _, _) => transit.entry(reference).or_insert(new()?),
+            (_, _, Some(id), _) => obligations.entry(id).or_insert(new()?),
+            (_, _, _, Some(id)) => registers.entry(id).or_insert(new()?),
             _ => {
                 return Err(Status::data_loss(
                     "A single-entry posting line has no book item",
                 ));
             }
         };
-        item.amount.add_money(amount.0, opening, &currency)?;
+        let money = |amount: Decimal, currency: &str| {
+            money_from_decimal(amount, currency).map_err(crate::error::internal)
+        };
+        item.amount.add_money(money(amount.0, &currency)?, opening)?;
         item.accounting
-            .add_money(amount_accounting.0, opening, &accounting)?;
+            .add_money(money(amount_accounting.0, &accounting)?, opening)?;
         item.quantity.add_quantity(quantity.0, opening)?;
     }
 
@@ -183,12 +199,8 @@ pub(super) async fn summary(
             line_id: account.line_id,
             ..Default::default()
         };
-        lines.push(line(
-            base,
-            cash.get(&id).unwrap_or(&Item::default()),
-            false,
-            &accounting,
-        )?);
+        let empty = Item::new(&base.currency, &accounting)?;
+        lines.push(line(base, cash.get(&id).unwrap_or(&empty), false)?);
     }
 
     let transit_line = books::settings(connection, schema).await?.transit_line_id;
@@ -204,7 +216,7 @@ pub(super) async fn summary(
             line_id: transit_line.clone(),
             ..Default::default()
         };
-        lines.push(line(base, &item, false, &accounting)?);
+        lines.push(line(base, &item, false)?);
     }
 
     // Items settled before the period carry nothing into it.
@@ -241,7 +253,7 @@ pub(super) async fn summary(
             class_id: obligation.class_id,
             ..Default::default()
         };
-        lines.push(line(base, item, false, &accounting)?);
+        lines.push(line(base, item, false)?);
     }
 
     let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM single_entry_register_items WHERE schema_id = $1 ORDER BY class_id, reference, id")
@@ -267,7 +279,7 @@ pub(super) async fn summary(
             class_id: register.class_id,
             ..Default::default()
         };
-        lines.push(line(base, item, true, &accounting)?);
+        lines.push(line(base, item, true)?);
     }
 
     let period = storage::periods(connection, schema)
@@ -287,29 +299,35 @@ mod tests {
     use super::*;
     use rust_decimal_macros::dec;
 
+    fn of(amount: Decimal, currency: &str) -> IsoMoney {
+        money_from_decimal(amount, currency).unwrap()
+    }
+
     #[test]
     fn opening_entries_are_part_of_the_opening_state() {
-        let mut flow = Flow::default();
-        flow.add_money(dec!(1000), true, "EUR").unwrap();
-        flow.add_money(dec!(250), false, "EUR").unwrap();
-        flow.add_money(dec!(-400), false, "EUR").unwrap();
+        let eur = |amount| of(amount, "EUR");
+        let mut flow = Flow::new("EUR").unwrap();
+        flow.add_money(eur(dec!(1000)), true).unwrap();
+        flow.add_money(eur(dec!(250)), false).unwrap();
+        flow.add_money(eur(dec!(-400)), false).unwrap();
         assert_eq!(
             flow,
             Flow {
-                opening: dec!(1000),
-                increases: dec!(250),
-                decreases: dec!(400)
+                opening: eur(dec!(1000)),
+                increases: eur(dec!(250)),
+                decreases: eur(dec!(400))
             }
         );
-        assert_eq!(flow.closing_money("EUR").unwrap(), dec!(850));
+        assert_eq!(flow.closing_money().unwrap(), eur(dec!(850)));
     }
 
     #[test]
     fn native_money_flows_and_fractional_quantities_keep_their_units() {
-        let mut foreign = Flow::default();
-        foreign.add_money(dec!(100), true, "JPY").unwrap();
-        foreign.add_money(dec!(-25), false, "JPY").unwrap();
-        assert_eq!(foreign.closing_money("JPY").unwrap(), dec!(75));
+        let mut foreign = Flow::new("JPY").unwrap();
+        foreign.add_money(of(dec!(100), "JPY"), true).unwrap();
+        foreign.add_money(of(dec!(-25), "JPY"), false).unwrap();
+        assert_eq!(foreign.closing_money().unwrap(), of(dec!(75), "JPY"));
+        assert!(foreign.add_money(of(dec!(1), "EUR"), false).is_err());
         let mut quantity = Flow::default();
         quantity.add_quantity(dec!(0.125), true).unwrap();
         quantity.add_quantity(dec!(-0.025), false).unwrap();
@@ -318,10 +336,10 @@ mod tests {
 
     #[test]
     fn a_reversal_shows_as_the_opposite_movement() {
-        let mut flow = Flow::default();
-        flow.add_money(dec!(120), false, "EUR").unwrap();
-        flow.add_money(dec!(-120), false, "EUR").unwrap();
-        assert_eq!(flow.closing_money("EUR").unwrap(), Decimal::ZERO);
+        let mut flow = Flow::new("EUR").unwrap();
+        flow.add_money(of(dec!(120), "EUR"), false).unwrap();
+        flow.add_money(of(dec!(-120), "EUR"), false).unwrap();
+        assert!(flow.closing_money().unwrap().is_zero());
         assert!(!flow.is_empty());
     }
 }

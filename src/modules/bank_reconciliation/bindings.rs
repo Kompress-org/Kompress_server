@@ -1,10 +1,10 @@
 use common::proto::komp_ac::bank_reconciliation as api;
-use rust_decimal::Decimal;
 use sqlx::{PgConnection, Row};
 use tonic::Status;
 
 use super::model;
 use crate::auth::rbac;
+use crate::column_types::money::IsoMoney;
 use crate::catalog::shared::{
     row_data::PhysicalRow,
     table_source::{self, TableSource, quote},
@@ -260,7 +260,7 @@ pub(super) async fn validate_account(
     crate::column_types::money::require_iso_currency_code(&binding.currency)
         .map_err(Status::invalid_argument)?;
     model::date(&binding.ledger_start_date)?;
-    model::decimal(&binding.ledger_opening_balance)?;
+    model::money(&binding.ledger_opening_balance, &binding.currency)?;
     if !binding.account_link_column_id.is_empty() {
         let linked = column(&columns, &binding.account_link_column_id)?;
         if linked.linked.is_none() {
@@ -384,12 +384,17 @@ fn text<'a>(row: &'a PhysicalRow<String>, column: &Column) -> Result<&'a str, St
 
 pub(super) struct Record {
     pub reference: api::RecordReference,
-    pub amount: Decimal,
-    pub currency: String,
+    pub amount: IsoMoney,
     pub date: String,
     pub payment_reference: String,
     pub counterparty: String,
     pub links: Vec<(String, String)>,
+}
+
+impl Record {
+    pub fn currency(&self) -> &'static str {
+        self.amount.currency().iso_alpha_code
+    }
 }
 
 pub(super) fn record(
@@ -426,29 +431,23 @@ pub(super) fn record(
         let optional_amount = |column: &Column| {
             row.get(&column.physical)
                 .filter(|value| !value.is_empty())
-                .map(|value| model::decimal(value))
-                .transpose()
-                .map(|amount| amount.unwrap_or(Decimal::ZERO))
+                .map(|value| model::money(value, currency))
+                .transpose()?
+                .map_or_else(|| model::zero(currency), Ok)
         };
         let debit = optional_amount(&source.amount)?;
         let credit = optional_amount(source.credit.as_ref().ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-2523913722ff")
         })?)?;
-        if model::money(debit, currency)?.is_negative()
-            || model::money(credit, currency)?.is_negative()
-        {
+        if debit.is_negative() || credit.is_negative() {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
                 "server-f83eb8a5e5ea",
             ));
         }
-        model::subtract(currency, debit, credit)?
+        model::subtract(debit, credit)?
     } else {
-        model::signed(
-            currency,
-            model::decimal(text(row, &source.amount)?)?,
-            source.flow,
-        )?
+        model::signed(model::money(text(row, &source.amount)?, currency)?, source.flow)?
     };
     let date = model::date(text(row, &source.date)?)?.to_string();
     let optional = |column: &Option<Column>| {
@@ -466,7 +465,6 @@ pub(super) fn record(
             version: row.get("version").cloned().unwrap_or_default(),
         },
         amount,
-        currency: currency.into(),
         date,
         payment_reference: optional(&source.reference),
         counterparty: optional(&source.counterparty),
@@ -581,7 +579,7 @@ mod tests {
         let record = record(&source(), &api::Binding::default(), &row()).unwrap();
         assert_eq!(
             record.amount,
-            model::decimal("0.10000000000000000001").unwrap()
+            model::money("0.10000000000000000001", "EUR").unwrap()
         );
         assert_eq!(record.payment_reference, "000123");
         assert_eq!(record.reference.row_id, "9007199254740993");

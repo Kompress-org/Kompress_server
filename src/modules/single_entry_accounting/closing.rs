@@ -9,7 +9,7 @@ use super::journal::{self, Header};
 use super::posting::{Flow, Kind, Line, Plan, Target};
 use super::storage::{Operation, RequestKey};
 use super::{model, statements, storage};
-use crate::column_types::money::format_decimal;
+use crate::column_types::money::{IsoMoney, format_decimal};
 
 /// The revaluation rule of a foreign cash account or of an obligation's class.
 fn rule_for<'a>(
@@ -35,18 +35,11 @@ async fn closing_rate(
     profile: &str,
     rule: Option<&api::RevaluationRule>,
     request: &api::RevalueRequest,
-    currency: &str,
     accounting: &str,
-    balance: Decimal,
+    balance: IsoMoney,
     ends_on: jiff::civil::Date,
-) -> Result<
-    (
-        crate::column_types::money::IsoMoney,
-        Option<Decimal>,
-        String,
-    ),
-    Status,
-> {
+) -> Result<(IsoMoney, Option<Decimal>, String), Status> {
+    let currency = balance.currency().iso_alpha_code;
     let Some(rule) = rule.filter(|rule| rule.mode == api::RevaluationMode::Automatic as i32) else {
         let rate = model::decimal(&request.exchange_rate, "closing exchange rate")?;
         let evidence = model::text(
@@ -55,14 +48,7 @@ async fn closing_rate(
             true,
             4096,
         )?;
-        return Ok((
-            model::money(
-                model::converted(balance, currency, accounting, rate)?,
-                accounting,
-            )?,
-            Some(rate),
-            evidence,
-        ));
+        return Ok((model::converted(balance, accounting, rate)?, Some(rate), evidence));
     };
     if !request.exchange_rate.is_empty() || !request.exchange_rate_evidence.is_empty() {
         return Err(Status::invalid_argument(
@@ -79,16 +65,9 @@ async fn closing_rate(
             ));
         }
     };
-    // Any nonzero amount yields the provider's rate; the engine values the
+    // The provider's quote supplies the closing rate; the engine values the
     // balance with it as it values an entered rate.
-    let original = model::money(
-        if balance.is_zero() {
-            Decimal::ONE
-        } else {
-            balance.abs()
-        },
-        currency,
-    )?;
+    let original = balance.abs();
     let conversion = crate::currency_conversion::preview(
         tx,
         &ConversionRequest {
@@ -128,9 +107,7 @@ async fn closing_rate(
         "evidence": conversion.details.evidence,
     })
     .to_string();
-    let value = if balance.is_zero() {
-        model::money(Decimal::ZERO, accounting)?
-    } else if balance.is_sign_negative() {
+    let value = if balance.is_negative() {
         conversion.converted.negated()
     } else {
         conversion.converted
@@ -165,23 +142,20 @@ pub(super) async fn revalue(
         }
     };
     let accounting = storage::accounting_currency(&mut **tx, schema).await?;
-    let (target, currency, balance, balance_accounting, class_id) = if request.target
+    let (target, balance, balance_accounting, class_id) = if request.target
         == api::LineTarget::CashAccount as i32
     {
         let account = storage::cash_account(&mut **tx, schema, id, Some(period.ends_on)).await?;
-        let balance = model::decimal(&account.balance, "account balance")?;
         (
             Target::Cash(id),
-            account.currency,
-            balance,
-            model::currency_amount(&account.balance_accounting, &accounting)?,
+            model::money(&account.balance, &account.currency)?,
+            model::money(&account.balance_accounting, &accounting)?,
             String::new(),
         )
     } else {
         let obligation = storage::obligation(&mut **tx, schema, id, Some(period.ends_on)).await?;
-        let balance = model::decimal(&obligation.outstanding, "outstanding amount")?;
-        let balance_accounting =
-            model::currency_amount(&obligation.outstanding_accounting, &accounting)?;
+        let balance = model::money(&obligation.outstanding, &obligation.currency)?;
+        let balance_accounting = model::money(&obligation.outstanding_accounting, &accounting)?;
         if balance.is_zero() && balance_accounting.is_zero() {
             return Err(Status::failed_precondition(
                 "A fully settled obligation does not need revaluation",
@@ -189,13 +163,12 @@ pub(super) async fn revalue(
         }
         (
             Target::Obligation(id),
-            obligation.currency,
             balance,
             balance_accounting,
             obligation.class_id,
         )
     };
-    if currency == accounting {
+    if balance.currency().iso_alpha_code == accounting {
         return Err(Status::invalid_argument(
             "Items in the accounting currency retain their recorded value",
         ));
@@ -218,7 +191,6 @@ pub(super) async fn revalue(
         &profile,
         rule,
         &request,
-        &currency,
         &accounting,
         balance,
         period.ends_on,
@@ -226,13 +198,10 @@ pub(super) async fn revalue(
     .await?;
     let document = model::text(&request.document_number, "valuation document", true, 256)?;
     let description = model::text(&request.description, "description", true, 4096)?;
-    let difference = model::money(
-        model::subtract(*value.amount(), balance_accounting, &accounting)?,
-        &accounting,
-    )?;
+    let difference = model::subtract(value, balance_accounting)?;
     let mut lines = vec![
-        Line::new(target.clone(), *difference.amount(), &accounting)?
-            .with_foreign(&currency, Decimal::ZERO)?,
+        Line::new(target.clone(), difference)?
+            .with_foreign(IsoMoney::from_decimal(Decimal::ZERO, balance.currency()))?,
     ];
     if matches!(target, Target::Cash(_)) && !difference.is_zero() {
         let (value, flow) = match rule {
@@ -253,11 +222,7 @@ pub(super) async fn revalue(
                 "The revaluation rule needs a current income category for an exchange gain and an expense category for a loss",
             ));
         }
-        lines.push(Line::new(
-            Target::Category(id, flow),
-            *difference.abs().amount(),
-            &accounting,
-        )?);
+        lines.push(Line::new(Target::Category(id, flow), difference.abs())?);
     }
     let posting = Plan::new(lines).validate(Kind::Revaluation)?;
     let header = Header {
@@ -310,8 +275,8 @@ async fn valued(
     currency: &str,
     accounting: &str,
 ) -> Result<bool, Status> {
-    let balance = model::decimal(balance, "closing balance")?;
-    let balance_accounting = model::currency_amount(balance_accounting, accounting)?;
+    let balance = model::money(balance, currency)?;
+    let balance_accounting = model::money(balance_accounting, accounting)?;
     if balance.is_zero() && balance_accounting.is_zero() {
         return Ok(true);
     }
@@ -331,23 +296,20 @@ async fn valued(
     let evidence: String = valuation
         .try_get("exchange_rate_evidence")
         .map_err(crate::error::internal)?;
-    stored_closing_value(balance, currency, accounting, rate, &evidence)?
-        .eq(&model::money(balance_accounting, accounting)?)
-        .map_err(Status::out_of_range)
+    model::same(
+        &stored_closing_value(balance, accounting, rate, &evidence)?,
+        &balance_accounting,
+    )
 }
 
 fn stored_closing_value(
-    balance: Decimal,
-    currency: &str,
+    original: IsoMoney,
     accounting: &str,
     rate: Option<Decimal>,
     evidence: &str,
-) -> Result<crate::column_types::money::IsoMoney, Status> {
+) -> Result<IsoMoney, Status> {
     if let Some(rate) = rate {
-        return model::money(
-            model::converted(balance, currency, accounting, rate)?,
-            accounting,
-        );
+        return model::converted(original, accounting, rate);
     }
     #[derive(serde::Deserialize)]
     struct QuoteUnits {
@@ -355,7 +317,6 @@ fn stored_closing_value(
         currency_units: String,
     }
     let units: QuoteUnits = serde_json::from_str(evidence).map_err(crate::error::data_loss)?;
-    let original = model::money(balance, currency)?;
     let target = crate::column_types::money::require_iso_currency_code(accounting)
         .map_err(Status::invalid_argument)?;
     crate::column_types::money::MoneyCalculation::convert(
@@ -442,7 +403,7 @@ pub(super) async fn checklist(
     let mut disagreeing = Vec::new();
     for item in &workspace.register_items {
         let quantity = model::decimal(&item.quantity, "register quantity")?;
-        let value = model::currency_amount(&item.value_accounting, accounting)?;
+        let value = model::money(&item.value_accounting, accounting)?;
         let line = latest.and_then(|count| count.lines.iter().find(|line| line.item_id == item.id));
         let label = format!("{} {}", item.reference, item.name)
             .trim()
@@ -453,9 +414,8 @@ pub(super) async fn checklist(
             Some(line) => {
                 if model::decimal(&line.counted_quantity, "counted quantity")? != quantity
                     || !model::same(
-                        model::currency_amount(&line.counted_value_accounting, accounting)?,
-                        value,
-                        accounting,
+                        &model::money(&line.counted_value_accounting, accounting)?,
+                        &value,
                     )?
                 {
                     disagreeing.push(label);
@@ -476,7 +436,7 @@ pub(super) async fn checklist(
             == api::ObligationKind::Receivable
             && !obligation.due_on.is_empty()
             && model::date(&obligation.due_on, "due date")? < period.ends_on
-            && !model::decimal(&obligation.outstanding, "outstanding amount")?.is_zero()
+            && !model::money(&obligation.outstanding, &obligation.currency)?.is_zero()
         {
             overdue.push(format!(
                 "{} {}",
@@ -663,19 +623,24 @@ mod tests {
 #[cfg(test)]
 mod exact_closing_quote_tests {
     use super::*;
+    use crate::column_types::money::money_from_decimal;
     use rust_decimal_macros::dec;
+
+    fn of(amount: Decimal, currency: &str) -> IsoMoney {
+        money_from_decimal(amount, currency).unwrap()
+    }
 
     #[test]
     fn stored_automatic_quote_keeps_repeating_rates_and_signed_rounding_exact() {
         let evidence = r#"{"accounting_units":"1","currency_units":"24.153"}"#;
         assert_eq!(
-            *stored_closing_value(dec!(2415.30), "CZK", "EUR", None, evidence)
+            *stored_closing_value(of(dec!(2415.30), "CZK"), "EUR", None, evidence)
                 .unwrap()
                 .amount(),
             dec!(100)
         );
         assert_eq!(
-            *stored_closing_value(dec!(-2415.30), "CZK", "EUR", None, evidence)
+            *stored_closing_value(of(dec!(-2415.30), "CZK"), "EUR", None, evidence)
                 .unwrap()
                 .amount(),
             dec!(-100)
@@ -683,15 +648,14 @@ mod exact_closing_quote_tests {
         let near_half =
             r#"{"accounting_units":"1","currency_units":"2.0000000000000000000000000001"}"#;
         assert_eq!(
-            *stored_closing_value(dec!(0.03), "USD", "EUR", None, near_half)
+            *stored_closing_value(of(dec!(0.03), "USD"), "EUR", None, near_half)
                 .unwrap()
                 .amount(),
             dec!(0.01)
         );
         assert!(
             stored_closing_value(
-                dec!(1),
-                "USD",
+                of(dec!(1), "USD"),
                 "EUR",
                 None,
                 r#"{"accounting_units":"1","currency_units":"0"}"#
@@ -699,11 +663,11 @@ mod exact_closing_quote_tests {
             .is_err()
         );
         assert!(
-            stored_closing_value(dec!(1), "USD", "EUR", None, "unstructured evidence").is_err()
+            stored_closing_value(of(dec!(1), "USD"), "EUR", None, "unstructured evidence").is_err()
         );
         let czk = r#"{"accounting_units":"25","currency_units":"3"}"#;
         assert_eq!(
-            *stored_closing_value(dec!(1), "EUR", "CZK", None, czk)
+            *stored_closing_value(of(dec!(1), "EUR"), "CZK", None, czk)
                 .unwrap()
                 .amount(),
             dec!(8.33)

@@ -1,33 +1,29 @@
 use std::collections::BTreeMap;
 
 use common::proto::komp_ac::single_entry_accounting as api;
-use rust_decimal::Decimal;
 use sqlx::PgConnection;
 use tonic::Status;
 
 use super::form::{self, collect};
 use super::{books, model, storage};
-use crate::column_types::money::format_decimal;
+use crate::column_types::money::{IsoMoney, format_decimal};
 
-type Details = BTreeMap<String, Decimal>;
+type Details = BTreeMap<String, IsoMoney>;
 
 fn income(
     workspace: &api::Workspace,
 ) -> Result<(Vec<api::StatementLine>, Vec<api::CategoryTotal>), Status> {
     let accounting = workspace.accounting_currency.as_str();
-    let mut amounts: BTreeMap<String, Decimal> = BTreeMap::new();
+    let mut amounts: Details = BTreeMap::new();
     for posting in &workspace.postings {
         for line in &posting.lines {
             if line.target != api::LineTarget::Category as i32 {
                 continue;
             }
-            let value = amounts
-                .entry(line.category_id.clone())
-                .or_insert(Decimal::ZERO);
-            *value = model::add(
-                *value,
-                model::currency_amount(&line.amount_accounting, accounting)?,
-                accounting,
+            form::collect(
+                &mut amounts,
+                &line.category_id,
+                model::money(&line.amount_accounting, accounting)?,
             )?;
         }
     }
@@ -39,14 +35,14 @@ fn income(
         };
         // A category without a line stays outside the tax base.
         if !category.line_id.is_empty() {
-            collect(&mut details, &category.line_id, amount, accounting)?;
+            collect(&mut details, &category.line_id, amount)?;
         }
         categories.push(api::CategoryTotal {
             category_id: category.id.clone(),
             name: category.name.clone(),
             kind: category.kind,
             line_id: category.line_id.clone(),
-            amount_accounting: format_decimal(&amount),
+            amount_accounting: format_decimal(amount.amount()),
         });
     }
     if !amounts.is_empty() {
@@ -78,7 +74,7 @@ pub(super) fn item_class<'a>(
 }
 
 /// The line of money in transit, required once money is in transit.
-fn transit_line(workspace: &api::Workspace, transit: Decimal) -> Result<Option<&str>, Status> {
+fn transit_line(workspace: &api::Workspace, transit: IsoMoney) -> Result<Option<&str>, Status> {
     let line = workspace
         .settings
         .as_ref()
@@ -94,16 +90,16 @@ fn transit_line(workspace: &api::Workspace, transit: Decimal) -> Result<Option<&
 
 fn assets(
     workspace: &api::Workspace,
-    transit: Decimal,
+    transit: IsoMoney,
     previous: Option<&api::Statements>,
 ) -> Result<Vec<api::StatementLine>, Status> {
     let accounting = workspace.accounting_currency.as_str();
     let mut details = Details::new();
     for account in &workspace.cash_accounts {
-        let amount = model::currency_amount(&account.balance_accounting, accounting)?;
+        let amount = model::money(&account.balance_accounting, accounting)?;
         let bank = model::choice::<api::CashAccountKind>(account.kind, "cash account kind")?
             == api::CashAccountKind::Bank;
-        if bank && model::money(amount, accounting)?.is_negative() {
+        if bank && amount.is_negative() {
             // An overdrawn bank account is a liability, not a negative asset.
             if account.overdraft_line_id.is_empty() {
                 return Err(Status::failed_precondition(format!(
@@ -111,24 +107,18 @@ fn assets(
                     account.name
                 )));
             }
-            collect(
-                &mut details,
-                &account.overdraft_line_id,
-                model::subtract(Decimal::ZERO, amount, accounting)?,
-                accounting,
-            )?;
+            collect(&mut details, &account.overdraft_line_id, amount.negated())?;
         } else {
-            collect(&mut details, &account.line_id, amount, accounting)?;
+            collect(&mut details, &account.line_id, amount)?;
         }
     }
     for obligation in &workspace.obligations {
         let class = item_class(&workspace.classes, &obligation.class_id)?;
-        let amount = model::currency_amount(&obligation.outstanding_accounting, accounting)?;
+        let amount = model::money(&obligation.outstanding_accounting, accounting)?;
         collect(
             &mut details,
             super::obligations::line_id(obligation, class),
             amount,
-            accounting,
         )?;
     }
     for register in &workspace.register_items {
@@ -136,12 +126,11 @@ fn assets(
         collect(
             &mut details,
             &class.line_id,
-            model::currency_amount(&register.value_accounting, accounting)?,
-            accounting,
+            model::money(&register.value_accounting, accounting)?,
         )?;
     }
     if let Some(line) = transit_line(workspace, transit)? {
-        collect(&mut details, line, transit, accounting)?;
+        collect(&mut details, line, transit)?;
     }
     form::evaluate(
         &workspace.form_lines,
@@ -177,7 +166,7 @@ fn normalize_comparatives(
     let mut supplied = Details::new();
     let mut details = Details::new();
     for value in values {
-        let amount = model::currency_amount(&value.amount_accounting, accounting)?;
+        let amount = model::money(&value.amount_accounting, accounting)?;
         if supplied.insert(value.line_id.clone(), amount).is_some() {
             return Err(Status::invalid_argument(
                 "A comparative statement line is repeated",
@@ -190,7 +179,7 @@ fn normalize_comparatives(
         if line.section == 0 {
             continue;
         }
-        if model::money(amount, accounting)?.is_negative() && line.id != transit_line {
+        if amount.is_negative() && line.id != transit_line {
             return Err(Status::invalid_argument(
                 "Comparative assets and liabilities must be nonnegative; use the appropriate liability line for an overdraft",
             ));
@@ -206,11 +195,7 @@ fn normalize_comparatives(
     )?;
     for line in &result {
         if let Some(amount) = supplied.get(&line.line_id) {
-            if !model::same(
-                *amount,
-                model::currency_amount(&line.amount_accounting, accounting)?,
-                accounting,
-            )? {
+            if !model::same(amount, &model::money(&line.amount_accounting, accounting)?)? {
                 return Err(Status::invalid_argument(
                     "Comparative totals do not match the individual balances",
                 ));
@@ -335,8 +320,8 @@ pub(super) async fn preview(
          JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
          WHERE line.schema_id = $1 AND line.transfer_reference IS NOT NULL AND posting.booked_on <= $2",
     ).bind(schema).bind(period.ends_on.to_sqlx()).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-    let transit = storage::amount(&row, "transit")?;
     let accounting = workspace.accounting_currency.as_str();
+    let transit = storage::money(&row, "transit", accounting)?;
     let previous: Option<serde_json::Value> = sqlx::query_scalar("SELECT statements FROM single_entry_periods WHERE schema_id = $1 AND ends_on < $2 ORDER BY ends_on DESC LIMIT 1")
         .bind(schema).bind(period.starts_on.to_sqlx()).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?.flatten();
     let mut previous: Option<api::Statements> = previous
@@ -362,16 +347,16 @@ pub(super) async fn preview(
     }
     let (income_and_expenses, categories) = income(&workspace)?;
     let assets_and_liabilities = assets(&workspace, transit, previous.as_ref())?;
-    let mut cash = Decimal::ZERO;
-    let mut bank = Decimal::ZERO;
+    let mut cash = model::zero(accounting)?;
+    let mut bank = cash;
     for account in &workspace.cash_accounts {
-        let amount = model::currency_amount(&account.balance_accounting, accounting)?;
+        let amount = model::money(&account.balance_accounting, accounting)?;
         if model::choice::<api::CashAccountKind>(account.kind, "cash account kind")?
             == api::CashAccountKind::Cash
         {
-            cash = model::add(cash, amount, accounting)?;
+            cash = model::add(cash, amount)?;
         } else {
-            bank = model::add(bank, amount, accounting)?;
+            bank = model::add(bank, amount)?;
         }
     }
     let mut result = api::Statements {
@@ -383,9 +368,9 @@ pub(super) async fn preview(
         income_and_expenses,
         assets_and_liabilities,
         categories,
-        cash_balance_accounting: format_decimal(&cash),
-        bank_balance_accounting: format_decimal(&bank),
-        transfers_in_transit_accounting: format_decimal(&transit),
+        cash_balance_accounting: format_decimal(cash.amount()),
+        bank_balance_accounting: format_decimal(bank.amount()),
+        transfers_in_transit_accounting: format_decimal(transit.amount()),
         generated_at: String::new(),
         r#final: false,
         fingerprint: String::new(),
@@ -400,12 +385,13 @@ pub(super) async fn preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rust_decimal::Decimal;
     use rust_decimal_macros::dec;
 
     use super::form::standard_form;
 
     fn amount(lines: &[api::StatementLine], line: u32) -> Decimal {
-        model::currency_amount(
+        *model::money(
             &lines
                 .iter()
                 .find(|value| value.line_id == line.to_string())
@@ -414,6 +400,7 @@ mod tests {
             "EUR",
         )
         .unwrap()
+        .amount()
     }
 
     fn balance(line: u32, value: &str) -> api::StatementLine {
@@ -591,7 +578,7 @@ mod tests {
             classes: vec![class("1", 28), class("2", 27), class("3", 23)],
             ..Default::default()
         };
-        let lines = assets(&workspace, dec!(7), None).unwrap();
+        let lines = assets(&workspace, model::money("7", "EUR").unwrap(), None).unwrap();
         assert_eq!(amount(&lines, 16), dec!(120));
         assert_eq!(amount(&lines, 19), Decimal::ZERO);
         assert_eq!(amount(&lines, 35), dec!(10));
@@ -607,16 +594,16 @@ mod tests {
         );
         workspace.cash_accounts[0].overdraft_line_id.clear();
         assert!(
-            assets(&workspace, dec!(7), None).is_err(),
+            assets(&workspace, model::money("7", "EUR").unwrap(), None).is_err(),
             "an overdraft needs its line"
         );
         workspace.cash_accounts[0].balance_accounting = "0".into();
         workspace.settings = None;
         assert!(
-            assets(&workspace, dec!(7), None).is_err(),
+            assets(&workspace, model::money("7", "EUR").unwrap(), None).is_err(),
             "money in transit needs its line"
         );
-        assert!(assets(&workspace, Decimal::ZERO, None).is_ok());
+        assert!(assets(&workspace, model::zero("EUR").unwrap(), None).is_ok());
     }
 
     #[test]
@@ -630,7 +617,7 @@ mod tests {
             form_lines: standard_form(),
             ..Default::default()
         };
-        let lines = assets(&workspace, Decimal::ZERO, Some(&previous)).unwrap();
+        let lines = assets(&workspace, model::zero("EUR").unwrap(), Some(&previous)).unwrap();
         let cash = lines.iter().find(|line| line.line_id == "18").unwrap();
         assert_eq!(cash.previous_amount_accounting, "12.34");
         assert_eq!(cash.amount_accounting, "0");
@@ -650,7 +637,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let lines = assets(&workspace, Decimal::ZERO, None).unwrap();
+        let lines = assets(&workspace, model::zero("EUR").unwrap(), None).unwrap();
         assert_eq!(amount(&lines, 15), dec!(10000));
         assert_eq!(amount(&lines, 19), Decimal::ZERO);
         assert_eq!(amount(&lines, 22), dec!(10000));
