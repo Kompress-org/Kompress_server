@@ -2,6 +2,38 @@ use common::proto::komp_ac::table_definition::MoneyRounding;
 use tonic::Status;
 pub use common::iso_money::*;
 
+pub(crate) fn to_shares(weights: &[Decimal]) -> Result<Vec<u32>, Status> {
+    let maximum = weights
+        .iter()
+        .copied()
+        .max()
+        .filter(|weight| *weight >= Decimal::ZERO)
+        .filter(|weight| weight.is_zero() || *weight <= Decimal::from(u32::MAX));
+    let scale = if maximum.is_some() {
+        Decimal::ONE
+    } else {
+        let largest = weights.iter().copied().max().unwrap_or_default();
+        if largest <= Decimal::ZERO {
+            return Err(Status::out_of_range("Allocation weights must be nonnegative"));
+        }
+        Decimal::from(u32::MAX).checked_div(largest).ok_or_else(|| {
+            Status::out_of_range("Allocation weights cannot be scaled to shares")
+        })?
+    };
+    weights
+        .iter()
+        .map(|weight| {
+            weight
+                .checked_mul(scale)
+                .and_then(|share| share.trunc().checked_sub(Decimal::ZERO))
+                .and_then(|share| u32::try_from(share).ok())
+                .ok_or_else(|| {
+                    Status::out_of_range("Allocation weight cannot be converted to a share")
+                })
+        })
+        .collect()
+}
+
 pub fn normalize_currency_code(currency_code: &str) -> Result<String, Status> {
     require_iso_currency_code(currency_code)
         .map(|currency| currency.iso_alpha_code.to_string())

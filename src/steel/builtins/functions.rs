@@ -211,7 +211,7 @@ impl ScriptValue {
             Self::Plain(value) => Ok(SteelVal::StringV(value.into())),
             Self::Boolean(value) => Ok(SteelVal::BoolV(value)),
             Self::Money(value) => {
-                SteelValue::new(crate::column_types::money::MoneyCalculation::from(value))
+                SteelValue::new(value)
                     .into_steelval()
                     .map_err(|error| SteelVal::StringV(error.to_string().into()))
             }

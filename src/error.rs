@@ -1,6 +1,13 @@
 use std::fmt::Display;
+use rusty_money::MoneyError;
 use tonic::{Code, Status};
 use uuid::Uuid;
+
+impl From<MoneyError> for Status {
+    fn from(error: MoneyError) -> Self {
+        Status::out_of_range(error.to_string())
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
