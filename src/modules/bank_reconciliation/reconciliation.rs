@@ -45,7 +45,7 @@ pub(super) async fn run(
             .execute(&mut *connection)
             .await
             .map_err(crate::error::internal)?;
-        for record in bindings::records(connection, &source, &binding).await? {
+        for record in bindings::records(connection, &source).await? {
             if record.date < binding.ledger_start_date || record.date > input.through_date {
                 continue;
             }

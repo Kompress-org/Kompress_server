@@ -251,3 +251,49 @@ async fn inventory_integration_tables_follow_both_module_selections(pool: PgPool
         }
     }
 }
+
+#[sqlx::test(migrations = false)]
+async fn accounting_currency_is_set_once_and_never_replaced(pool: PgPool) {
+    crate::db::migrate(&pool).await.unwrap();
+    let schema_id: i64 =
+        sqlx::query_scalar("INSERT INTO schemas (name) VALUES ('currency_contract') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let db = DatabaseContext::uncached(pool.clone());
+    let settings = |currency: &str| SetModuleConfigurationRequest {
+        scope: Some(ModuleScope {
+            target: Some(module_scope::Target::ProfileName("currency_contract".into())),
+        }),
+        enabled_modules: vec!["accounting".into()],
+        accounting_currency: currency.into(),
+        data_access_updates: Vec::new(),
+    };
+    // Settings, then the same currency again, as a re-saved form sends it.
+    for currency in ["EUR", "EUR"] {
+        configuration::set_configuration(&db, settings(currency))
+            .await
+            .unwrap();
+    }
+    let replaced = configuration::set_configuration(&db, settings("USD"))
+        .await
+        .unwrap_err();
+    assert_eq!(replaced.code(), tonic::Code::FailedPrecondition);
+    // Profile copies and blueprint imports write through the same helper.
+    let mut tx = pool.begin().await.unwrap();
+    configuration::set_accounting_currency(&mut tx, schema_id, "EUR")
+        .await
+        .unwrap();
+    let replaced = configuration::set_accounting_currency(&mut tx, schema_id, "USD")
+        .await
+        .unwrap_err();
+    assert_eq!(replaced.code(), tonic::Code::FailedPrecondition);
+    drop(tx);
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT accounting_currency FROM schemas WHERE id = $1")
+            .bind(schema_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored.as_deref(), Some("EUR"));
+}

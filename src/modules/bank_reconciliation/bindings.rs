@@ -384,9 +384,10 @@ fn text<'a>(row: &'a PhysicalRow<String>, column: &Column) -> Result<&'a str, St
 
 pub(super) struct Record {
     pub key: model::RecordKey,
-    /// Changes with every edit of the row; only a confirm compares it, to
-    /// refuse a decision made on a row that changed since it was shown.
-    pub version: i64,
+    /// The row revision, which advances with every edit of the row. Only a
+    /// confirm compares it, to refuse a decision made on a row that changed
+    /// since it was shown.
+    pub revision: i64,
     pub amount: IsoMoney,
     pub date: String,
     pub payment_reference: String,
@@ -401,13 +402,12 @@ impl Record {
     }
 
     pub fn reference(&self) -> api::RecordReference {
-        self.key.reference(self.version)
+        self.key.reference(self.revision)
     }
 }
 
 pub(super) fn record(
     source: &Source,
-    binding: &api::Binding,
     row: &PhysicalRow<String>,
 ) -> Result<Record, Status> {
     let currency = match &source.currency {
@@ -472,7 +472,7 @@ pub(super) fn record(
             table_id: source.table_id,
             row_id: system("id")?,
         },
-        version: system("version")?,
+        revision: system("row_revision")?,
         amount,
         date,
         payment_reference: optional(&source.reference),
@@ -491,7 +491,6 @@ pub(super) fn record(
 pub(super) async fn records(
     connection: &mut PgConnection,
     source: &Source,
-    binding: &api::Binding,
 ) -> Result<Vec<Record>, Status> {
     let condition = source.account.as_ref().map_or_else(
         || "$1::TEXT IS NOT NULL".into(),
@@ -525,7 +524,7 @@ pub(super) async fn records(
     rows.iter()
         .map(|row| {
             let row = crate::tables_data::source_row_strings(row, &columns, &extra)?;
-            record(source, binding, &row)
+            record(source, &row)
         })
         .collect()
 }
@@ -572,7 +571,7 @@ mod tests {
     fn row() -> PhysicalRow<String> {
         PhysicalRow::from_storage(HashMap::from([
             ("id".into(), "9007199254740993".into()),
-            ("version".into(), "3".into()),
+            ("row_revision".into(), "3".into()),
             ("10".into(), "0.10000000000000000001".into()),
             ("11".into(), "".into()),
             ("12".into(), "2026-09-27".into()),
@@ -584,25 +583,25 @@ mod tests {
 
     #[test]
     fn ledger_bindings_use_physical_columns_and_exact_debit_credit_amounts() {
-        let record = record(&source(), &api::Binding::default(), &row()).unwrap();
+        let record = record(&source(), &row()).unwrap();
         assert_eq!(
             record.amount,
             model::money("0.10000000000000000001", "EUR").unwrap()
         );
         assert_eq!(record.payment_reference, "000123");
         assert_eq!(record.key.row_id, 9007199254740993);
-        assert_eq!(record.version, 3);
+        assert_eq!(record.revision, 3);
     }
 
     #[test]
     fn source_account_and_fixed_currency_cannot_be_relabelled() {
         let mut source = source();
         source.account_value = "43".into();
-        assert!(record(&source, &api::Binding::default(), &row()).is_err());
+        assert!(record(&source, &row()).is_err());
         source.account_value = "42".into();
         source.currency = Some(column(15, "15", "text"));
         let mut row = row();
         row.insert("15".into(), "USD".into());
-        assert!(record(&source, &api::Binding::default(), &row).is_err());
+        assert!(record(&source, &row).is_err());
     }
 }

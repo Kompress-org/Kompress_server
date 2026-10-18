@@ -1,6 +1,8 @@
 mod bindings;
 mod camt;
 mod configuration;
+#[cfg(test)]
+mod db_tests;
 pub mod grpc;
 mod imports;
 mod matching;

@@ -619,50 +619,29 @@ async fn test_concurrent_updates_different_records(#[future] test_context: TestC
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_update_boolean_system_column_validation(#[future] test_context: TestContext) {
+async fn update_never_deletes_a_record(#[future] test_context: TestContext) {
     // Arrange
     let context = test_context.await;
     let record_id = create_initial_record(
         &context,
-        HashMap::from([("firma".to_string(), string_to_proto_value("To be deleted"))]),
+        HashMap::from([("firma".to_string(), string_to_proto_value("Not deleted"))]),
     )
     .await;
 
-    // Act: Try to update 'deleted' with a string, which is invalid
-    let mut invalid_data = HashMap::new();
-    invalid_data.insert("deleted".to_string(), string_to_proto_value("true"));
-    let request = PutTableDataRequest {
-        profile_name: context.profile_name.clone(),
-        table_name: context.table_name.clone(),
-        id: record_id,
-        data: invalid_data,
-        expected_revision: 1,
-    };
-    let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
+    // Act: deletion belongs to the delete endpoint, where capabilities check it
+    for value in [bool_to_proto_value(true), string_to_proto_value("true")] {
+        let request = PutTableDataRequest {
+            profile_name: context.profile_name.clone(),
+            table_name: context.table_name.clone(),
+            id: record_id,
+            data: HashMap::from([("deleted".to_string(), value)]),
+            expected_revision: 1,
+        };
+        let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
 
-    // Assert: The operation must fail
-    assert!(result.is_err());
-    let err = result.unwrap_err();
-    assert_eq!(err.code(), tonic::Code::InvalidArgument);
-    assert!(
-        err.message()
-            .contains("Expected boolean for column 'deleted'")
-    );
-
-    // Act: Try to update 'deleted' with a proper boolean
-    let mut valid_data = HashMap::new();
-    valid_data.insert("deleted".to_string(), bool_to_proto_value(true));
-    let request = PutTableDataRequest {
-        profile_name: context.profile_name.clone(),
-        table_name: context.table_name.clone(),
-        id: record_id,
-        data: valid_data,
-        expected_revision: 1,
-    };
-    let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
-
-    // Assert: The operation must succeed
-    assert!(result.is_ok());
+        // Assert
+        assert_eq!(result.unwrap_err().code(), tonic::Code::InvalidArgument);
+    }
     let deleted: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT deleted FROM "{}"."{}" WHERE id = $1"#,
         context.profile_name, context.table_name
@@ -671,7 +650,7 @@ async fn test_update_boolean_system_column_validation(#[future] test_context: Te
     .fetch_one(&context.pool)
     .await
     .unwrap();
-    assert!(deleted);
+    assert!(!deleted);
 }
 
 #[tokio::test]

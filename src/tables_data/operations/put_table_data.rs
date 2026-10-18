@@ -357,7 +357,9 @@ async fn put_table_data_attempt_with_transaction(
     let mut data = crate::catalog::shared::row_data::PhysicalRow::from_public(
         std::mem::take(&mut request.data),
         &column_names,
-        &["deleted"],
+        // Deletion goes through `delete_table_data`, where every capability
+        // checks it; an update never names `deleted`.
+        &[],
     )?;
     validate_user_maintained_system_table_write(
         &table_name,
@@ -419,9 +421,6 @@ async fn put_table_data_attempt_with_transaction(
     .await?;
     validate_money_input(&data, &column_mappings)?;
 
-    // A link is a user column, named by its alias like any other, so the only
-    // system columns a request may name are these.
-    let system_columns = ["deleted".to_string()];
     let source = crate::catalog::shared::table_source::load(db_pool, table_def.id).await?;
     source.validate_input(&data, &column_names)?;
     let qualified_table = source.read_sql();
@@ -449,12 +448,11 @@ async fn put_table_data_attempt_with_transaction(
         )
         .await?;
 
-    let system_columns_set: std::collections::HashSet<_> =
-        system_columns.iter().map(|s| s.as_str()).collect();
+    // A link is a user column, named by its alias like any other.
     let user_columns: Vec<&String> = columns.iter().map(|(name, _)| name).collect();
 
     for key in data.keys() {
-        if !system_columns_set.contains(key.as_str()) && !user_columns.contains(&&key.to_string()) {
+        if !user_columns.contains(&&key.to_string()) {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-9d4241e07afd",
@@ -970,38 +968,21 @@ async fn put_table_data_attempt_with_transaction(
     let mut param_idx = 1;
 
     for (col, proto_value) in data.into_inner() {
-        let column_label = if system_columns_set.contains(col.as_str()) {
-            col.as_str()
-        } else {
-            column_names.alias(&col)?
-        };
+        let column_label = column_names.alias(&col)?;
         let sql_column_name = col.as_str();
 
         // Determine SQL type for proper parameter binding
-        let sql_type = if system_columns_set.contains(col.as_str()) {
-            match col.as_str() {
-                "deleted" => "BOOLEAN",
-                _ if col.ends_with("_id") => "BIGINT",
-                _ => {
-                    return Err(crate::i18n::status(
-                        tonic::Code::InvalidArgument,
-                        "server-98ef13664fef",
-                    ));
-                }
-            }
-        } else {
-            columns
-                .iter()
-                .find(|(name, _)| name == &col)
-                .map(|(_, sql_type)| sql_type.as_str())
-                .ok_or_else(|| {
-                    crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-b201b9e8514a",
-                        &[("v0", format!("{}", column_label))],
-                    )
-                })?
-        };
+        let sql_type = columns
+            .iter()
+            .find(|(name, _)| name == &col)
+            .map(|(_, sql_type)| sql_type.as_str())
+            .ok_or_else(|| {
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-b201b9e8514a",
+                    &[("v0", format!("{}", column_label))],
+                )
+            })?;
 
         // Handle NULL values first
         let kind = match &proto_value.kind {

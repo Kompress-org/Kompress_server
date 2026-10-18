@@ -418,11 +418,16 @@ fn validate_batch_sources(binding: &api::Binding) -> Result<(), Status> {
     Ok(())
 }
 
+/// An optional column of the bank editor: empty means none, stored as NULL.
+fn optional(value: &str) -> Option<String> {
+    (!value.is_empty()).then(|| value.to_string())
+}
+
 async fn public_record<const N: usize>(
     pool: &PgPool,
     profile: &str,
     table: &str,
-    fields: [(&str, String); N],
+    fields: [(&str, Option<String>); N],
 ) -> Result<HashMap<String, Value>, Status> {
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         pool, profile, table,
@@ -447,18 +452,26 @@ async fn public_record<const N: usize>(
 }
 
 fn public_record_data<const N: usize>(
-    fields: [(&str, String); N],
+    fields: [(&str, Option<String>); N],
     names: &ColumnNames,
     aliases: &crate::catalog::shared::option_aliases::OutputAliases,
 ) -> Result<HashMap<String, Value>, Status> {
-    let mut data = fields
-        .into_iter()
-        .map(|(physical, value)| Ok((names.alias(physical)?.to_string(), value)))
-        .collect::<Result<HashMap<_, _>, Status>>()?;
+    let mut data = HashMap::new();
+    let mut empty = Vec::new();
+    for (physical, value) in fields {
+        let name = names.alias(physical)?.to_string();
+        match value {
+            Some(value) => {
+                data.insert(name, value);
+            }
+            None => empty.push(name),
+        }
+    }
     crate::catalog::shared::option_aliases::expose_output_aliases(&mut data, aliases);
     Ok(data
         .into_iter()
         .map(|(key, value)| (key, Value { kind: Some(Kind::StringValue(value)) }))
+        .chain(empty.into_iter().map(|key| (key, Value { kind: Some(Kind::NullValue(0)) })))
         .collect())
 }
 
@@ -481,15 +494,15 @@ async fn binding_record(
         )),
     };
     public_record(pool, profile, tables::BINDINGS, [
-        ("name", binding.name.clone()),
-        ("bank", bank.to_string()),
-        ("account_table_id", binding.account_table_id.clone()),
-        ("account_row_id", binding.account_row_id.clone()),
-        ("iban_column_id", binding.iban_column_id.clone()),
-        ("currency_column_id", binding.currency_column_id.clone()),
-        ("account_link_column_id", binding.account_link_column_id.clone()),
-        ("ledger_start_date", model::date(&binding.ledger_start_date)?.to_string()),
-        ("ledger_opening_balance", binding.ledger_opening_balance.clone()),
+        ("name", Some(binding.name.clone())),
+        ("bank", Some(bank.to_string())),
+        ("account_table_id", Some(binding.account_table_id.clone())),
+        ("account_row_id", Some(binding.account_row_id.clone())),
+        ("iban_column_id", Some(binding.iban_column_id.clone())),
+        ("currency_column_id", Some(binding.currency_column_id.clone())),
+        ("account_link_column_id", optional(&binding.account_link_column_id)),
+        ("ledger_start_date", Some(model::date(&binding.ledger_start_date)?.to_string())),
+        ("ledger_opening_balance", Some(binding.ledger_opening_balance.clone())),
     ]).await
 }
 
@@ -513,17 +526,17 @@ async fn source_record(
         api::Flow::Unspecified => unreachable!(),
     };
     public_record(pool, profile, tables::SOURCES, [
-        ("binding_id", binding_id.to_string()),
-        ("kind", kind.to_string()),
-        ("table_id", source.table_id.clone()),
-        ("amount_column_id", source.amount_column_id.clone()),
-        ("credit_column_id", source.credit_column_id.clone()),
-        ("date_column_id", source.date_column_id.clone()),
-        ("reference_column_id", source.reference_column_id.clone()),
-        ("counterparty_column_id", source.counterparty_column_id.clone()),
-        ("account_column_id", source.account_column_id.clone()),
-        ("currency_column_id", source.currency_column_id.clone()),
-        ("flow", flow.to_string()),
+        ("binding_id", Some(binding_id.to_string())),
+        ("kind", Some(kind.to_string())),
+        ("table_id", Some(source.table_id.clone())),
+        ("amount_column_id", Some(source.amount_column_id.clone())),
+        ("credit_column_id", optional(&source.credit_column_id)),
+        ("date_column_id", Some(source.date_column_id.clone())),
+        ("reference_column_id", optional(&source.reference_column_id)),
+        ("counterparty_column_id", optional(&source.counterparty_column_id)),
+        ("account_column_id", optional(&source.account_column_id)),
+        ("currency_column_id", optional(&source.currency_column_id)),
+        ("flow", Some(flow.to_string())),
     ]).await
 }
 
@@ -723,7 +736,7 @@ mod tests {
             ("other".into(), "My bank".into()),
         ]))]);
         let data = public_record_data(
-            [("name", "Business account".into()), ("bank", "other".into())],
+            [("name", Some("Business account".into())), ("bank", Some("other".into()))],
             &names,
             &aliases,
         ).unwrap();
@@ -733,7 +746,11 @@ mod tests {
             data, &names, &[],
         ).unwrap();
         assert_eq!(physical["name"].kind, Some(Kind::StringValue("Business account".into())));
-        assert!(public_record_data([("unknown", "value".into())], &names, &aliases).is_err());
+        assert!(public_record_data([("unknown", Some("value".into()))], &names, &aliases).is_err());
+        names.insert("Link", "account_link_column_id").unwrap();
+        let empty = public_record_data([("account_link_column_id", optional(""))], &names, &aliases)
+            .unwrap();
+        assert_eq!(empty["Link"].kind, Some(Kind::NullValue(0)));
         assert!(names.insert("BANK", "another_column").is_err());
     }
 }

@@ -21,8 +21,8 @@ pub(super) fn id(value: &str) -> Result<i64, Status> {
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-59a5f931c5ca"))
 }
 
-/// Which record a match, an allocation or a link names. A record's version is
-/// kept out of it: the version changes with every edit, so it never decides
+/// Which record a match, an allocation or a link names. A record's revision is
+/// kept out of it: the revision advances with every edit, so it never decides
 /// whether two references name the same record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) struct RecordKey {
@@ -45,13 +45,13 @@ impl RecordKey {
         (self.table_id, self.row_id)
     }
 
-    /// The wire reference to this record at `version`.
-    pub fn reference(self, version: i64) -> api::RecordReference {
+    /// The wire reference to this record as read at `revision`.
+    pub fn reference(self, revision: i64) -> api::RecordReference {
         api::RecordReference {
             kind: self.kind as i32,
             table_id: self.table_id.to_string(),
             row_id: self.row_id.to_string(),
-            version: version.to_string(),
+            revision: revision.to_string(),
         }
     }
 }

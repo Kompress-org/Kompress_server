@@ -157,7 +157,7 @@ fn groups(
                 && current == api::EntryState::Unmatched
                 && payments_certain
             {
-                let linked = matching::linked_invoices(index, &payments, &entry.currency)?;
+                let linked = matching::linked_invoices(index, binding, &payments, &entry.currency)?;
                 if !linked.is_empty() {
                     group.proposed_purpose = api::MatchPurpose::LinkedInvoice as i32;
                     group.proposed_allocations = linked.iter().map(Linked::allocation).collect();
@@ -552,7 +552,7 @@ mod tests {
                 kind: api::SourceKind::Invoice as i32,
                 table_id: "1".into(),
                 row_id: "2".into(),
-                version: "1".into(),
+                revision: "1".into(),
             }),
             ..Default::default()
         }
@@ -631,7 +631,7 @@ mod tests {
         };
         let record = |key, amount, links| bindings::Record {
             key,
-            version: 3,
+            revision: 3,
             amount,
             links,
             date: "2026-09-01".into(),
@@ -649,8 +649,17 @@ mod tests {
             ],
             allocated: HashMap::new(),
         };
+        let binding = api::Binding {
+            sources: vec![api::SourceBinding {
+                kind: api::SourceKind::Invoice as i32,
+                table_id: "2".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
         let allocations: Vec<_> = matching::linked_invoices(
             &index,
+            &binding,
             &[api::Allocation {
                 record: Some(payment.reference(3)),
                 amount: "40".into(),
