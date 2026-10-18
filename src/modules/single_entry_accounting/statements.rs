@@ -24,7 +24,7 @@ fn income(
             form::collect(
                 &mut amounts,
                 &line.category_id,
-                model::validate_precision(amounts::money(&line.amount_accounting, accounting)?)?,
+                amounts::money(&line.amount_accounting, accounting)?,
             )?;
         }
     }
@@ -97,7 +97,7 @@ fn assets(
     let accounting = workspace.accounting_currency.as_str();
     let mut details = Details::new();
     for account in &workspace.cash_accounts {
-        let amount = model::validate_precision(amounts::money(&account.balance_accounting, accounting)?)?;
+        let amount = amounts::money(&account.balance_accounting, accounting)?;
         let bank = model::choice::<api::CashAccountKind>(account.kind, "cash account kind")?
             == api::CashAccountKind::Bank;
         if bank && amount.is_negative() {
@@ -115,7 +115,7 @@ fn assets(
     }
     for obligation in &workspace.obligations {
         let class = item_class(&workspace.classes, &obligation.class_id)?;
-        let amount = model::validate_precision(amounts::money(&obligation.outstanding_accounting, accounting)?)?;
+        let amount = amounts::money(&obligation.outstanding_accounting, accounting)?;
         collect(
             &mut details,
             super::obligations::line_id(obligation, class),
@@ -127,7 +127,7 @@ fn assets(
         collect(
             &mut details,
             &class.line_id,
-            model::validate_precision(amounts::money(&register.value_accounting, accounting)?)?,
+            amounts::money(&register.value_accounting, accounting)?,
         )?;
     }
     if let Some(line) = transit_line(workspace, transit)? {
@@ -167,7 +167,7 @@ fn normalize_comparatives(
     let mut supplied = Details::new();
     let mut details = Details::new();
     for value in values {
-        let amount = model::validate_precision(amounts::money(&value.amount_accounting, accounting)?)?;
+        let amount = amounts::money(&value.amount_accounting, accounting)?;
         if supplied.insert(value.line_id.clone(), amount).is_some() {
             return Err(Status::invalid_argument(
                 "A comparative statement line is repeated",
@@ -196,7 +196,7 @@ fn normalize_comparatives(
     )?;
     for line in &result {
         if let Some(amount) = supplied.get(&line.line_id) {
-            if !amounts::same(amount, &model::validate_precision(amounts::money(&line.amount_accounting, accounting)?)?)? {
+            if !amounts::same(amount, &amounts::money(&line.amount_accounting, accounting)?)? {
                 return Err(Status::invalid_argument(
                     "Comparative totals do not match the individual balances",
                 ));
@@ -351,7 +351,7 @@ pub(super) async fn preview(
     let mut cash = amounts::zero(accounting)?;
     let mut bank = cash;
     for account in &workspace.cash_accounts {
-        let amount = model::validate_precision(amounts::money(&account.balance_accounting, accounting)?)?;
+        let amount = amounts::money(&account.balance_accounting, accounting)?;
         if model::choice::<api::CashAccountKind>(account.kind, "cash account kind")?
             == api::CashAccountKind::Cash
         {
@@ -579,7 +579,7 @@ mod tests {
             classes: vec![class("1", 28), class("2", 27), class("3", 23)],
             ..Default::default()
         };
-        let lines = assets(&workspace, model::validate_precision(amounts::money("7", "EUR").unwrap()).unwrap(), None).unwrap();
+        let lines = assets(&workspace, amounts::money("7", "EUR").unwrap(), None).unwrap();
         assert_eq!(amount(&lines, 16), dec!(120));
         assert_eq!(amount(&lines, 19), Decimal::ZERO);
         assert_eq!(amount(&lines, 35), dec!(10));
@@ -595,13 +595,13 @@ mod tests {
         );
         workspace.cash_accounts[0].overdraft_line_id.clear();
         assert!(
-            assets(&workspace, model::validate_precision(amounts::money("7", "EUR").unwrap()).unwrap(), None).is_err(),
+            assets(&workspace, amounts::money("7", "EUR").unwrap(), None).is_err(),
             "an overdraft needs its line"
         );
         workspace.cash_accounts[0].balance_accounting = "0".into();
         workspace.settings = None;
         assert!(
-            assets(&workspace, model::validate_precision(amounts::money("7", "EUR").unwrap()).unwrap(), None).is_err(),
+            assets(&workspace, amounts::money("7", "EUR").unwrap(), None).is_err(),
             "money in transit needs its line"
         );
         assert!(assets(&workspace, amounts::zero("EUR").unwrap(), None).is_ok());

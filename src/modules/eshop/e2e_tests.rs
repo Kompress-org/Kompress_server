@@ -340,7 +340,7 @@ async fn connect(pool: &sqlx::PgPool) -> Setup {
     let shop = Shop::new(&env.url, env.token.clone()).unwrap();
     let manifest: Manifest = shop.get("manifest", &[]).await.unwrap();
     assert_eq!(manifest.protocol, 2);
-    sqlx::query("INSERT INTO eshop_connections (schema_id, endpoint, token, instance_id, manifest) VALUES ($1, $2, $3, $4, $5)")
+    sqlx::query("INSERT INTO eshop_connections (schema_id, endpoint, token, instance_id, manifest, currency) VALUES ($1, $2, $3, $4, $5, 'EUR')")
         .bind(schema).bind(&env.url).bind(&env.token).bind(&manifest.instance_id).bind(serde_json::to_value(&manifest).unwrap())
         .execute(pool).await.unwrap();
     // Start from the shop's current head: the test database has old records.
@@ -561,7 +561,7 @@ async fn exchange(pool: sqlx::PgPool) {
             field(
                 "price_cents",
                 column_id(&db, variants, "Price").await,
-                Conversion::EurCents,
+                Conversion::Cents,
             ),
             field(
                 "stock",

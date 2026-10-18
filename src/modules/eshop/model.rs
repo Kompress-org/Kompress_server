@@ -43,20 +43,20 @@ pub(super) struct Manifest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Conversion {
     Direct,
-    EurCents,
+    Cents,
     RecordLink,
 }
 
 impl Conversion {
-    pub const VALUES: &'static [&'static str] = &["direct", "eur_cents", "record_link"];
+    pub const VALUES: &'static [&'static str] = &["direct", "cents", "record_link"];
 
     pub fn parse(value: &str) -> Result<Self, Status> {
         match value {
             "direct" => Ok(Self::Direct),
-            "eur_cents" => Ok(Self::EurCents),
+            "cents" => Ok(Self::Cents),
             "record_link" => Ok(Self::RecordLink),
             _ => Err(Status::invalid_argument(
-                "Choose a field conversion: direct, eur_cents or record_link",
+                "Choose a field conversion: direct, cents or record_link",
             )),
         }
     }
@@ -64,7 +64,7 @@ impl Conversion {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Direct => "direct",
-            Self::EurCents => "eur_cents",
+            Self::Cents => "cents",
             Self::RecordLink => "record_link",
         }
     }

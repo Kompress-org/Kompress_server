@@ -62,6 +62,7 @@ async fn mapping(
     Mapping::load(
         db,
         connection.schema,
+        connection.currency,
         resource,
         storage::binding(db, connection.schema, &resource.name).await?,
     )

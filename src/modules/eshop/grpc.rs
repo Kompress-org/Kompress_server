@@ -69,8 +69,8 @@ pub(super) async fn starter_tables(
                 // Scripts calculate with int columns, not bigint.
                 "int".into()
             } else if field.name.ends_with("_cents") {
-                conversion = Conversion::EurCents;
-                currency = "EUR".into();
+                conversion = Conversion::Cents;
+                currency = connection.currency.iso_alpha_code.into();
                 "money".into()
             } else if let Some(target) = field
                 .reference
@@ -230,11 +230,12 @@ impl EshopService {
                 columns,
             });
         }
-        if let Some(connection) = sqlx::query("SELECT endpoint, instance_id, cursor, row_revision, manifest FROM eshop_connections WHERE schema_id = $1")
+        if let Some(connection) = sqlx::query("SELECT endpoint, instance_id, cursor, row_revision, manifest, currency FROM eshop_connections WHERE schema_id = $1")
             .bind(schema).fetch_optional(&self.db_pool).await.map_err(crate::error::internal)? {
             result.endpoint = connection.try_get("endpoint").map_err(crate::error::internal)?;
             result.instance_id = connection.try_get("instance_id").map_err(crate::error::internal)?;
             result.cursor = connection.try_get("cursor").map_err(crate::error::internal)?;
+            result.currency = connection.try_get("currency").map_err(crate::error::internal)?;
             result.revision = connection.try_get::<i64, _>("row_revision").map_err(crate::error::internal)?.to_string();
             result.credential_configured = true;
             let manifest: Manifest = serde_json::from_value(connection.try_get("manifest").map_err(crate::error::internal)?).map_err(crate::error::internal)?;
@@ -448,6 +449,8 @@ impl Eshop for EshopService {
         let input = request.into_inner();
         let schema = storage::scope(&self.db_pool, &input.profile_name).await?;
         let _lock = sync::lock(&self.db_pool, schema).await?;
+        let currency = crate::column_types::money::require_iso_currency_code(&input.currency)
+            .map_err(Status::invalid_argument)?;
         let shop = Shop::new(&input.endpoint, input.token.clone())?;
         let manifest: Manifest = shop.get("manifest", &[]).await?;
         if manifest.protocol != 2
@@ -496,15 +499,15 @@ impl Eshop for EshopService {
                     "This profile is already linked to a different shop database",
                 ));
             }
-            sqlx::query("UPDATE eshop_connections SET endpoint = $2, token = $3, manifest = $4, row_revision = row_revision + 1 WHERE schema_id = $1")
-                .bind(schema).bind(&input.endpoint).bind(&input.token).bind(serde_json::to_value(&manifest).map_err(crate::error::internal)?)
+            sqlx::query("UPDATE eshop_connections SET endpoint = $2, token = $3, manifest = $4, currency = $5, row_revision = row_revision + 1 WHERE schema_id = $1")
+                .bind(schema).bind(&input.endpoint).bind(&input.token).bind(serde_json::to_value(&manifest).map_err(crate::error::internal)?).bind(currency.iso_alpha_code)
                 .execute(&self.db_pool).await.map_err(crate::error::internal)?;
         } else {
             if expected != 0 {
                 return Err(Status::aborted("Connection changed; reload"));
             }
-            sqlx::query("INSERT INTO eshop_connections (schema_id, endpoint, token, instance_id, manifest) VALUES ($1, $2, $3, $4, $5)")
-                .bind(schema).bind(&input.endpoint).bind(&input.token).bind(&manifest.instance_id).bind(serde_json::to_value(&manifest).map_err(crate::error::internal)?)
+            sqlx::query("INSERT INTO eshop_connections (schema_id, endpoint, token, instance_id, manifest, currency) VALUES ($1, $2, $3, $4, $5, $6)")
+                .bind(schema).bind(&input.endpoint).bind(&input.token).bind(&manifest.instance_id).bind(serde_json::to_value(&manifest).map_err(crate::error::internal)?).bind(currency.iso_alpha_code)
                 .execute(&self.db_pool).await.map_err(crate::error::internal)?;
         }
         shop_lock.commit().await.map_err(crate::error::internal)?;

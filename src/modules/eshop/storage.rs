@@ -24,12 +24,22 @@ pub(super) struct Connection {
     pub schema: i64,
     pub shop: Shop,
     pub manifest: Manifest,
+    /// The currency the shop's `*_cents` fields count in.
+    pub currency: &'static rusty_money::iso::Currency,
+}
+
+/// The shop currency stored with its connection.
+pub(super) fn currency(row: &sqlx::postgres::PgRow) -> Result<&'static rusty_money::iso::Currency, Status> {
+    crate::column_types::money::require_iso_currency_code(
+        row.try_get("currency").map_err(crate::error::internal)?,
+    )
+    .map_err(Status::data_loss)
 }
 
 pub(super) async fn connection(pool: &PgPool, profile: &str) -> Result<Connection, Status> {
     let schema = scope(pool, profile).await?;
     let row =
-        sqlx::query("SELECT endpoint, token, manifest FROM eshop_connections WHERE schema_id = $1")
+        sqlx::query("SELECT endpoint, token, manifest, currency FROM eshop_connections WHERE schema_id = $1")
             .bind(schema)
             .fetch_optional(pool)
             .await
@@ -48,6 +58,7 @@ pub(super) async fn connection(pool: &PgPool, profile: &str) -> Result<Connectio
         schema,
         shop,
         manifest,
+        currency: currency(&row)?,
     })
 }
 

@@ -1,4 +1,3 @@
-use crate::column_types::money as amounts;
 //! Policy-neutral single-entry postings, the counterpart of the double-entry
 //! `PostingLine` and `PostingPlan`. A line moves one book item or one income
 //! or expense category by a signed amount in the profile accounting currency;
@@ -19,7 +18,7 @@ use common::proto::komp_ac::single_entry_accounting as api;
 use rust_decimal::Decimal;
 use tonic::Status;
 
-use crate::column_types::money::IsoMoney;
+use crate::column_types::money::{self as amounts, IsoMoney};
 
 use super::model;
 
@@ -70,19 +69,9 @@ pub(super) struct Line {
     quantity: Option<Decimal>,
 }
 
-fn precise(amount: IsoMoney) -> Result<(), Status> {
-    if amount.amount().normalize().scale() > amount.currency().exponent {
-        return Err(Status::invalid_argument(
-            "Amount exceeds the currency's precision",
-        ));
-    }
-    Ok(())
-}
-
 impl Line {
     /// A line valued in the profile accounting currency.
     pub(super) fn new(target: Target, amount_accounting: IsoMoney) -> Result<Self, Status> {
-        precise(amount_accounting)?;
         match &target {
             Target::Transit(reference) if reference.trim().is_empty() => {
                 return Err(Status::invalid_argument(
@@ -109,7 +98,6 @@ impl Line {
                 "Only a foreign cash account or obligation has a currency amount",
             ));
         }
-        precise(amount)?;
         self.foreign = Some(amount);
         Ok(self)
     }

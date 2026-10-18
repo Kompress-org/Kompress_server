@@ -6,7 +6,7 @@ use crate::catalog::shared::{
     column_mapping::{TableColumnMapping, load_table_column_mappings},
     table_source,
 };
-use crate::column_types::money::format_decimal;
+use crate::column_types::money::{IsoMoney, format_decimal, money};
 use crate::db::DatabaseContext;
 use common::proto::komp_ac::tables_data::{
     GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
@@ -18,6 +18,7 @@ use tonic::Status;
 
 pub(super) struct Mapping {
     pub schema: i64,
+    pub currency: &'static rusty_money::iso::Currency,
     pub binding: Binding,
     pub resource: Resource,
     pub table_name: String,
@@ -28,13 +29,16 @@ impl Mapping {
     pub async fn load(
         db: &DatabaseContext,
         schema: i64,
+        currency: &'static rusty_money::iso::Currency,
         resource: &Resource,
         binding: Binding,
     ) -> Result<Self, Status> {
         let mut connection = db.acquire().await.map_err(crate::error::internal)?;
-        let (table_name, columns) = check(&mut connection, schema, resource, &binding).await?;
+        let (table_name, columns) =
+            check(&mut connection, schema, currency, resource, &binding).await?;
         Ok(Self {
             schema,
+            currency,
             binding,
             resource: resource.clone(),
             table_name,
@@ -127,7 +131,7 @@ impl Mapping {
                         model::FieldKind::Timestamp => raw.parse::<jiff::Timestamp>().map_err(crate::error::internal)?.to_string(),
                         _ => raw.clone(),
                     },
-                    Conversion::EurCents => to_cents(raw)?,
+                    Conversion::Cents => to_cents(raw, self.currency)?,
                     Conversion::RecordLink => sqlx::query_scalar::<_, String>("SELECT shop_key FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND row_id = $3")
                         .bind(self.schema).bind(field.reference.as_ref().unwrap()).bind(model::number(raw)?).fetch_optional(db).await.map_err(crate::error::internal)?
                         .ok_or_else(|| Status::failed_precondition(format!("Publish the linked {} record first", field.reference.as_ref().unwrap())))?,
@@ -194,7 +198,7 @@ impl Mapping {
                         Conversion::Direct if field.kind == model::FieldKind::Timestamp => value.parse::<jiff::Timestamp>()
                             .map_err(|_| Status::data_loss("Invalid shop timestamp"))?.to_zoned(jiff::tz::TimeZone::UTC).datetime().to_string(),
                         Conversion::Direct => value.clone(),
-                        Conversion::EurCents => format_decimal(&rust_decimal::Decimal::from_i128_with_scale(i128::from(value.parse::<i64>().map_err(crate::error::internal)?), 2)),
+                        Conversion::Cents => from_cents(value, self.currency)?,
                         Conversion::RecordLink => sqlx::query_scalar::<_, i64>("SELECT row_id FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND shop_key = $3 AND row_id IS NOT NULL")
                             .bind(self.schema).bind(field.reference.as_ref().unwrap()).bind(value).fetch_optional(db).await.map_err(crate::error::internal)?
                             .ok_or_else(|| Status::failed_precondition(format!("Receive linked {} record {} first", field.reference.as_ref().unwrap(), value)))?.to_string(),
@@ -274,6 +278,7 @@ impl Mapping {
 pub(super) async fn check(
     connection: &mut PgConnection,
     schema: i64,
+    currency: &'static rusty_money::iso::Currency,
     resource: &Resource,
     binding: &Binding,
 ) -> Result<(String, Vec<TableColumnMapping>), Status> {
@@ -355,14 +360,15 @@ pub(super) async fn check(
                     )));
                 }
             }
-            Conversion::EurCents => {
+            Conversion::Cents => {
                 if !field.field.ends_with("_cents")
-                    || column.currency.as_deref() != Some("EUR")
+                    || column.currency.as_deref() != Some(currency.iso_alpha_code)
                     || !column.field_type.starts_with("money")
                 {
-                    return Err(Status::invalid_argument(
-                        "Cent conversion requires an EUR money column",
-                    ));
+                    return Err(Status::invalid_argument(format!(
+                        "Cent conversion requires a {} money column",
+                        currency.iso_alpha_code
+                    )));
                 }
             }
             Conversion::RecordLink => {
@@ -458,17 +464,27 @@ pub(super) async fn put_confirming(
     }
 }
 
-fn to_cents(value: &str) -> Result<String, Status> {
-    let money = crate::column_types::money::IsoMoney::from_decimal(
-        crate::column_types::money::parse_decimal_exact(value)
-            .map_err(|_| Status::invalid_argument("Invalid ERP money"))?,
-        rusty_money::iso::EUR,
-    );
-    let invalid = || Status::invalid_argument("Shop prices must be nonnegative exact EUR cents");
-    if money.is_negative() {
+/// A shop amount in the minor units of the shop currency.
+fn from_cents(value: &str, currency: &'static rusty_money::iso::Currency) -> Result<String, Status> {
+    let cents = value
+        .parse::<i64>()
+        .map_err(|_| Status::data_loss("Invalid shop money"))?;
+    let money = IsoMoney::try_from_minor(cents, currency).map_err(crate::error::money)?;
+    Ok(format_decimal(money.amount()))
+}
+
+fn to_cents(value: &str, currency: &'static rusty_money::iso::Currency) -> Result<String, Status> {
+    let amount = money(value, currency.iso_alpha_code)?;
+    let invalid = || {
+        Status::invalid_argument(format!(
+            "Shop prices must be nonnegative exact {} cents",
+            currency.iso_alpha_code
+        ))
+    };
+    if amount.is_negative() {
         return Err(invalid());
     }
-    match money.try_to_minor_units() {
+    match amount.try_to_minor_units() {
         Ok(cents) => Ok(cents.to_string()),
         Err(rusty_money::MoneyError::Overflow) => {
             Err(Status::out_of_range("Price exceeds shop range"))
@@ -481,13 +497,18 @@ fn to_cents(value: &str) -> Result<String, Status> {
 mod tests {
     #[test]
     fn money_conversion_is_exact_and_never_rounds_silently() {
-        assert_eq!(super::to_cents("12.34").unwrap(), "1234");
+        let eur = rusty_money::iso::EUR;
+        assert_eq!(super::to_cents("12.34", eur).unwrap(), "1234");
         assert_eq!(
-            super::to_cents("90071992547409.93").unwrap(),
+            super::to_cents("90071992547409.93", eur).unwrap(),
             "9007199254740993"
         );
-        assert!(super::to_cents("1.001").is_err());
-        assert!(super::to_cents("-1").is_err());
+        assert!(super::to_cents("1.001", eur).is_err());
+        assert!(super::to_cents("-1", eur).is_err());
+        assert_eq!(super::to_cents("1234", rusty_money::iso::JPY).unwrap(), "1234");
+        assert_eq!(super::from_cents("1234", eur).unwrap(), "12.34");
+        assert_eq!(super::from_cents("1234", rusty_money::iso::JPY).unwrap(), "1234");
+        assert!(super::from_cents("12.34", eur).is_err());
     }
 
     #[sqlx::test(migrations = false)]
@@ -589,7 +610,7 @@ mod tests {
             fields: [
                 ("id", "Shop identity", Conversion::Direct),
                 ("name", "Title", Conversion::Direct),
-                ("price_cents", "Price", Conversion::EurCents),
+                ("price_cents", "Price", Conversion::Cents),
                 ("updated_at", "Shop time", Conversion::Direct),
             ]
             .into_iter()
@@ -625,7 +646,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let map = Mapping::load(&db, schema, &resource, binding)
+        let map = Mapping::load(&db, schema, rusty_money::iso::EUR, &resource, binding)
             .await
             .unwrap();
         let data = Fields::from([

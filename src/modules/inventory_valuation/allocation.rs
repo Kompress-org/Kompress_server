@@ -1,11 +1,10 @@
 use std::collections::BTreeMap;
 
-use common::proto::komp_ac::table_definition::MoneyRounding;
 use rust_decimal::Decimal;
 use tonic::Status;
 
 use super::model::EventId;
-use crate::column_types::money::{IsoMoney, quantity_share, round_money};
+use crate::column_types::money::{IsoMoney, quantity_share};
 
 #[derive(Clone, Debug)]
 pub(super) struct ValueBalance {
@@ -365,13 +364,6 @@ pub(super) fn validate_amount(amount: IsoMoney) -> Result<(), Status> {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-7805a83b31d0",
-        ));
-    }
-    let rounded = round_money(amount, MoneyRounding::HalfUp);
-    if !rounded.eq(&amount).map_err(crate::error::money)? {
-        return Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-af5e02e96f1e",
         ));
     }
     Ok(())

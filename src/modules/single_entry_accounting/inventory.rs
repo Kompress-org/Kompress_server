@@ -1,4 +1,3 @@
-use crate::column_types::money as amounts;
 //! Inventory count (inventarizácia) of the auxiliary registers. A count is
 //! immutable evidence; the latest count of a period is the one compared with
 //! the books at closing. Differences are settled by register movements.
@@ -13,7 +12,7 @@ use uuid::Uuid;
 
 use super::model;
 use super::storage::{self, Operation, RequestKey};
-use crate::column_types::money::format_decimal;
+use crate::column_types::money::{self as amounts, format_decimal};
 
 pub(super) async fn counts(
     connection: &mut PgConnection,
@@ -134,7 +133,7 @@ pub(super) async fn save(
         let item =
             storage::register_item(connection, schema, item_id, Some(period.ends_on)).await?;
         let counted_quantity = model::decimal(&line.counted_quantity, "counted quantity")?;
-        let counted_value = model::validate_precision(amounts::money(&line.counted_value_accounting, &accounting)?)?;
+        let counted_value = amounts::money(&line.counted_value_accounting, &accounting)?;
         if counted_quantity.is_sign_negative() || counted_value.is_negative() {
             return Err(Status::invalid_argument(
                 "A counted quantity or value cannot be negative",
@@ -148,7 +147,7 @@ pub(super) async fn save(
         lines.push((
             item_id,
             model::decimal(&item.quantity, "book quantity")?,
-            model::validate_precision(amounts::money(&item.value_accounting, &accounting)?)?,
+            amounts::money(&item.value_accounting, &accounting)?,
             counted_quantity,
             counted_value,
         ));

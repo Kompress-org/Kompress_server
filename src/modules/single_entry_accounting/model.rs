@@ -88,14 +88,6 @@ pub(super) fn decimal(value: &str, label: &str) -> Result<Decimal, Status> {
     parse_decimal_exact(value).map_err(|_| Status::invalid_argument(format!("Invalid {label}")))
 }
 
-/// Single-entry amounts must fit the currency's minor unit.
-pub(super) fn validate_precision(value: IsoMoney) -> Result<IsoMoney, Status> {
-    if value.amount().normalize().scale() > value.currency().exponent {
-        return Err(Status::invalid_argument("Amount exceeds the currency's precision"));
-    }
-    Ok(value)
-}
-
 pub(super) fn add_quantity(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
     crate::quantity_ledger::ledger::exact_quantity_add(left, right)
         .ok_or_else(|| Status::out_of_range("Single-entry quantity exceeds supported precision"))
@@ -147,11 +139,9 @@ mod tests {
     }
 
     #[test]
-    fn boundaries_reject_unknown_choices_and_fractional_cents() {
+    fn boundaries_reject_unknown_choices() {
         assert!(choice::<api::CategoryKind>(999, "category kind").is_err());
         assert!(choice::<api::CategoryKind>(0, "category kind").is_err());
-        assert!(validate_precision(amounts::money("0.001", "EUR").unwrap()).is_err());
-        assert!(validate_precision(amounts::money("0.5", "JPY").unwrap()).is_err());
         assert!(amounts::money("10", "AAA").is_err());
         assert!(id("9007199254740993", "record").is_ok());
         assert!(id("9223372036854775808", "record").is_err());

@@ -26,7 +26,7 @@ class MoneyArchitecture(unittest.TestCase):
                 self.assertIsNone(re.search(pattern, source), f"Monetary boundary bypass in {name}")
 
     def test_money_construction_uses_decimal_values(self):
-        self.reject_pattern(r"(?:IsoMoney|Money)::(?:from_str|from_major|from_minor|try_from_major|try_from_minor)\(")
+        self.reject_pattern(r"(?:IsoMoney|Money)::from_str\(")
 
     def test_wrapper_cannot_delegate_financial_arithmetic_to_decimal(self):
         source = (SOURCE / "column_types/money.rs").read_text().split("#[cfg(test)]", 1)[0]

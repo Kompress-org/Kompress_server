@@ -1,4 +1,3 @@
-use crate::column_types::money as amounts;
 //! The profile's statement form, the counterpart of a double-entry report
 //! definition. Detail lines collect the items assigned to them; totals add or
 //! subtract other lines of their statement. Which items may feed which
@@ -14,7 +13,7 @@ use uuid::Uuid;
 
 use super::model::{self, StoredChoice};
 use super::storage;
-use crate::column_types::money::{IsoMoney, format_decimal};
+use crate::column_types::money::{self as amounts, IsoMoney, format_decimal};
 
 /// The statement whose detail lines a section holds.
 pub(super) fn section_statement(section: api::LineSection) -> Option<api::Statement> {

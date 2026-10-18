@@ -5,6 +5,8 @@ CREATE TABLE eshop_connections (
     token TEXT NOT NULL,
     instance_id TEXT NOT NULL,
     manifest JSONB NOT NULL,
+    -- ISO code of the currency the shop's `*_cents` fields count in.
+    currency TEXT NOT NULL,
     cursor TEXT NOT NULL DEFAULT '0.0',
     row_revision BIGINT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -80,7 +82,7 @@ CREATE UNIQUE INDEX eshop_binding_resource ON eshop_bindings (schema_id, resourc
 CREATE UNIQUE INDEX eshop_binding_table ON eshop_bindings (schema_id, table_id) WHERE NOT deleted;
 
 -- One shop field read from and written to one ERP column. `conversion` is
--- direct, eur_cents or record_link. A column used by a live row cannot be
+-- direct, cents or record_link. A column used by a live row cannot be
 -- removed; removing a column takes its deleted rows along.
 CREATE TABLE eshop_binding_fields (
     id BIGSERIAL PRIMARY KEY,

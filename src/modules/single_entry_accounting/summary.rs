@@ -1,4 +1,3 @@
-use crate::column_types::money as amounts;
 //! State of the books for a period (§ 8(4)(b) of the decree): the opening
 //! state, increases, decreases and closing state of every book item. Nothing
 //! is stored; the closing state is the next period's opening state.
@@ -12,7 +11,7 @@ use sqlx::PgConnection;
 use tonic::Status;
 
 use super::{books, model, statements, storage};
-use crate::column_types::money::{IsoMoney, format_decimal, money_from_decimal};
+use crate::column_types::money::{self as amounts, IsoMoney, format_decimal, money_from_decimal};
 use crate::column_types::stored_decimal::StoredDecimal;
 
 /// One measure of a book item over a period. Opening balances recorded in the

@@ -71,8 +71,8 @@ pub(super) async fn row<O>(
     if name == tables::BINDINGS && context.mutation == RowMutation::Update && !current.enabled {
         return Ok(());
     }
-    let manifest: serde_json::Value =
-        sqlx::query_scalar("SELECT manifest FROM eshop_connections WHERE schema_id = $1")
+    let connection =
+        sqlx::query("SELECT manifest, currency FROM eshop_connections WHERE schema_id = $1")
             .bind(schema)
             .fetch_optional(&mut **tx)
             .await
@@ -82,7 +82,10 @@ pub(super) async fn row<O>(
                     "Connect the eshop first; bindings are checked against the shop's resources",
                 )
             })?;
-    let manifest: Manifest = serde_json::from_value(manifest).map_err(crate::error::internal)?;
+    let manifest: Manifest =
+        serde_json::from_value(connection.try_get("manifest").map_err(crate::error::internal)?)
+            .map_err(crate::error::internal)?;
+    let currency = storage::currency(&connection)?;
     for binding in bindings.iter().filter(|b| changed.contains(&b.id)) {
         let resource = manifest
             .resources
@@ -96,7 +99,7 @@ pub(super) async fn row<O>(
                     known.join(", ")
                 ))
             })?;
-        mapping::check(&mut **tx, schema, resource, binding).await?;
+        mapping::check(&mut **tx, schema, currency, resource, binding).await?;
     }
     Ok(())
 }
