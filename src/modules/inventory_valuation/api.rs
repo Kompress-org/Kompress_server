@@ -860,7 +860,7 @@ async fn erp_snapshot(
         .await?;
         quantities.push((
             name,
-            entry.map(|entry| (entry.id, entry.balance.to_string(), entry.unit)),
+            entry.map(|entry| (entry.id, format_decimal(&entry.balance), entry.unit)),
         ));
     }
     let bindings: Vec<(i64, i64)> = sqlx::query_as(

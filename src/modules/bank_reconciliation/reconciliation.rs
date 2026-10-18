@@ -9,6 +9,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::{bindings, matching, model, storage};
+use crate::column_types::money::format_decimal;
 
 pub(super) async fn run(
     connection: &mut PgConnection,
@@ -67,7 +68,7 @@ pub(super) async fn run(
     let mut fingerprint = binding.encode_to_vec();
     for record in &ledger {
         fingerprint.extend(record.reference.encode_to_vec());
-        fingerprint.extend(record.amount.to_string().as_bytes());
+        fingerprint.extend(format_decimal(&record.amount).as_bytes());
         fingerprint.extend(record.date.as_bytes());
     }
     let rows = sqlx::query("SELECT id, statement, issues FROM bank_statements WHERE schema_id = $1 AND binding_id = $2 AND from_date >= $3 AND to_date <= $4 ORDER BY from_date, to_date, id")
@@ -80,8 +81,8 @@ pub(super) async fn run(
     let mut report = api::Reconciliation {
         binding_id: binding.id.clone(),
         through_date: input.through_date.clone(),
-        ledger_opening_balance: opening.to_string(),
-        ledger_closing_balance: closing.to_string(),
+        ledger_opening_balance: format_decimal(&opening),
+        ledger_closing_balance: format_decimal(&closing),
         created_at: storage::timestamp(connection).await?,
         ..Default::default()
     };
@@ -162,7 +163,7 @@ pub(super) async fn run(
                     &[
                         ("reference", statement.bank_reference.clone()),
                         ("bank", statement.opening_balance.clone()),
-                        ("ledger", ledger_opening.to_string()),
+                        ("ledger", format_decimal(&ledger_opening)),
                     ],
                 ),
                 true,
@@ -182,7 +183,7 @@ pub(super) async fn run(
                     &[
                         ("reference", statement.bank_reference.clone()),
                         ("bank", statement.closing_balance.clone()),
-                        ("ledger", ledger_closing.to_string()),
+                        ("ledger", format_decimal(&ledger_closing)),
                     ],
                 ),
                 true,
@@ -304,8 +305,8 @@ pub(super) async fn run(
                             "server-bank-allocation-difference",
                             &[
                                 ("id", record.reference.row_id.clone()),
-                                ("record", record_amount.amount().to_string()),
-                                ("allocated", amount.to_string()),
+                                ("record", format_decimal(record_amount.amount())),
+                                ("allocated", format_decimal(&amount)),
                             ],
                         ),
                         true,

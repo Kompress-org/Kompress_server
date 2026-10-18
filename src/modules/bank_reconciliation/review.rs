@@ -8,6 +8,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::{bindings, matching, model, reconciliation, storage};
+use crate::column_types::money::format_decimal;
 
 fn state(entry: &api::Entry, kind: api::SourceKind) -> Result<api::EntryState, Status> {
     let value = match kind {
@@ -28,7 +29,7 @@ fn state(entry: &api::Entry, kind: api::SourceKind) -> Result<api::EntryState, S
 fn allocation(candidate: &api::Candidate, amount: Decimal) -> api::Allocation {
     api::Allocation {
         record: candidate.record.clone(),
-        amount: amount.to_string(),
+        amount: format_decimal(&amount),
     }
 }
 
@@ -147,7 +148,7 @@ fn groups(
         let mut group = api::ReviewGroup {
             kind: kind as i32,
             state: current as i32,
-            remaining_amount: remaining.to_string(),
+            remaining_amount: format_decimal(&remaining),
             proposed_purpose: api::MatchPurpose::Allocation as i32,
             ..Default::default()
         };
@@ -249,7 +250,7 @@ fn groups(
                             .zip(&amounts)
                             .map(|(record, amount)| api::Allocation {
                                 record: Some(record.reference.clone()),
-                                amount: amount.to_string(),
+                                amount: format_decimal(&amount),
                             })
                             .collect();
                         group.candidates = linked
@@ -258,11 +259,12 @@ fn groups(
                             .map(|(record, amount)| {
                                 Ok(api::Candidate {
                                     record: Some(record.reference.clone()),
-                                    amount: model::money(record.amount, &record.currency)?
-                                        .abs()
-                                        .amount()
-                                        .to_string(),
-                                    remaining_amount: amount.to_string(),
+                                    amount: format_decimal(
+                                        model::money(record.amount, &record.currency)?
+                                            .abs()
+                                            .amount(),
+                                    ),
+                                    remaining_amount: format_decimal(&amount),
                                     reference: record.payment_reference.clone(),
                                     counterparty: record.counterparty.clone(),
                                     date: record.date.clone(),

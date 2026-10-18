@@ -4,7 +4,7 @@ use common::proto::komp_ac::exchange_rates::{
 use sqlx::PgPool;
 use tonic::Status;
 
-use crate::column_types::money::{money_from_decimal, parse_decimal_exact};
+use crate::column_types::money::{format_decimal, money_from_decimal, parse_decimal_exact};
 use crate::currency_conversion::ConversionRequest;
 use common::proto::komp_ac::exchange_rates::{ExchangeRateDateRule, ExchangeRateSource};
 use common::proto::komp_ac::table_definition::MoneyRounding;
@@ -85,9 +85,9 @@ pub async fn preview_direct_conversion(
     let details = &conversion.details;
     let evidence = &details.evidence;
     Ok(PreviewDirectConversionResponse {
-        original_amount: original_money.amount().to_string(),
+        original_amount: format_decimal(original_money.amount()),
         original_currency: original_money.currency().iso_alpha_code.to_string(),
-        converted_amount: conversion.converted.amount().to_string(),
+        converted_amount: format_decimal(conversion.converted.amount()),
         accounting_currency,
         conversion_basis_date: conversion_basis_date.to_string(),
         determination_method: details.method.clone(),

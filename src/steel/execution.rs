@@ -12,6 +12,7 @@ use tracing::{error, warn};
 use super::builtins::functions::{ContextGuard, ScriptLedgerEffects, SteelContext};
 use super::builtins::money::ScriptMoney;
 use super::runtime::{RuntimeError, get_fresh_engine};
+use crate::column_types::money::format_decimal;
 
 #[cfg(test)]
 use super::builtins::functions::{QuantityLedgerOperation, current_context};
@@ -260,12 +261,13 @@ fn process_string_results(
                     ],
                 )));
             }
-            money
-                .inner()
-                .finish(target_money_rounding)
-                .map_err(ExecutionError::TypeConversionError)?
-                .amount()
-                .to_string()
+            format_decimal(
+                money
+                    .inner()
+                    .finish(target_money_rounding)
+                    .map_err(ExecutionError::TypeConversionError)?
+                    .amount(),
+            )
         } else {
             match result {
                 SteelVal::StringV(value) => value.to_string(),

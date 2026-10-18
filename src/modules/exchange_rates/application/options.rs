@@ -1,3 +1,4 @@
+use crate::column_types::money::format_decimal;
 use crate::currency_conversion::{
     ClosingRatePolicy, ConversionPurpose, ConversionRequest, CurrencyConversionOptions,
 };
@@ -121,7 +122,7 @@ impl Selection {
             date_rule: self.date_rule.into(),
             source: self.source.into(),
             specific_rate_date: self.specific_rate_date.map(|date| date.to_string()),
-            manual_foreign_units: self.manual_foreign_units.map(|value| value.to_string()),
+            manual_foreign_units: self.manual_foreign_units.map(|value| format_decimal(&value)),
             rate_source_id: self.source_id.clone(),
             reason: self.reason.clone(),
         }

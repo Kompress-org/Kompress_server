@@ -6,6 +6,7 @@ use rust_decimal::Decimal;
 use tonic::Status;
 
 use super::model;
+use crate::column_types::money::format_decimal;
 
 pub(super) const PARSER_VERSION: &str = "camt053-v1";
 pub(super) const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
@@ -516,7 +517,7 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                     },
                     booking_date: booking_date.clone(),
                     value_date: value_date.clone(),
-                    amount: value.to_string(),
+                    amount: format_decimal(&value),
                     currency: currency.into(),
                     reference: detail.map(reference).unwrap_or_default(),
                     counterparty: counterparty.into(),
@@ -587,8 +588,8 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                 currency: currency.into(),
                 from_date,
                 to_date,
-                opening_balance: opening.to_string(),
-                closing_balance: closing.to_string(),
+                opening_balance: format_decimal(&opening),
+                closing_balance: format_decimal(&closing),
                 parser_version: PARSER_VERSION.into(),
                 ..Default::default()
             }),
@@ -634,7 +635,7 @@ mod tests {
             };
             let statements = parse(xml.as_bytes()).unwrap();
             assert_eq!(statements.len(), 1);
-            assert_eq!(statements[0].entries[0].amount, "12.50");
+            assert_eq!(statements[0].entries[0].amount, "12.5");
             assert_eq!(statements[0].entries[0].reference, "00123");
             assert_eq!(statements[0].entries[0].counterparty, "A & B");
             assert_eq!(statements[0].entries[0].description, "Invoice 1");

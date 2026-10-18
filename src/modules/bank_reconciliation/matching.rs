@@ -8,6 +8,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::{bindings, model, storage};
+use crate::column_types::money::format_decimal;
 
 fn mapping_fingerprint(binding: &api::Binding, kind: api::SourceKind) -> String {
     let mut evidence = api::Binding {
@@ -229,8 +230,8 @@ impl CandidateIndex {
                 score,
                 api::Candidate {
                     record: Some(record.reference.clone()),
-                    amount: recorded.abs().amount().to_string(),
-                    remaining_amount: available.amount().to_string(),
+                    amount: format_decimal(recorded.abs().amount()),
+                    remaining_amount: format_decimal(available.amount()),
                     reference: record.payment_reference.clone(),
                     counterparty: record.counterparty.clone(),
                     date: record.date.clone(),
@@ -364,14 +365,13 @@ pub(super) fn linked_invoices(
                 record: Some(invoice.reference.clone()),
                 amount: "0".into(),
             });
-        allocation.amount = model::sum(
+        allocation.amount = format_decimal(&model::sum(
             &record.currency,
             [
                 model::decimal(&allocation.amount)?,
                 model::decimal(&payment.amount)?,
             ],
-        )?
-        .to_string();
+        )?);
     }
     let mut result: Vec<_> = linked.into_values().collect();
     result.sort_by_key(|allocation| {

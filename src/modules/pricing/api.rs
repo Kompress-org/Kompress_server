@@ -10,6 +10,7 @@ use crate::auth::rbac::{self, action};
 use crate::catalog::shared::column_mapping::load_table_column_mappings;
 use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
 use crate::catalog::shared::{read_plan_cache, table_resolution, table_source};
+use crate::column_types::money::format_decimal;
 use crate::db::DatabaseContext;
 use crate::tables_data::operations::link_projections;
 
@@ -566,7 +567,7 @@ pub(super) async fn history(
                 .map_err(crate::error::internal)?,
             origin: origin as i32,
             accepted_price: Some(api::MoneyAmount {
-                amount: accepted.amount().to_string(),
+                amount: format_decimal(accepted.amount()),
                 currency: accepted.currency().iso_alpha_code.to_owned(),
             }),
             suggested_price: suggested_money(&evidence.quote),

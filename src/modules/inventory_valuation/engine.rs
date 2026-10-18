@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rust_decimal::Decimal;
 use tonic::Status;
 
-use crate::column_types::money::{IsoMoney, add_money, subtract_money};
+use crate::column_types::money::{IsoMoney, add_money, format_decimal, subtract_money};
 
 use super::allocation::{CostBalance, CostSlice, add, positive, subtract, validate_amount};
 use super::model::*;
@@ -518,7 +518,7 @@ impl Replay<'_> {
                     ("v0", format!("{}", self.pool.item.table_id)),
                     ("v1", format!("{}", self.pool.item.row_id)),
                     ("v2", format!("{}", event.order.time)),
-                    ("v3", format!("{}", remaining)),
+                    ("v3", format_decimal(&remaining)),
                     ("v4", format!("{}", self.pool.unit)),
                 ],
             ));
@@ -597,7 +597,7 @@ impl Replay<'_> {
                 "server-template-794b08323520",
                 &[
                     ("v0", format!("{}", issue.0)),
-                    ("v1", format!("{}", remaining)),
+                    ("v1", format_decimal(&remaining)),
                     ("v2", format!("{}", self.pool.unit)),
                 ],
             ));
@@ -760,7 +760,7 @@ impl Replay<'_> {
                     ("v1", format!("{}", self.pool.item.row_id)),
                     ("v2", format!("{}", event.order.time)),
                     ("v3", format!("{:?}", location)),
-                    ("v4", format!("{}", subtract(quantity, *current)?)),
+                    ("v4", format_decimal(&subtract(quantity, *current)?)),
                     ("v5", format!("{}", self.pool.unit)),
                     ("v6", format!("{}", event.id.0)),
                 ],

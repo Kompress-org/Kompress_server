@@ -7,7 +7,7 @@ use rust_decimal::Decimal;
 use tonic::{Code, Status};
 
 use crate::column_types::money::{
-    IsoMoney, add_money, money_from_decimal, parse_decimal_exact, subtract_money,
+    IsoMoney, add_money, format_decimal, money_from_decimal, parse_decimal_exact, subtract_money,
 };
 use crate::modules::accounting::posting::{
     AccountPath, AccountSide, PostingLine, PostingPlan, ValidatedPosting,
@@ -63,8 +63,8 @@ impl InputValue {
     /// The value as stored in a target column.
     fn column_text(&self) -> String {
         match self {
-            Self::Money(money) => money.amount().to_string(),
-            Self::Decimal(value) => value.to_string(),
+            Self::Money(money) => format_decimal(money.amount()),
+            Self::Decimal(value) => format_decimal(&value),
             Self::Text(value) => value.clone(),
             Self::Date(value) => value.to_string(),
             Self::Account(path) => path.as_external(),
@@ -278,8 +278,8 @@ pub(super) async fn generate(template: &Template, filled: &Filled) -> Result<Gen
             Code::InvalidArgument,
             "server-template-2428dbe2b787",
             &[
-                ("v0", posting.total_debit().amount().to_string()),
-                ("v1", posting.total_credit().amount().to_string()),
+                ("v0", format_decimal(posting.total_debit().amount())),
+                ("v1", format_decimal(posting.total_credit().amount())),
             ],
         ));
     }

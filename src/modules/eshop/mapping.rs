@@ -6,6 +6,7 @@ use crate::catalog::shared::{
     column_mapping::{TableColumnMapping, load_table_column_mappings},
     table_source,
 };
+use crate::column_types::money::format_decimal;
 use crate::db::DatabaseContext;
 use common::proto::komp_ac::tables_data::{
     GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
@@ -193,8 +194,8 @@ impl Mapping {
                         Conversion::Direct if field.kind == model::FieldKind::Timestamp => value.parse::<jiff::Timestamp>()
                             .map_err(|_| Status::data_loss("Invalid shop timestamp"))?.to_zoned(jiff::tz::TimeZone::UTC).datetime().to_string(),
                         Conversion::Direct => value.clone(),
-                        Conversion::EurCents => crate::column_types::money::IsoMoney::from_minor_units(value.parse::<i64>().map_err(crate::error::internal)?, rusty_money::iso::EUR)
-                            .map_err(crate::error::internal)?.amount().to_string(),
+                        Conversion::EurCents => format_decimal(crate::column_types::money::IsoMoney::from_minor_units(value.parse::<i64>().map_err(crate::error::internal)?, rusty_money::iso::EUR)
+                            .map_err(crate::error::internal)?.amount()),
                         Conversion::RecordLink => sqlx::query_scalar::<_, i64>("SELECT row_id FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND shop_key = $3 AND row_id IS NOT NULL")
                             .bind(self.schema).bind(field.reference.as_ref().unwrap()).bind(value).fetch_optional(db).await.map_err(crate::error::internal)?
                             .ok_or_else(|| Status::failed_precondition(format!("Receive linked {} record {} first", field.reference.as_ref().unwrap(), value)))?.to_string(),

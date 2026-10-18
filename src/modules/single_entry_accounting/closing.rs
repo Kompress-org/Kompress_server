@@ -9,6 +9,7 @@ use super::journal::{self, Header};
 use super::posting::{Flow, Kind, Line, Plan, Target};
 use super::storage::{Operation, RequestKey};
 use super::{model, statements, storage};
+use crate::column_types::money::format_decimal;
 
 /// The revaluation rule of a foreign cash account or of an obligation's class.
 fn rule_for<'a>(
@@ -122,8 +123,8 @@ async fn closing_rate(
         "source_id": conversion.details.source_id,
         "rate_date": conversion.details.rate_date.map(|date| date.to_string()),
         "accounting_currency": accounting,
-        "accounting_units": accounting_units.to_string(),
-        "currency_units": units.to_string(),
+        "accounting_units": format_decimal(&accounting_units),
+        "currency_units": format_decimal(&units),
         "evidence": conversion.details.evidence,
     })
     .to_string();

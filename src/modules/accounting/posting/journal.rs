@@ -20,7 +20,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use crate::column_types::money::{
-    IsoMoney, add_money, money_from_strings, require_iso_currency_code,
+    IsoMoney, add_money, format_decimal, money_from_strings, require_iso_currency_code,
 };
 use crate::currency_conversion::{
     ConversionContext, ConversionRequest, ConversionTarget, RecordReference,
@@ -1542,7 +1542,7 @@ async fn load_journal(
                 })?;
                 path
             },
-            amount: amount.amount().to_string(),
+            amount: format_decimal(amount.amount()),
             description: row.try_get("description").map_err(row_error)?,
             deleted,
             created_at: timestamp_text(&row, "created_at", row_error)?,
@@ -1569,7 +1569,7 @@ async fn load_journal(
                 .map_err(row_error)?
                 .unwrap_or_default(),
             original_amount: original_money
-                .map(|money| money.amount().to_string())
+                .map(|money| format_decimal(money.amount()))
                 .unwrap_or_default(),
             original_currency: original_money
                 .map(|money| money.currency().iso_alpha_code.to_string())
@@ -1826,7 +1826,7 @@ fn journal_money_text(
     column: &str,
     currency: &str,
 ) -> Result<String, Status> {
-    read_money(row, column, currency).map(|money| money.amount().to_string())
+    read_money(row, column, currency).map(|money| format_decimal(money.amount()))
 }
 
 pub(super) fn journal_mutation_error(action: &str, error: sqlx::Error) -> Status {

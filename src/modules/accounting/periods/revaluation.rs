@@ -13,7 +13,9 @@ use tonic::Status;
 use uuid::Uuid;
 
 use crate::catalog::shared::row_data::PhysicalRow;
-use crate::column_types::money::{IsoMoney, add_money, money_from_decimal, subtract_money};
+use crate::column_types::money::{
+    IsoMoney, add_money, format_decimal, money_from_decimal, subtract_money,
+};
 use crate::currency_conversion::{
     ClosingRatePolicy, ConversionContext, ConversionPurpose, ConversionRequest, ConversionTarget,
 };
@@ -910,9 +912,9 @@ pub(crate) async fn calculate(
         )
         .map_err(Status::out_of_range)?;
         let mut valuation = Valuation {
-            quantity: quantity.amount().to_string(),
+            quantity: format_decimal(quantity.amount()),
             book_currency: currency.to_string(),
-            previous_book_value: previous_book.amount().to_string(),
+            previous_book_value: format_decimal(previous_book.amount()),
             closing_value: "0".into(),
             difference: "0".into(),
             basis_date: end.to_string(),
@@ -975,12 +977,12 @@ pub(crate) async fn calculate(
             valuation.accounting_units = conversion
                 .details
                 .target_units
-                .map(|value| value.to_string())
+                .map(|value| format_decimal(&value))
                 .unwrap_or_default();
             valuation.foreign_units = conversion
                 .details
                 .source_units
-                .map(|value| value.to_string())
+                .map(|value| format_decimal(&value))
                 .unwrap_or_default();
             valuation.rate_evidence = serde_json::json!({
                 "module_id": conversion.module_id,
@@ -988,8 +990,8 @@ pub(crate) async fn calculate(
             });
             conversion.converted
         };
-        valuation.closing_value = closing.amount().to_string();
-        valuation.difference = difference(closing, previous_book)?.amount().to_string();
+        valuation.closing_value = format_decimal(closing.amount());
+        valuation.difference = format_decimal(difference(closing, previous_book)?.amount());
         valuations.push(valuation);
     }
     Ok(valuations)

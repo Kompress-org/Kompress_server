@@ -5,6 +5,7 @@ use sqlx::PgPool;
 use sqlx::Row;
 use tonic::Status;
 
+use crate::column_types::money::format_decimal;
 use crate::column_types::stored_money::read_money;
 
 const DEFAULT_EVIDENCE_LIMIT: i32 = 100;
@@ -183,9 +184,9 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<ConversionEvidence, Sta
         provider_evidence_json: provider_evidence.to_string(),
         evidence_id: row.try_get("id").map_err(row_read_error)?,
         row_revision: row.try_get("row_revision").map_err(row_read_error)?,
-        original_amount: original_money.amount().to_string(),
+        original_amount: format_decimal(original_money.amount()),
         original_currency,
-        converted_amount: accounting_money.amount().to_string(),
+        converted_amount: format_decimal(accounting_money.amount()),
         accounting_currency,
         accounting_units: crate::column_types::stored_decimal::read_optional(
             &row,
