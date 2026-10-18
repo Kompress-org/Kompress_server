@@ -345,8 +345,9 @@ fn left_behind_amount<'a>(opening: &'a ListCarryForwardResponse, account: &str) 
         .find(|issue| {
             issue.kind == i32::from(CarryForwardIssueKind::LeftBehind) && issue.account == account
         })
-        .map(|issue| issue.amount.as_str())
-        .expect("the account must be reported as left behind")
+        .and_then(|issue| issue.amount.as_ref())
+        .map(|money| money.amount.as_str())
+        .expect("the account must be reported as left behind with an amount")
 }
 
 fn used_twice(opening: &ListCarryForwardResponse) -> Vec<&str> {
@@ -1250,7 +1251,7 @@ async fn unmapped_source_balances_report_value_left_behind() {
         provisional
             .issues
             .iter()
-            .all(|issue| issue.currency == "EUR")
+            .all(|issue| issue.amount.as_ref().map(|money| money.currency.as_str()) == Some("EUR"))
     );
     assert_eq!(source(&provisional).source_period_id, january.id);
     assert_eq!(

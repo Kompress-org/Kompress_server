@@ -175,6 +175,15 @@ pub enum ScriptLedgerAmount {
     Money(crate::column_types::money::IsoMoney),
 }
 
+impl ScriptLedgerAmount {
+    fn is_positive(self) -> bool {
+        match self {
+            Self::Quantity(amount) => amount > Decimal::ZERO,
+            Self::Money(amount) => amount.is_positive(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuantityLedgerEffect {
     pub operation: QuantityLedgerOperation,
