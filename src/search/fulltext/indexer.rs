@@ -2,7 +2,7 @@ mod writer_thread;
 
 use writer_thread::{WriterHandle, WriterThread};
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
@@ -10,7 +10,10 @@ use std::sync::{
 };
 use std::time::Instant;
 
-use crate::catalog::shared::column_mapping::load_internal_column_names;
+use crate::catalog::shared::column_mapping::{
+    load_internal_column_names, load_table_column_mappings,
+};
+use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::column_types::temporal::{InstantText, TemporalType, read_temporal_text};
@@ -23,7 +26,7 @@ use crate::search::outbox::SearchIndexOperation;
 use common::search::JOURNAL_TABLE_NAME;
 use common::search::archived_search_row_key;
 use common::search::normalize_column_name;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 use tantivy::indexer::{IndexWriterOptions, LogMergePolicy};
@@ -315,137 +318,176 @@ impl IndexScheduler {
     }
 }
 
-#[derive(Debug)]
-struct IndexedTemporalColumn {
-    physical_name: String,
-    temporal_type: TemporalType,
-    result_alias: String,
+/// How the indexer reads one catalog column, decided by its stored type.
+#[derive(Clone, Copy, Debug)]
+enum IndexedColumnKind {
+    Temporal(TemporalType),
+    Decimal,
+    Text,
 }
 
-async fn load_indexed_public_columns(
+#[derive(Debug)]
+struct IndexedColumn {
+    physical_name: String,
+    kind: IndexedColumnKind,
+}
+
+/// One row as the index stores it. Each value is already the search spelling
+/// of its column, so nothing downstream has to guess a type from text.
+#[derive(Debug)]
+struct IndexedRow {
+    row_revision: u64,
+    deleted: bool,
+    values: PhysicalRow<String>,
+}
+
+/// The catalog is the authority for what is searchable. This includes public
+/// managed columns such as account_id, while excluding row and link version
+/// companions without guessing from their names.
+async fn load_indexed_columns(
     connection: &mut PgConnection,
     table_definition_id: i64,
-) -> anyhow::Result<HashSet<String>> {
-    let mut columns = sqlx::query_scalar::<_, String>(
-        r#"SELECT physical_name
-           FROM table_definition_columns
-           WHERE table_definition_id = $1"#,
-    )
-    .bind(table_definition_id)
-    .fetch_all(connection)
-    .await?
-    .into_iter()
-    .collect::<HashSet<_>>();
-    columns.extend(["id", "row_revision", "created_at"].map(str::to_string));
-    Ok(columns)
+) -> anyhow::Result<Vec<IndexedColumn>> {
+    let internal_columns =
+        load_internal_column_names(&mut *connection, table_definition_id).await?;
+    load_table_column_mappings(&mut *connection, table_definition_id, &[])
+        .await?
+        .into_iter()
+        .filter(|column| !internal_columns.contains(&column.physical_name))
+        .map(|column| -> anyhow::Result<IndexedColumn> {
+            let kind = if let Ok(temporal_type) = TemporalType::parse(&column.field_type) {
+                IndexedColumnKind::Temporal(temporal_type)
+            } else if crate::table_definition::models::map_field_type(&column.field_type)?
+                .starts_with("NUMERIC")
+            {
+                IndexedColumnKind::Decimal
+            } else {
+                IndexedColumnKind::Text
+            };
+            Ok(IndexedColumn {
+                physical_name: column.physical_name,
+                kind,
+            })
+        })
+        .collect()
 }
 
-fn project_indexed_storage_row(
-    raw_json: Value,
-    row_id: i64,
-    projections: &crate::capabilities::IndexProjections<impl crate::capabilities::IndexProjection>,
-) -> anyhow::Result<Value> {
-    let Value::Object(object) = raw_json else {
-        return Err(anyhow::anyhow!("Indexed storage row is not an object"));
-    };
-    let mut row =
-        crate::catalog::shared::row_data::PhysicalRow::from_storage(object.into_iter().collect());
-    projections.apply(row_id, &mut row)?;
-    Ok(Value::Object(row.into_inner().into_iter().collect()))
-}
-
-async fn load_indexed_temporal_columns(
-    connection: &mut PgConnection,
-    profile_name: &str,
-    table_name: &str,
-) -> anyhow::Result<Vec<IndexedTemporalColumn>> {
-    let rows = sqlx::query(
-        r#"
-        SELECT column_definition.physical_name, column_definition.field_type
-        FROM table_definition_columns column_definition
-        JOIN table_definitions table_definition
-          ON table_definition.id = column_definition.table_definition_id
-        JOIN schemas profile
-          ON profile.id = table_definition.schema_id
-        WHERE (profile.name = $1 OR table_definition.is_global = TRUE)
-          AND table_definition.table_name = $2
-        ORDER BY table_definition.is_global ASC, column_definition.ordinal
-        "#,
-    )
-    .bind(profile_name)
-    .bind(table_name)
-    .fetch_all(&mut *connection)
-    .await?;
-
-    let mut temporal_columns = Vec::new();
-    for row in rows {
-        let physical_name: String = row.try_get("physical_name")?;
-        let field_type: String = row.try_get("field_type")?;
-        let Ok(temporal_type) = TemporalType::parse(&field_type) else {
-            continue;
-        };
-        temporal_columns.push(IndexedTemporalColumn {
-            physical_name,
-            temporal_type,
-            result_alias: format!("__temporal_{}", temporal_columns.len()),
+/// Temporal and numeric columns are read typed; every other column is spelled
+/// by PostgreSQL's own text output.
+fn indexed_row_select(columns: &[IndexedColumn]) -> String {
+    let mut fields = vec![
+        "t.id".to_string(),
+        "t.deleted".to_string(),
+        "t.row_revision".to_string(),
+        "t.created_at".to_string(),
+    ];
+    for (index, column) in columns.iter().enumerate() {
+        let name = crate::catalog::shared::table_source::quote(&column.physical_name);
+        fields.push(match column.kind {
+            IndexedColumnKind::Text => format!("t.{name}::TEXT AS \"__column_{index}\""),
+            IndexedColumnKind::Temporal(_) | IndexedColumnKind::Decimal => {
+                format!("t.{name} AS \"__column_{index}\"")
+            }
         });
     }
-    Ok(temporal_columns)
+    fields.join(", ")
 }
 
-fn index_result_columns(temporal_columns: &[IndexedTemporalColumn], include_id: bool) -> String {
-    let mut result_columns = Vec::with_capacity(temporal_columns.len() + 3);
-    if include_id {
-        result_columns.push("id".to_string());
-    }
-    result_columns.push(format!(
-        "{} AS data",
-        crate::catalog::shared::table_source::exact_row_json("to_jsonb(t)")
-    ));
-    result_columns.push("t.created_at AS __system_created_at".to_string());
-    for column in temporal_columns {
-        result_columns.push(format!(
-            "t.\"{}\" AS \"{}\"",
-            column.physical_name, column.result_alias
-        ));
-    }
-    result_columns.join(", ")
-}
-
-fn normalize_indexed_temporal_values(
+fn decode_current_row(
     row: &PgRow,
-    mut raw_json: Value,
-    temporal_columns: &[IndexedTemporalColumn],
-) -> anyhow::Result<Value> {
-    let Some(object) = raw_json.as_object_mut() else {
-        return Ok(raw_json);
-    };
-
-    let created_at: Option<jiff_sqlx::Timestamp> = row.try_get("__system_created_at")?;
-    object.insert(
-        "created_at".to_string(),
-        created_at
-            .map(|value| Value::String(value.to_jiff().to_string()))
-            .unwrap_or(Value::Null),
-    );
-
-    for column in temporal_columns {
-        if object
-            .get(&column.physical_name)
-            .is_some_and(|value| !value.is_null())
-        {
-            let value = read_temporal_text(
+    columns: &[IndexedColumn],
+) -> anyhow::Result<(i64, IndexedRow)> {
+    let row_id: i64 = row.try_get("id")?;
+    let row_revision: i64 = row.try_get("row_revision")?;
+    let created_at: Option<jiff_sqlx::Timestamp> = row.try_get("created_at")?;
+    let mut values = HashMap::from([
+        ("id".to_string(), row_id.to_string()),
+        ("row_revision".to_string(), row_revision.to_string()),
+    ]);
+    if let Some(created_at) = created_at {
+        values.insert("created_at".to_string(), created_at.to_jiff().to_string());
+    }
+    for (index, column) in columns.iter().enumerate() {
+        let alias = format!("__column_{index}");
+        let value = match column.kind {
+            IndexedColumnKind::Temporal(temporal_type) => Some(read_temporal_text(
                 row,
-                &column.result_alias,
-                column.temporal_type,
+                &alias,
+                temporal_type,
                 InstantText::Canonical,
-            )
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-            object.insert(column.physical_name.clone(), Value::String(value));
+            )?)
+            .filter(|text| !text.is_empty()),
+            IndexedColumnKind::Decimal => {
+                crate::column_types::stored_decimal::read_optional(row, &alias)?
+                    .map(|value| common::search::canonical_search_decimal(&value))
+            }
+            IndexedColumnKind::Text => row.try_get::<Option<String>, _>(alias.as_str())?,
+        };
+        if let Some(value) = value {
+            values.insert(column.physical_name.clone(), value);
         }
     }
+    Ok((
+        row_id,
+        IndexedRow {
+            row_revision: u64::try_from(row_revision)?,
+            deleted: row.try_get("deleted")?,
+            values: PhysicalRow::from_storage(values),
+        },
+    ))
+}
 
-    Ok(raw_json)
+/// Row archiving writes numeric and temporal columns as their canonical text
+/// and every other column as PostgreSQL's JSON, so each value is read by the
+/// kind of its catalog column. An archive is only taken of a live row.
+fn decode_archived_row(
+    snapshot: &Value,
+    row_id: i64,
+    row_revision: i64,
+    columns: &[IndexedColumn],
+) -> anyhow::Result<IndexedRow> {
+    let object = snapshot
+        .as_object()
+        .ok_or_else(|| anyhow::anyhow!("Archived row {row_id} is not an object"))?;
+    let mut values = HashMap::from([
+        ("id".to_string(), row_id.to_string()),
+        ("row_revision".to_string(), row_revision.to_string()),
+    ]);
+    let created_at = IndexedColumn {
+        physical_name: "created_at".to_string(),
+        kind: IndexedColumnKind::Temporal(TemporalType::parse("instant")?),
+    };
+    for column in columns.iter().chain([&created_at]) {
+        let value = match (object.get(&column.physical_name), column.kind) {
+            (None | Some(Value::Null), _) => None,
+            (Some(Value::String(text)), IndexedColumnKind::Decimal) => Some(
+                common::decimal::parse_decimal_exact(text)
+                    .map(|value| common::search::canonical_search_decimal(&value))
+                    .map_err(|error| anyhow::anyhow!("Archived row {row_id}: {error}"))?,
+            ),
+            (Some(Value::String(text)), _) => Some(text.clone()).filter(|text| !text.is_empty()),
+            (Some(Value::Number(number)), IndexedColumnKind::Text)
+                if number.is_i64() || number.is_u64() =>
+            {
+                Some(number.to_string())
+            }
+            (Some(Value::Bool(flag)), IndexedColumnKind::Text) => Some(flag.to_string()),
+            (Some(value), _) => {
+                return Err(anyhow::anyhow!(
+                    "Archived row {row_id} has an unexpected value in '{}': {value}",
+                    column.physical_name
+                ));
+            }
+        };
+        if let Some(value) = value {
+            values.insert(column.physical_name.clone(), value);
+        }
+    }
+    Ok(IndexedRow {
+        row_revision: u64::try_from(row_revision)?,
+        deleted: false,
+        values: PhysicalRow::from_storage(values),
+    })
 }
 
 pub fn notify_indexer(sender: &tokio::sync::mpsc::Sender<IndexCommand>, command: IndexCommand) {
@@ -1181,13 +1223,7 @@ async fn prepare_index_batch(
         crate::catalog::shared::table_source::load(&mut *connection, resolved.table_definition_id)
             .await?;
     let qualified_table = source.read_sql();
-    let temporal_columns =
-        load_indexed_temporal_columns(&mut *connection, &data.profile_name, &data.table_name)
-            .await?;
-    let internal_columns =
-        load_internal_column_names(&mut *connection, resolved.table_definition_id).await?;
-    let public_columns =
-        load_indexed_public_columns(&mut *connection, resolved.table_definition_id).await?;
+    let columns = load_indexed_columns(&mut *connection, resolved.table_definition_id).await?;
     let projections = crate::capabilities::registry()
         .index_projections(
             &mut *connection,
@@ -1197,7 +1233,7 @@ async fn prepare_index_batch(
         .await?;
     let query_str = format!(
         "SELECT {} FROM {} t WHERE id = ANY($1)",
-        index_result_columns(&temporal_columns, true),
+        indexed_row_select(&columns),
         qualified_table,
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(query_str))
@@ -1207,12 +1243,9 @@ async fn prepare_index_batch(
 
     let mut prepared_rows = Vec::with_capacity(rows.len());
     for row in rows {
-        let row_id: i64 = row.try_get("id")?;
-        let raw_json: Value = row.try_get("data")?;
-        let raw_json = normalize_indexed_temporal_values(&row, raw_json, &temporal_columns)?;
-        let raw_json = remove_internal_columns(raw_json, &internal_columns);
-        let raw_json = project_indexed_storage_row(raw_json, row_id, &projections)?;
-        prepared_rows.push((row_id, raw_json));
+        let (row_id, mut indexed) = decode_current_row(&row, &columns)?;
+        projections.apply(row_id, &mut indexed.values)?;
+        prepared_rows.push((row_id, indexed));
     }
     let archive_row_ids = if source.storage.is_some() {
         prepared_rows.iter().map(|(id, _)| *id).collect::<Vec<_>>()
@@ -1226,6 +1259,7 @@ async fn prepare_index_batch(
             &mut *connection,
             resolved.table_definition_id,
             &archive_row_ids,
+            &columns,
             &projections,
         )
         .await?
@@ -1239,7 +1273,6 @@ async fn prepare_index_batch(
         row_ids: data.row_ids,
         rows: prepared_rows,
         archives,
-        public_columns,
         started,
     })
 }
@@ -1249,9 +1282,8 @@ struct PreparedIndexBatch {
     table_name: String,
     table_definition_id: i64,
     row_ids: Vec<i64>,
-    rows: Vec<(i64, Value)>,
-    archives: Vec<(i64, i64, Value)>,
-    public_columns: HashSet<String>,
+    rows: Vec<(i64, IndexedRow)>,
+    archives: Vec<(i64, i64, IndexedRow)>,
     started: Instant,
 }
 
@@ -1269,19 +1301,12 @@ impl PreparedIndexBatch {
                 fields.row_key,
             )?))?;
         }
-        for (row_id, raw_json) in self.rows {
-            if add_row_to_writer(
-                writer,
-                fields,
-                &self.table_name,
-                row_id,
-                &raw_json,
-                &self.public_columns,
-            )? {
+        for (row_id, row) in self.rows {
+            if add_row_to_writer(writer, fields, &self.table_name, row_id, &row)? {
                 indexed_rows += 1;
             }
         }
-        for (row_id, version, snapshot) in self.archives {
+        for (row_id, version, archived) in self.archives {
             let row_key = archived_search_row_key(self.table_definition_id, row_id, version);
             writer.delete_term(Term::from_field_text(fields.row_key, &row_key));
             add_document_to_writer(
@@ -1290,8 +1315,7 @@ impl PreparedIndexBatch {
                 &self.table_name,
                 row_id,
                 &row_key,
-                &snapshot,
-                &self.public_columns,
+                &archived,
             )?;
         }
         info!(
@@ -1330,21 +1354,12 @@ fn add_row_to_writer(
     fields: &SchemaFields,
     table_name: &str,
     row_id: i64,
-    raw_json: &Value,
-    public_columns: &HashSet<String>,
+    row: &IndexedRow,
 ) -> anyhow::Result<bool> {
     delete_row_from_writer(writer, fields, table_name, row_id);
     let row_key = search_schema::search_row_key(table_name, row_id);
 
-    add_document_to_writer(
-        writer,
-        fields,
-        table_name,
-        row_id,
-        &row_key,
-        raw_json,
-        public_columns,
-    )
+    add_document_to_writer(writer, fields, table_name, row_id, &row_key, row)
 }
 
 fn add_document_to_writer(
@@ -1353,35 +1368,20 @@ fn add_document_to_writer(
     table_name: &str,
     row_id: i64,
     row_key: &str,
-    raw_json: &Value,
-    public_columns: &HashSet<String>,
+    row: &IndexedRow,
 ) -> anyhow::Result<bool> {
-    if raw_json
-        .get("deleted")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
+    if row.deleted {
         return Ok(false);
     }
 
-    let projected = project_for_index(raw_json, public_columns);
-    let is_empty = projected
-        .as_object()
-        .map(|object| object.is_empty())
-        .unwrap_or(true);
-    if is_empty {
+    let object = indexed_object(&row.values);
+    if object.is_empty() {
         return Ok(false);
     }
-
-    let object = projected_to_object(&projected);
 
     let mut document = TantivyDocument::default();
     document.add_u64(fields.pg_id, row_id as u64);
-    let row_revision = raw_json
-        .get("row_revision")
-        .and_then(Value::as_u64)
-        .unwrap_or_default();
-    document.add_u64(fields.row_revision, row_revision);
+    document.add_u64(fields.row_revision, row.row_revision);
     let archive = common::search::parse_archived_search_row_key(row_key);
     document.add_u64(fields.is_archived, u64::from(archive.is_some()));
     document.add_u64(
@@ -1407,15 +1407,15 @@ async fn load_archived_rows(
     connection: &mut PgConnection,
     table_definition_id: i64,
     row_ids: &[i64],
+    columns: &[IndexedColumn],
     projections: &crate::capabilities::IndexProjections<impl crate::capabilities::IndexProjection>,
-) -> anyhow::Result<Vec<(i64, i64, Value)>> {
-    let archives = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT source_row_id, version_number, {} AS snapshot
+) -> anyhow::Result<Vec<(i64, i64, IndexedRow)>> {
+    let archives = sqlx::query(
+        "SELECT source_row_id, version_number, source_row_revision, snapshot
          FROM table_row_archives
          WHERE table_definition_id = $1 AND source_row_id = ANY($2)
          ORDER BY source_row_id, version_number",
-        crate::catalog::shared::table_source::exact_row_json("snapshot"),
-    )))
+    )
     .bind(table_definition_id)
     .bind(row_ids)
     .fetch_all(&mut *connection)
@@ -1426,12 +1426,12 @@ async fn load_archived_rows(
         .map(|archive| {
             let source_row_id: i64 = archive.try_get("source_row_id")?;
             let version_number: i64 = archive.try_get("version_number")?;
+            let row_revision: i64 = archive.try_get("source_row_revision")?;
             let snapshot: Value = archive.try_get("snapshot")?;
-            Ok((
-                source_row_id,
-                version_number,
-                project_indexed_storage_row(snapshot, source_row_id, projections)?,
-            ))
+            let mut archived =
+                decode_archived_row(&snapshot, source_row_id, row_revision, columns)?;
+            projections.apply(source_row_id, &mut archived.values)?;
+            Ok((source_row_id, version_number, archived))
         })
         .collect()
 }
@@ -1447,64 +1447,15 @@ fn delete_row_from_writer(
 }
 
 /// Builds the indexable JSON view of a row.
-fn project_for_index(raw: &Value, public_columns: &HashSet<String>) -> Value {
-    let Some(object) = raw.as_object() else {
-        return Value::Object(Map::new());
-    };
-
-    let mut out = Map::new();
-    for (key, value) in object {
-        let normalized_key = normalize_column_name(key);
-        // The catalog is the authority for what is searchable. This includes
-        // public managed columns such as account_id, while excluding row and
-        // link version companions without guessing from their names.
-        if !public_columns.contains(key) {
-            continue;
-        }
-
-        let normalized_value = match value {
-            Value::String(text) => {
-                let trimmed = text.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                trimmed.to_string()
-            }
-            Value::Number(number) => common::search::canonical_search_number(&number.to_string()),
-            Value::Bool(boolean) => boolean.to_string(),
-            _ => continue,
-        };
-
-        out.insert(normalized_key, Value::String(normalized_value));
-    }
-
-    Value::Object(out)
-}
-
-fn remove_internal_columns(
-    mut raw: Value,
-    internal_columns: &std::collections::HashSet<String>,
-) -> Value {
-    if let Some(object) = raw.as_object_mut() {
-        for column in internal_columns {
-            object.remove(column);
-        }
-    }
-    raw
-}
-
-fn projected_to_object(projected: &Value) -> BTreeMap<String, OwnedValue> {
-    let mut object = BTreeMap::new();
-
-    if let Some(map) = projected.as_object() {
-        for (key, value) in map {
-            if let Some(text) = value.as_str() {
-                object.insert(key.clone(), OwnedValue::from(text.to_string()));
-            }
-        }
-    }
-
-    object
+fn indexed_object(values: &PhysicalRow<String>) -> BTreeMap<String, OwnedValue> {
+    values
+        .iter()
+        .filter_map(|(key, value)| {
+            let trimmed = value.trim();
+            (!trimmed.is_empty())
+                .then(|| (normalize_column_name(key), OwnedValue::from(trimmed.to_string())))
+        })
+        .collect()
 }
 
 fn aggregate_text(object: &BTreeMap<String, OwnedValue>) -> String {
@@ -1527,39 +1478,6 @@ mod tests {
     use tantivy::Term;
 
     #[test]
-    fn index_projection_boundary_decodes_storage_and_preserves_physical_keys() {
-        struct Projection;
-        impl crate::capabilities::IndexProjection for Projection {
-            fn apply(
-                &self,
-                row_id: i64,
-                row: &mut crate::catalog::shared::row_data::PhysicalRow<Value>,
-            ) -> Result<(), tonic::Status> {
-                row.insert("7".to_string(), json!(row_id));
-                Ok(())
-            }
-        }
-        let projections = crate::capabilities::IndexProjections::new(vec![Projection]);
-        for row_id in [12, 19] {
-            assert_eq!(
-                project_indexed_storage_row(
-                    json!({"7": 42, "Renamed Account": 99}),
-                    row_id,
-                    &projections
-                )
-                .unwrap(),
-                json!({"7": row_id, "Renamed Account": 99}),
-            );
-        }
-        assert!(project_indexed_storage_row(Value::Null, 1, &projections).is_err());
-        let empty = crate::capabilities::IndexProjections::<()>::default();
-        assert_eq!(
-            project_indexed_storage_row(json!({"7": 42}), 1, &empty).unwrap(),
-            json!({"7": 42})
-        );
-    }
-
-    #[test]
     fn scheduler_prioritizes_one_background_batch_after_interactive_burst() {
         let mut scheduler = IndexScheduler::default();
         for _ in 0..INTERACTIVE_BATCHES_BEFORE_BACKGROUND {
@@ -1579,47 +1497,45 @@ mod tests {
         (index, fields)
     }
 
-    fn test_public_columns(raw_json: &Value) -> HashSet<String> {
-        raw_json
-            .as_object()
-            .into_iter()
-            .flat_map(|object| object.keys())
-            .filter(|name| !matches!(name.as_str(), "id" | "deleted" | "version"))
-            .cloned()
-            .collect()
+    fn indexed_row(values: &[(&str, &str)]) -> IndexedRow {
+        IndexedRow {
+            row_revision: 1,
+            deleted: false,
+            values: PhysicalRow::from_storage(
+                values
+                    .iter()
+                    .map(|(name, value)| (name.to_string(), value.to_string()))
+                    .collect(),
+            ),
+        }
     }
 
-    fn index_rows_with_single_row_commits(rows: &[(i64, Value)]) -> (tantivy::Index, SchemaFields) {
+    fn indexed_column(physical_name: &str, kind: IndexedColumnKind) -> IndexedColumn {
+        IndexedColumn {
+            physical_name: physical_name.to_string(),
+            kind,
+        }
+    }
+
+    fn index_rows_with_single_row_commits(
+        rows: &[(i64, IndexedRow)],
+    ) -> (tantivy::Index, SchemaFields) {
         let (index, fields) = build_test_index();
-        for (row_id, raw_json) in rows {
+        for (row_id, row) in rows {
             let mut writer = index.writer(50_000_000).expect("test writer should open");
-            add_row_to_writer(
-                &mut writer,
-                &fields,
-                "table1",
-                *row_id,
-                raw_json,
-                &test_public_columns(raw_json),
-            )
-            .expect("single row indexing should succeed");
+            add_row_to_writer(&mut writer, &fields, "table1", *row_id, row)
+                .expect("single row indexing should succeed");
             writer.commit().expect("single row commit should succeed");
         }
         (index, fields)
     }
 
-    fn index_rows_with_one_bulk_commit(rows: &[(i64, Value)]) -> (tantivy::Index, SchemaFields) {
+    fn index_rows_with_one_bulk_commit(rows: &[(i64, IndexedRow)]) -> (tantivy::Index, SchemaFields) {
         let (index, fields) = build_test_index();
         let mut writer = index.writer(50_000_000).expect("test writer should open");
-        for (row_id, raw_json) in rows {
-            add_row_to_writer(
-                &mut writer,
-                &fields,
-                "table1",
-                *row_id,
-                raw_json,
-                &test_public_columns(raw_json),
-            )
-            .expect("bulk row indexing should succeed");
+        for (row_id, row) in rows {
+            add_row_to_writer(&mut writer, &fields, "table1", *row_id, row)
+                .expect("bulk row indexing should succeed");
         }
         writer.commit().expect("bulk commit should succeed");
         (index, fields)
@@ -1638,24 +1554,22 @@ mod tests {
         let rows = vec![
             (
                 1,
-                json!({
-                    "id": 1,
-                    "deleted": false,
-                    "Name": "Alpha Beta",
-                    "Amount": 42,
-                    "Whitespace": "   ",
-                    "Flag": true
-                }),
+                indexed_row(&[
+                    ("id", "1"),
+                    ("Name", "Alpha Beta"),
+                    ("Amount", "42"),
+                    ("Whitespace", "   "),
+                    ("Flag", "true"),
+                ]),
             ),
             (
                 2,
-                json!({
-                    "id": 2,
-                    "deleted": false,
-                    "Name": "Cafe Delta",
-                    "Amount": 17,
-                    "Note": "Alpha again"
-                }),
+                indexed_row(&[
+                    ("id", "2"),
+                    ("Name", "Cafe Delta"),
+                    ("Amount", "17"),
+                    ("Note", "Alpha again"),
+                ]),
             ),
         ];
 
@@ -1718,8 +1632,7 @@ mod tests {
             &fields,
             "table1",
             1,
-            &json!({"id": 1, "deleted": false, "Name": "Indexed"}),
-            &HashSet::from(["Name".to_string()]),
+            &indexed_row(&[("Name", "Indexed")]),
         )
         .expect("active row should index");
         writer.commit().expect("initial commit should succeed");
@@ -1734,8 +1647,10 @@ mod tests {
             &fields,
             "table1",
             1,
-            &json!({"id": 1, "deleted": true, "Name": "Indexed"}),
-            &HashSet::from(["Name".to_string()]),
+            &IndexedRow {
+                deleted: true,
+                ..indexed_row(&[("Name", "Indexed")])
+            },
         )
         .expect("deleted row should synchronize");
         writer.commit().expect("delete commit should succeed");
@@ -1753,8 +1668,7 @@ mod tests {
             &fields,
             "table1",
             1,
-            &json!({"id": 1, "deleted": false, "Name": "Stale"}),
-            &HashSet::from(["Name".to_string()]),
+            &indexed_row(&[("Name", "Stale")]),
         )
         .expect("initial row should index");
         writer.commit().expect("initial commit should succeed");
@@ -1779,8 +1693,7 @@ mod tests {
             &fields,
             JOURNAL_TABLE_NAME,
             42,
-            &json!({"journal_name": "Sales 2026", "currency": "EUR"}),
-            &HashSet::from(["journal_name".to_string(), "currency".to_string()]),
+            &indexed_row(&[("journal_name", "Sales 2026"), ("currency", "EUR")]),
         )
         .expect("journal should index");
         writer
@@ -1804,60 +1717,76 @@ mod tests {
     }
 
     #[test]
-    fn accounting_and_link_columns_are_indexed_but_version_companions_are_not() {
-        let (index, fields) = build_test_index();
-        let mut writer = index.writer(50_000_000).expect("test writer should open");
-        add_row_to_writer(
-            &mut writer,
-            &fields,
-            "uctovnictvo",
-            2,
+    fn archived_rows_index_catalog_columns_by_kind_but_not_version_companions() {
+        let instant = TemporalType::parse("instant").unwrap();
+        let columns = [
+            indexed_column("1", IndexedColumnKind::Text),
+            indexed_column("account_id", IndexedColumnKind::Text),
+            indexed_column("2", IndexedColumnKind::Text),
+            indexed_column("3", IndexedColumnKind::Decimal),
+            indexed_column("4", IndexedColumnKind::Temporal(instant)),
+            indexed_column("5", IndexedColumnKind::Text),
+            indexed_column("6", IndexedColumnKind::Text),
+        ];
+        let archived = decode_archived_row(
             &json!({
                 "id": 2,
                 "deleted": false,
                 "version": 8,
+                "row_revision": 5,
                 "1": 12,
                 "1_version": 3,
                 "account_id": 501100,
                 "account_id_version": 4,
-                "2": "Invoice Alpha"
+                "2": "Invoice Alpha",
+                "3": "10.50",
+                "4": "2026-10-12T10:00:00Z",
+                "5": true,
+                "6": null,
+                "created_at": "2026-10-01T08:00:00Z"
             }),
-            &HashSet::from(["1".to_string(), "account_id".to_string(), "2".to_string()]),
+            2,
+            5,
+            &columns,
         )
-        .expect("accounting row should index");
-        writer.commit().expect("accounting row should commit");
+        .unwrap();
 
-        assert_eq!(
-            doc_freq(&index, &json_path_term(fields.data_exact, "1", "12")),
-            1
-        );
-        assert_eq!(
-            doc_freq(
-                &index,
-                &json_path_term(fields.data_exact, "account_id", "501100")
+        assert_eq!(archived.row_revision, 5);
+        assert!(!archived.deleted);
+        let mut values = archived.values.into_inner().into_iter().collect::<Vec<_>>();
+        values.sort();
+        let expected = [
+            ("1", "12"),
+            ("2", "Invoice Alpha"),
+            ("3", "10.5"),
+            ("4", "2026-10-12T10:00:00Z"),
+            ("5", "true"),
+            ("account_id", "501100"),
+            ("created_at", "2026-10-01T08:00:00Z"),
+            ("id", "2"),
+            ("row_revision", "5"),
+        ]
+        .map(|(name, value)| (name.to_string(), value.to_string()));
+        assert_eq!(values, expected);
+    }
+
+    #[test]
+    fn archived_rows_refuse_values_their_column_kind_cannot_hold() {
+        for (kind, value) in [
+            (IndexedColumnKind::Decimal, json!(10.5)),
+            (IndexedColumnKind::Decimal, json!("1e2")),
+            (IndexedColumnKind::Text, json!(10.5)),
+            (IndexedColumnKind::Text, json!({"nested": 1})),
+            (
+                IndexedColumnKind::Temporal(TemporalType::parse("date").unwrap()),
+                json!(20261012),
             ),
-            1
-        );
-        for internal in ["version", "1_version", "account_id_version"] {
-            assert_eq!(
-                doc_freq(
-                    &index,
-                    &json_path_term(
-                        fields.data_exact,
-                        internal,
-                        if internal == "version" {
-                            "8"
-                        } else if internal == "1_version" {
-                            "3"
-                        } else {
-                            "4"
-                        }
-                    )
-                ),
-                0,
-                "{internal} must not be searchable"
-            );
+        ] {
+            let columns = [indexed_column("1", kind)];
+            assert!(decode_archived_row(&json!({ "1": value }), 1, 1, &columns).is_err());
         }
+        let columns = [indexed_column("1", IndexedColumnKind::Text)];
+        assert!(decode_archived_row(&json!(["1"]), 1, 1, &columns).is_err());
     }
 
     #[test]
@@ -1868,10 +1797,14 @@ mod tests {
                 (43, "Expenses/Bank/Main".to_string()),
             ]);
             let rows = [(1, 42), (2, 43)].map(|(row_id, account_id)| {
-                let raw = json!({(column): account_id});
+                let values = HashMap::from([(column.to_string(), account_id.to_string())]);
                 (
                     row_id,
-                    project_account_path(raw, Some(column), &paths).unwrap(),
+                    IndexedRow {
+                        row_revision: 1,
+                        deleted: false,
+                        values: project_account_path(values, Some(column), &paths).unwrap(),
+                    },
                 )
             });
             let (index, fields) = index_rows_with_one_bulk_commit(&rows);
@@ -1906,7 +1839,6 @@ mod tests {
     #[test]
     fn updating_current_document_preserves_an_archived_version() {
         let (index, fields) = build_test_index();
-        let public_columns = HashSet::from(["1".to_string()]);
         let archive_key = archived_search_row_key(40, 7, 1);
         let mut writer = index.writer(50_000_000).expect("test writer should open");
         add_document_to_writer(
@@ -1915,8 +1847,7 @@ mod tests {
             "customers",
             7,
             &archive_key,
-            &json!({"1": "Old name"}),
-            &public_columns,
+            &indexed_row(&[("1", "Old name")]),
         )
         .expect("archive should index");
         add_row_to_writer(
@@ -1924,8 +1855,7 @@ mod tests {
             &fields,
             "customers",
             7,
-            &json!({"1": "Old name", "deleted": false}),
-            &public_columns,
+            &indexed_row(&[("1", "Old name")]),
         )
         .expect("current row should index");
         writer.commit().expect("initial documents should commit");
@@ -1937,8 +1867,7 @@ mod tests {
             &fields,
             "customers",
             7,
-            &json!({"1": "New name", "deleted": false}),
-            &public_columns,
+            &indexed_row(&[("1", "New name")]),
         )
         .expect("current row should update");
         writer

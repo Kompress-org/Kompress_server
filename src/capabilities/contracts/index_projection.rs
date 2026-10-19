@@ -1,17 +1,17 @@
-use serde_json::Value;
 use tonic::Status;
 
 use crate::catalog::shared::row_data::PhysicalRow;
 
 /// Prepared once per indexing batch, using the batch's database connection.
-/// Values may change, but keys remain physical column identities. The same
-/// projection applies to current rows and archived storage snapshots.
+/// Values are each column's search text and may change, but keys remain
+/// physical column identities. The same projection applies to current rows and
+/// archived snapshots.
 pub(crate) trait IndexProjection {
-    fn apply(&self, row_id: i64, row: &mut PhysicalRow<Value>) -> Result<(), Status>;
+    fn apply(&self, row_id: i64, row: &mut PhysicalRow<String>) -> Result<(), Status>;
 }
 
 impl IndexProjection for () {
-    fn apply(&self, _row_id: i64, _row: &mut PhysicalRow<Value>) -> Result<(), Status> {
+    fn apply(&self, _row_id: i64, _row: &mut PhysicalRow<String>) -> Result<(), Status> {
         Ok(())
     }
 }
@@ -25,7 +25,7 @@ impl<T: IndexProjection> IndexProjections<T> {
         Self { values }
     }
 
-    pub(crate) fn apply(&self, row_id: i64, row: &mut PhysicalRow<Value>) -> Result<(), Status> {
+    pub(crate) fn apply(&self, row_id: i64, row: &mut PhysicalRow<String>) -> Result<(), Status> {
         for projection in &self.values {
             projection.apply(row_id, row)?;
         }

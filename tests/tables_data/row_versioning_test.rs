@@ -261,6 +261,254 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
 }
 
 #[tokio::test]
+async fn current_rows_and_archives_index_the_same_search_terms() {
+    use sqlx::Row;
+
+    let pool = setup_isolated_db().await;
+    let profile = test_profile_name(&pool).await;
+    let suffix = Uuid::new_v4().simple().to_string();
+    let parents = format!("term_parents_{}", &suffix[..8]);
+    let rows = format!("term_rows_{}", &suffix[..8]);
+    let (indexer_tx, _indexer_rx) = mpsc::channel(32);
+
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            rate_source_id: String::new(),
+            profile_name: profile.clone(),
+            table_name: parents.clone(),
+            columns: vec![column("label", "text")],
+            row_display_columns: vec!["label".to_string()],
+            accounting_currency: String::new(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            rate_source_id: String::new(),
+            profile_name: profile.clone(),
+            table_name: rows.clone(),
+            columns: vec![
+                column("name", "text"),
+                column("amount", "numeric"),
+                money_column("balance"),
+                column("active", "boolean"),
+                column("registered_at", "instant"),
+                column("registered_on", "date"),
+                column("parent", &format!("link({parents})")),
+            ],
+            row_display_columns: vec!["name".to_string()],
+            accounting_currency: String::new(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let parent = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: parents.clone(),
+            data: HashMap::from([("label".to_string(), text("Parent"))]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+    let inserted = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: rows.clone(),
+            data: HashMap::from([
+                ("name".to_string(), text("Term row")),
+                ("amount".to_string(), text("10.50")),
+                ("balance".to_string(), text("25.50")),
+                ("active".to_string(), boolean(true)),
+                ("registered_at".to_string(), text("2024-01-15T10:30:00")),
+                ("registered_on".to_string(), text("2024-01-15")),
+                ("parent".to_string(), number(parent.inserted_id)),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+    let row_id = inserted.inserted_id;
+    synchronize_search_index(&pool).await.unwrap();
+
+    // Expected spellings are read from PostgreSQL, independently of the indexer.
+    let amount_name = resolve_db_column_name(&pool, &profile, &rows, "amount").await;
+    let registered_at_name = resolve_db_column_name(&pool, &profile, &rows, "registered_at").await;
+    let parent_version_name: String = sqlx::query_scalar(
+        "SELECT link.version_column_name FROM table_definition_links link
+         JOIN table_definitions definition ON definition.id = link.source_table_id
+         JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE profile.name = $1 AND definition.table_name = $2",
+    )
+    .bind(&profile)
+    .bind(&rows)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let stored = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "{registered_at_name}" AS registered_at, created_at, version,
+                  "{parent_version_name}" AS parent_version
+           FROM "{profile}"."{rows}" WHERE id = $1"#
+    )))
+    .bind(row_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let registered_at = stored
+        .get::<jiff_sqlx::Timestamp, _>("registered_at")
+        .to_jiff()
+        .to_string();
+    let created_at = stored
+        .get::<jiff_sqlx::Timestamp, _>("created_at")
+        .to_jiff()
+        .to_string();
+    let row_version: i64 = stored.get("version");
+    let parent_version = stored
+        .get::<Option<i64>, _>("parent_version")
+        .expect("link version companion should be stored");
+
+    let row_id_text = row_id.to_string();
+    let parent_id_text = parent.inserted_id.to_string();
+    let indexed_terms = [
+        ("id", row_id_text.as_str()),
+        ("created_at", created_at.as_str()),
+        ("name", "Term row"),
+        ("amount", "10.50"),
+        ("amount", "10.5"),
+        ("amount", "10.500"),
+        ("balance", "25.50"),
+        ("balance", "25.5"),
+        ("active", "true"),
+        ("registered_at", registered_at.as_str()),
+        ("registered_on", "2024-01-15"),
+        ("parent", parent_id_text.as_str()),
+    ];
+    let service = SearcherService::new(pool.pool().clone());
+    for (column_name, query) in indexed_terms {
+        let found = exact_versioned_search(
+            &service,
+            &profile,
+            &rows,
+            column_name,
+            query,
+            SearchVersionScope::Current,
+        )
+        .await;
+        assert_eq!(found.hits.len(), 1, "current {column_name} = {query}");
+        assert_eq!(found.hits[0].id, row_id);
+    }
+    assert_eq!(exact_term_documents(&profile, &amount_name, "10.5"), 1);
+    let unindexed_terms = [
+        (parent_version_name.as_str(), parent_version.to_string()),
+        ("version", row_version.to_string()),
+        ("deleted", "false".to_string()),
+    ];
+    for (physical_name, value) in &unindexed_terms {
+        assert_eq!(
+            exact_term_documents(&profile, physical_name, value),
+            0,
+            "{physical_name} must not be searchable on the current row"
+        );
+    }
+
+    let archived = archive_table_data(
+        &pool,
+        ArchiveTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: rows.clone(),
+            id: row_id,
+            expected_revision: inserted.row_revision,
+        },
+        Uuid::nil(),
+    )
+    .await
+    .unwrap();
+    put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: rows.clone(),
+            id: row_id,
+            data: HashMap::from([
+                ("name".to_string(), text("Replaced row")),
+                ("amount".to_string(), text("20.00")),
+            ]),
+            expected_revision: archived.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+    synchronize_search_index(&pool).await.unwrap();
+    let service = SearcherService::new(pool.pool().clone());
+
+    for (column_name, query) in indexed_terms {
+        let found = exact_versioned_search(
+            &service,
+            &profile,
+            &rows,
+            column_name,
+            query,
+            SearchVersionScope::Archived,
+        )
+        .await;
+        assert_eq!(found.hits.len(), 1, "archived {column_name} = {query}");
+        assert_eq!(found.hits[0].id, row_id);
+        assert!(found.hits[0].archived);
+        assert_eq!(found.hits[0].version_number, archived.archived_version);
+    }
+    for (query, expected) in [("20", 1), ("20.00", 1), ("10.5", 0)] {
+        let found = exact_versioned_search(
+            &service,
+            &profile,
+            &rows,
+            "amount",
+            query,
+            SearchVersionScope::Current,
+        )
+        .await;
+        assert_eq!(found.hits.len(), expected, "current amount = {query}");
+    }
+    for (physical_name, value) in &unindexed_terms {
+        assert_eq!(
+            exact_term_documents(&profile, physical_name, value),
+            0,
+            "{physical_name} must not be searchable on any version"
+        );
+    }
+}
+
+/// Counts documents holding `value` under `physical_name` in the exact-search
+/// field, read straight from the profile's Tantivy index.
+fn exact_term_documents(profile_name: &str, physical_name: &str, value: &str) -> u64 {
+    let path =
+        common::search::search_index_path(&common::search::search_index_root(), profile_name);
+    let index = tantivy::Index::open_in_dir(path).expect("profile index should open");
+    let fields = common::search::SchemaFields::from(&index.schema())
+        .expect("profile index schema should match");
+    let term = common::search::json_path_term(
+        fields.data_exact,
+        &common::search::normalize_column_name(physical_name),
+        &common::search::normalize_exact(value),
+    );
+    index
+        .reader()
+        .expect("profile index reader should open")
+        .searcher()
+        .doc_freq(&term)
+        .expect("term lookup should succeed")
+}
+
+#[tokio::test]
 async fn tantivy_paginates_after_rejecting_stale_revisions() {
     let pool = setup_isolated_db().await;
     let profile = test_profile_name(&pool).await;

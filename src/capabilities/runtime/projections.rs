@@ -39,7 +39,7 @@ impl IndexProjection for ModuleIndexProjection {
     fn apply(
         &self,
         row_id: i64,
-        row: &mut crate::catalog::shared::row_data::PhysicalRow<serde_json::Value>,
+        row: &mut crate::catalog::shared::row_data::PhysicalRow<String>,
     ) -> Result<(), Status> {
         match self {
             Self::Accounting(module) => module.apply(row_id, row),

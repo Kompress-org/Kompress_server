@@ -365,7 +365,7 @@ fn prepared_index_projections_stop_at_the_first_error() {
         fn apply(
             &self,
             row_id: i64,
-            _row: &mut PhysicalRow<serde_json::Value>,
+            _row: &mut PhysicalRow<String>,
         ) -> Result<(), tonic::Status> {
             self.0.lock().unwrap().push(row_id);
             if self.1 {

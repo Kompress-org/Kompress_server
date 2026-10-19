@@ -182,10 +182,22 @@ impl WriterHandle {
 
 #[cfg(test)]
 mod tests {
-    use super::super::PreparedIndexBatch;
+    use super::super::{IndexedRow, PreparedIndexBatch};
     use super::*;
-    use std::collections::HashSet;
+    use crate::catalog::shared::row_data::PhysicalRow;
+    use std::collections::HashMap;
     use tantivy::{Index, Term};
+
+    fn row(value: &str) -> IndexedRow {
+        IndexedRow {
+            row_revision: 1,
+            deleted: false,
+            values: PhysicalRow::from_storage(HashMap::from([(
+                "name".to_string(),
+                value.to_string(),
+            )])),
+        }
+    }
 
     fn batch(value: &str) -> PreparedIndexBatch {
         PreparedIndexBatch {
@@ -193,9 +205,8 @@ mod tests {
             table_name: "customers".to_string(),
             table_definition_id: 40,
             row_ids: vec![7],
-            rows: vec![(7, serde_json::json!({"name": value}))],
-            archives: vec![(7, 1, serde_json::json!({"name": "original"}))],
-            public_columns: HashSet::from(["name".to_string()]),
+            rows: vec![(7, row(value))],
+            archives: vec![(7, 1, row("original"))],
             started: std::time::Instant::now(),
         }
     }

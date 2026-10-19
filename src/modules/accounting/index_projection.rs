@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 
-use serde_json::Value;
 use sqlx::PgConnection;
 use tonic::Status;
 
@@ -38,88 +37,84 @@ pub(crate) async fn load(
 }
 
 impl IndexProjection for AccountIndexProjection {
-    fn apply(&self, _row_id: i64, row: &mut PhysicalRow<Value>) -> Result<(), Status> {
-        let Some(stored) = row.get(&self.column).filter(|value| !value.is_null()) else {
+    fn apply(&self, _row_id: i64, row: &mut PhysicalRow<String>) -> Result<(), Status> {
+        let Some(stored) = row.get(&self.column) else {
             return Ok(());
         };
-        let account_id = stored
-            .as_i64()
-            .or_else(|| stored.as_str().and_then(|value| value.parse().ok()))
-            .ok_or_else(|| {
-                crate::error::internal(format!(
-                    "Stored account reference in '{}' is invalid",
-                    self.column
-                ))
-            })?;
+        let account_id = stored.parse::<i64>().map_err(|_| {
+            crate::error::internal(format!(
+                "Stored account reference in '{}' is invalid",
+                self.column
+            ))
+        })?;
         let path = self
             .paths
             .get(&account_id)
             .ok_or_else(|| crate::error::internal(format!("Account {account_id} was not found")))?;
-        row.insert(self.column.clone(), Value::String(path.clone()));
+        row.insert(self.column.clone(), path.clone());
         Ok(())
     }
 }
 
 #[cfg(test)]
 pub(crate) fn project_account_path(
-    raw_json: Value,
+    values: HashMap<String, String>,
     column: Option<&str>,
     paths: &HashMap<i64, String>,
-) -> Result<Value, Status> {
+) -> Result<PhysicalRow<String>, Status> {
+    let mut row = PhysicalRow::from_storage(values);
     let Some(column) = column else {
-        return Ok(raw_json);
+        return Ok(row);
     };
-    let Value::Object(object) = raw_json else {
-        return Err(crate::error::internal(
-            "Indexed storage row is not an object",
-        ));
-    };
-    let mut row = PhysicalRow::from_storage(object.into_iter().collect());
     let projections = crate::capabilities::IndexProjections::new(vec![AccountIndexProjection {
         column: column.to_string(),
         paths: paths.clone(),
     }]);
     projections.apply(1, &mut row)?;
-    Ok(Value::Object(row.into_inner().into_iter().collect()))
+    Ok(row)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
+    fn values(entries: &[(&str, &str)]) -> HashMap<String, String> {
+        entries
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect()
+    }
 
     #[test]
     fn accounting_reference_is_projected_as_its_public_path() {
         assert_eq!(
             project_account_path(
-                json!({"account_id": 1}),
+                values(&[("account_id", "1")]),
                 Some("account_id"),
                 &HashMap::from([(1, "501/100".to_string())]),
             )
-            .unwrap(),
-            json!({"account_id": "501/100"})
+            .unwrap()
+            .into_inner(),
+            values(&[("account_id", "501/100")])
         );
     }
 
     #[test]
     fn account_full_path_projection_rejects_missing_and_invalid_references() {
         let paths = HashMap::from([(42, "Assets/Bank/Main".to_string())]);
-        for raw in [
-            json!({"7": 99}),
-            json!({"7": true}),
-            json!({"7": "Assets/Bank/Main"}),
-        ] {
-            assert!(project_account_path(raw, Some("7"), &paths).is_err());
+        for stored in ["99", "true", "Assets/Bank/Main"] {
+            assert!(project_account_path(values(&[("7", stored)]), Some("7"), &paths).is_err());
         }
-        for raw in [json!({}), json!({"7": null})] {
-            assert_eq!(
-                project_account_path(raw.clone(), Some("7"), &paths).unwrap(),
-                raw
-            );
-        }
+        assert!(
+            project_account_path(HashMap::new(), Some("7"), &paths)
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
-            project_account_path(json!({"7": "42", "account_id": 99}), Some("7"), &paths).unwrap(),
-            json!({"7": "Assets/Bank/Main", "account_id": 99}),
+            project_account_path(values(&[("7", "42"), ("account_id", "99")]), Some("7"), &paths)
+                .unwrap()
+                .into_inner(),
+            values(&[("7", "Assets/Bank/Main"), ("account_id", "99")]),
         );
     }
 }
