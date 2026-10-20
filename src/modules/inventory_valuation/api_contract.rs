@@ -5,7 +5,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::{accounting, model::*, operation_model as operation};
-use crate::column_types::money::{IsoMoney, format_decimal};
+use crate::column_types::money::{IsoMoney, format_decimal, money_text};
 
 pub(super) fn id(value: &str) -> Result<i64, Status> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -482,8 +482,8 @@ pub(super) fn amounts(
     provisional: bool,
 ) -> api::Amounts {
     api::Amounts {
-        acquisition: format_decimal(acquisition.amount()),
-        carrying: format_decimal(carrying.amount()),
+        acquisition: money_text(&acquisition),
+        carrying: money_text(&carrying),
         currency: carrying.currency().iso_alpha_code.into(),
         provisional,
     }

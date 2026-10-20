@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::model::{self, StoredChoice};
 use super::storage;
-use crate::column_types::money::{self as amounts, IsoMoney, format_decimal};
+use crate::column_types::money::{self as amounts, IsoMoney, money_text};
 
 /// The statement whose detail lines a section holds.
 pub(super) fn section_statement(section: api::LineSection) -> Option<api::Statement> {
@@ -358,7 +358,7 @@ pub(super) fn evaluate(
         .copied()
         .map(|line| {
             Ok(api::StatementLine {
-                amount_accounting: format_decimal(evaluation.amount(&line.id)?.amount()),
+                amount_accounting: money_text(&evaluation.amount(&line.id)?),
                 previous_amount_accounting: previous
                     .map(|values| {
                         values

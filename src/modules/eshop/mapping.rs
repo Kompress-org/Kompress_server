@@ -6,7 +6,7 @@ use crate::catalog::shared::{
     column_mapping::{TableColumnMapping, load_table_column_mappings},
     table_source,
 };
-use crate::column_types::money::{IsoMoney, format_decimal, money};
+use crate::column_types::money::{IsoMoney, money, money_text};
 use crate::db::DatabaseContext;
 use common::proto::komp_ac::tables_data::{
     GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
@@ -470,7 +470,7 @@ fn from_cents(value: &str, currency: &'static rusty_money::iso::Currency) -> Res
         .parse::<i64>()
         .map_err(|_| Status::data_loss("Invalid shop money"))?;
     let money = IsoMoney::try_from_minor(cents, currency).map_err(crate::error::money)?;
-    Ok(format_decimal(money.amount()))
+    Ok(money_text(&money))
 }
 
 fn to_cents(value: &str, currency: &'static rusty_money::iso::Currency) -> Result<String, Status> {

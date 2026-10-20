@@ -298,7 +298,7 @@ mod tests {
         .validate()
         .expect_err("an all-zero posting must fail");
 
-        assert_eq!(error, "A posting must move a nonzero amount");
+        assert_eq!(error.message(), "A posting must move a nonzero amount");
 
         let single = PostingPlan::new(vec![
             PostingLine::debit(account("311"), eur("0"), String::new()).unwrap(),
@@ -306,7 +306,7 @@ mod tests {
         .validate()
         .expect_err("a lone zero line must fail");
 
-        assert_eq!(single, "A posting must move a nonzero amount");
+        assert_eq!(single.message(), "A posting must move a nonzero amount");
     }
 
     #[test]

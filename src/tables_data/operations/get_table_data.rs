@@ -18,7 +18,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use tonic::Status;
 
 use crate::capabilities::ValueBindings;
-use crate::column_types::money::{format_decimal, money_from_decimal};
+use crate::column_types::money::{money_from_decimal, money_text};
 
 pub async fn get_table_data(
     db_pool: &DatabaseContext,
@@ -663,7 +663,7 @@ pub(crate) fn decode_column_value(
             })?
             .map(|amount| {
                 money_from_decimal(amount, currency)
-                    .map(|money| format_decimal(money.amount()))
+                    .map(|money| money_text(&money))
                     .map_err(crate::error::internal)
             })
             .transpose()

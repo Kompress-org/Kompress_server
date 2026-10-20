@@ -12,7 +12,7 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
-use crate::column_types::money::{format_decimal, money_from_decimal};
+use crate::column_types::money::{format_decimal, money_from_decimal, money_text};
 use crate::column_types::temporal::{InstantText, TemporalType, read_temporal_text};
 
 struct RequestedAggregate {
@@ -260,7 +260,7 @@ pub async fn hydrate_script_dependencies(
         let value = match value {
             ScriptValue::Plain(value) => value,
             ScriptValue::Boolean(value) => value.to_string(),
-            ScriptValue::Money(value) => format_decimal(value.amount()),
+            ScriptValue::Money(value) => money_text(&value),
         };
         let column = aggregate
             .column
@@ -387,7 +387,7 @@ async fn hydrate_column_values(
                     })?
                     .map(|amount| {
                         money_from_decimal(amount, currency)
-                            .map(|money| format_decimal(money.amount()))
+                            .map(|money| money_text(&money))
                             .map_err(Status::failed_precondition)
                     })
                     .transpose()?

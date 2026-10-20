@@ -615,7 +615,7 @@ pub(crate) mod database {
         ColumnDefinition, ModuleScope, PostTableDefinitionRequest, SetModuleConfigurationRequest,
         module_scope,
     };
-    use common::proto::komp_ac::tables_data::PostTableDataRequest;
+    use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequest};
     use common::proto::komp_ac::xml as api;
     use prost_types::{Value, value::Kind};
     use std::collections::HashMap;
@@ -837,7 +837,7 @@ pub(crate) mod database {
                 ("Number", "FA-2026-1"),
                 ("Issued", "2026-10-13"),
                 ("Customer", &company.to_string()),
-                ("Total", "123.40"),
+                ("Total", "123.4"),
             ],
         )
         .await;
@@ -857,6 +857,19 @@ pub(crate) mod database {
         let saved = service::put_mapping(&db, mapping()).await.unwrap();
         assert_eq!(saved.nodes.len(), mapping().nodes.len());
         assert_eq!(export(&db, "simple invoice", invoice).await, EXPECTED);
+        // Money is padded to its currency's decimals when saved, so the app
+        // and the document both get `123.40`.
+        let stored = crate::tables_data::operations::get_table_data(
+            &db,
+            GetTableDataRequest {
+                profile_name: PROFILE.into(),
+                table_name: "invoices".into(),
+                id: invoice,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(stored.data["Total"], "123.40");
 
         // Mappings follow columns by identity.
         rename(&db, "invoice_lines", "Item", "Description").await;

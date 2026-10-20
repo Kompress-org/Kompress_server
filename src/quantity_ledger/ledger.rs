@@ -1,5 +1,5 @@
 use crate::column_types::money::IsoMoney;
-use crate::column_types::stored_money::{read_money, read_optional_money};
+use crate::column_types::stored_money::{StoredMoney, read_money, read_optional_money};
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
@@ -66,7 +66,7 @@ impl LedgerValue for Decimal {
 
 impl LedgerValue for IsoMoney {
     fn storage_amount(self) -> Decimal {
-        *self.amount()
+        StoredMoney(self).amount()
     }
 
     fn zero(self) -> Self {

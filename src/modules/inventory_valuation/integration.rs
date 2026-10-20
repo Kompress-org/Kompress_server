@@ -3,6 +3,7 @@ use tonic::Status;
 
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 use crate::catalog::shared::table_source;
+use crate::column_types::stored_money::StoredMoney;
 
 pub(crate) use super::accounting::BusinessDate;
 pub(crate) use super::accounting_effects::EffectKind;
@@ -174,7 +175,7 @@ impl InventoryResult {
              FROM inventory_events WHERE schema_id = $1 AND id = $5",
         ).bind(operation.schema_id).bind(operation.id).bind(calculation.id).bind(calculation.pool_id)
             .bind(self.event.0).bind(previous_result).bind(self.kind.storage()).bind(date).bind(instant)
-            .bind(self.quantity).bind(*self.acquisition.amount()).bind(*self.carrying.amount())
+            .bind(self.quantity).bind(StoredMoney(self.acquisition)).bind(StoredMoney(self.carrying))
             .bind(inputs.pool().currency.iso_alpha_code).bind(&inputs.pool().unit).bind(self.provisional)
             .bind(format!("inventory/{}/{}", calculation.id, self.event.0)).bind(reason).bind(operation.actor_id)
             .execute(&mut **tx).await.map_err(crate::error::internal)?.rows_affected();

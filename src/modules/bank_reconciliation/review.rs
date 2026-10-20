@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::matching::Linked;
 use super::model::RecordKey;
 use super::{bindings, matching, model, reconciliation, storage};
-use crate::column_types::money::{IsoMoney, format_decimal};
+use crate::column_types::money::{IsoMoney, money_text};
 
 fn state(entry: &api::Entry, kind: api::SourceKind) -> Result<api::EntryState, Status> {
     let value = match kind {
@@ -31,7 +31,7 @@ fn state(entry: &api::Entry, kind: api::SourceKind) -> Result<api::EntryState, S
 fn allocation(candidate: &api::Candidate, amount: IsoMoney) -> api::Allocation {
     api::Allocation {
         record: candidate.record.clone(),
-        amount: format_decimal(amount.amount()),
+        amount: money_text(&amount),
     }
 }
 
@@ -133,7 +133,7 @@ fn groups(
         let mut group = api::ReviewGroup {
             kind: kind as i32,
             state: current as i32,
-            remaining_amount: format_decimal(remaining.amount()),
+            remaining_amount: money_text(&remaining),
             proposed_purpose: api::MatchPurpose::Allocation as i32,
             ..Default::default()
         };
@@ -166,7 +166,7 @@ fn groups(
                     group.candidates = linked
                         .iter()
                         .map(|linked| {
-                            let amount = format_decimal(linked.amount.amount());
+                            let amount = money_text(&linked.amount);
                             api::Candidate {
                                 record: Some(linked.invoice.reference()),
                                 amount: amount.clone(),
@@ -213,7 +213,7 @@ fn groups(
                             .zip(&amounts)
                             .map(|(record, amount)| api::Allocation {
                                 record: Some(record.reference()),
-                                amount: format_decimal(amount.amount()),
+                                amount: money_text(&amount),
                             })
                             .collect();
                         group.candidates = linked
@@ -222,8 +222,8 @@ fn groups(
                             .map(|(record, amount)| {
                                 Ok(api::Candidate {
                                     record: Some(record.reference()),
-                                    amount: format_decimal(record.amount.abs().amount()),
-                                    remaining_amount: format_decimal(amount.amount()),
+                                    amount: money_text(&record.amount.abs()),
+                                    remaining_amount: money_text(&amount),
                                     reference: record.payment_reference.clone(),
                                     counterparty: record.counterparty.clone(),
                                     date: record.date.clone(),

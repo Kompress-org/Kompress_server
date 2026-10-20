@@ -9,7 +9,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::{bindings, matching, model, storage};
-use crate::column_types::money::{IsoMoney, format_decimal};
+use crate::column_types::money::{IsoMoney, format_decimal, money_text};
 
 pub(super) async fn run(
     connection: &mut PgConnection,
@@ -81,8 +81,8 @@ pub(super) async fn run(
     let mut report = api::Reconciliation {
         binding_id: binding.id.clone(),
         through_date: input.through_date.clone(),
-        ledger_opening_balance: format_decimal(opening.amount()),
-        ledger_closing_balance: format_decimal(closing.amount()),
+        ledger_opening_balance: money_text(&opening),
+        ledger_closing_balance: money_text(&closing),
         created_at: storage::timestamp(connection).await?,
         ..Default::default()
     };
@@ -160,7 +160,7 @@ pub(super) async fn run(
                     &[
                         ("reference", statement.bank_reference.clone()),
                         ("bank", statement.opening_balance.clone()),
-                        ("ledger", format_decimal(ledger_opening.amount())),
+                        ("ledger", money_text(&ledger_opening)),
                     ],
                 ),
                 true,
@@ -177,7 +177,7 @@ pub(super) async fn run(
                     &[
                         ("reference", statement.bank_reference.clone()),
                         ("bank", statement.closing_balance.clone()),
-                        ("ledger", format_decimal(ledger_closing.amount())),
+                        ("ledger", money_text(&ledger_closing)),
                     ],
                 ),
                 true,
@@ -295,8 +295,8 @@ pub(super) async fn run(
                             "server-bank-allocation-difference",
                             &[
                                 ("id", record.key.row_id.to_string()),
-                                ("record", format_decimal(record_amount.amount())),
-                                ("allocated", format_decimal(allocated.amount())),
+                                ("record", money_text(&record_amount)),
+                                ("allocated", money_text(&allocated)),
                             ],
                         ),
                         true,

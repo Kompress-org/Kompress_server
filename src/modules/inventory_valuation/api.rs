@@ -11,7 +11,7 @@ use super::{accounting, calculation, impact, operations, quantity_target, snapsh
 use crate::auth::rbac::{self, action};
 use crate::capabilities::contracts::OperationContext;
 use crate::catalog::shared::{table_resolution, table_source};
-use crate::column_types::money::format_decimal;
+use crate::column_types::money::{format_decimal, money_text};
 use crate::quantity_ledger::QuantityKind;
 use crate::table_definition::managed_table::ManagedTableKind;
 
@@ -572,7 +572,7 @@ pub(super) async fn preview_on(
                     after: change.after.as_ref().map(|value| {
                         contract::amounts(value.acquisition, value.carrying, value.provisional)
                     }),
-                    carrying_delta: format_decimal(change.carrying_delta.amount()),
+                    carrying_delta: money_text(&change.carrying_delta),
                     allocations_changed: change.allocation_changed,
                     evidence: evidence.get(&change.event).cloned(),
                 })
@@ -614,8 +614,8 @@ pub(super) async fn preview_on(
                     Ok(api::AccountingEffect {
                         event_id: value.change.event.0.to_string(),
                         obligation_id: value.id.to_string(),
-                        carrying_delta: format_decimal(value.change.carrying_delta.amount()),
-                        posting_delta: format_decimal(value.posting_delta()?.amount()),
+                        carrying_delta: money_text(&value.change.carrying_delta),
+                        posting_delta: money_text(&value.posting_delta()?),
                         currency: value.change.carrying_delta.currency().iso_alpha_code.into(),
                         state: match value.state {
                             accounting::ObligationState::Pending => api::AccountingState::Pending,

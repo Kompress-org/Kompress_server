@@ -6,7 +6,7 @@ use quick_xml::{NsReader, escape::resolve_xml_entity, events::Event, name::Resol
 use tonic::Status;
 
 use super::model;
-use crate::column_types::money::{IsoMoney, format_decimal};
+use crate::column_types::money::{IsoMoney, money_text};
 
 pub(super) const PARSER_VERSION: &str = "camt053-v1";
 pub(super) const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
@@ -571,8 +571,8 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                 currency: currency.into(),
                 from_date,
                 to_date,
-                opening_balance: format_decimal(opening.amount()),
-                closing_balance: format_decimal(closing.amount()),
+                opening_balance: money_text(&opening),
+                closing_balance: money_text(&closing),
                 parser_version: PARSER_VERSION.into(),
                 ..Default::default()
             }),
@@ -618,7 +618,7 @@ mod tests {
             };
             let statements = parse(xml.as_bytes()).unwrap();
             assert_eq!(statements.len(), 1);
-            assert_eq!(statements[0].entries[0].amount, "12.5");
+            assert_eq!(statements[0].entries[0].amount.as_ref().unwrap().amount, "12.50");
             assert_eq!(statements[0].entries[0].reference, "00123");
             assert_eq!(statements[0].entries[0].counterparty, "A & B");
             assert_eq!(statements[0].entries[0].description, "Invoice 1");

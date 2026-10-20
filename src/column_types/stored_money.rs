@@ -1,9 +1,41 @@
 use rust_decimal::Decimal;
-use sqlx::{Row, postgres::PgRow};
+use sqlx::encode::IsNull;
+use sqlx::error::BoxDynError;
+use sqlx::postgres::{PgArgumentBuffer, PgRow, PgTypeInfo};
+use sqlx::{Encode, Postgres, Row, Type};
 use tonic::Status;
 
-use super::money::{IsoMoney, money_from_decimal, require_iso_currency_code};
+use super::money::{IsoMoney, money_from_decimal, pad_to_currency, require_iso_currency_code};
 use super::stored_decimal;
+
+/// Money bound for storage. It encodes as NUMERIC padded to its currency's
+/// decimals: `10.5` EUR is written as `10.50`. Bind money as
+/// `.bind(StoredMoney(money))`, never as its raw amount.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StoredMoney(pub IsoMoney);
+
+impl StoredMoney {
+    /// The padded amount, for storage paths that mix money with plain quantities.
+    pub(crate) fn amount(self) -> Decimal {
+        *pad_to_currency(self.0).amount()
+    }
+}
+
+impl Type<Postgres> for StoredMoney {
+    fn type_info() -> PgTypeInfo {
+        <Decimal as Type<Postgres>>::type_info()
+    }
+
+    fn compatible(ty: &PgTypeInfo) -> bool {
+        <Decimal as Type<Postgres>>::compatible(ty)
+    }
+}
+
+impl<'q> Encode<'q, Postgres> for StoredMoney {
+    fn encode_by_ref(&self, buffer: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        <Decimal as Encode<'q, Postgres>>::encode(self.amount(), buffer)
+    }
+}
 
 /// Reads stored money without allowing numeric decoding to discard precision.
 pub(crate) fn read_money(

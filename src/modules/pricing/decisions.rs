@@ -272,7 +272,7 @@ pub(super) async fn row(
                   origin, suggested_amount, accepted_amount, currency, reason, evidence, selected_by)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
         ).bind(schema).bind(binding_id).bind(table).bind(record_id).bind(context.revision).bind(list_revision)
-            .bind(accepted.origin.as_str()).bind(suggestion.map(|money| *money.amount())).bind(*money.amount())
+            .bind(accepted.origin.as_str()).bind(suggestion.map(stored_money::StoredMoney)).bind(stored_money::StoredMoney(money))
             .bind(currency).bind(accepted.reason).bind(serde_json::to_value(&evidence).map_err(crate::error::internal)?).bind(actor)
             .execute(&mut **tx).await.map_err(crate::error::internal)?;
     }

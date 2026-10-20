@@ -8,7 +8,7 @@ use rust_decimal::Decimal;
 use tonic::Status;
 
 use crate::column_types::money::{
-    IsoMoney, add, format_decimal, money_from_decimal, subtract as sub,
+    IsoMoney, add, money_from_decimal, money_text, subtract as sub,
 };
 use crate::modules::accounting::AccountPath;
 use crate::modules::accounting::account_values::{AccountBalanceSide, StatementClass};
@@ -325,12 +325,12 @@ pub(super) fn calculate(
                 .unwrap_or_default(),
             statement_class: proto_class(class).into(),
             balance_side: proto_side(side).into(),
-            opening_balance: format_decimal(aggregate.opening_balance.amount()),
-            period_debit: format_decimal(aggregate.period_debit.amount()),
-            period_credit: format_decimal(aggregate.period_credit.amount()),
-            closing_balance: format_decimal(aggregate.closing_balance.amount()),
-            excluded_debit: format_decimal(excluded_debit.amount()),
-            excluded_credit: format_decimal(excluded_credit.amount()),
+            opening_balance: money_text(&aggregate.opening_balance),
+            period_debit: money_text(&aggregate.period_debit),
+            period_credit: money_text(&aggregate.period_credit),
+            closing_balance: money_text(&aggregate.closing_balance),
+            excluded_debit: money_text(&excluded_debit),
+            excluded_credit: money_text(&excluded_credit),
         });
     }
     for (kind, amount, message_key) in [
@@ -357,7 +357,7 @@ pub(super) fn calculate(
                 message: crate::i18n::text_args(
                     message_key,
                     &[
-                        ("amount", format_decimal(amount.amount())),
+                        ("amount", money_text(&amount)),
                         ("currency", input.snapshot.currency.clone()),
                     ],
                 ),
@@ -379,16 +379,16 @@ pub(super) fn calculate(
         trial_balance: Some(trial_balance),
         balance_sheet: Some(BalanceSheet {
             rows: balance_rows,
-            assets: format_decimal(assets.amount()),
-            equity_and_liabilities: format_decimal(liabilities.amount()),
-            untransferred_result: format_decimal(untransferred.amount()),
-            difference: format_decimal(sub(sub(assets, liabilities)?, untransferred)?.amount()),
+            assets: money_text(&assets),
+            equity_and_liabilities: money_text(&liabilities),
+            untransferred_result: money_text(&untransferred),
+            difference: money_text(&sub(sub(assets, liabilities)?, untransferred)?),
         }),
         profit_and_loss: Some(ProfitAndLoss {
             rows: profit_rows,
-            expenses: format_decimal(expenses.amount()),
-            revenue: format_decimal(revenue.amount()),
-            result: format_decimal(sub(revenue, expenses)?.amount()),
+            expenses: money_text(&expenses),
+            revenue: money_text(&revenue),
+            result: money_text(&sub(revenue, expenses)?),
         }),
         issues,
     })
@@ -473,7 +473,7 @@ fn statement_row(
     FinancialStatementRow {
         account: account.into(),
         statement_class: class.into(),
-        amount: format_decimal(amount.amount()),
+        amount: money_text(&amount),
     }
 }
 

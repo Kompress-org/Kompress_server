@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::currency_conversion::CurrencyConversionOptions;
 
-use crate::column_types::stored_money::read_optional_money;
+use crate::column_types::stored_money::{StoredMoney, read_optional_money};
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 
 use super::journal::{
@@ -572,9 +572,9 @@ async fn persist_posting(
     .bind(source_row_revision)
     .bind(account_id)
     .bind(line.side().as_str())
-    .bind(*prepared_amount.amount.amount())
+    .bind(StoredMoney(prepared_amount.amount))
     .bind(line.description())
-    .bind(prepared_amount.original.map(|money| *money.amount()))
+    .bind(prepared_amount.original.map(StoredMoney))
     .bind(prepared_amount.original.map(|money| money.currency().iso_alpha_code))
     .bind(prepared_amount.conversion_evidence_id)
     .bind(prepared_amount.conversion_table_definition_id)

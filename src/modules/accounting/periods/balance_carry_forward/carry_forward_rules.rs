@@ -31,7 +31,8 @@ use super::{
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::column_types::money::{
-    IsoMoney, format_decimal, money_from_decimal, money_share, quantity_share, round_money,
+    IsoMoney, format_decimal, money_from_decimal, money_share, money_text, quantity_share,
+    round_money,
 };
 use crate::column_types::{stored_decimal, stored_money};
 use crate::modules::accounting::account_values::StatementClass;
@@ -2108,7 +2109,9 @@ async fn store(
         for allocation in &evaluation.allocations {
             let (quantity_currency, quantity) = allocation
                 .quantity
-                .map(|quantity| (quantity.currency().iso_alpha_code, *quantity.amount()))
+                .map(|quantity| {
+                    (quantity.currency().iso_alpha_code, stored_money::StoredMoney(quantity))
+                })
                 .unzip();
             sqlx::query(
                 r#"INSERT INTO accounting_carry_forward_allocations (
@@ -2120,10 +2123,10 @@ async fn store(
             .bind(transfer.id)
             .bind(allocation.line_id)
             .bind(allocation.source.as_ref().map(|path| path.join("/")))
-            .bind(allocation.source_amount.map(|amount| *amount.amount()))
+            .bind(allocation.source_amount.map(stored_money::StoredMoney))
             .bind(allocation.share.as_ref().map(|share| format_decimal(share)))
             .bind(allocation.target.join("/"))
-            .bind(*allocation.amount.amount())
+            .bind(stored_money::StoredMoney(allocation.amount))
             .bind(quantity)
             .bind(quantity_currency)
             .execute(&mut **tx)
@@ -2278,7 +2281,7 @@ fn report_allocation(
     let (denomination_currency, quantity) = match &allocation.quantity {
         Some(quantity) => (
             quantity.currency().iso_alpha_code.to_owned(),
-            format_decimal(quantity.amount()),
+            money_text(&quantity),
         ),
         None => (String::new(), String::new()),
     };
@@ -2299,7 +2302,7 @@ fn report_allocation(
             .unwrap_or_default(),
         source_amount: allocation
             .source_amount
-            .map(|amount| format_decimal(amount.amount()))
+            .map(|amount| money_text(&amount))
             .unwrap_or_default(),
         share: allocation
             .share
@@ -2307,7 +2310,7 @@ fn report_allocation(
             .map(|share| format_decimal(share))
             .unwrap_or_default(),
         target_account: path_text(&allocation.target)?,
-        amount: format_decimal(allocation.amount.amount()),
+        amount: money_text(&allocation.amount),
         denomination_currency,
         quantity,
     })
@@ -2327,7 +2330,7 @@ fn report_issue(transfer_id: i64, issue: &Issue) -> Result<CarryForwardIssue, St
             report.amount = Some(common::iso_money::money_to_proto(amount));
             if let Some(quantity) = quantity {
                 report.denomination_currency = quantity.currency().iso_alpha_code.to_owned();
-                report.quantity = format_decimal(quantity.amount());
+                report.quantity = money_text(&quantity);
             }
             (CarryForwardIssueKind::LeftBehind, Some(account))
         }
@@ -2355,7 +2358,7 @@ fn report_issue(transfer_id: i64, issue: &Issue) -> Result<CarryForwardIssue, St
         } => {
             report.line_ids = vec![*line_id];
             report.denomination_currency = quantity.currency().iso_alpha_code.to_owned();
-            report.quantity = format_decimal(quantity.amount());
+            report.quantity = money_text(&quantity);
             (CarryForwardIssueKind::QuantityNotCarried, Some(account))
         }
         Issue::FixedFromZero { line_id } => {
@@ -2384,21 +2387,21 @@ fn report_accounts(evaluation: &Evaluation) -> Result<Vec<CarryForwardSourceAcco
             let foreign = !record.quantity.is_zero();
             Ok(CarryForwardSourceAccount {
                 account: path_text(&record.account)?,
-                balance: format_decimal(record.amount.amount()),
-                converted: format_decimal(record.converted.amount()),
-                taken: format_decimal(evaluation.taken[index].amount()),
+                balance: money_text(&record.amount),
+                converted: money_text(&record.converted),
+                taken: money_text(&evaluation.taken[index]),
                 denomination_currency: if foreign {
                     record.denomination.clone()
                 } else {
                     String::new()
                 },
                 quantity: if foreign {
-                    format_decimal(record.quantity.amount())
+                    money_text(&record.quantity)
                 } else {
                     String::new()
                 },
                 taken_quantity: if foreign {
-                    format_decimal(evaluation.taken_quantity[index].amount())
+                    money_text(&evaluation.taken_quantity[index])
                 } else {
                     String::new()
                 },
@@ -2466,7 +2469,7 @@ async fn carry_forward_report(
             accounts: report_accounts(&live)?,
         });
     }
-    response.opening_total = format_decimal(total.amount());
+    response.opening_total = money_text(&total);
     Ok(response)
 }
 

@@ -1,6 +1,6 @@
 //! Journal lifecycle and operations.
 
-use crate::column_types::stored_money::{read_money, read_optional_money_pair};
+use crate::column_types::stored_money::{StoredMoney, read_money, read_optional_money_pair};
 
 use crate::currency_conversion::CurrencyConversionOptions;
 use common::proto::komp_ac::accounting::{
@@ -20,7 +20,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use crate::column_types::money::{
-    IsoMoney, format_decimal, money_from_strings, require_iso_currency_code,
+    IsoMoney, money_from_strings, money_text, require_iso_currency_code,
 };
 use crate::currency_conversion::{
     ConversionContext, ConversionRequest, ConversionTarget, RecordReference,
@@ -264,9 +264,9 @@ async fn post_journal_changes(
         .bind(line_number)
         .bind(account_id)
         .bind(line.side().as_str())
-        .bind(*prepared_amount.amount.amount())
+        .bind(StoredMoney(prepared_amount.amount))
         .bind(line.description())
-        .bind(prepared_amount.original.map(|money| *money.amount()))
+        .bind(prepared_amount.original.map(StoredMoney))
         .bind(prepared_amount.original.map(|money| money.currency().iso_alpha_code))
         .bind(prepared_amount.conversion_evidence_id)
         .bind(prepared_amount.conversion_table_definition_id)
@@ -989,9 +989,9 @@ pub async fn correct_journal(
         .bind(line_number)
         .bind(account_id)
         .bind(replacement.side().as_str())
-        .bind(*prepared.amount.amount())
+        .bind(StoredMoney(prepared.amount))
         .bind(replacement.description())
-        .bind(prepared.original.map(|money| *money.amount()))
+        .bind(prepared.original.map(StoredMoney))
         .bind(prepared.original.map(|money| money.currency().iso_alpha_code))
         .bind(prepared.conversion_evidence_id)
         .bind(prepared.conversion_table_definition_id)
@@ -1262,8 +1262,8 @@ pub(crate) async fn refresh_journal_totals(
         profile_id = relations.schema_id()
     )))
     .bind(journal_id)
-    .bind(*total_debit.amount())
-    .bind(*total_credit.amount())
+    .bind(StoredMoney(total_debit))
+    .bind(StoredMoney(total_credit))
     .bind(active_line_count)
     .execute(&mut **tx)
     .await
@@ -1539,7 +1539,7 @@ async fn load_journal(
                 })?;
                 path
             },
-            amount: format_decimal(amount.amount()),
+            amount: money_text(&amount),
             description: row.try_get("description").map_err(row_error)?,
             deleted,
             created_at: timestamp_text(&row, "created_at", row_error)?,
@@ -1816,7 +1816,7 @@ fn journal_money_text(
     column: &str,
     currency: &str,
 ) -> Result<String, Status> {
-    read_money(row, column, currency).map(|money| format_decimal(money.amount()))
+    read_money(row, column, currency).map(|money| money_text(&money))
 }
 
 pub(super) fn journal_mutation_error(action: &str, error: sqlx::Error) -> Status {

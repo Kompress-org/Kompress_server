@@ -1,6 +1,8 @@
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::column_types::money::IsoMoney;
-use crate::column_types::stored_money::{read_money_in_currency, read_optional_money_pair};
+use crate::column_types::stored_money::{
+    StoredMoney, read_money_in_currency, read_optional_money_pair,
+};
 use common::proto::komp_ac::accounting::{Account, EnsureAccountRequest};
 use rust_decimal::Decimal;
 use sqlx::PgPool;
@@ -711,7 +713,7 @@ async fn post_account_change(
         profile_id = accounts.schema_id()
     )))
     .bind(account_id)
-    .bind(*balance.amount())
+    .bind(StoredMoney(balance))
     .execute(&mut **tx)
     .await
     .map_err(|error| {

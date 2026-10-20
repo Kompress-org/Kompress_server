@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::model::{self, StoredChoice};
 use super::posting::{self, Flow, Line, Target};
-use crate::column_types::money::format_decimal;
+use crate::column_types::money::{format_decimal, money_from_decimal, money_text};
 use crate::column_types::stored_decimal;
 use crate::column_types::stored_money::read_money;
 
@@ -59,6 +59,13 @@ where
 
 pub(super) fn amount(row: &PgRow, name: &str) -> Result<Decimal, Status> {
     stored_decimal::read(row, name).map_err(crate::error::internal)
+}
+
+/// The money amount in `name`, padded to `currency`'s decimals.
+fn money_field(row: &PgRow, name: &str, currency: &str) -> Result<String, Status> {
+    money_from_decimal(amount(row, name)?, currency)
+        .map(|money| money_text(&money))
+        .map_err(crate::error::internal)
 }
 
 fn id_text(row: &PgRow, name: &str) -> Result<String, Status> {
@@ -211,6 +218,7 @@ pub(super) async fn cash_account(
     id: i64,
     as_of: Option<Date>,
 ) -> Result<api::CashAccount, Status> {
+    let accounting = accounting_currency(&mut *connection, schema).await?;
     let row = sqlx::query(
         "SELECT account.id, account.name, account.kind, account.currency, account.iban, account.line_id, account.overdraft_line_id,
                 COALESCE(SUM(line.amount), 0) AS balance, COALESCE(SUM(line.amount_accounting), 0) AS balance_accounting
@@ -228,8 +236,8 @@ pub(super) async fn cash_account(
         kind: api::CashAccountKind::from_storage(&field::<String>(&row, "kind")?)? as i32,
         currency: field(&row, "currency")?,
         iban: field(&row, "iban")?,
-        balance: format_decimal(&amount(&row, "balance")?),
-        balance_accounting: format_decimal(&amount(&row, "balance_accounting")?),
+        balance: money_field(&row, "balance", &field::<String>(&row, "currency")?)?,
+        balance_accounting: money_field(&row, "balance_accounting", &accounting)?,
     })
 }
 
@@ -463,10 +471,10 @@ pub(super) async fn lines(
 
 pub(super) fn line_to_proto(line: &Line) -> api::PostingLine {
     let mut result = api::PostingLine {
-        amount_accounting: format_decimal(line.amount_accounting().amount()),
+        amount_accounting: money_text(&line.amount_accounting()),
         amount: line
             .foreign()
-            .map(|foreign| format_decimal(foreign.amount()))
+            .map(|foreign| money_text(&foreign))
             .unwrap_or_default(),
         quantity: line
             .quantity()
@@ -554,6 +562,7 @@ pub(super) async fn obligation(
     id: i64,
     as_of: Option<Date>,
 ) -> Result<api::Obligation, Status> {
+    let accounting = accounting_currency(&mut *connection, schema).await?;
     let row = sqlx::query(
         "SELECT obligation.*, COALESCE(SUM(line.amount), 0) AS outstanding, COALESCE(SUM(line.amount_accounting), 0) AS outstanding_accounting
          FROM single_entry_obligations obligation
@@ -572,8 +581,8 @@ pub(super) async fn obligation(
         due_on: date_text(&row, "due_on")?,
         description: field(&row, "description")?,
         currency: field(&row, "currency")?,
-        outstanding: format_decimal(&amount(&row, "outstanding")?),
-        outstanding_accounting: format_decimal(&amount(&row, "outstanding_accounting")?),
+        outstanding: money_field(&row, "outstanding", &field::<String>(&row, "currency")?)?,
+        outstanding_accounting: money_field(&row, "outstanding_accounting", &accounting)?,
         line_id: optional_id_text(&row, "line_id")?,
         class_id: id_text(&row, "class_id")?,
         source: source(&row)?,
@@ -586,6 +595,7 @@ pub(super) async fn register_item(
     id: i64,
     as_of: Option<Date>,
 ) -> Result<api::RegisterItem, Status> {
+    let accounting = accounting_currency(&mut *connection, schema).await?;
     let row = sqlx::query(
         "SELECT item.id, item.class_id, item.name, item.reference, item.description, item.quantity_unit,
                 COALESCE(SUM(line.quantity), 0) AS quantity, COALESCE(SUM(line.amount_accounting), 0) AS value_accounting
@@ -603,7 +613,7 @@ pub(super) async fn register_item(
         description: field(&row, "description")?,
         quantity_unit: field(&row, "quantity_unit")?,
         quantity: format_decimal(&amount(&row, "quantity")?),
-        value_accounting: format_decimal(&amount(&row, "value_accounting")?),
+        value_accounting: money_field(&row, "value_accounting", &accounting)?,
     })
 }
 

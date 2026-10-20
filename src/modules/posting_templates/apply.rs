@@ -10,7 +10,7 @@ use tonic::{Code, Status};
 use uuid::Uuid;
 
 use crate::catalog::shared::row_data::PhysicalRow;
-use crate::column_types::money::format_decimal;
+use crate::column_types::money::money_text;
 use crate::db::DatabaseContext;
 use crate::modules::accounting::posting::AccountSide;
 use crate::search::{BulkIndexCommandData, IndexCommand, notify_indexer};
@@ -341,7 +341,7 @@ fn physical_row(
             target.account_column.clone(),
             text(row.line.account().as_external()),
         ),
-        (amount_column.clone(), text(format_decimal(&row.line.amount()))),
+        (amount_column.clone(), text(money_text(&row.line.money()))),
     ]);
     for (column, value) in &row.values {
         data.insert(column.physical.clone(), text(value.clone()));
@@ -362,7 +362,7 @@ fn preview_proto(template: &Template, generated: &Generated) -> api::PostingTemp
                 template_line_id: row.line_id,
                 account: row.line.account().as_external(),
                 side: side_to_proto(row.line.side()) as i32,
-                amount: format_decimal(&row.line.amount()),
+                amount: money_text(&row.line.money()),
                 values: row
                     .values
                     .iter()
@@ -370,7 +370,7 @@ fn preview_proto(template: &Template, generated: &Generated) -> api::PostingTemp
                     .collect(),
             })
             .collect(),
-        total_debit: format_decimal(generated.posting.total_debit().amount()),
-        total_credit: format_decimal(generated.posting.total_credit().amount()),
+        total_debit: money_text(&generated.posting.total_debit()),
+        total_credit: money_text(&generated.posting.total_credit()),
     }
 }

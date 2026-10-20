@@ -344,4 +344,19 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), total, "the catalog repeats a type");
     }
+
+    #[test]
+    fn search_treats_exactly_the_numeric_types_as_decimals() {
+        for spec in column_type_catalog() {
+            let Ok(sql_type) = crate::table_definition::models::map_field_type(spec.name) else {
+                continue;
+            };
+            assert_eq!(
+                common::search::is_decimal_field_type(spec.name),
+                sql_type.starts_with("NUMERIC"),
+                "search and storage disagree on whether `{}` is a decimal",
+                spec.name
+            );
+        }
+    }
 }

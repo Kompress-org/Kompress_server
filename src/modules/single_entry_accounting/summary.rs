@@ -11,7 +11,9 @@ use sqlx::PgConnection;
 use tonic::Status;
 
 use super::{books, model, statements, storage};
-use crate::column_types::money::{self as amounts, IsoMoney, format_decimal, money_from_decimal};
+use crate::column_types::money::{
+    self as amounts, IsoMoney, format_decimal, money_from_decimal, money_text,
+};
 use crate::column_types::stored_decimal::StoredDecimal;
 
 /// One measure of a book item over a period. Opening balances recorded in the
@@ -100,14 +102,14 @@ fn line(
     quantities: bool,
 ) -> Result<api::BookLine, Status> {
     Ok(api::BookLine {
-        opening: format_decimal(item.amount.opening.amount()),
-        increases: format_decimal(item.amount.increases.amount()),
-        decreases: format_decimal(item.amount.decreases.amount()),
-        closing: format_decimal(item.amount.closing_money()?.amount()),
-        opening_accounting: format_decimal(item.accounting.opening.amount()),
-        increases_accounting: format_decimal(item.accounting.increases.amount()),
-        decreases_accounting: format_decimal(item.accounting.decreases.amount()),
-        closing_accounting: format_decimal(item.accounting.closing_money()?.amount()),
+        opening: money_text(&item.amount.opening),
+        increases: money_text(&item.amount.increases),
+        decreases: money_text(&item.amount.decreases),
+        closing: money_text(&item.amount.closing_money()?),
+        opening_accounting: money_text(&item.accounting.opening),
+        increases_accounting: money_text(&item.accounting.increases),
+        decreases_accounting: money_text(&item.accounting.decreases),
+        closing_accounting: money_text(&item.accounting.closing_money()?),
         opening_quantity: if quantities {
             format_decimal(&item.quantity.opening)
         } else {

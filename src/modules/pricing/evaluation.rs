@@ -4,7 +4,7 @@ use tonic::Status;
 
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::column_types::money::{
-    format_decimal, parse_decimal_exact, require_iso_currency_code, round_money,
+    format_decimal, money_text, parse_decimal_exact, require_iso_currency_code, round_money,
 };
 use crate::currency_conversion::{
     self, ConversionPurpose, ConversionRequest, ConversionResult, CurrencyConversionOptions,
@@ -278,7 +278,7 @@ pub(super) async fn quote(
             entry_id: selected.entry_id,
             customer_specific: selected.customer_specific,
             minimum_quantity: format_decimal(&selected.minimum_quantity),
-            original_amount: format_decimal(selected.unit_price.amount()),
+            original_amount: money_text(&selected.unit_price),
             original_currency: selected.unit_price.currency().iso_alpha_code.to_owned(),
         });
         if selected.unit_price.currency() == target_currency {
@@ -304,7 +304,7 @@ pub(super) async fn quote(
             selected.unit_price = result.converted;
             conversion_request = Some(request);
         }
-        evidence.suggested_amount = Some(format_decimal(selected.unit_price.amount()));
+        evidence.suggested_amount = Some(money_text(&selected.unit_price));
     } else if conversion_options.is_some() {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,

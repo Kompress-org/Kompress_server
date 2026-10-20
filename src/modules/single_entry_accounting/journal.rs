@@ -1,4 +1,5 @@
 use crate::column_types::money as amounts;
+use crate::column_types::stored_money::StoredMoney;
 use common::proto::komp_ac::single_entry_accounting as api;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
@@ -421,7 +422,7 @@ async fn store(
                  (schema_id, posting_id, cash_account_id, transfer_reference, obligation_id, register_item_id, category_id, amount, amount_accounting, quantity)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         ).bind(schema).bind(id).bind(cash).bind(transit).bind(obligation).bind(register).bind(category)
-            .bind(*amount.amount()).bind(*line.amount_accounting().amount()).bind(line.quantity())
+            .bind(StoredMoney(amount)).bind(StoredMoney(line.amount_accounting())).bind(line.quantity())
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
     }
     Ok(id)

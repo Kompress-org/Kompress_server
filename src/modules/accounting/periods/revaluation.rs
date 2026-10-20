@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::column_types::money::{
-    IsoMoney, format_decimal, money_from_decimal,
+    IsoMoney, format_decimal, money_from_decimal, money_text,
 };
 use crate::currency_conversion::{
     ClosingRatePolicy, ConversionContext, ConversionPurpose, ConversionRequest, ConversionTarget,
@@ -913,9 +913,9 @@ pub(crate) async fn calculate(
             .add(*book.get(&rule.adjustment_account).unwrap_or(&zero_book))
             .map_err(crate::error::money)?;
         let mut valuation = Valuation {
-            quantity: format_decimal(quantity.amount()),
+            quantity: money_text(&quantity),
             book_currency: currency.to_string(),
-            previous_book_value: format_decimal(previous_book.amount()),
+            previous_book_value: money_text(&previous_book),
             closing_value: "0".into(),
             difference: "0".into(),
             basis_date: end.to_string(),
@@ -991,8 +991,8 @@ pub(crate) async fn calculate(
             });
             conversion.converted
         };
-        valuation.closing_value = format_decimal(closing.amount());
-        valuation.difference = format_decimal(difference(closing, previous_book)?.amount());
+        valuation.closing_value = money_text(&closing);
+        valuation.difference = money_text(&difference(closing, previous_book)?);
         valuations.push(valuation);
     }
     Ok(valuations)
@@ -1242,7 +1242,7 @@ async fn post_adjustments(
         .bind(line_number)
         .bind(account)
         .bind(side)
-        .bind(*amount.amount())
+        .bind(crate::column_types::stored_money::StoredMoney(amount))
         .bind(description)
         .fetch_one(&mut **tx)
         .await

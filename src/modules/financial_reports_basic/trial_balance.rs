@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::column_types::money::{
-    IsoMoney, format_decimal, money_from_decimal,
+    IsoMoney, money_from_decimal, money_text,
 };
 use common::proto::komp_ac::accounting::{
     GetTrialBalanceRequest, GetTrialBalanceResponse, TrialBalanceRow, TrialBalanceTotals,
@@ -115,12 +115,12 @@ pub(super) fn build_trial_balance(
             depth: balance.account_segments.len() as u32,
             is_summary: summary_accounts.contains(&balance.account_segments),
             currency: balance.currency,
-            opening_debit: format_decimal(opening_debit.amount()),
-            opening_credit: format_decimal(opening_credit.amount()),
-            period_debit: format_decimal(debit.amount()),
-            period_credit: format_decimal(credit.amount()),
-            closing_debit: format_decimal(closing_debit.amount()),
-            closing_credit: format_decimal(closing_credit.amount()),
+            opening_debit: money_text(&opening_debit),
+            opening_credit: money_text(&opening_credit),
+            period_debit: money_text(&debit),
+            period_credit: money_text(&credit),
+            closing_debit: money_text(&closing_debit),
+            closing_credit: money_text(&closing_credit),
         });
     }
 
@@ -129,12 +129,12 @@ pub(super) fn build_trial_balance(
         currency: snapshot.currency,
         rows,
         totals: Some(TrialBalanceTotals {
-            opening_debit: format_decimal(totals.opening_debit.amount()),
-            opening_credit: format_decimal(totals.opening_credit.amount()),
-            period_debit: format_decimal(totals.period_debit.amount()),
-            period_credit: format_decimal(totals.period_credit.amount()),
-            closing_debit: format_decimal(totals.closing_debit.amount()),
-            closing_credit: format_decimal(totals.closing_credit.amount()),
+            opening_debit: money_text(&totals.opening_debit),
+            opening_credit: money_text(&totals.opening_credit),
+            period_debit: money_text(&totals.period_debit),
+            period_credit: money_text(&totals.period_credit),
+            closing_debit: money_text(&totals.closing_debit),
+            closing_credit: money_text(&totals.closing_credit),
         }),
     })
 }

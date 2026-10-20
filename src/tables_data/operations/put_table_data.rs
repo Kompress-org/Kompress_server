@@ -26,7 +26,8 @@ use crate::column_types::email_address::validate_email_address_values;
 use crate::column_types::gtin::validate_gtin_values;
 use crate::column_types::iban::enrich_iban_values;
 use crate::column_types::money::{
-    format_decimal, money_from_decimal, parse_decimal_exact, round_money, validate_money_input,
+    format_decimal, money_from_decimal, money_text, parse_decimal_exact, round_money,
+    validate_money_input,
 };
 use crate::column_types::phone_number::enrich_phone_values;
 use crate::column_types::temporal::{
@@ -664,7 +665,7 @@ async fn put_table_data_attempt_with_transaction(
                 })?
                 .map(|amount| {
                     money_from_decimal(amount, currency)
-                        .map(|money| format_decimal(money.amount()))
+                        .map(|money| money_text(&money))
                         .map_err(crate::error::internal)
                 })
                 .transpose()?

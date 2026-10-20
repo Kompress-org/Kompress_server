@@ -7,7 +7,7 @@ use tonic::Status;
 
 use super::form::{self, collect};
 use super::{books, model, storage};
-use crate::column_types::money::{IsoMoney, format_decimal};
+use crate::column_types::money::{IsoMoney, money_text};
 
 type Details = BTreeMap<String, IsoMoney>;
 
@@ -43,7 +43,7 @@ fn income(
             name: category.name.clone(),
             kind: category.kind,
             line_id: category.line_id.clone(),
-            amount_accounting: format_decimal(amount.amount()),
+            amount_accounting: money_text(&amount),
         });
     }
     if !amounts.is_empty() {
@@ -369,9 +369,9 @@ pub(super) async fn preview(
         income_and_expenses,
         assets_and_liabilities,
         categories,
-        cash_balance_accounting: format_decimal(cash.amount()),
-        bank_balance_accounting: format_decimal(bank.amount()),
-        transfers_in_transit_accounting: format_decimal(transit.amount()),
+        cash_balance_accounting: money_text(&cash),
+        bank_balance_accounting: money_text(&bank),
+        transfers_in_transit_accounting: money_text(&transit),
         generated_at: String::new(),
         r#final: false,
         fingerprint: String::new(),

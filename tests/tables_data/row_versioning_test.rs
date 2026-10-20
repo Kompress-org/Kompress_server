@@ -293,6 +293,7 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
             table_name: rows.clone(),
             columns: vec![
                 column("name", "text"),
+                column("code", "text"),
                 column("amount", "numeric"),
                 money_column("balance"),
                 column("active", "boolean"),
@@ -325,6 +326,7 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
             table_name: rows.clone(),
             data: HashMap::from([
                 ("name".to_string(), text("Term row")),
+                ("code".to_string(), text("Lot 1.10")),
                 ("amount".to_string(), text("10.50")),
                 ("balance".to_string(), text("25.50")),
                 ("active".to_string(), boolean(true)),
@@ -392,6 +394,18 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
         ("registered_on", "2024-01-15"),
         ("parent", parent_id_text.as_str()),
     ];
+    let padded_parent_id = format!("00{parent_id_text}");
+    // Fuzzy constraints by column, then free text with no column.
+    let typed_numbers = [
+        (Some("amount"), "10.50"),
+        (Some("amount"), "10.5"),
+        (Some("balance"), "25.50"),
+        (Some("parent"), padded_parent_id.as_str()),
+        (None, "10.50"),
+        (None, "Term 10.500"),
+        (None, "25.50"),
+        (None, "1.10"),
+    ];
     let service = SearcherService::new(pool.pool().clone());
     for (column_name, query) in indexed_terms {
         let found = exact_versioned_search(
@@ -404,6 +418,19 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
         )
         .await;
         assert_eq!(found.hits.len(), 1, "current {column_name} = {query}");
+        assert_eq!(found.hits[0].id, row_id);
+    }
+    for (column_name, query) in typed_numbers {
+        let found = fuzzy_versioned_search(
+            &service,
+            &profile,
+            &rows,
+            column_name,
+            query,
+            SearchVersionScope::Current,
+        )
+        .await;
+        assert_eq!(found.hits.len(), 1, "current fuzzy {column_name:?} ~ {query}");
         assert_eq!(found.hits[0].id, row_id);
     }
     assert_eq!(exact_term_documents(&profile, &amount_name, "10.5"), 1);
@@ -466,6 +493,32 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
         assert!(found.hits[0].archived);
         assert_eq!(found.hits[0].version_number, archived.archived_version);
     }
+    for (column_name, query) in typed_numbers {
+        let found = fuzzy_versioned_search(
+            &service,
+            &profile,
+            &rows,
+            column_name,
+            query,
+            SearchVersionScope::Archived,
+        )
+        .await;
+        assert_eq!(found.hits.len(), 1, "archived fuzzy {column_name:?} ~ {query}");
+        assert!(found.hits[0].archived);
+    }
+    for (column_name, query) in [(Some("amount"), "20.00"), (None, "20.00")] {
+        let found = fuzzy_versioned_search(
+            &service,
+            &profile,
+            &rows,
+            column_name,
+            query,
+            SearchVersionScope::Current,
+        )
+        .await;
+        assert_eq!(found.hits.len(), 1, "current fuzzy {column_name:?} ~ {query}");
+        assert!(!found.hits[0].archived);
+    }
     for (query, expected) in [("20", 1), ("20.00", 1), ("10.5", 0)] {
         let found = exact_versioned_search(
             &service,
@@ -485,6 +538,43 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
             "{physical_name} must not be searchable on any version"
         );
     }
+}
+
+/// Fuzzy search on one column, or free text over the table when no column is
+/// given.
+async fn fuzzy_versioned_search(
+    service: &SearcherService,
+    profile_name: &str,
+    table_name: &str,
+    column_name: Option<&str>,
+    query: &str,
+    version_scope: SearchVersionScope,
+) -> common::proto::komp_ac::search::SearchResponse {
+    let (free_query, must) = match column_name {
+        Some(column) => (
+            String::new(),
+            vec![ColumnConstraint {
+                column: column.to_string(),
+                query: query.to_string(),
+                mode: MatchMode::Fuzzy as i32,
+            }],
+        ),
+        None => (query.to_string(), Vec::new()),
+    };
+    service
+        .search(Request::new(SearchRequest {
+            profile_name: profile_name.to_string(),
+            table_name: Some(table_name.to_string()),
+            free_query,
+            must,
+            limit: Some(20),
+            offset: None,
+            order: None,
+            version_scope: version_scope as i32,
+        }))
+        .await
+        .expect("fuzzy versioned search should succeed")
+        .into_inner()
 }
 
 /// Counts documents holding `value` under `physical_name` in the exact-search
