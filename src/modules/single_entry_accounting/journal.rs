@@ -74,6 +74,11 @@ pub(super) async fn record(
         ));
     }
     let accounting = storage::accounting_currency(connection, schema).await?;
+    let new_currency = match new_obligation {
+        Some(id) => Some(storage::obligation(connection, schema, id, None).await?.currency),
+        None => None,
+    };
+    let new_obligation = new_obligation.zip(new_currency.as_deref());
     let mut lines = Vec::with_capacity(input.lines.len());
     for line in &input.lines {
         lines.push(line_from_api(connection, schema, &accounting, line, new_obligation).await?);
@@ -140,12 +145,42 @@ pub(super) async fn record(
     insert(connection, schema, actor, &header, &posting, source).await
 }
 
+/// The currency of a posting line's `amount`: the cash account's or the
+/// obligation's, and the `accounting` currency for every other line. An
+/// obligation line without an item id means the receivable or payable
+/// recorded together with the posting, in `new_obligation`'s currency.
+pub(super) async fn line_currency(
+    connection: &mut PgConnection,
+    schema: i64,
+    accounting: &str,
+    input: &api::PostingLine,
+    new_obligation: Option<&str>,
+) -> Result<String, Status> {
+    use api::LineTarget;
+    Ok(match model::choice(input.target, "line target")? {
+        LineTarget::CashAccount => {
+            let id = model::id(&input.item_id, "cash account")?;
+            storage::cash_account(connection, schema, id, None).await?.currency
+        }
+        LineTarget::Obligation => {
+            match (model::optional_id(&input.item_id, "obligation")?, new_obligation) {
+                (Some(id), _) => storage::obligation(connection, schema, id, None).await?.currency,
+                (None, Some(currency)) => currency.to_string(),
+                (None, None) => {
+                    return Err(Status::invalid_argument("Select a receivable or payable"));
+                }
+            }
+        }
+        _ => accounting.to_string(),
+    })
+}
+
 async fn line_from_api(
     connection: &mut PgConnection,
     schema: i64,
     accounting: &str,
     input: &api::PostingLine,
-    new_obligation: Option<i64>,
+    new_obligation: Option<(i64, &str)>,
 ) -> Result<Line, Status> {
     use api::LineTarget;
     let target: LineTarget = model::choice(input.target, "line target")?;
@@ -161,38 +196,34 @@ async fn line_from_api(
             "A posting line names only the book item or category it moves",
         ));
     }
-    let (target, currency, unit) = match target {
-        LineTarget::CashAccount => {
-            let id = model::id(&input.item_id, "cash account")?;
-            let account = storage::cash_account(connection, schema, id, None).await?;
-            (Target::Cash(id), account.currency, None)
-        }
+    let currency = line_currency(
+        connection,
+        schema,
+        accounting,
+        input,
+        new_obligation.map(|(_, currency)| currency),
+    )
+    .await?;
+    let (target, unit) = match target {
+        LineTarget::CashAccount => (Target::Cash(model::id(&input.item_id, "cash account")?), None),
         LineTarget::Transit => {
             let reference =
                 model::text(&input.transfer_reference, "transfer reference", true, 256)?;
-            (Target::Transit(reference), accounting.to_string(), None)
+            (Target::Transit(reference), None)
         }
         LineTarget::Obligation => {
-            let id = match (
-                model::optional_id(&input.item_id, "obligation")?,
-                new_obligation,
-            ) {
-                (Some(id), _) | (None, Some(id)) => id,
-                (None, None) => {
-                    return Err(Status::invalid_argument("Select a receivable or payable"));
-                }
+            let id = match model::optional_id(&input.item_id, "obligation")? {
+                Some(id) => id,
+                None => new_obligation
+                    .map(|(id, _)| id)
+                    .ok_or_else(|| Status::invalid_argument("Select a receivable or payable"))?,
             };
-            let obligation = storage::obligation(connection, schema, id, None).await?;
-            (Target::Obligation(id), obligation.currency, None)
+            (Target::Obligation(id), None)
         }
         LineTarget::RegisterItem => {
             let id = model::id(&input.item_id, "register item")?;
             let item = storage::register_item(connection, schema, id, None).await?;
-            (
-                Target::Register(id),
-                accounting.to_string(),
-                Some(item.quantity_unit),
-            )
+            (Target::Register(id), Some(item.quantity_unit))
         }
         LineTarget::Category => {
             let id = model::id(&input.category_id, "category")?;
@@ -203,22 +234,23 @@ async fn line_from_api(
                 ));
             }
             let kind = model::choice(category.kind, "category kind")?;
-            (
-                Target::Category(id, Flow::from_api(kind)?),
-                accounting.to_string(),
-                None,
-            )
+            (Target::Category(id, Flow::from_api(kind)?), None)
         }
         LineTarget::Unspecified => {
             return Err(Status::invalid_argument("Select what the line moves"));
         }
     };
-    let amount_accounting = amounts::money(&input.amount_accounting, accounting)?;
+    // Each amount states its currency; it must be the line's, never relabelled.
+    let amount_accounting =
+        amounts::read_money_proto_in(input.amount_accounting.as_ref(), accounting)?;
     let mut line = Line::new(target, amount_accounting)?;
     if currency != accounting {
-        line = line.with_foreign(amounts::money(&input.amount, &currency)?)?;
-    } else if !input.amount.is_empty()
-        && !amounts::same(&amounts::money(&input.amount, accounting)?, &amount_accounting)?
+        line = line.with_foreign(amounts::read_money_proto_in(input.amount.as_ref(), &currency)?)?;
+    } else if input.amount.is_some()
+        && !amounts::same(
+            &amounts::read_money_proto_in(input.amount.as_ref(), accounting)?,
+            &amount_accounting,
+        )?
     {
         return Err(Status::invalid_argument(
             "A line in the accounting currency has no separate currency amount",

@@ -15,7 +15,7 @@ use crate::auth::rbac::{self, action};
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 use crate::catalog::shared::{column_mapping::load_table_column_mappings, row_data::PhysicalRow};
 use crate::column_types::column_text::column_text;
-use crate::column_types::money::{format_decimal, money_from_decimal, money_text};
+use crate::column_types::money::{format_decimal, money_from_decimal, money_to_proto};
 use crate::column_types::temporal::InstantText;
 
 pub(super) async fn authorize(
@@ -438,14 +438,15 @@ fn line_values(line: &api::WorkflowLine) -> impl Iterator<Item = &api::WorkflowV
 
 /// Resolves the bound lines of a row. A line whose values are all blank or
 /// zero is left out; otherwise an explicit zero is kept, such as the foreign
-/// amount of a change in accounting value only.
-/// The posting lines a row maps to. Accounting amounts are money in the
-/// profile's `accounting` currency, padded like every other amount.
+/// amount of a change in accounting value only. Accounting amounts are money
+/// in the profile's `accounting` currency. The foreign amount comes back
+/// beside its line, because its currency is the item's: `priced` turns it
+/// into money.
 fn lines(
     workflow: &api::TableWorkflow,
     accounting: &str,
     resolve: impl Fn(&api::WorkflowValue) -> Result<String, Status>,
-) -> Result<Vec<api::PostingLine>, Status> {
+) -> Result<Vec<(api::PostingLine, Option<Decimal>)>, Status> {
     let value =
         |mapping: &Option<api::WorkflowValue>, negate: bool| -> Result<Option<Decimal>, Status> {
             let Some(mapping) = mapping else {
@@ -464,9 +465,9 @@ fn lines(
             .map(|number| format_decimal(&number))
             .unwrap_or_default()
     };
-    let accounting_text = |value: Option<Decimal>| {
+    let accounting_money = |value: Option<Decimal>| {
         money_from_decimal(value.unwrap_or_default(), accounting)
-            .map(|money| money_text(&money))
+            .map(|money| money_to_proto(&money))
             .map_err(Status::invalid_argument)
     };
     let mut result = Vec::new();
@@ -480,8 +481,7 @@ fn lines(
         {
             continue;
         }
-        let (amount_accounting, amount, quantity) =
-            (accounting_text(amount_accounting)?, text(amount), text(quantity));
+        let (amount_accounting, quantity) = (accounting_money(amount_accounting)?, text(quantity));
         let item = line
             .item
             .as_ref()
@@ -489,15 +489,44 @@ fn lines(
             .transpose()?
             .unwrap_or_default();
         let transit = line.target == api::LineTarget::Transit as i32;
-        result.push(api::PostingLine {
+        let posting = api::PostingLine {
             target: line.target,
             item_id: if transit { String::new() } else { item.clone() },
             transfer_reference: if transit { item } else { String::new() },
             category_id: line.category_id.clone(),
-            amount_accounting,
-            amount,
+            amount_accounting: Some(amount_accounting),
+            amount: None,
             quantity,
-        });
+        };
+        result.push((posting, amount));
+    }
+    Ok(result)
+}
+
+/// Gives each line's foreign amount the currency of the line's item, the same
+/// currency the journal requires. A line without an obligation means the one
+/// a `SaveObligation` workflow records, in its mapped currency.
+async fn priced(
+    connection: &mut PgConnection,
+    schema: i64,
+    accounting: &str,
+    workflow: &api::TableWorkflow,
+    values: &BTreeMap<Field, String>,
+    lines: Vec<(api::PostingLine, Option<Decimal>)>,
+) -> Result<Vec<api::PostingLine>, Status> {
+    let new_obligation = (workflow.operation == api::WorkflowOperation::SaveObligation as i32)
+        .then(|| values.get(&Field::Currency).map(String::as_str))
+        .flatten();
+    let mut result = Vec::with_capacity(lines.len());
+    for (mut line, amount) in lines {
+        if let Some(amount) = amount {
+            let currency =
+                journal::line_currency(connection, schema, accounting, &line, new_obligation)
+                    .await?;
+            let amount = money_from_decimal(amount, &currency).map_err(Status::invalid_argument)?;
+            line.amount = Some(money_to_proto(&amount));
+        }
+        result.push(line);
     }
     Ok(result)
 }
@@ -716,6 +745,15 @@ pub(super) async fn row(
     }
     let accounting = storage::accounting_currency(&mut **tx, context.table.schema_id).await?;
     let lines = lines(&workflow, &accounting, resolve)?;
+    let lines = priced(
+        &mut **tx,
+        context.table.schema_id,
+        &accounting,
+        &workflow,
+        &values,
+        lines,
+    )
+    .await?;
     let evidence = serde_json::to_value(command(&workflow, &values, lines.clone(), None)?)
         .map_err(crate::error::internal)?;
     if let Some(stored) = stored {
@@ -806,9 +844,10 @@ mod tests {
         };
         let result = lines(&workflow, "EUR", |value| Ok(value.constant.clone())).unwrap();
         assert_eq!(result.len(), 1);
-        assert_eq!(result[0].amount_accounting, "-12.50");
+        assert_eq!(result[0].0.amount_accounting.as_ref().unwrap().amount, "-12.50");
         assert_eq!(
-            result[0].amount, "0",
+            result[0].1.map(|amount| amount.to_string()),
+            Some("0".into()),
             "a change in accounting value only keeps its zero foreign amount"
         );
     }

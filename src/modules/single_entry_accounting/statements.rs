@@ -24,7 +24,7 @@ fn income(
             form::collect(
                 &mut amounts,
                 &line.category_id,
-                amounts::money(&line.amount_accounting, accounting)?,
+                amounts::read_money_proto_in(line.amount_accounting.as_ref(), accounting)?,
             )?;
         }
     }
@@ -441,7 +441,7 @@ mod tests {
             input
                 .balances
                 .iter()
-                .all(|line| line.amount_accounting == "0")
+                .all(|line| line.amount_accounting == "0.00")
         );
     }
 
@@ -481,7 +481,7 @@ mod tests {
         let category = |id: &str, amount: &str| api::PostingLine {
             target: api::LineTarget::Category as i32,
             category_id: id.into(),
-            amount_accounting: amount.into(),
+            amount_accounting: Some(amounts::money_to_proto(&amounts::money(amount, "EUR").unwrap())),
             ..Default::default()
         };
         let row = |id: &str, kind: api::CategoryKind, line: &str| api::Category {
@@ -506,7 +506,9 @@ mod tests {
                         api::PostingLine {
                             target: api::LineTarget::CashAccount as i32,
                             item_id: "1".into(),
-                            amount_accounting: "123".into(),
+                            amount_accounting: Some(amounts::money_to_proto(
+                                &amounts::money("123", "EUR").unwrap(),
+                            )),
                             ..Default::default()
                         },
                         category("1", "100"),
@@ -532,7 +534,7 @@ mod tests {
                 .iter()
                 .map(|total| total.amount_accounting.as_str())
                 .collect::<Vec<_>>(),
-            ["80", "23", "30"]
+            ["80.00", "23.00", "30.00"]
         );
         assert_eq!(amount(&lines, 4), dec!(80));
         assert_eq!(amount(&lines, 11), dec!(30));
@@ -621,7 +623,7 @@ mod tests {
         let lines = assets(&workspace, amounts::zero("EUR").unwrap(), Some(&previous)).unwrap();
         let cash = lines.iter().find(|line| line.line_id == "18").unwrap();
         assert_eq!(cash.previous_amount_accounting, "12.34");
-        assert_eq!(cash.amount_accounting, "0");
+        assert_eq!(cash.amount_accounting, "0.00");
         assert_eq!(cash.label, "Line 18");
     }
 

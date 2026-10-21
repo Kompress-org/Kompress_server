@@ -8,7 +8,9 @@ use uuid::Uuid;
 
 use super::model::{self, StoredChoice};
 use super::posting::{self, Flow, Line, Target};
-use crate::column_types::money::{format_decimal, money_from_decimal, money_text};
+use crate::column_types::money::{
+    format_decimal, money_from_decimal, money_text, money_to_proto, optional_money_to_proto,
+};
 use crate::column_types::stored_decimal;
 use crate::column_types::stored_money::read_money;
 
@@ -471,11 +473,8 @@ pub(super) async fn lines(
 
 pub(super) fn line_to_proto(line: &Line) -> api::PostingLine {
     let mut result = api::PostingLine {
-        amount_accounting: money_text(&line.amount_accounting()),
-        amount: line
-            .foreign()
-            .map(|foreign| money_text(&foreign))
-            .unwrap_or_default(),
+        amount_accounting: Some(money_to_proto(&line.amount_accounting())),
+        amount: optional_money_to_proto(line.foreign().as_ref()),
         quantity: line
             .quantity()
             .map(|quantity| format_decimal(&quantity))
