@@ -144,10 +144,7 @@ pub(crate) fn source_string_select(
         }
         let name = crate::catalog::shared::table_source::quote(&column.physical_name);
         fields.push(
-            if crate::column_types::temporal::TemporalType::parse(&column.field_type).is_ok()
-                || crate::table_definition::models::map_field_type(&column.field_type)
-                    .is_ok_and(|kind| kind.starts_with("NUMERIC"))
-            {
+            if crate::column_types::column_text::reads_natively(&column.field_type) {
                 format!("{alias}.{name} AS {name}")
             } else {
                 format!("{alias}.{name}::TEXT AS {name}")
@@ -189,37 +186,14 @@ pub(crate) fn source_row_strings(
         if common::system_column::is_internal_column(&column.physical_name) {
             continue;
         }
-        let text = if let Ok(kind) =
-            crate::column_types::temporal::TemporalType::parse(&column.field_type)
-        {
-            crate::column_types::temporal::read_temporal_text(
-                row,
-                &column.physical_name,
-                kind,
-                InstantText::Canonical,
-            )?
-        } else if crate::table_definition::models::map_field_type(&column.field_type)?
-            .starts_with("NUMERIC")
-        {
-            let amount =
-                crate::column_types::stored_decimal::read_optional(row, &column.physical_name)
-                    .map_err(crate::error::internal)?;
-            if column.field_type.eq_ignore_ascii_case("money") {
-                if let Some(currency) = column
-                    .currency
-                    .as_deref()
-                    .filter(|currency| !currency.is_empty())
-                {
-                    crate::column_types::money::require_iso_currency_code(currency)
-                        .map_err(crate::error::internal)?;
-                }
-            }
-            amount.map(|value| value.to_string()).unwrap_or_default()
-        } else {
-            row.try_get::<Option<String>, _>(column.physical_name.as_str())
-                .map_err(crate::error::internal)?
-                .unwrap_or_default()
-        };
+        let text = crate::column_types::column_text::column_text(
+            row,
+            &column.physical_name,
+            &column.physical_name,
+            Some(&column.field_type),
+            column.currency.as_deref(),
+            InstantText::Canonical,
+        )?;
         values.insert(column.physical_name.clone(), text);
     }
     for name in extra {
@@ -305,6 +279,30 @@ mod exact_source_boundary_tests {
             '3'::TEXT AS version, CURRENT_TIMESTAMP AS created_at, 792281625142643375935439503.36::NUMERIC AS "1""#)
             .fetch_one(&pool).await.unwrap();
         assert!(source_row_strings(&invalid, &[column("1", "money", Some("EUR"))], &[]).is_err());
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn source_rows_write_money_padded_to_its_currency() {
+        let pool = active_pool().await;
+        let row = sqlx::query(r#"SELECT '1'::TEXT AS id, 'false'::TEXT AS deleted, '2'::TEXT AS row_revision,
+            '3'::TEXT AS version, CURRENT_TIMESTAMP AS created_at, 10.5::NUMERIC AS "1",
+            10.500::NUMERIC AS "2", 10.505::NUMERIC AS "3", NULL::NUMERIC AS "4", 1.0::NUMERIC AS "5""#)
+            .fetch_one(&pool).await.unwrap();
+        let columns = vec![
+            column("1", "money", Some("EUR")),
+            column("2", "money", Some("EUR")),
+            column("3", "money", Some("EUR")),
+            column("4", "money", Some("EUR")),
+            column("5", "numeric", None),
+        ];
+        let values = source_row_strings(&row, &columns, &[]).unwrap();
+        assert_eq!(values.get("1").unwrap(), "10.50");
+        assert_eq!(values.get("2").unwrap(), "10.50");
+        assert_eq!(values.get("3").unwrap(), "10.505");
+        assert_eq!(values.get("4").unwrap(), "");
+        assert_eq!(values.get("5").unwrap(), "1.0");
+        assert!(source_row_strings(&row, &[column("1", "money", None)], &[]).is_err());
         pool.close().await;
     }
 

@@ -6,7 +6,8 @@ use crate::catalog::module_tables::table_spec::HistoryPolicy;
 use crate::catalog::shared::column_mapping::TableColumnMapping;
 use crate::catalog::shared::column_mapping::{load_table_column_mappings, ordered_display_names};
 use crate::catalog::shared::table_resolution::ResolvedTable;
-use crate::column_types::temporal::{InstantText, TemporalType, read_temporal_text};
+use crate::column_types::column_text::{column_text, reads_natively};
+use crate::column_types::temporal::InstantText;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{
     GetTableDataRequest, GetTableDataResponse, GetTableDataVersionRequest, ResolvedTableLink,
@@ -18,7 +19,6 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use tonic::Status;
 
 use crate::capabilities::ValueBindings;
-use crate::column_types::money::{money_from_decimal, money_text};
 
 pub async fn get_table_data(
     db_pool: &DatabaseContext,
@@ -270,7 +270,6 @@ pub(crate) struct TableReadPlan {
     history: HistoryPolicy,
     text_storage_columns: HashSet<String>,
     column_mappings: Vec<TableColumnMapping>,
-    temporal_types: HashMap<String, TemporalType>,
     all_column_names: Vec<String>,
     row_display_columns: Vec<String>,
     link_columns: Vec<LinkColumnPlan>,
@@ -308,14 +307,6 @@ async fn load_table_read_plan(
             .map_err(|error| {
                 crate::error::internal(format!("Column mapping lookup error: {error}"))
             })?;
-    let temporal_types = column_mappings
-        .iter()
-        .filter_map(|mapping| {
-            TemporalType::parse(&mapping.field_type)
-                .ok()
-                .map(|temporal_type| (mapping.display_name.clone(), temporal_type))
-        })
-        .collect::<HashMap<_, _>>();
     let mut all_column_names = LEADING_SYSTEM_COLUMNS
         .iter()
         .map(|column| column.name.to_string())
@@ -388,7 +379,6 @@ async fn load_table_read_plan(
             .map(|column| column.physical_name.clone())
             .collect(),
         column_mappings,
-        temporal_types,
         all_column_names,
         row_display_columns,
         link_columns,
@@ -463,10 +453,7 @@ async fn load_link_rows_batch(
             )
         };
         let current_value = format!("current_row.{physical_name}");
-        let native_value = mapping.is_some_and(|mapping| {
-            plan.temporal_types.contains_key(&mapping.display_name)
-                || mapping.field_type.eq_ignore_ascii_case("money")
-        });
+        let native_value = mapping.is_some_and(|mapping| reads_natively(&mapping.field_type));
         if native_value {
             selected_columns.push(format!("{saved_value} AS \"__saved_{index}\""));
             if include_full_data {
@@ -609,14 +596,7 @@ fn decode_batched_row(
             .column_mappings
             .iter()
             .find(|mapping| mapping.display_name == *column_name);
-        let value = decode_column_value(
-            row,
-            &alias,
-            column_name,
-            mapping,
-            plan.temporal_types.get(column_name),
-            user_timezone,
-        )?;
+        let value = decode_column_value(row, &alias, column_name, mapping, user_timezone)?;
         data.insert(column_name.clone(), value);
     }
     Ok(data)
@@ -642,42 +622,14 @@ pub(crate) fn decode_column_value(
     sql_alias: &str,
     public_name: &str,
     mapping: Option<&TableColumnMapping>,
-    temporal_type: Option<&TemporalType>,
     user_timezone: &str,
 ) -> Result<String, Status> {
-    if mapping.is_some_and(|mapping| mapping.field_type.eq_ignore_ascii_case("money")) {
-        let currency = mapping
-            .and_then(|mapping| mapping.currency.as_deref())
-            .ok_or_else(|| {
-                crate::error::internal(format!(
-                    "MONEY column '{}' is missing its currency",
-                    public_name
-                ))
-            })?;
-        return crate::column_types::stored_decimal::read_optional(&row, sql_alias)
-            .map_err(|error| {
-                crate::error::internal(format!(
-                    "Failed to get money column {}: {}",
-                    public_name, error
-                ))
-            })?
-            .map(|amount| {
-                money_from_decimal(amount, currency)
-                    .map(|money| money_text(&money))
-                    .map_err(crate::error::internal)
-            })
-            .transpose()
-            .map(|value| value.unwrap_or_default());
-    }
-    let Some(temporal_type) = temporal_type else {
-        return row.try_get::<String, _>(sql_alias).map_err(|error| {
-            crate::error::internal(format!("Failed to get column {}: {}", public_name, error))
-        });
-    };
-    read_temporal_text(
+    column_text(
         row,
         sql_alias,
-        *temporal_type,
+        public_name,
+        mapping.map(|mapping| mapping.field_type.as_str()),
+        mapping.and_then(|mapping| mapping.currency.as_deref()),
         InstantText::UserZone(user_timezone),
     )
 }
@@ -740,9 +692,7 @@ async fn load_table_data_payload_with_plan(
                 .iter()
                 .find(|mapping| mapping.display_name == *name)
             {
-                if plan.temporal_types.contains_key(&mapping.display_name)
-                    || mapping.field_type.eq_ignore_ascii_case("money")
-                {
+                if reads_natively(&mapping.field_type) {
                     format!(
                         "{}{} AS {}",
                         qualifier,
@@ -825,14 +775,7 @@ async fn load_table_data_payload_with_plan(
             .column_mappings
             .iter()
             .find(|mapping| mapping.display_name == *column_name);
-        let value = decode_column_value(
-            &row,
-            column_name,
-            column_name,
-            mapping,
-            plan.temporal_types.get(column_name),
-            user_timezone,
-        )?;
+        let value = decode_column_value(&row, column_name, column_name, mapping, user_timezone)?;
         data.insert(column_name.clone(), value);
     }
     let mut links = Vec::new();

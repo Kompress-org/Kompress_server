@@ -21,18 +21,17 @@ use crate::catalog::shared::column_mapping::{
 use crate::catalog::shared::system_table::{
     reject_system_table_rows_by_name, validate_user_maintained_system_table_write,
 };
+use crate::column_types::column_text::{column_text, reads_natively};
 use crate::column_types::credit_card::validate_credit_card_values;
 use crate::column_types::email_address::validate_email_address_values;
 use crate::column_types::gtin::validate_gtin_values;
 use crate::column_types::iban::enrich_iban_values;
 use crate::column_types::money::{
-    format_decimal, money_from_decimal, money_text, parse_decimal_exact, round_money,
-    validate_money_input,
+    money_from_decimal, parse_decimal_exact, round_money, validate_money_input,
 };
 use crate::column_types::phone_number::enrich_phone_values;
 use crate::column_types::temporal::{
     InstantText, TemporalType, add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx,
-    read_temporal_text,
 };
 use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
@@ -568,27 +567,13 @@ async fn put_table_data_attempt_with_transaction(
     let columns_clause = required_columns
         .iter()
         .map(|name| {
-            if let Some(sql_type) = column_types.get(name) {
-                let physical_name = name;
-                let is_temporal = logical_types
-                    .get(name)
-                    .and_then(|field_type| TemporalType::parse(field_type).ok())
-                    .is_some();
-                if sql_type.starts_with("NUMERIC") || is_temporal {
-                    format!(
-                        "{} AS {}",
-                        quote_identifier(physical_name),
-                        quote_identifier(name)
-                    )
-                } else {
-                    format!(
-                        "COALESCE({}::TEXT, '') AS {}",
-                        quote_identifier(physical_name),
-                        quote_identifier(name)
-                    )
-                }
+            let quoted = quote_identifier(name);
+            if logical_types
+                .get(name)
+                .is_some_and(|field_type| reads_natively(field_type))
+            {
+                format!("{quoted} AS {quoted}")
             } else {
-                let quoted = quote_identifier(name);
                 format!("COALESCE({quoted}::TEXT, '') AS {quoted}")
             }
         })
@@ -642,65 +627,17 @@ async fn put_table_data_attempt_with_transaction(
     let mut current_row_data =
         crate::catalog::shared::row_data::PhysicalRow::from_storage(HashMap::new());
     for col_name in &required_columns {
-        let value = if logical_types
-            .get(col_name)
-            .is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"))
-        {
-            let currency = column_mappings
+        let value = column_text(
+            &current_row,
+            col_name,
+            col_name,
+            logical_types.get(col_name).map(String::as_str),
+            column_mappings
                 .iter()
                 .find(|mapping| mapping.physical_name == *col_name)
-                .and_then(|mapping| mapping.currency.as_deref())
-                .ok_or_else(|| {
-                    crate::error::internal(format!(
-                        "MONEY column '{}' is missing its currency",
-                        col_name
-                    ))
-                })?;
-            crate::column_types::stored_decimal::read_optional(&current_row, col_name.as_str())
-                .map_err(|e| {
-                    crate::error::internal(format!(
-                        "Failed to read current money value for '{}': {}",
-                        col_name, e
-                    ))
-                })?
-                .map(|amount| {
-                    money_from_decimal(amount, currency)
-                        .map(|money| money_text(&money))
-                        .map_err(crate::error::internal)
-                })
-                .transpose()?
-                .unwrap_or_default()
-        } else if let Some(temporal_type) = logical_types
-            .get(col_name)
-            .and_then(|field_type| TemporalType::parse(field_type).ok())
-        {
-            read_temporal_text(
-                &current_row,
-                col_name,
-                temporal_type,
-                InstantText::Canonical,
-            )?
-        } else if column_types
-            .get(col_name)
-            .is_some_and(|sql_type| sql_type.starts_with("NUMERIC"))
-        {
-            crate::column_types::stored_decimal::read_optional(&current_row, col_name.as_str())
-                .map_err(|e| {
-                    crate::error::internal(format!(
-                        "Failed to read current decimal value for '{}': {}",
-                        col_name, e
-                    ))
-                })?
-                .map(|amount| format_decimal(&amount))
-                .unwrap_or_default()
-        } else {
-            current_row.try_get(col_name.as_str()).map_err(|e| {
-                crate::error::internal(format!(
-                    "Failed to read current value for '{}': {}",
-                    col_name, e
-                ))
-            })?
-        };
+                .and_then(|mapping| mapping.currency.as_deref()),
+            InstantText::Canonical,
+        )?;
         current_row_data.insert(col_name.clone(), value);
     }
     let capability_state = crate::capabilities::registry()

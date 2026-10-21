@@ -12,8 +12,9 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
-use crate::column_types::money::{format_decimal, money_from_decimal, money_text};
-use crate::column_types::temporal::{InstantText, TemporalType, read_temporal_text};
+use crate::column_types::column_text::{column_text, reads_natively};
+use crate::column_types::money::money_text;
+use crate::column_types::temporal::InstantText;
 
 struct RequestedAggregate {
     operation: AggregateOperation,
@@ -320,8 +321,7 @@ async fn hydrate_column_values(
             .iter()
             .enumerate()
             .map(|(index, column)| {
-                if is_numeric(&column.field_type) || TemporalType::parse(&column.field_type).is_ok()
-                {
+                if reads_natively(&column.field_type) {
                     format!(
                         "{} AS {}",
                         quote_identifier(&column.physical_name),
@@ -370,48 +370,24 @@ async fn hydrate_column_values(
 
         for (index, column) in columns.into_iter().enumerate() {
             let value_name = format!("value_{}", index);
-            let value = if column.field_type.eq_ignore_ascii_case("money") {
-                let currency = column.currency.as_deref().ok_or_else(|| {
-                    crate::i18n::status_args(
-                        tonic::Code::FailedPrecondition,
-                        "server-template-c2889b96fb8c",
-                        &[
-                            ("v0", format!("{}", column.target_table)),
-                            ("v1", format!("{}", column.column)),
-                        ],
-                    )
-                })?;
-                crate::column_types::stored_decimal::read_optional(&row, value_name.as_str())
-                    .map_err(|error| {
-                        crate::error::internal(format!("Invalid hydrated money value: {}", error))
-                    })?
-                    .map(|amount| {
-                        money_from_decimal(amount, currency)
-                            .map(|money| money_text(&money))
-                            .map_err(Status::failed_precondition)
-                    })
-                    .transpose()?
-                    .unwrap_or_default()
-            } else if let Ok(temporal_type) = TemporalType::parse(&column.field_type) {
-                read_temporal_text(
-                    &row,
-                    value_name.as_str(),
-                    temporal_type,
-                    InstantText::Canonical,
-                )?
-            } else if is_numeric(&column.field_type) {
-                crate::column_types::stored_decimal::read_optional(&row, value_name.as_str())
-                    .map_err(|error| {
-                        crate::error::internal(format!("Invalid hydrated decimal value: {}", error))
-                    })?
-                    .map(|amount| format_decimal(&amount))
-                    .unwrap_or_default()
-            } else {
-                row.try_get::<String, _>(value_name.as_str())
-                    .map_err(|error| {
-                        crate::error::internal(format!("Invalid hydrated value: {}", error))
-                    })?
-            };
+            if column.field_type.eq_ignore_ascii_case("money") && column.currency.is_none() {
+                return Err(crate::i18n::status_args(
+                    tonic::Code::FailedPrecondition,
+                    "server-template-c2889b96fb8c",
+                    &[
+                        ("v0", format!("{}", column.target_table)),
+                        ("v1", format!("{}", column.column)),
+                    ],
+                ));
+            }
+            let value = column_text(
+                &row,
+                value_name.as_str(),
+                &column.column,
+                Some(&column.field_type),
+                column.currency.as_deref(),
+                InstantText::Canonical,
+            )?;
             hydrated.push(HydratedColumnValue {
                 target_table: column.target_table,
                 row_id,
@@ -423,10 +399,4 @@ async fn hydrate_column_values(
         }
     }
     Ok(hydrated)
-}
-
-/// Money and numeric columns are both stored as NUMERIC and read without a text cast.
-fn is_numeric(field_type: &str) -> bool {
-    crate::table_definition::models::map_field_type(field_type)
-        .is_ok_and(|kind| kind.starts_with("NUMERIC"))
 }

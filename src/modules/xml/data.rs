@@ -15,7 +15,7 @@ use super::write::Record;
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
-use crate::column_types::temporal::TemporalType;
+use crate::column_types::column_text::reads_natively;
 use crate::db::DatabaseContext;
 use crate::search::{BulkIndexCommandData, IndexCommand, notify_indexer};
 use crate::tables_data::operations::computed_value::ComputedValues;
@@ -33,7 +33,7 @@ struct TableReader {
     expressions: String,
     /// `FROM` and the live rows of the table.
     from: String,
-    columns: Vec<(String, TableColumnMapping, Option<TemporalType>)>,
+    columns: Vec<(String, TableColumnMapping)>,
 }
 
 impl TableReader {
@@ -54,16 +54,13 @@ impl TableReader {
         let mut columns = Vec::with_capacity(mappings.len());
         for (position, mapping) in mappings.into_iter().enumerate() {
             let alias = format!("c{position}");
-            let temporal = TemporalType::parse(&mapping.field_type).ok();
             let column = quote_identifier(&mapping.physical_name);
-            expressions.push(
-                if temporal.is_some() || mapping.field_type.eq_ignore_ascii_case("money") {
-                    format!("{column} AS {alias}")
-                } else {
-                    format!("COALESCE({column}::TEXT, '') AS {alias}")
-                },
-            );
-            columns.push((alias, mapping, temporal));
+            expressions.push(if reads_natively(&mapping.field_type) {
+                format!("{column} AS {alias}")
+            } else {
+                format!("COALESCE({column}::TEXT, '') AS {alias}")
+            });
+            columns.push((alias, mapping));
         }
         let live = if source
             .storage
@@ -111,13 +108,12 @@ impl TableReader {
                 let key: i64 = row.try_get("xml_key").map_err(crate::error::internal)?;
                 let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
                 let mut values = HashMap::with_capacity(self.columns.len());
-                for (alias, mapping, temporal) in &self.columns {
+                for (alias, mapping) in &self.columns {
                     let value = decode_column_value(
                         row,
                         alias,
                         &mapping.display_name,
                         Some(mapping),
-                        temporal.as_ref(),
                         "UTC",
                     )?;
                     values.insert(mapping.physical_name.clone(), value);
