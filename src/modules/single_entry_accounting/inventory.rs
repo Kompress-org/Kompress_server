@@ -13,7 +13,6 @@ use uuid::Uuid;
 use super::model;
 use super::storage::{self, Operation, RequestKey};
 use crate::column_types::money::{self as amounts, format_decimal};
-use crate::column_types::stored_money::StoredMoney;
 
 pub(super) async fn counts(
     connection: &mut PgConnection,
@@ -177,9 +176,9 @@ pub(super) async fn save(
         .bind(id)
         .bind(item)
         .bind(book_quantity)
-        .bind(StoredMoney(book_value))
+        .bind(*book_value.amount())
         .bind(counted_quantity)
-        .bind(StoredMoney(counted_value))
+        .bind(*counted_value.amount())
         .execute(&mut *connection)
         .await
         .map_err(crate::error::internal)?;

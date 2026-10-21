@@ -8,7 +8,6 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
 use crate::column_types::money::IsoMoney;
-use crate::column_types::stored_money::StoredMoney;
 use crate::script_support::link_resolution::LinkResolver;
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::steel::builtins::functions::{
@@ -49,7 +48,7 @@ impl Contribution {
 
     fn storage_amount(&self) -> Decimal {
         match self {
-            Self::Money(money) => StoredMoney(*money).amount(),
+            Self::Money(money) => *money.amount(),
             Self::Quantity { amount, .. } => *amount,
         }
     }
@@ -613,7 +612,7 @@ async fn apply_delta(
                 },
             )
             .await?;
-            StoredMoney(entry.balance).amount()
+            *entry.balance.amount()
         }
         Contribution::Quantity { kind, unit, amount } => {
             post_quantity_entry_in_transaction(

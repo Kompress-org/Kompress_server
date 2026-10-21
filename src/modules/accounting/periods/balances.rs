@@ -1,6 +1,6 @@
 //! Shared accounting-period balance calculation and frozen snapshot persistence.
 
-use crate::column_types::stored_money::{StoredMoney, read_money_in_currency, read_money_pair};
+use crate::column_types::stored_money::{read_money_in_currency, read_money_pair};
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
@@ -587,10 +587,10 @@ async fn insert_snapshot_rows(
                 .push_bind(period_id)
                 .push_bind(&row.account_segments)
                 .push_bind(row.opening.currency().iso_alpha_code)
-                .push_bind(StoredMoney(row.opening))
-                .push_bind(StoredMoney(row.debit))
-                .push_bind(StoredMoney(row.credit))
-                .push_bind(StoredMoney(row.closing));
+                .push_bind(*row.opening.amount())
+                .push_bind(*row.debit.amount())
+                .push_bind(*row.credit.amount())
+                .push_bind(*row.closing.amount());
         });
         query.build().execute(&mut **tx).await.map_err(|error| {
             crate::error::internal(format!("Failed to insert period balance snapshot: {error}"))
@@ -619,10 +619,10 @@ async fn insert_denomination_snapshot_rows(
                 .push_bind(period_id)
                 .push_bind(&row.account_segments)
                 .push_bind(&row.denomination_currency)
-                .push_bind(StoredMoney(row.opening))
-                .push_bind(StoredMoney(row.debit))
-                .push_bind(StoredMoney(row.credit))
-                .push_bind(StoredMoney(row.closing));
+                .push_bind(*row.opening.amount())
+                .push_bind(*row.debit.amount())
+                .push_bind(*row.credit.amount())
+                .push_bind(*row.closing.amount());
         });
         query.build().execute(&mut **tx).await.map_err(|error| {
             crate::error::internal(format!(

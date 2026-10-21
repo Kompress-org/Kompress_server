@@ -2110,7 +2110,7 @@ async fn store(
             let (quantity_currency, quantity) = allocation
                 .quantity
                 .map(|quantity| {
-                    (quantity.currency().iso_alpha_code, stored_money::StoredMoney(quantity))
+                    (quantity.currency().iso_alpha_code, *quantity.amount())
                 })
                 .unzip();
             sqlx::query(
@@ -2123,10 +2123,10 @@ async fn store(
             .bind(transfer.id)
             .bind(allocation.line_id)
             .bind(allocation.source.as_ref().map(|path| path.join("/")))
-            .bind(allocation.source_amount.map(stored_money::StoredMoney))
+            .bind(allocation.source_amount.map(|money| *money.amount()))
             .bind(allocation.share.as_ref().map(|share| format_decimal(share)))
             .bind(allocation.target.join("/"))
-            .bind(stored_money::StoredMoney(allocation.amount))
+            .bind(*allocation.amount.amount())
             .bind(quantity)
             .bind(quantity_currency)
             .execute(&mut **tx)

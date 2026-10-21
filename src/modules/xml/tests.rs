@@ -857,8 +857,8 @@ pub(crate) mod database {
         let saved = service::put_mapping(&db, mapping()).await.unwrap();
         assert_eq!(saved.nodes.len(), mapping().nodes.len());
         assert_eq!(export(&db, "simple invoice", invoice).await, EXPECTED);
-        // Money is padded to its currency's decimals when saved, so the app
-        // and the document both get `123.40`.
+        // Money is padded to its currency's decimals when written out, so the
+        // app and the document both get `123.40`.
         let stored = crate::tables_data::operations::get_table_data(
             &db,
             GetTableDataRequest {

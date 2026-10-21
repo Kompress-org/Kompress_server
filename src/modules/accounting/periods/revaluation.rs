@@ -1242,7 +1242,7 @@ async fn post_adjustments(
         .bind(line_number)
         .bind(account)
         .bind(side)
-        .bind(crate::column_types::stored_money::StoredMoney(amount))
+        .bind(*amount.amount())
         .bind(description)
         .fetch_one(&mut **tx)
         .await

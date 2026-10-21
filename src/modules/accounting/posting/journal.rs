@@ -1,6 +1,6 @@
 //! Journal lifecycle and operations.
 
-use crate::column_types::stored_money::{StoredMoney, read_money, read_optional_money_pair};
+use crate::column_types::stored_money::{read_money, read_optional_money_pair};
 
 use crate::currency_conversion::CurrencyConversionOptions;
 use common::proto::komp_ac::accounting::{
@@ -264,9 +264,9 @@ async fn post_journal_changes(
         .bind(line_number)
         .bind(account_id)
         .bind(line.side().as_str())
-        .bind(StoredMoney(prepared_amount.amount))
+        .bind(*prepared_amount.amount.amount())
         .bind(line.description())
-        .bind(prepared_amount.original.map(StoredMoney))
+        .bind(prepared_amount.original.map(|money| *money.amount()))
         .bind(prepared_amount.original.map(|money| money.currency().iso_alpha_code))
         .bind(prepared_amount.conversion_evidence_id)
         .bind(prepared_amount.conversion_table_definition_id)
@@ -989,9 +989,9 @@ pub async fn correct_journal(
         .bind(line_number)
         .bind(account_id)
         .bind(replacement.side().as_str())
-        .bind(StoredMoney(prepared.amount))
+        .bind(*prepared.amount.amount())
         .bind(replacement.description())
-        .bind(prepared.original.map(StoredMoney))
+        .bind(prepared.original.map(|money| *money.amount()))
         .bind(prepared.original.map(|money| money.currency().iso_alpha_code))
         .bind(prepared.conversion_evidence_id)
         .bind(prepared.conversion_table_definition_id)
@@ -1262,8 +1262,8 @@ pub(crate) async fn refresh_journal_totals(
         profile_id = relations.schema_id()
     )))
     .bind(journal_id)
-    .bind(StoredMoney(total_debit))
-    .bind(StoredMoney(total_credit))
+    .bind(*total_debit.amount())
+    .bind(*total_credit.amount())
     .bind(active_line_count)
     .execute(&mut **tx)
     .await

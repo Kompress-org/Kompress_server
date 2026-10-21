@@ -11,7 +11,7 @@ use uuid::Uuid;
 use super::model::RecordKey;
 use super::{bindings, model, storage};
 use crate::column_types::money::{IsoMoney, money_text};
-use crate::column_types::stored_money::{StoredMoney, read_money_pair};
+use crate::column_types::stored_money::read_money_pair;
 
 /// The record a stored allocation names; `missing` is the error for one that
 /// names none.
@@ -737,7 +737,7 @@ pub(super) async fn confirm(
         let amount = amounts::money(&allocation.amount, amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code)?;
         sqlx::query("INSERT INTO bank_allocations (match_id, schema_id, table_id, row_id, revision, amount, currency) VALUES ($1, $2, $3, $4, $5, $6, $7)")
             .bind(id).bind(schema).bind(key.table_id).bind(key.row_id).bind(model::id(revision)?)
-            .bind(StoredMoney(amount)).bind(amount.currency().iso_alpha_code)
+            .bind(*amount.amount()).bind(amount.currency().iso_alpha_code)
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
     }
     storage::audit(

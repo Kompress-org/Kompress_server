@@ -3,7 +3,6 @@ use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use crate::catalog::shared::table_source::{self, TableSource};
-use crate::column_types::stored_money::StoredMoney;
 use crate::currency_conversion::{
     ConversionContext, ConversionRecord, ConversionRequest, ConversionResult,
 };
@@ -129,9 +128,9 @@ pub(super) async fn insert(
         RETURNING id"#,
         conversions.physical_relation(),
     )))
-    .bind(StoredMoney(request.original))
+    .bind(*request.original.amount())
     .bind(request.original.currency().iso_alpha_code)
-    .bind(StoredMoney(result.converted))
+    .bind(*result.converted.amount())
     .bind(result.converted.currency().iso_alpha_code)
     .bind(context.actor)
     .bind(&details.source_id)
