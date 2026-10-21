@@ -65,7 +65,7 @@ mod tests {
     fn posting_snapshots_require_an_explicit_module() {
         let evidence = serde_json::json!({
             "source": { "table_id": 12, "row_id": 34 }, "line_id": 56, "account": 78,
-            "date": "2026-09-30", "amount": { "amount": "12.5", "currency": "EUR" },
+            "date": "2026-09-30", "amount": { "amount": "12.50", "currency": "EUR" },
         });
         assert!(serde_json::from_value::<InventoryDocumentPosting>(evidence.clone()).is_err());
         let tagged = serde_json::json!({ "module": "accounting", "value": evidence });

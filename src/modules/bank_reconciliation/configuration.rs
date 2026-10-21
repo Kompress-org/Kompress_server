@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::catalog::shared::column_mapping::load_table_column_mappings;
 use crate::catalog::shared::row_data::ColumnNames;
+use crate::column_types::money as amounts;
 use crate::search::IndexCommand;
 use crate::tables_data::grpc::UserTablePreferences;
 use crate::tables_data::operations::computed_value::ComputedValues;
@@ -147,6 +148,9 @@ pub(super) async fn binding(
     if let Some(deferred) = context.options {
         return deferred.record(context, id);
     }
+    // Read again now that the account is recorded: the opening balance is
+    // money only once its currency is known.
+    let binding = storage::binding(&mut **tx, schema, &id.to_string()).await?;
     audit(tx, context, id, &binding.encode_to_vec()).await
 }
 
@@ -493,6 +497,9 @@ async fn binding_record(
             tonic::Code::InvalidArgument, "server-60873cd259c1",
         )),
     };
+    // Stored as given; its currency is checked against the account's once the
+    // account is recorded.
+    let opening = amounts::read_money_proto(binding.ledger_opening_balance.as_ref())?;
     public_record(pool, profile, tables::BINDINGS, [
         ("name", Some(binding.name.clone())),
         ("bank", Some(bank.to_string())),
@@ -502,7 +509,7 @@ async fn binding_record(
         ("currency_column_id", Some(binding.currency_column_id.clone())),
         ("account_link_column_id", optional(&binding.account_link_column_id)),
         ("ledger_start_date", Some(model::date(&binding.ledger_start_date)?.to_string())),
-        ("ledger_opening_balance", Some(binding.ledger_opening_balance.clone())),
+        ("ledger_opening_balance", Some(opening.amount().to_string())),
     ]).await
 }
 
@@ -678,6 +685,7 @@ async fn save_batch_attempt(
     // read every table the binding uses.
     let saved = storage::binding(batch.connection(), schema, &id.to_string()).await?;
     bindings::authorize_tables(batch.connection(), schema, role, &saved).await?;
+    amounts::read_money_proto_in(draft.ledger_opening_balance.as_ref(), &saved.currency)?;
     Ok(id)
 }
 

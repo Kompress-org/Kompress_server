@@ -14,7 +14,9 @@ use super::{journal, model, obligations, storage};
 use crate::auth::rbac::{self, action};
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 use crate::catalog::shared::{column_mapping::load_table_column_mappings, row_data::PhysicalRow};
-use crate::column_types::money::format_decimal;
+use crate::column_types::column_text::column_text;
+use crate::column_types::money::{format_decimal, money_from_decimal, money_text};
+use crate::column_types::temporal::InstantText;
 
 pub(super) async fn authorize(
     connection: &mut PgConnection,
@@ -437,8 +439,11 @@ fn line_values(line: &api::WorkflowLine) -> impl Iterator<Item = &api::WorkflowV
 /// Resolves the bound lines of a row. A line whose values are all blank or
 /// zero is left out; otherwise an explicit zero is kept, such as the foreign
 /// amount of a change in accounting value only.
+/// The posting lines a row maps to. Accounting amounts are money in the
+/// profile's `accounting` currency, padded like every other amount.
 fn lines(
     workflow: &api::TableWorkflow,
+    accounting: &str,
     resolve: impl Fn(&api::WorkflowValue) -> Result<String, Status>,
 ) -> Result<Vec<api::PostingLine>, Status> {
     let value =
@@ -451,12 +456,18 @@ fn lines(
                 return Ok(None);
             }
             let number = model::decimal(&value, "posting line value")?;
-            Ok(Some(if negate { -number } else { number }))
+            // Negating zero would spell it `-0`.
+            Ok(Some(if negate && !number.is_zero() { -number } else { number }))
         };
     let text = |value: Option<Decimal>| {
         value
             .map(|number| format_decimal(&number))
             .unwrap_or_default()
+    };
+    let accounting_text = |value: Option<Decimal>| {
+        money_from_decimal(value.unwrap_or_default(), accounting)
+            .map(|money| money_text(&money))
+            .map_err(Status::invalid_argument)
     };
     let mut result = Vec::new();
     for line in &workflow.lines {
@@ -470,7 +481,7 @@ fn lines(
             continue;
         }
         let (amount_accounting, amount, quantity) =
-            (text(amount_accounting), text(amount), text(quantity));
+            (accounting_text(amount_accounting)?, text(amount), text(quantity));
         let item = line
             .item
             .as_ref()
@@ -483,11 +494,7 @@ fn lines(
             item_id: if transit { String::new() } else { item.clone() },
             transfer_reference: if transit { item } else { String::new() },
             category_id: line.category_id.clone(),
-            amount_accounting: if amount_accounting.is_empty() {
-                "0".into()
-            } else {
-                amount_accounting
-            },
+            amount_accounting,
             amount,
             quantity,
         });
@@ -644,7 +651,14 @@ pub(super) async fn row(
                 "DATE" => storage::field::<jiff_sqlx::Date>(&row, &column.physical_name)?
                     .to_jiff()
                     .to_string(),
-                "NUMERIC" => format_decimal(&storage::amount(&row, &column.physical_name)?),
+                "NUMERIC" => column_text(
+                    &row,
+                    &column.physical_name,
+                    &column.display_name,
+                    Some(column.field_type.as_str()),
+                    column.currency.as_deref(),
+                    InstantText::Canonical,
+                )?,
                 "INT8" => storage::field::<i64>(&row, &column.physical_name)?.to_string(),
                 "INT4" => storage::field::<i32>(&row, &column.physical_name)?.to_string(),
                 "BOOL" => storage::field::<bool>(&row, &column.physical_name)?.to_string(),
@@ -700,7 +714,8 @@ pub(super) async fn row(
             )?,
         );
     }
-    let lines = lines(&workflow, resolve)?;
+    let accounting = storage::accounting_currency(&mut **tx, context.table.schema_id).await?;
+    let lines = lines(&workflow, &accounting, resolve)?;
     let evidence = serde_json::to_value(command(&workflow, &values, lines.clone(), None)?)
         .map_err(crate::error::internal)?;
     if let Some(stored) = stored {
@@ -789,9 +804,9 @@ mod tests {
             lines: vec![line("12.50", "0"), line("0", ""), line("", "")],
             ..Default::default()
         };
-        let result = lines(&workflow, |value| Ok(value.constant.clone())).unwrap();
+        let result = lines(&workflow, "EUR", |value| Ok(value.constant.clone())).unwrap();
         assert_eq!(result.len(), 1);
-        assert_eq!(result[0].amount_accounting, "-12.5");
+        assert_eq!(result[0].amount_accounting, "-12.50");
         assert_eq!(
             result[0].amount, "0",
             "a change in accounting value only keeps its zero foreign amount"

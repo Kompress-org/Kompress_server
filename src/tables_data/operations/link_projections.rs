@@ -1,4 +1,5 @@
 use crate::catalog::shared::row_data::PhysicalRow;
+use crate::column_types::money::{money_from_strings, money_text};
 pub(crate) use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use crate::column_types::temporal::{
     InstantText, SqlxTemporalValue, TemporalType, add_null_for_sqlx, read_for_sqlx,
@@ -15,7 +16,11 @@ use crate::table_definition::models::map_field_type;
 pub(crate) struct ProjectionWrite {
     pub(crate) output_physical_name: String,
     pub(crate) sql_type: String,
+    /// The source's stored spelling, which is what gets written.
     pub(crate) value: Option<String>,
+    /// The value as the row's other values are spelled: money padded to its
+    /// currency. Validation, scripts and import checks read this.
+    pub(crate) text: Option<String>,
     temporal_type: Option<TemporalType>,
     temporal_value: Option<SqlxTemporalValue>,
 }
@@ -43,7 +48,7 @@ pub(crate) fn validation_values(projections: &[ProjectionWrite]) -> HashMap<Stri
             (
                 projection.output_physical_name.clone(),
                 ProtoValue {
-                    kind: Some(match &projection.value {
+                    kind: Some(match &projection.text {
                         Some(value) => Kind::StringValue(value.clone()),
                         None => Kind::NullValue(0),
                     }),
@@ -57,10 +62,31 @@ struct ProjectionMetadata {
     output_physical_name: String,
     source_physical_name: String,
     sql_type: String,
+    field_type: String,
+    currency: Option<String>,
     source_display_name: String,
     temporal_type: Option<TemporalType>,
     source_version_column: Option<String>,
     output_version_column: Option<String>,
+}
+
+impl ProjectionMetadata {
+    /// A projected value spelled like the row's other values: money is padded
+    /// to its currency (`10.5` EUR is `10.50`), everything else is unchanged.
+    fn row_text(&self, value: String) -> Result<String, Status> {
+        if !self.field_type.eq_ignore_ascii_case("money") {
+            return Ok(value);
+        }
+        let currency = self.currency.as_deref().ok_or_else(|| {
+            crate::error::internal(format!(
+                "MONEY column '{}' is missing its currency",
+                self.output_physical_name
+            ))
+        })?;
+        money_from_strings(currency, &value)
+            .map(|money| money_text(&money))
+            .map_err(Status::invalid_argument)
+    }
 }
 
 struct LinkMetadata {
@@ -332,8 +358,8 @@ pub(crate) async fn resolve_writes_with_versions(
                         &[("v0", format!("{}", link.display_name))],
                     ));
                 }
-                for (index, projection) in link.projections.into_iter().enumerate() {
-                    if let Some(output_version) = projection.output_version_column {
+                for (index, mut projection) in link.projections.into_iter().enumerate() {
+                    if let Some(output_version) = projection.output_version_column.take() {
                         let version = row
                             .try_get(format!("projection_version_{index}").as_str())
                             .map_err(row_error)?;
@@ -355,11 +381,15 @@ pub(crate) async fn resolve_writes_with_versions(
                             None,
                         )
                     };
+                    let text = value
+                        .clone()
+                        .map(|value| projection.row_text(value))
+                        .transpose()?;
                     effective_data.insert(
                         projection.output_physical_name.clone(),
                         ProtoValue {
                             kind: Some(
-                                value
+                                text
                                     .clone()
                                     .map(Kind::StringValue)
                                     .unwrap_or(Kind::NullValue(0)),
@@ -370,6 +400,7 @@ pub(crate) async fn resolve_writes_with_versions(
                         output_physical_name: projection.output_physical_name,
                         sql_type: projection.sql_type,
                         value,
+                        text,
                         temporal_type: projection.temporal_type,
                         temporal_value,
                     });
@@ -392,6 +423,7 @@ pub(crate) async fn resolve_writes_with_versions(
                         output_physical_name: projection.output_physical_name,
                         sql_type: projection.sql_type,
                         value: None,
+                        text: None,
                         temporal_type: projection.temporal_type,
                         temporal_value: None,
                     }
@@ -409,8 +441,8 @@ pub(crate) async fn resolve_writes_with_versions(
 }
 
 /// Removes linked-projection values supplied by an import after checking that
-/// each exactly matches the PostgreSQL text of the value the selected target
-/// row would project. Ordinary writes never call this function and continue to
+/// each exactly matches the text of the value the selected target row would
+/// project; money is compared padded, so `10.5` matches `10.50` EUR. Ordinary writes never call this function and continue to
 /// reject projection columns as read-only.
 pub(crate) struct ImportAssertions(Vec<(ProjectionMetadata, ProtoValue, String, String)>);
 
@@ -450,7 +482,7 @@ pub(crate) async fn verify_import_assertions(
         .await?
         .projections
         .into_iter()
-        .map(|projection| (projection.output_physical_name, projection.value))
+        .map(|projection| (projection.output_physical_name, projection.text))
         .collect::<HashMap<_, _>>();
     for (projection, supplied, target_table, link_name) in asserted {
         let expected = expected
@@ -462,7 +494,8 @@ pub(crate) async fn verify_import_assertions(
                     &[("v0", format!("{}", link_name))],
                 )
             })?;
-        let supplied = proto_text(&supplied, &projection.output_physical_name)?;
+        let supplied = proto_text(&supplied, &projection.output_physical_name)?
+            .map(|value| projection.row_text(value.clone()).unwrap_or(value));
         if &supplied != expected {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -491,7 +524,7 @@ async fn load_links(
                   target.table_name AS target_table, target.id AS target_table_id,
                   output.display_name AS output_display,
                   output.physical_name AS output_physical,
-                  output.field_type AS output_field_type,
+                  output.field_type AS output_field_type, output.currency AS output_currency,
                   source_column.physical_name AS source_physical,
                   source_column.display_name AS source_display,
                   source_link.version_column_name AS source_version_column,
@@ -544,6 +577,8 @@ async fn load_links(
                     source_physical_name: row.try_get("source_physical").map_err(row_error)?,
                     sql_type: map_field_type(&field_type)?,
                     temporal_type: TemporalType::parse(&field_type).ok(),
+                    currency: row.try_get("output_currency").map_err(row_error)?,
+                    field_type,
                     source_display_name: row.try_get("source_display").map_err(row_error)?,
                     source_version_column: row
                         .try_get("source_version_column")
@@ -737,6 +772,7 @@ mod tests {
             ProjectionWrite {
                 output_physical_name: name.into(),
                 sql_type: map_field_type(kind).unwrap(),
+                text: value.clone(),
                 value,
                 temporal_type: Some(temporal_type),
                 temporal_value,

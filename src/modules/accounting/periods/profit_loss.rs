@@ -8,6 +8,9 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
+use common::iso_money::serde as money;
+
+use crate::column_types::money::{IsoMoney, money_from_decimal};
 use crate::modules::accounting::accounts::tracking::{
     load_account_paths, resolve_account_tracking_relation,
 };
@@ -24,8 +27,27 @@ struct Transfer {
     result_account: i64,
     currency: String,
     date: String,
-    balances: Vec<(i64, Decimal)>,
-    denominations: BTreeMap<i64, (String, Decimal)>,
+    sources: Vec<TransferSource>,
+}
+
+/// One account the transfer clears. Both amounts are kept as money, with
+/// their currencies, so the run reverses exactly what it posted.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct TransferSource {
+    account: i64,
+    /// The book balance, in the accounting currency.
+    #[serde(with = "money")]
+    balance: IsoMoney,
+    /// The quantity of an account denominated in a foreign currency; zero in
+    /// the accounting currency for every other account.
+    #[serde(with = "money")]
+    quantity: IsoMoney,
+}
+
+impl TransferSource {
+    fn foreign(&self) -> bool {
+        self.quantity.currency() != self.balance.currency()
+    }
 }
 
 pub(crate) async fn guard_mutation(
@@ -322,8 +344,7 @@ pub(crate) async fn post_close(
         .map_err(db)?
         .into_iter()
         .collect();
-    let mut balances = Vec::new();
-    let mut denominations = BTreeMap::new();
+    let mut sources = Vec::new();
     for (account, path) in paths {
         let balance = direct.get(&path).copied().unwrap_or_default();
         let denomination = currencies
@@ -346,18 +367,23 @@ pub(crate) async fn post_close(
             ));
         }
         if policy.selects_for_closing(classification, selected.contains(&account)) {
-            balances.push((account, balance));
-            if denomination != currency {
-                denominations.insert(account, (denomination.clone(), quantity));
-            }
+            let quantity = if denomination != currency {
+                money_from_decimal(quantity, denomination)
+            } else {
+                money_from_decimal(Decimal::ZERO, currency)
+            };
+            sources.push(TransferSource {
+                account,
+                balance: money_from_decimal(balance, currency).map_err(Status::invalid_argument)?,
+                quantity: quantity.map_err(Status::invalid_argument)?,
+            });
         }
     }
     let evidence = Transfer {
         result_account: destination,
         currency: currency.to_string(),
         date: end.to_string(),
-        balances,
-        denominations,
+        sources,
     };
     let run: i64 = sqlx::query_scalar("INSERT INTO accounting_profit_loss_transfer_runs (period_id, schema_id, evidence, created_by, policy_snapshot) VALUES ($1, $2, $3, $4, $5) RETURNING id")
         .bind(period_id).bind(relations.schema_id()).bind(serde_json::to_value(&evidence).map_err(crate::error::internal)?).bind(actor)
@@ -393,10 +419,7 @@ pub(crate) async fn reverse_on_reopen(
     Ok(())
 }
 
-fn source_is_credit(
-    balance: crate::column_types::money::IsoMoney,
-    quantity: crate::column_types::money::IsoMoney,
-) -> bool {
+fn source_is_credit(balance: IsoMoney, quantity: IsoMoney) -> bool {
     if balance.is_zero() {
         quantity.is_negative()
     } else {
@@ -404,38 +427,17 @@ fn source_is_credit(
     }
 }
 
-fn source_values(
-    transfer: &Transfer,
-    source: i64,
-    balance: Decimal,
-) -> Result<
-    (
-        crate::column_types::money::IsoMoney,
-        crate::column_types::money::IsoMoney,
-    ),
-    Status,
-> {
-    let balance = crate::column_types::money::money_from_decimal(balance, &transfer.currency)
-        .map_err(Status::invalid_argument)?;
-    let quantity = match transfer.denominations.get(&source) {
-        Some((currency, quantity)) => {
-            crate::column_types::money::money_from_decimal(*quantity, currency)
-                .map_err(Status::invalid_argument)?
-        }
-        None => {
-            crate::column_types::money::IsoMoney::from_decimal(Decimal::ZERO, balance.currency())
-        }
-    };
-    Ok((balance, quantity))
-}
-
 fn transfer_lines(
     transfer: &Transfer,
     reverse: bool,
-) -> Result<Vec<(i64, &'static str, crate::column_types::money::IsoMoney)>, Status> {
+) -> Result<Vec<(i64, &'static str, IsoMoney)>, Status> {
     let mut lines = Vec::new();
-    for &(source, balance) in &transfer.balances {
-        let (balance, quantity) = source_values(transfer, source, balance)?;
+    for &TransferSource {
+        account: source,
+        balance,
+        quantity,
+    } in &transfer.sources
+    {
         if balance.is_zero() && quantity.is_zero() {
             continue;
         }
@@ -481,25 +483,19 @@ async fn post_transfer(
     // The transfer run is the evidence for both dimensions and their exact reversal.
     let evidence_table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'accounting_profit_loss_transfer_runs' AND NOT deleted")
         .bind(relations.schema_id()).fetch_one(&mut **tx).await.map_err(db)?;
-    let source_balances: BTreeMap<_, _> = transfer.balances.iter().copied().collect();
     let mut ids = Vec::new();
     for (index, (account, side, amount)) in lines.into_iter().enumerate() {
         let original = transfer
-            .denominations
-            .get(&account)
-            .map(|_| -> Result<_, Status> {
-                let (balance, quantity) = source_values(
-                    transfer,
-                    account,
-                    source_balances.get(&account).copied().unwrap_or_default(),
-                )?;
-                Ok(if source_is_credit(balance, quantity) {
-                    -quantity
+            .sources
+            .iter()
+            .find(|source| source.account == account && source.foreign())
+            .map(|source| {
+                if source_is_credit(source.balance, source.quantity) {
+                    -source.quantity
                 } else {
-                    quantity
-                })
-            })
-            .transpose()?;
+                    source.quantity
+                }
+            });
         let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "INSERT INTO {} (schema_id, journal_entry_id, line_number, account_ref, side, amount, description, original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id", relations.journal_lines_storage(),
         ))).bind(relations.schema_id()).bind(journal).bind(i32::try_from(index + 1).map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-718c6afaef6f"))?)
@@ -553,15 +549,16 @@ mod tests {
     #[test]
     fn every_source_clears_and_reversal_cancels_exactly() {
         for amounts in [[700, -1000], [1000, -700], [700, -700], [-50, 20], [0, 0]] {
+            let source = |account, amount: i64| TransferSource {
+                account,
+                balance: money_from_decimal(Decimal::from(amount), "EUR").unwrap(),
+                quantity: money_from_decimal(Decimal::ZERO, "EUR").unwrap(),
+            };
             let transfer = Transfer {
                 result_account: 99,
                 currency: "EUR".into(),
                 date: "2026-12-31".into(),
-                balances: vec![
-                    (1, Decimal::from(amounts[0])),
-                    (2, Decimal::from(amounts[1])),
-                ],
-                denominations: BTreeMap::new(),
+                sources: vec![source(1, amounts[0]), source(2, amounts[1])],
             };
             let mut posted = BTreeMap::<i64, Decimal>::new();
             for (account, side, amount) in transfer_lines(&transfer, false).unwrap() {
@@ -571,9 +568,10 @@ mod tests {
                     if side == "debit" { amount } else { -amount };
             }
             assert_eq!(posted.values().copied().sum::<Decimal>(), Decimal::ZERO);
-            for &(account, balance) in &transfer.balances {
+            for source in &transfer.sources {
                 assert_eq!(
-                    balance + posted.get(&account).copied().unwrap_or_default(),
+                    *source.balance.amount()
+                        + posted.get(&source.account).copied().unwrap_or_default(),
                     Decimal::ZERO
                 );
             }
@@ -592,7 +590,6 @@ mod tests {
 
     #[test]
     fn direct_account_balances_do_not_count_children_twice() {
-        use crate::column_types::money::money_from_decimal;
         let money = |value| money_from_decimal(Decimal::from(value), "EUR").unwrap();
         let balances = [
             (vec!["expense"], 150),
@@ -625,18 +622,21 @@ mod tests {
         for (book, quantity) in [(4, 100), (-4, -100), (4, -100), (0, 100), (0, -100)] {
             let book = Decimal::from(book);
             let quantity = Decimal::from(quantity);
+            let source = TransferSource {
+                account: 1,
+                balance: money_from_decimal(book, "EUR").unwrap(),
+                quantity: money_from_decimal(quantity, "CZK").unwrap(),
+            };
+            let original = if source_is_credit(source.balance, source.quantity) {
+                -quantity
+            } else {
+                quantity
+            };
             let transfer = Transfer {
                 result_account: 99,
                 currency: "EUR".into(),
                 date: "2026-12-31".into(),
-                balances: vec![(1, book)],
-                denominations: BTreeMap::from([(1, ("CZK".into(), quantity))]),
-            };
-            let (book_money, quantity_money) = source_values(&transfer, 1, book).unwrap();
-            let original = if source_is_credit(book_money, quantity_money) {
-                -quantity
-            } else {
-                quantity
+                sources: vec![source],
             };
             let lines = transfer_lines(&transfer, false).unwrap();
             assert_eq!(lines.len(), 2);

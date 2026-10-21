@@ -364,16 +364,20 @@ async fn load_record(
     let fields = columns(binding, table)
         .into_iter()
         .map(|column| {
-            (
-                column.physical.clone(),
-                match column.kind {
-                    ColumnKind::Date => SourceFieldKind::Date,
-                    ColumnKind::Instant => SourceFieldKind::Instant,
-                    _ => SourceFieldKind::Text,
-                },
-            )
+            let kind = match column.kind {
+                ColumnKind::Date => SourceFieldKind::Date,
+                ColumnKind::Instant => SourceFieldKind::Instant,
+                // Read as money so the evidence spells equal amounts alike.
+                ColumnKind::Money => {
+                    SourceFieldKind::Money(column.currency.clone().ok_or_else(|| {
+                        crate::error::internal("An inventory money column has no currency")
+                    })?)
+                }
+                _ => SourceFieldKind::Text,
+            };
+            Ok((column.physical.clone(), kind))
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, Status>>()?;
     let row = crate::tables_data::read_source_record(&mut **tx, table, id, &fields).await?;
     let fields = row
         .fields

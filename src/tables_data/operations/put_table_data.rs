@@ -719,7 +719,7 @@ async fn put_table_data_attempt_with_transaction(
     for projection in &projection_writes {
         final_context_data.insert(
             projection.output_physical_name.clone(),
-            projection.value.clone().unwrap_or_default(),
+            projection.text.clone().unwrap_or_default(),
         );
     }
     for (phone_name, field_type) in &logical_types {

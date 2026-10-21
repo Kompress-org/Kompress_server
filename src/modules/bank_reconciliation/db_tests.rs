@@ -141,7 +141,10 @@ impl Bank {
             iban_column_id: accounts_columns["iban"].to_string(),
             currency_column_id: accounts_columns["currency"].to_string(),
             ledger_start_date: "2026-01-01".into(),
-            ledger_opening_balance: "0".into(),
+            ledger_opening_balance: Some(common::proto::komp_ac::common::Money {
+                amount: "0".into(),
+                currency: "EUR".into(),
+            }),
             sources: vec![api::SourceBinding {
                 kind: api::SourceKind::Invoice as i32,
                 table_id: bank.invoices.to_string(),
@@ -308,7 +311,10 @@ impl Bank {
                     }
                     .reference(revision),
                 ),
-                amount: amount.into(),
+                amount: Some(common::proto::komp_ac::common::Money {
+                    amount: amount.into(),
+                    currency: "EUR".into(),
+                }),
             }],
             operation_id: Uuid::new_v4().to_string(),
             reason: String::new(),

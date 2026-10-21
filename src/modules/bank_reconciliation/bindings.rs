@@ -261,7 +261,6 @@ pub(super) async fn validate_account(
     crate::column_types::money::require_iso_currency_code(&binding.currency)
         .map_err(Status::invalid_argument)?;
     model::date(&binding.ledger_start_date)?;
-    amounts::money(&binding.ledger_opening_balance, &binding.currency)?;
     if !binding.account_link_column_id.is_empty() {
         let linked = column(&columns, &binding.account_link_column_id)?;
         if linked.linked.is_none() {

@@ -357,17 +357,19 @@ pub(super) fn evaluate(
         .iter()
         .copied()
         .map(|line| {
+            let previous_amount = previous
+                .map(|values| {
+                    values
+                        .iter()
+                        .find(|value| value.line_id == line.id)
+                        .map(|value| amounts::money(&value.amount_accounting, currency))
+                        .unwrap_or_else(|| amounts::zero(currency))
+                        .map(|amount| money_text(&amount))
+                })
+                .transpose()?;
             Ok(api::StatementLine {
                 amount_accounting: money_text(&evaluation.amount(&line.id)?),
-                previous_amount_accounting: previous
-                    .map(|values| {
-                        values
-                            .iter()
-                            .find(|value| value.line_id == line.id)
-                            .map(|value| value.amount_accounting.clone())
-                            .unwrap_or_else(|| "0".into())
-                    })
-                    .unwrap_or_default(),
+                previous_amount_accounting: previous_amount.unwrap_or_default(),
                 line_id: line.id.clone(),
                 label: line.label.clone(),
                 total: line.section == 0,
@@ -558,7 +560,7 @@ mod tests {
                 .iter()
                 .map(|line| line.amount_accounting.as_str())
                 .collect::<Vec<_>>(),
-            ["100", "30", "100", "70"]
+            ["100.00", "30.00", "100.00", "70.00"]
         );
         assert_eq!(
             result.iter().map(|line| line.total).collect::<Vec<_>>(),
@@ -607,8 +609,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(result[0].previous_amount_accounting, "12.34");
-        assert_eq!(result[1].previous_amount_accounting, "0");
-        assert_eq!(result[0].amount_accounting, "0");
+        assert_eq!(result[1].previous_amount_accounting, "0.00");
+        assert_eq!(result[0].amount_accounting, "0.00");
     }
 
     #[test]

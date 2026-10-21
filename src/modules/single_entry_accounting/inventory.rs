@@ -39,6 +39,7 @@ async fn count(
     schema: i64,
     id: i64,
 ) -> Result<api::InventoryCount, Status> {
+    let accounting = storage::accounting_currency(&mut *connection, schema).await?;
     let row =
         sqlx::query("SELECT * FROM single_entry_inventory_counts WHERE schema_id = $1 AND id = $2")
             .bind(schema)
@@ -62,9 +63,13 @@ async fn count(
         Ok(api::InventoryCountLine {
             item_id: storage::field::<i64>(line, "item_id")?.to_string(),
             book_quantity: number("book_quantity")?,
-            book_value_accounting: number("book_value_accounting")?,
+            book_value_accounting: storage::money_field(line, "book_value_accounting", &accounting)?,
             counted_quantity: number("counted_quantity")?,
-            counted_value_accounting: number("counted_value_accounting")?,
+            counted_value_accounting: storage::money_field(
+                line,
+                "counted_value_accounting",
+                &accounting,
+            )?,
         })
     })
     .collect::<Result<Vec<_>, Status>>()?;

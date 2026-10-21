@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::model::RecordKey;
 use super::{bindings, model, storage};
-use crate::column_types::money::{IsoMoney, money_text};
+use crate::column_types::money::{IsoMoney, money_to_proto};
 use crate::column_types::stored_money::read_money_pair;
 
 /// The record a stored allocation names; `missing` is the error for one that
@@ -200,7 +200,7 @@ impl CandidateIndex {
         for allocation in &matching.allocations {
             self.add_allocation(
                 allocation_key(allocation, "server-42a8f7f57ddc")?,
-                amounts::money(&allocation.amount, amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code)?,
+                amounts::read_money_proto_in(allocation.amount.as_ref(), amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code)?,
             )?;
         }
         Ok(())
@@ -279,8 +279,8 @@ impl CandidateIndex {
                 record.key,
                 api::Candidate {
                     record: Some(record.reference()),
-                    amount: money_text(&recorded.abs()),
-                    remaining_amount: money_text(&available),
+                    amount: Some(money_to_proto(&recorded.abs())),
+                    remaining_amount: Some(money_to_proto(&available)),
                     reference: record.payment_reference.clone(),
                     counterparty: record.counterparty.clone(),
                     date: record.date.clone(),
@@ -391,7 +391,7 @@ impl Linked<'_> {
     pub fn allocation(&self) -> api::Allocation {
         api::Allocation {
             record: Some(self.invoice.reference()),
-            amount: money_text(&self.amount),
+            amount: Some(money_to_proto(&self.amount)),
         }
     }
 }
@@ -436,7 +436,7 @@ pub(super) fn linked_invoices<'a>(
             invoice,
             amount: amounts::zero(currency)?,
         });
-        entry.amount = amounts::add(entry.amount, amounts::money(&payment.amount, currency)?)?;
+        entry.amount = amounts::add(entry.amount, amounts::read_money_proto_in(payment.amount.as_ref(), currency)?)?;
     }
     Ok(linked.into_values().collect())
 }
@@ -507,7 +507,7 @@ fn follows_links(
     }
     for allocation in allocations {
         let key = allocation_key(allocation, missing)?;
-        let amount = amounts::money(&allocation.amount, currency)?;
+        let amount = amounts::read_money_proto_in(allocation.amount.as_ref(), currency)?;
         let Some(expected) = linked.iter().find(|linked| linked.invoice.key == key) else {
             return Ok(false);
         };
@@ -567,6 +567,9 @@ pub(super) async fn confirm(
             "server-9930411ed275",
         ));
     }
+    let currency = amounts::read_money_proto(entry.amount.as_ref())?
+        .currency()
+        .iso_alpha_code;
     let mut allocations = input
         .allocations
         .iter()
@@ -574,7 +577,15 @@ pub(super) async fn confirm(
             let reference = allocation.record.as_ref().ok_or_else(|| {
                 crate::i18n::status(tonic::Code::InvalidArgument, "server-22c235c21a06")
             })?;
-            Ok((RecordKey::parse(reference)?, allocation.clone()))
+            // Stored and returned in the padded form, whatever the client typed.
+            let amount = amounts::read_money_proto_in(allocation.amount.as_ref(), currency)?;
+            Ok((
+                RecordKey::parse(reference)?,
+                api::Allocation {
+                    record: allocation.record.clone(),
+                    amount: Some(money_to_proto(&amount)),
+                },
+            ))
         })
         .collect::<Result<Vec<_>, Status>>()?;
     allocations.sort_by_key(|(key, _)| *key);
@@ -694,7 +705,7 @@ pub(super) async fn confirm(
                 remaining_balance(&record, &allocated(connection, schema, *key).await?)?;
             model::require_allocation(
                 available,
-                amounts::money(&allocation.amount, amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code)?,
+                amounts::read_money_proto_in(allocation.amount.as_ref(), currency)?,
             )?;
         }
     }
@@ -734,7 +745,7 @@ pub(super) async fn confirm(
             .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-42a8f7f57ddc"))?
             .revision
             .as_str();
-        let amount = amounts::money(&allocation.amount, amounts::read_money_proto(entry.amount.as_ref())?.currency().iso_alpha_code)?;
+        let amount = amounts::read_money_proto_in(allocation.amount.as_ref(), currency)?;
         sqlx::query("INSERT INTO bank_allocations (match_id, schema_id, table_id, row_id, revision, amount, currency) VALUES ($1, $2, $3, $4, $5, $6, $7)")
             .bind(id).bind(schema).bind(key.table_id).bind(key.row_id).bind(model::id(revision)?)
             .bind(*amount.amount()).bind(amount.currency().iso_alpha_code)
@@ -946,7 +957,7 @@ mod tests {
         let original = mapping_fingerprint(&binding, api::SourceKind::Invoice);
         binding.name = "Renamed account".into();
         binding.revision = "2".into();
-        binding.ledger_opening_balance = "100".into();
+        binding.ledger_opening_balance = Some(proto("100", "EUR"));
         binding.sources[0].revision = "4".into();
         assert_eq!(
             original,
@@ -1035,6 +1046,13 @@ mod tests {
         }
     }
 
+    fn proto(amount: &str, currency: &str) -> common::proto::komp_ac::common::Money {
+        common::proto::komp_ac::common::Money {
+            amount: amount.into(),
+            currency: currency.into(),
+        }
+    }
+
     fn totals(amounts: &[IsoMoney]) -> HashMap<&'static Currency, IsoMoney> {
         amounts
             .iter()
@@ -1089,7 +1107,7 @@ mod tests {
             state: api::MatchState::Confirmed as i32,
             allocations: vec![api::Allocation {
                 record: Some(index.records[0].reference()),
-                amount: "0.10000000000000000001".into(),
+                amount: Some(proto("0.10000000000000000001", "EUR")),
             }],
             ..Default::default()
         };
@@ -1107,7 +1125,10 @@ mod tests {
         let candidates = index
             .candidates(&entry("EUR"), api::SourceKind::Invoice, remaining, "")
             .unwrap();
-        assert_eq!(candidates[0].remaining_amount, "59.89999999999999999999");
+        assert_eq!(
+            candidates[0].remaining_amount,
+            Some(proto("59.89999999999999999999", "EUR"))
+        );
     }
 
     #[test]
@@ -1153,7 +1174,7 @@ mod tests {
             state: api::MatchState::Reversed as i32,
             allocations: vec![api::Allocation {
                 record: Some(index.records[0].reference()),
-                amount: "40".into(),
+                amount: Some(proto("40", "EUR")),
             }],
             ..Default::default()
         };
@@ -1164,7 +1185,7 @@ mod tests {
         assert!(index.has_currency_conflict(&index.records[0]));
         assert!(index.remaining(&index.records[0]).is_err());
         index.consume(&entry("EUR"), &matching).unwrap();
-        matching.allocations[0].amount = "30".into();
+        matching.allocations[0].amount = Some(proto("30", "USD"));
         index.consume(&entry("USD"), &matching).unwrap();
         assert_eq!(
             index.allocated[&key()],
@@ -1204,7 +1225,7 @@ mod tests {
             state: api::MatchState::Confirmed as i32,
             allocations: vec![api::Allocation {
                 record: Some(index.records[0].reference()),
-                amount: "1".into(),
+                amount: Some(proto("1", "EUR")),
             }],
             ..Default::default()
         };
@@ -1233,7 +1254,7 @@ mod tests {
         };
         let allocation = api::Allocation {
             record: Some(payment.reference()),
-            amount: "40".into(),
+            amount: Some(proto("40", "USD")),
         };
         let index = CandidateIndex {
             records: vec![invoice, payment],
@@ -1242,7 +1263,7 @@ mod tests {
         let payments = std::slice::from_ref(&allocation);
         assert!(linked_invoices(&index, &binding(), payments, "EUR").unwrap().is_empty());
         let linked = linked_invoices(&index, &binding(), payments, "USD").unwrap();
-        assert_eq!(linked[0].allocation().amount, "40");
+        assert_eq!(linked[0].allocation().amount, Some(proto("40.00", "USD")));
         assert_eq!(linked[0].invoice.key, key());
     }
 
@@ -1253,11 +1274,11 @@ mod tests {
         // Both records were edited after the matches were confirmed.
         let confirmed_payment = api::Allocation {
             record: Some(payment.key.reference(1)),
-            amount: "40".into(),
+            amount: Some(proto("40", "EUR")),
         };
         let confirmed_invoice = api::Allocation {
             record: Some(invoice.key.reference(1)),
-            amount: "40".into(),
+            amount: Some(proto("40", "EUR")),
         };
         let index = CandidateIndex {
             records: vec![invoice, payment],
@@ -1267,7 +1288,7 @@ mod tests {
         assert_eq!(linked.len(), 1);
         assert!(follows_links(&linked, std::slice::from_ref(&confirmed_invoice), "EUR", "missing").unwrap());
         let mut changed = confirmed_invoice;
-        changed.amount = "30".into();
+        changed.amount = Some(proto("30", "EUR"));
         assert!(!follows_links(&linked, &[changed], "EUR", "missing").unwrap());
     }
 
@@ -1290,11 +1311,11 @@ mod tests {
         };
         let confirmed = api::Allocation {
             record: Some(payment(Vec::new()).reference()),
-            amount: "40".into(),
+            amount: Some(proto("40", "EUR")),
         };
         let split = api::Allocation {
             record: Some(first.reference()),
-            amount: "40".into(),
+            amount: Some(proto("40", "EUR")),
         };
         let follows = |index: &CandidateIndex| {
             let linked = linked_invoices(index, &binding(), std::slice::from_ref(&confirmed), "EUR").unwrap();
@@ -1316,7 +1337,7 @@ mod tests {
         let paying = payment(vec![key().link()]);
         let confirmed = api::Allocation {
             record: Some(paying.reference()),
-            amount: "40".into(),
+            amount: Some(proto("40", "EUR")),
         };
         let linked = |allocated| {
             let index = CandidateIndex {

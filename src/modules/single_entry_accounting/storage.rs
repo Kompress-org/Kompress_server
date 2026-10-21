@@ -62,7 +62,7 @@ pub(super) fn amount(row: &PgRow, name: &str) -> Result<Decimal, Status> {
 }
 
 /// The money amount in `name`, padded to `currency`'s decimals.
-fn money_field(row: &PgRow, name: &str, currency: &str) -> Result<String, Status> {
+pub(super) fn money_field(row: &PgRow, name: &str, currency: &str) -> Result<String, Status> {
     money_from_decimal(amount(row, name)?, currency)
         .map(|money| money_text(&money))
         .map_err(crate::error::internal)

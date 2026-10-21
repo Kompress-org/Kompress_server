@@ -9,7 +9,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::{bindings, matching, model, storage};
-use crate::column_types::money::{IsoMoney, format_decimal, money_text};
+use crate::column_types::money::{IsoMoney, money_text, money_to_proto};
 
 pub(super) async fn run(
     connection: &mut PgConnection,
@@ -65,15 +65,11 @@ pub(super) async fn run(
             "server-3340b2f5aa71",
         ));
     }
-    let mut fingerprint = binding.encode_to_vec();
-    for record in &ledger {
-        fingerprint.extend(record.reference().encode_to_vec());
-        fingerprint.extend(format_decimal(record.amount.amount()).as_bytes());
-        fingerprint.extend(record.date.as_bytes());
-    }
+    let mut fingerprint = ledger_fingerprint(&binding, &ledger);
     let rows = sqlx::query("SELECT id, statement, issues FROM bank_statements WHERE schema_id = $1 AND binding_id = $2 AND from_date >= $3 AND to_date <= $4 ORDER BY from_date, to_date, id")
         .bind(schema).bind(model::id(&binding.id)?).bind(start.to_sqlx()).bind(end.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
-    let opening = amounts::money(&binding.ledger_opening_balance, &binding.currency)?;
+    let opening =
+        amounts::read_money_proto_in(binding.ledger_opening_balance.as_ref(), &binding.currency)?;
     let closing = amounts::sum(
         &binding.currency,
         std::iter::once(opening).chain(ledger.iter().map(|record| record.amount)),
@@ -246,7 +242,7 @@ pub(super) async fn run(
                         crate::i18n::status(tonic::Code::DataLoss, "server-ae0f8bb7b39b")
                     })?;
                     let key = model::RecordKey::parse(reference)?;
-                    let amount = amounts::money(&allocation.amount, &binding.currency)?;
+                    let amount = amounts::read_money_proto_in(allocation.amount.as_ref(), &binding.currency)?;
                     let zero = amounts::zero(&binding.currency)?;
                     let current = statement_ledger.entry(key).or_insert(zero);
                     *current = amounts::add(*current, amount)?;
@@ -353,4 +349,53 @@ pub(super) async fn run(
     )
     .await?;
     Ok(report)
+}
+
+/// The binding and ledger part of a run's source fingerprint. Money goes in
+/// only as `money_to_proto`, never as hand-made text, so equal amounts hash
+/// alike however many decimals they were stored with: `10.5` and `10.50` EUR
+/// give the same fingerprint. The test below guards this.
+fn ledger_fingerprint(binding: &api::Binding, ledger: &[bindings::Record]) -> Vec<u8> {
+    let mut fingerprint = binding.encode_to_vec();
+    for record in ledger {
+        fingerprint.extend(record.reference().encode_to_vec());
+        fingerprint.extend(money_to_proto(&record.amount).encode_to_vec());
+        fingerprint.extend(record.date.as_bytes());
+    }
+    fingerprint
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(amount: &str) -> bindings::Record {
+        bindings::Record {
+            key: model::RecordKey {
+                kind: api::SourceKind::Ledger,
+                table_id: 1,
+                row_id: 2,
+            },
+            revision: 3,
+            amount: amounts::money(amount, "EUR").unwrap(),
+            date: "2026-09-01".into(),
+            payment_reference: String::new(),
+            counterparty: String::new(),
+            links: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn equal_amounts_give_the_same_ledger_fingerprint() {
+        let binding = api::Binding {
+            ledger_opening_balance: Some(money_to_proto(&amounts::money("100", "EUR").unwrap())),
+            currency: "EUR".into(),
+            ..Default::default()
+        };
+        let fingerprint = ledger_fingerprint(&binding, &[record("10.5")]);
+        for amount in ["10.50", "10.500"] {
+            assert_eq!(fingerprint, ledger_fingerprint(&binding, &[record(amount)]));
+        }
+        assert_ne!(fingerprint, ledger_fingerprint(&binding, &[record("10.51")]));
+    }
 }

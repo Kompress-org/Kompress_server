@@ -688,7 +688,7 @@ async fn post_table_data_attempt(
     for projection in &projection_writes {
         string_data_for_scripts.insert(
             projection.output_physical_name.clone(),
-            projection.value.clone().unwrap_or_default(),
+            projection.text.clone().unwrap_or_default(),
         );
     }
     if let Some(idempotency) = &idempotency {

@@ -53,6 +53,8 @@ pub(crate) async fn source_revisions(
 
 pub(crate) enum SourceFieldKind {
     Text,
+    /// A MONEY column in this currency, read as padded money text.
+    Money(String),
     Date,
     Instant,
 }
@@ -74,13 +76,14 @@ pub(crate) async fn read_source_record(
     fields: &[(String, SourceFieldKind)],
 ) -> Result<SourceRecord, tonic::Status> {
     use crate::catalog::shared::table_source::{self, quote};
+    use crate::column_types::{column_text::column_text, temporal::InstantText};
     use sqlx::Row;
     let source = table_source::load(&mut *connection, table).await?;
     let mut select = vec!["row_revision".to_owned(), "deleted".to_owned()];
     for (physical, kind) in fields {
         let name = quote(physical);
         select.push(match kind {
-            SourceFieldKind::Date | SourceFieldKind::Instant => name,
+            SourceFieldKind::Date | SourceFieldKind::Instant | SourceFieldKind::Money(_) => name,
             SourceFieldKind::Text => format!("{name}::TEXT AS {name}"),
         });
     }
@@ -113,6 +116,16 @@ pub(crate) async fn read_source_record(
             SourceFieldKind::Text => row
                 .try_get::<Option<String>, _>(physical.as_str())
                 .map(|value| value.map(SourceFieldValue::Text)),
+            SourceFieldKind::Money(currency) => Ok(Some(column_text(
+                &row,
+                physical,
+                physical,
+                Some("money"),
+                Some(currency.as_str()),
+                InstantText::Canonical,
+            )?)
+            .filter(|text| !text.is_empty())
+            .map(SourceFieldValue::Text)),
         }
         .map_err(crate::error::internal)?;
         values.insert(physical.clone(), value);

@@ -8,6 +8,21 @@ pub fn read_money_proto(value: Option<&common::proto::komp_ac::common::Money>) -
         .map_err(Status::invalid_argument)
 }
 
+/// Parses a required protobuf money value that must be in `currency`.
+pub fn read_money_proto_in(
+    value: Option<&common::proto::komp_ac::common::Money>,
+    currency: &str,
+) -> Result<IsoMoney, Status> {
+    let money = read_money_proto(value)?;
+    if money.currency().iso_alpha_code != currency {
+        return Err(Status::invalid_argument(format!(
+            "Money is in {}, but {currency} is expected",
+            money.currency().iso_alpha_code
+        )));
+    }
+    Ok(money)
+}
+
 pub fn read_optional_money_proto(value: Option<&common::proto::komp_ac::common::Money>) -> Result<Option<IsoMoney>, Status> {
     optional_money_from_proto(value).map_err(Status::invalid_argument)
 }

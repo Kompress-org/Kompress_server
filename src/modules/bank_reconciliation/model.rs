@@ -1,4 +1,4 @@
-use crate::column_types::money::{IsoMoney, money, subtract, sum};
+use crate::column_types::money::{IsoMoney, read_money_proto_in, subtract, sum};
 use common::proto::komp_ac::bank_reconciliation as api;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
@@ -182,7 +182,7 @@ pub(super) fn allocation_total(
         currency,
         allocations
             .iter()
-            .map(|allocation| money(&allocation.amount, currency))
+            .map(|allocation| read_money_proto_in(allocation.amount.as_ref(), currency))
             .collect::<Result<Vec<_>, _>>()?,
     )
 }
@@ -255,6 +255,7 @@ impl Coverage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::column_types::money::money;
 
     #[test]
     fn arithmetic_and_allocation_limits_reject_different_currencies() {

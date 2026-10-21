@@ -5,8 +5,8 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::model;
-use crate::column_types::money::format_decimal;
-use crate::column_types::stored_decimal;
+use crate::column_types::money::money_to_proto;
+use crate::column_types::stored_money::read_money;
 
 #[derive(Clone, Copy)]
 pub(super) enum AuditAction {
@@ -104,6 +104,18 @@ pub(super) async fn binding(
         })
     })
     .collect::<Result<_, Status>>()?;
+    let currency = row
+        .try_get::<Option<String>, _>("currency")
+        .map_err(crate::error::internal)?;
+    // The balance is money in the account's currency, so it exists only once
+    // that currency is recorded. A binding read back in the middle of its first
+    // save has no recorded account yet and therefore no balance; it is never a
+    // bare number.
+    let ledger_opening_balance = currency
+        .as_deref()
+        .map(|currency| read_money(&row, "ledger_opening_balance", currency))
+        .transpose()?
+        .map(|money| money_to_proto(&money));
     Ok(api::Binding {
         id: id.to_string(),
         revision: required(&row, "row_revision")?,
@@ -118,19 +130,13 @@ pub(super) async fn binding(
             .map_err(crate::error::internal)?
             .to_jiff()
             .to_string(),
-        ledger_opening_balance: format_decimal(
-            &stored_decimal::read(&row, "ledger_opening_balance")
-                .map_err(crate::error::internal)?,
-        ),
+        ledger_opening_balance,
         // Recorded from the account row when the binding is written.
         iban: row
             .try_get::<Option<String>, _>("iban")
             .map_err(crate::error::internal)?
             .unwrap_or_default(),
-        currency: row
-            .try_get::<Option<String>, _>("currency")
-            .map_err(crate::error::internal)?
-            .unwrap_or_default(),
+        currency: currency.unwrap_or_default(),
         bank: model::bank_code(&text(&row, "bank")?)? as i32,
         account_link_column_id: optional(&row, "account_link_column_id")?,
     })

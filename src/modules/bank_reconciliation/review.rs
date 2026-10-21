@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::matching::Linked;
 use super::model::RecordKey;
 use super::{bindings, matching, model, reconciliation, storage};
-use crate::column_types::money::{IsoMoney, money_text};
+use crate::column_types::money::{IsoMoney, money_to_proto};
 
 fn state(entry: &api::Entry, kind: api::SourceKind) -> Result<api::EntryState, Status> {
     let value = match kind {
@@ -31,7 +31,7 @@ fn state(entry: &api::Entry, kind: api::SourceKind) -> Result<api::EntryState, S
 fn allocation(candidate: &api::Candidate, amount: IsoMoney) -> api::Allocation {
     api::Allocation {
         record: candidate.record.clone(),
-        amount: money_text(&amount),
+        amount: Some(money_to_proto(&amount)),
     }
 }
 
@@ -54,7 +54,8 @@ fn propose(
         .collect();
     if references.len() == 1 {
         let candidate = references[0];
-        let available = amounts::money(&candidate.remaining_amount, currency)?;
+        let available =
+            amounts::read_money_proto_in(candidate.remaining_amount.as_ref(), currency)?;
         let certain = kind != api::SourceKind::Invoice
             && available.eq(&remaining).map_err(crate::error::money)?
             && has(candidate, api::MatchEvidence::Date);
@@ -68,7 +69,9 @@ fn propose(
     if references.len() > 1 && references.len() <= 100 {
         let amounts = references
             .iter()
-            .map(|candidate| amounts::money(&candidate.remaining_amount, currency))
+            .map(|candidate| {
+                amounts::read_money_proto_in(candidate.remaining_amount.as_ref(), currency)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         if amounts::sum(currency, amounts.iter().copied())?
             .eq(&remaining)
@@ -85,7 +88,8 @@ fn propose(
         }
     }
     if candidates.len() == 1 {
-        let available = amounts::money(&candidates[0].remaining_amount, currency)?;
+        let available =
+            amounts::read_money_proto_in(candidates[0].remaining_amount.as_ref(), currency)?;
         let amount = if remaining.lte(&available).map_err(crate::error::money)? {
             remaining
         } else {
@@ -133,12 +137,14 @@ fn groups(
         let mut group = api::ReviewGroup {
             kind: kind as i32,
             state: current as i32,
-            remaining_amount: money_text(&remaining),
+            remaining_amount: Some(money_to_proto(&remaining)),
             proposed_purpose: api::MatchPurpose::Allocation as i32,
             ..Default::default()
         };
         if current == api::EntryState::Matched {
-            group.remaining_amount = "0".into();
+            group.remaining_amount = Some(money_to_proto(&amounts::zero(
+                entry_money.currency().iso_alpha_code,
+            )?));
         }
         if matches!(
             current,
@@ -166,7 +172,7 @@ fn groups(
                     group.candidates = linked
                         .iter()
                         .map(|linked| {
-                            let amount = money_text(&linked.amount);
+                            let amount = Some(money_to_proto(&linked.amount));
                             api::Candidate {
                                 record: Some(linked.invoice.reference()),
                                 amount: amount.clone(),
@@ -213,7 +219,7 @@ fn groups(
                             .zip(&amounts)
                             .map(|(record, amount)| api::Allocation {
                                 record: Some(record.reference()),
-                                amount: money_text(&amount),
+                                amount: Some(money_to_proto(amount)),
                             })
                             .collect();
                         group.candidates = linked
@@ -222,8 +228,8 @@ fn groups(
                             .map(|(record, amount)| {
                                 Ok(api::Candidate {
                                     record: Some(record.reference()),
-                                    amount: money_text(&record.amount.abs()),
-                                    remaining_amount: money_text(&amount),
+                                    amount: Some(money_to_proto(&record.amount.abs())),
+                                    remaining_amount: Some(money_to_proto(amount)),
                                     reference: record.payment_reference.clone(),
                                     counterparty: record.counterparty.clone(),
                                     date: record.date.clone(),
@@ -547,7 +553,7 @@ mod tests {
             codes.push(api::MatchEvidence::Reference as i32);
         }
         api::Candidate {
-            remaining_amount: amount.into(),
+            remaining_amount: Some(money_to_proto(&amounts::money(amount, "EUR").unwrap())),
             evidence_codes: codes,
             record: Some(api::RecordReference {
                 kind: api::SourceKind::Invoice as i32,
@@ -663,7 +669,7 @@ mod tests {
             &binding,
             &[api::Allocation {
                 record: Some(payment.reference(3)),
-                amount: "40".into(),
+                amount: Some(money_to_proto(&amounts::money("40", "EUR").unwrap())),
             }],
             "EUR",
         )
@@ -672,7 +678,10 @@ mod tests {
         .map(Linked::allocation)
         .collect();
         assert_eq!(allocations[0].record, Some(invoice.reference(3)));
-        assert_eq!(allocations[0].amount, "40");
+        assert_eq!(
+            amounts::read_money_proto(allocations[0].amount.as_ref()).unwrap(),
+            amounts::money("40", "EUR").unwrap()
+        );
         index
             .consume(
                 &api::Entry {
