@@ -10,7 +10,7 @@ use common::proto::komp_ac::analytics::{
     AnalyticsTable, AnalyticsTableLink, AnalyticsValue, ExecuteAnalyticsQueryRequest,
     GetAnalyticsCatalogRequest, GetAnalyticsCatalogResponse,
 };
-use common::iso_money::{format_decimal, money_from_decimal, money_to_proto};
+use common::iso_money::{IsoMoney, format_decimal, money_to_proto};
 use datafusion::arrow::array::{
     Array, BinaryArray, BooleanArray, Decimal128Array, Decimal256Array,
     Int8Array, Int16Array, Int32Array, Int64Array, LargeBinaryArray,
@@ -21,6 +21,7 @@ use datafusion::arrow::util::display::array_value_to_string;
 use prost::Message;
 use prost_types::NullValue;
 use rust_decimal::Decimal;
+use rusty_money::iso;
 use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -160,7 +161,7 @@ fn catalog_table(table: &AnalyticsTableMetadata) -> AnalyticsTable {
         field_type: column.field_type.clone(),
         is_system: false,
         rounding: column.rounding.into(),
-        currency: column.currency.clone().unwrap_or_default(),
+        currency: currency_code(column.currency),
     }));
     columns.push(system_column("created_at", "timestamptz"));
 
@@ -203,8 +204,13 @@ pub(crate) async fn stream_query(
         .map(|column| AnalyticsResultColumn {
             name: column.name.clone(),
             data_type: column.data_type.clone(),
-            currency: column.currency.clone().unwrap_or_default(),
+            currency: currency_code(column.currency),
         })
+        .collect::<Vec<_>>();
+    let currencies = prepared
+        .columns()
+        .iter()
+        .map(|column| column.currency)
         .collect::<Vec<_>>();
     let mut sent_columns = false;
     let mut row_count = 0usize;
@@ -224,9 +230,8 @@ pub(crate) async fn stream_query(
         let mut rows_bytes = 0usize;
         for row_index in 0..rows_to_send {
             let mut values = Vec::with_capacity(batch.num_columns());
-            for (array, column) in batch.columns().iter().zip(&columns) {
-                let currency = Some(column.currency.as_str()).filter(|code| !code.is_empty());
-                match analytics_value(array.as_ref(), row_index, currency) {
+            for (array, currency) in batch.columns().iter().zip(&currencies) {
+                match analytics_value(array.as_ref(), row_index, *currency) {
                     Ok(value) => values.push(value),
                     Err(status) => {
                         let _ = sender.send(Err(status)).await;
@@ -329,7 +334,7 @@ async fn send_data_batch(
 fn analytics_value(
     array: &dyn Array,
     row: usize,
-    currency: Option<&str>,
+    currency: Option<&'static iso::Currency>,
 ) -> Result<AnalyticsValue, Status> {
     if array.is_null(row) {
         return Ok(AnalyticsValue {
@@ -371,14 +376,23 @@ fn analytics_value(
     Ok(AnalyticsValue { kind: Some(kind) })
 }
 
-fn decimal_kind(value: i128, scale: i8, currency: Option<&str>) -> Result<Kind, Status> {
+fn decimal_kind(
+    value: i128,
+    scale: i8,
+    currency: Option<&'static iso::Currency>,
+) -> Result<Kind, Status> {
     let amount = arrow_decimal(value, scale)?;
     Ok(match currency {
-        Some(currency) => Kind::MoneyValue(money_to_proto(
-            &money_from_decimal(amount, currency).map_err(crate::error::internal)?,
-        )),
+        Some(currency) => {
+            Kind::MoneyValue(money_to_proto(&IsoMoney::from_decimal(amount, currency)))
+        }
         None => Kind::StringValue(format_decimal(&amount)),
     })
+}
+
+/// A currency as the wire spells it: its ISO code, or empty for no currency.
+fn currency_code(currency: Option<&'static iso::Currency>) -> String {
+    currency.map_or_else(String::new, |currency| currency.iso_alpha_code.to_string())
 }
 
 /// An Arrow decimal without the zeros Arrow pads to its column's scale:
@@ -438,6 +452,7 @@ mod tests {
     };
     use crate::analytics::error::AnalyticsError;
     use datafusion::arrow::array::{ArrayRef, Decimal128Array, Int64Array, StringArray};
+    use rusty_money::iso;
     use std::collections::HashMap;
     use std::sync::Arc;
     use tonic::Code;
@@ -474,6 +489,34 @@ mod tests {
         );
         assert_eq!(table.links[0].source_column, "customer");
         assert!(!table.columns.iter().any(|column| column.name == "1"));
+    }
+
+    #[test]
+    fn catalog_spells_a_money_columns_currency_as_its_code() {
+        let table = catalog_table(&AnalyticsTableMetadata {
+            id: 1,
+            table_name: "invoice".to_string(),
+            physical_schema: "billing".to_string(),
+            source: None,
+            columns: vec![AnalyticsColumnMetadata {
+                physical_name: "1".to_string(),
+                display_name: "total".to_string(),
+                field_type: "money".to_string(),
+                rounding: common::money::MoneyRounding::None,
+                currency: Some(iso::EUR),
+                option_aliases: HashMap::new(),
+            }],
+            links: vec![],
+        });
+
+        assert_eq!(
+            table
+                .columns
+                .iter()
+                .map(|column| column.currency.as_str())
+                .collect::<Vec<_>>(),
+            ["", "EUR", ""]
+        );
     }
 
     #[test]
@@ -546,7 +589,7 @@ mod tests {
             .with_precision_and_scale(38, 20)
             .unwrap(),
         );
-        let money = |row| match analytics_value(amounts.as_ref(), row, Some("EUR"))
+        let money = |row| match analytics_value(amounts.as_ref(), row, Some(iso::EUR))
             .unwrap()
             .kind
         {

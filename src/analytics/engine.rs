@@ -17,6 +17,7 @@ use datafusion_table_providers::postgres::PostgresTableFactory;
 use datafusion_table_providers::sql::db_connection_pool::postgrespool::PostgresConnectionPool;
 use datafusion_table_providers::util::secrets::to_secret_map;
 use futures::StreamExt;
+use rusty_money::iso;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -58,7 +59,7 @@ pub struct AnalyticsEngine {
 pub struct ResultColumn {
     pub name: String,
     pub data_type: String,
-    pub currency: Option<String>,
+    pub currency: Option<&'static iso::Currency>,
 }
 
 /// A bounded, timeout-aware Arrow query result.
@@ -259,12 +260,14 @@ impl AnalyticsEngine {
             .schema()
             .fields()
             .iter()
-            .map(|field| ResultColumn {
-                name: field.name().clone(),
-                data_type: field.data_type().to_string(),
-                currency: super::money::currency_of(field).map(str::to_string),
+            .map(|field| {
+                Ok(ResultColumn {
+                    name: field.name().clone(),
+                    data_type: field.data_type().to_string(),
+                    currency: super::money::result_currency(field)?,
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, AnalyticsError>>()?;
         let dataframe = dataframe
             .limit(0, Some(max_rows.saturating_add(1)))
             .map_err(map_query_error)?;
@@ -493,7 +496,7 @@ fn alias_view(
         };
         // Money carries its currency as a field label; see `analytics::money`.
         let public = if column.field_type.eq_ignore_ascii_case("money") {
-            let currency = column.currency.as_deref().ok_or_else(|| {
+            let currency = column.currency.ok_or_else(|| {
                 AnalyticsError::Internal(format!(
                     "MONEY column '{}' of '{}' is missing its currency",
                     column.display_name, table.table_name

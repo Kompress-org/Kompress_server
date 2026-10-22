@@ -1,6 +1,7 @@
 use crate::analytics::error::AnalyticsError;
 use crate::table_definition::operations::post_table_definition::validate_exact_identifier;
-use common::money::MoneyRounding;
+use common::money::{MoneyRounding, require_iso_currency_code};
+use rusty_money::iso;
 use sqlx::PgPool;
 use std::collections::HashMap;
 
@@ -10,7 +11,7 @@ pub struct AnalyticsColumnMetadata {
     pub display_name: String,
     pub field_type: String,
     pub rounding: MoneyRounding,
-    pub currency: Option<String>,
+    pub currency: Option<&'static iso::Currency>,
     pub(crate) option_aliases: HashMap<String, String>,
 }
 
@@ -165,6 +166,14 @@ pub async fn load_profile_catalog(
             .insert(value, alias);
     }
     for row in column_rows {
+        let currency = row
+            .currency
+            .as_deref()
+            .map(require_iso_currency_code)
+            .transpose()
+            .map_err(|error| {
+                AnalyticsError::Internal(format!("Column '{}': {error}", row.display_name))
+            })?;
         columns_by_table
             .entry(row.table_definition_id)
             .or_default()
@@ -173,7 +182,7 @@ pub async fn load_profile_catalog(
                 display_name: row.display_name,
                 field_type: row.field_type,
                 rounding: row.rounding,
-                currency: row.currency,
+                currency,
                 option_aliases: option_aliases_by_column.remove(&row.id).unwrap_or_default(),
             });
     }

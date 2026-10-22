@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use common::iso_money::require_iso_currency_code;
 use datafusion::arrow::datatypes::{DataType, Field, FieldRef};
 use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::common::{Result, ScalarValue};
@@ -28,6 +29,7 @@ use datafusion::logical_expr::{
     LogicalPlan, Operator, ReversedUDAF, SetMonotonicity, Signature, StatisticsArgs,
 };
 use datafusion::prelude::SessionContext;
+use rusty_money::iso;
 
 use crate::analytics::error::AnalyticsError;
 
@@ -50,8 +52,18 @@ pub(crate) fn currency_of(field: &Field) -> Option<&str> {
     field.metadata().get(CURRENCY).map(String::as_str)
 }
 
-pub(crate) fn currency_label(currency: &str) -> HashMap<String, String> {
-    HashMap::from([(CURRENCY.to_string(), currency.to_string())])
+/// The currency of a result column, parsed once before any row is sent. Only
+/// [`currency_label`] writes the label, so an unknown code is a server bug.
+pub(crate) fn result_currency(
+    field: &Field,
+) -> Result<Option<&'static iso::Currency>, AnalyticsError> {
+    currency_of(field)
+        .map(|code| require_iso_currency_code(code).map_err(AnalyticsError::Internal))
+        .transpose()
+}
+
+pub(crate) fn currency_label(currency: &iso::Currency) -> HashMap<String, String> {
+    HashMap::from([(CURRENCY.to_string(), currency.iso_alpha_code.to_string())])
 }
 
 /// Replaces the built-in `SUM`, `MIN` and `MAX` with versions that keep the
@@ -264,8 +276,8 @@ impl AggregateUDFImpl for KeepsCurrency {
 #[cfg(test)]
 mod tests {
     use super::{
-        currency_label, currency_of, register_currency_keeping_aggregates,
-        reject_mixed_currency_unions,
+        CURRENCY, currency_label, currency_of, register_currency_keeping_aggregates,
+        reject_mixed_currency_unions, result_currency,
     };
     use crate::analytics::error::AnalyticsError;
     use datafusion::arrow::array::{ArrayRef, Decimal128Array, Int64Array, StringArray};
@@ -274,11 +286,13 @@ mod tests {
     use datafusion::arrow::util::display::array_value_to_string;
     use datafusion::datasource::MemTable;
     use datafusion::prelude::SessionContext;
+    use rusty_money::iso;
+    use std::collections::HashMap;
     use std::sync::Arc;
 
     /// Rows `10.50`, `20.75` and `0.50`, once as `amount` in `currency` and
     /// once as `plain` numbers.
-    fn money_table(currency: &str) -> Arc<MemTable> {
+    fn money_table(currency: &iso::Currency) -> Arc<MemTable> {
         let decimal = |name: &str| Field::new(name, DataType::Decimal128(10, 2), true);
         let schema = Arc::new(Schema::new(vec![
             Field::new("id", DataType::Int64, false),
@@ -309,8 +323,8 @@ mod tests {
     fn context() -> SessionContext {
         let context = SessionContext::new();
         register_currency_keeping_aggregates(&context).unwrap();
-        context.register_table("eur", money_table("EUR")).unwrap();
-        context.register_table("usd", money_table("USD")).unwrap();
+        context.register_table("eur", money_table(iso::EUR)).unwrap();
+        context.register_table("usd", money_table(iso::USD)).unwrap();
         context
     }
 
@@ -354,7 +368,7 @@ mod tests {
     fn a_decimal_field_carries_its_currency_as_a_label() {
         let field = Field::new("amount", DataType::Decimal128(10, 2), true);
         assert_eq!(currency_of(&field), None);
-        let labelled = field.with_metadata(currency_label("EUR"));
+        let labelled = field.with_metadata(currency_label(iso::EUR));
         assert_eq!(currency_of(&labelled), Some("EUR"));
         assert_eq!(
             currency_of(&labelled.clone().with_data_type(DataType::Decimal256(40, 2))),
@@ -363,6 +377,21 @@ mod tests {
         for plain in [DataType::Int64, DataType::Float64, DataType::Utf8] {
             assert_eq!(currency_of(&labelled.clone().with_data_type(plain)), None);
         }
+    }
+
+    #[test]
+    fn a_result_column_parses_its_label_into_a_currency() {
+        let field = Field::new("amount", DataType::Decimal128(10, 2), true);
+        assert_eq!(result_currency(&field).unwrap(), None);
+        assert_eq!(
+            result_currency(&field.clone().with_metadata(currency_label(iso::EUR))).unwrap(),
+            Some(iso::EUR)
+        );
+        let unknown = HashMap::from([(CURRENCY.to_string(), "EURO".to_string())]);
+        assert!(matches!(
+            result_currency(&field.with_metadata(unknown)),
+            Err(AnalyticsError::Internal(_))
+        ));
     }
 
     #[tokio::test]
