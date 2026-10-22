@@ -714,8 +714,14 @@ fn infer_money_expression_type(
 ) -> Result<ScriptValueType, String> {
     match expression {
         ExprKind::Atom(atom) => {
-            if let Some(_literal) = expression.to_string_literal() {
-                return Ok(ScriptValueType::Decimal);
+            if let Some(literal) = expression.to_string_literal() {
+                return Ok(if literal.is_empty() {
+                    ScriptValueType::Unknown
+                } else if literal.parse::<rust_decimal::Decimal>().is_ok() {
+                    ScriptValueType::Decimal
+                } else {
+                    ScriptValueType::Other
+                });
             }
             let text = atom.to_string();
             if matches!(text.as_str(), "#true" | "#t" | "#false" | "#f") {
@@ -1125,8 +1131,10 @@ pub(crate) async fn validate_money_expression(
                             )
                         })?,
                 ))
-            } else if column.field_type.is_decimal() {
-                ScriptValueType::Money(None)
+            } else if column.field_type.is_numeric() {
+                ScriptValueType::Decimal
+            } else if column.field_type == FieldType::Boolean {
+                ScriptValueType::Boolean
             } else {
                 ScriptValueType::Other
             };
@@ -1150,20 +1158,18 @@ pub(crate) async fn validate_money_expression(
         .map(|expression| infer_money_expression_type(expression, &column_types))
         .transpose()
         .map_err(Status::invalid_argument)?
-        .unwrap_or(ScriptValueType::Other);
+        .unwrap_or(ScriptValueType::Unknown);
 
-    if target_type.is_decimal()
-        && !crate::table_definition::models::column_semantics(target_type, None).read_only
-    {
-        return if matches!(result_type, ScriptValueType::Money(_)) {
-            Ok(())
-        } else {
-            Err(crate::i18n::status(
-                tonic::Code::InvalidArgument,
-                "server-f36c06d3ef3c",
-            ))
-        };
-    }
+    check_result_type(target_type, target_currency, result_type)
+}
+
+/// Whether a script's result fits its target column. A result whose type
+/// cannot be told from the script is left to the row write.
+fn check_result_type(
+    target_type: &FieldType,
+    target_currency: Option<&str>,
+    result_type: ScriptValueType,
+) -> Result<(), Status> {
     if target_type.is_money() {
         let expected_currency = target_currency.ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-1b89171a7198")
@@ -1188,6 +1194,20 @@ pub(crate) async fn validate_money_expression(
         Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-58b70d15fc48",
+        ))
+    } else if target_type.is_numeric()
+        && matches!(result_type, ScriptValueType::Boolean | ScriptValueType::Other)
+    {
+        Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-script-number-target",
+        ))
+    } else if *target_type == FieldType::Boolean
+        && matches!(result_type, ScriptValueType::Decimal | ScriptValueType::Other)
+    {
+        Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-script-boolean-target",
         ))
     } else {
         Ok(())
@@ -1398,5 +1418,69 @@ mod tests {
         let unsafe_math =
             SteelParser::parse(r#"(+ (steel_get_column "transfer" "13") "2")"#).unwrap();
         assert!(infer_money_expression_type(&unsafe_math[0], &columns).is_err());
+    }
+
+    fn result_type(script: &str, columns: &HashMap<(String, String), ScriptValueType>) -> ScriptValueType {
+        let expressions = SteelParser::parse(script).unwrap();
+        infer_money_expression_type(&expressions[0], columns).unwrap()
+    }
+
+    #[test]
+    fn numeric_columns_take_part_in_ordinary_arithmetic() {
+        let columns = HashMap::from([(
+            ("invoice".to_string(), "price".to_string()),
+            ScriptValueType::Decimal,
+        )]);
+
+        let doubled = result_type(r#"(* (steel_get_column "invoice" "price") 2)"#, &columns);
+        assert_eq!(doubled, ScriptValueType::Decimal);
+        assert!(check_result_type(&FieldType::Numeric, None, doubled).is_ok());
+    }
+
+    #[test]
+    fn number_targets_accept_plain_arithmetic() {
+        let sum = result_type("(+ 1 2)", &HashMap::new());
+        assert!(check_result_type(&FieldType::Numeric, None, sum.clone()).is_ok());
+        assert!(check_result_type(&FieldType::Int, None, sum).is_ok());
+    }
+
+    #[test]
+    fn money_targets_check_the_currency() {
+        let usd = ScriptValueType::Money(Some("USD".to_string()));
+        assert!(check_result_type(&FieldType::Money, Some("EUR"), usd).is_err());
+        let eur = ScriptValueType::Money(Some("EUR".to_string()));
+        assert!(check_result_type(&FieldType::Money, Some("EUR"), eur).is_ok());
+    }
+
+    #[test]
+    fn number_targets_reject_text_and_yes_no_results() {
+        let columns = HashMap::from([(
+            ("invoice".to_string(), "note".to_string()),
+            ScriptValueType::Other,
+        )]);
+
+        for script in [r#""hello""#, "#true", r#"(steel_get_column "invoice" "note")"#] {
+            let result = result_type(script, &columns);
+            assert!(check_result_type(&FieldType::Numeric, None, result).is_err(), "{script}");
+        }
+    }
+
+    #[test]
+    fn yes_no_targets_reject_numbers_and_text() {
+        for script in ["(+ 1 2)", r#""hello""#] {
+            let result = result_type(script, &HashMap::new());
+            assert!(check_result_type(&FieldType::Boolean, None, result).is_err(), "{script}");
+        }
+        let yes = result_type("#true", &HashMap::new());
+        assert!(check_result_type(&FieldType::Boolean, None, yes).is_ok());
+    }
+
+    #[test]
+    fn string_literals_are_typed_by_what_they_hold() {
+        let columns = HashMap::new();
+        assert_eq!(result_type(r#""1.5""#, &columns), ScriptValueType::Decimal);
+        assert_eq!(result_type(r#""hello""#, &columns), ScriptValueType::Other);
+        assert_eq!(result_type(r#""""#, &columns), ScriptValueType::Unknown);
+        assert!(check_result_type(&FieldType::Numeric, None, ScriptValueType::Unknown).is_ok());
     }
 }
