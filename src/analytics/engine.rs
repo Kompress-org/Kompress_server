@@ -262,16 +262,7 @@ impl AnalyticsEngine {
             .map(|field| ResultColumn {
                 name: field.name().clone(),
                 data_type: field.data_type().to_string(),
-                // A money column cast to another type is no longer an amount.
-                currency: super::money::currency_of(field)
-                    .filter(|_| {
-                        matches!(
-                            field.data_type(),
-                            datafusion::arrow::datatypes::DataType::Decimal128(_, _)
-                                | datafusion::arrow::datatypes::DataType::Decimal256(_, _)
-                        )
-                    })
-                    .map(str::to_string),
+                currency: super::money::currency_of(field).map(str::to_string),
             })
             .collect();
         let dataframe = dataframe

@@ -12,8 +12,8 @@ use common::proto::komp_ac::analytics::{
 };
 use common::iso_money::{format_decimal, money_from_decimal, money_to_proto};
 use datafusion::arrow::array::{
-    Array, BinaryArray, BooleanArray, Decimal128Array, Decimal256Array, Float32Array,
-    Float64Array, Int8Array, Int16Array, Int32Array, Int64Array, LargeBinaryArray,
+    Array, BinaryArray, BooleanArray, Decimal128Array, Decimal256Array,
+    Int8Array, Int16Array, Int32Array, Int64Array, LargeBinaryArray,
     LargeStringArray, StringArray, UInt8Array, UInt16Array, UInt32Array, UInt64Array,
 };
 use datafusion::arrow::datatypes::DataType;
@@ -347,8 +347,9 @@ fn analytics_value(
         DataType::UInt16 => Kind::Uint64Value(typed::<UInt16Array>(array)?.value(row) as u64),
         DataType::UInt32 => Kind::Uint64Value(typed::<UInt32Array>(array)?.value(row) as u64),
         DataType::UInt64 => Kind::Uint64Value(typed::<UInt64Array>(array)?.value(row)),
-        DataType::Float32 => Kind::DoubleValue(typed::<Float32Array>(array)?.value(row) as f64),
-        DataType::Float64 => Kind::DoubleValue(typed::<Float64Array>(array)?.value(row)),
+        DataType::Float32 | DataType::Float64 => {
+            return Err(Status::invalid_argument("Floating-point analytics results are unsupported"));
+        }
         DataType::Decimal128(_, scale) => {
             decimal_kind(typed::<Decimal128Array>(array)?.value(row), *scale, currency)?
         }
