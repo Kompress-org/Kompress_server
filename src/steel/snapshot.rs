@@ -239,7 +239,7 @@ pub async fn prepare_script_context(
                                 })?;
                             match read_optional_money(&money_row, &physical_column, currency)? {
                                 Some(money) => ScriptValue::Money(money),
-                                None => ScriptValue::Plain(String::new()),
+                                None => ScriptValue::Empty,
                             }
                         } else if let Some(temporal_type) = field_type
                             .as_ref()
@@ -267,12 +267,13 @@ pub async fn prepare_script_context(
                                         ],
                                     )
                                 })?;
-                            ScriptValue::Plain(read_temporal_text(
+                            let value = read_temporal_text(
                                 &row,
                                 "value",
                                 temporal_type,
                                 InstantText::Canonical,
-                            )?)
+                            )?;
+                            script_value(&value, field_type.as_ref(), None)?
                         } else {
                             let sql =
                                 dependency_column_sql(&source, &physical_column, true, false)?;
@@ -460,7 +461,7 @@ pub(crate) async fn aggregate_dependency_value(
             || column.is_none()
             || column.is_some_and(|column| row_data.contains_key(column)))
     {
-        return pending_current_row_aggregate_value(operation, column, row_data, money_currency);
+        return pending_current_row_aggregate_value(operation, column, row_data, money_currency, field_type);
     }
 
     let pending_link = if let Some(first) = path
@@ -530,7 +531,7 @@ pub(crate) async fn aggregate_dependency_value(
             })?;
         return match read_optional_money(&money_row, "value", currency_code)? {
             Some(money) => Ok(ScriptValue::Money(money)),
-            None => Ok(ScriptValue::Plain(String::new())),
+            None => Ok(ScriptValue::Empty),
         };
     }
     if let Some(temporal_type) = temporal_aggregate {
@@ -541,12 +542,13 @@ pub(crate) async fn aggregate_dependency_value(
             .map_err(|error| {
                 crate::error::internal(format!("Related aggregate failed: {}", error))
             })?;
-        return Ok(ScriptValue::Plain(read_temporal_text(
+        let value = read_temporal_text(
             &row,
             "value",
             temporal_type,
             InstantText::Canonical,
-        )?));
+        )?;
+        return script_value(&value, field_type, None);
     }
 
     let raw_value = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(sql))
@@ -555,22 +557,12 @@ pub(crate) async fn aggregate_dependency_value(
         .await
         .map_err(|error| crate::error::internal(format!("Related aggregate failed: {}", error)))?;
 
-    match operation {
-        AggregateOperation::Exists => Ok(ScriptValue::Plain(
-            (raw_value.as_deref().unwrap_or("0") != "0").to_string(),
-        )),
-        AggregateOperation::Sum
-        | AggregateOperation::Min
-        | AggregateOperation::Max
-        | AggregateOperation::Any
-        | AggregateOperation::All => Ok(ScriptValue::Plain(raw_value.unwrap_or_default())),
-        _ => raw_value.map(ScriptValue::Plain).ok_or_else(|| {
-            crate::error::internal(format!(
-                "Aggregate '{}' returned no value for table '{}'",
-                operation, target_table
-            ))
-        }),
+    if operation == AggregateOperation::Exists {
+        return Ok(ScriptValue::Boolean(raw_value.as_deref().unwrap_or("0") != "0"));
     }
+    common::steel::client_runtime::aggregate_script_value(
+        raw_value.as_deref().unwrap_or_default(), operation, field_type, currency,
+    ).map_err(Status::failed_precondition)
 }
 
 fn pending_current_row_aggregate_value(
@@ -578,12 +570,13 @@ fn pending_current_row_aggregate_value(
     column: Option<&str>,
     row_data: &PhysicalRow<String>,
     money_currency: Option<&str>,
+    field_type: Option<&FieldType>,
 ) -> Result<ScriptValue, Status> {
     if operation == AggregateOperation::CountRows {
-        return Ok(ScriptValue::Plain("1".to_string()));
+        return Ok(ScriptValue::Decimal(Decimal::ONE));
     }
     if operation == AggregateOperation::Exists {
-        return Ok(ScriptValue::Plain("true".to_string()));
+        return Ok(ScriptValue::Boolean(true));
     }
 
     let value = column
@@ -592,14 +585,14 @@ fn pending_current_row_aggregate_value(
         .map(String::as_str);
     match (operation, money_currency) {
         (AggregateOperation::Count | AggregateOperation::CountDistinct, _) => Ok(
-            ScriptValue::Plain(if value.is_some() { "1" } else { "0" }.to_string()),
+            ScriptValue::Decimal(if value.is_some() { Decimal::ONE } else { Decimal::ZERO }),
         ),
         (AggregateOperation::Sum, Some(currency_code)) => {
             money_aggregate_value(value.unwrap_or("0"), currency_code)
         }
         (AggregateOperation::Min | AggregateOperation::Max, Some(currency_code)) => match value {
             Some(value) => money_aggregate_value(value, currency_code),
-            None => Ok(ScriptValue::Plain(String::new())),
+            None => Ok(ScriptValue::Empty),
         },
         (
             AggregateOperation::Sum
@@ -608,7 +601,9 @@ fn pending_current_row_aggregate_value(
             | AggregateOperation::Any
             | AggregateOperation::All,
             _,
-        ) => Ok(ScriptValue::Plain(value.unwrap_or_default().to_string())),
+        ) => common::steel::client_runtime::aggregate_script_value(
+            value.unwrap_or_default(), operation, field_type, money_currency,
+        ).map_err(Status::failed_precondition),
         (operation, _) => Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-81cc0cd970c1",
@@ -627,8 +622,8 @@ fn empty_aggregate_value(
             | AggregateOperation::CountDistinct
             | AggregateOperation::CountRows,
             _,
-        ) => Ok(ScriptValue::Plain("0".to_string())),
-        (AggregateOperation::Exists, _) => Ok(ScriptValue::Plain("false".to_string())),
+        ) => Ok(ScriptValue::Decimal(Decimal::ZERO)),
+        (AggregateOperation::Exists, _) => Ok(ScriptValue::Boolean(false)),
         (AggregateOperation::Sum, Some(currency_code)) => money_aggregate_value("0", currency_code),
         (
             AggregateOperation::Sum
@@ -637,7 +632,7 @@ fn empty_aggregate_value(
             | AggregateOperation::Any
             | AggregateOperation::All,
             _,
-        ) => Ok(ScriptValue::Plain(String::new())),
+        ) => Ok(ScriptValue::Empty),
     }
 }
 
@@ -719,30 +714,8 @@ fn script_value(
     field_type: Option<&FieldType>,
     currency: Option<&str>,
 ) -> Result<ScriptValue, Status> {
-    if field_type.is_some_and(|field_type| field_type.is_money()) {
-        let currency = currency.ok_or_else(|| {
-            crate::i18n::status(tonic::Code::FailedPrecondition, "server-c8717a5eb368")
-        })?;
-        let amount = parse_decimal_exact(value).map_err(|_| {
-            crate::i18n::status_args(
-                tonic::Code::FailedPrecondition,
-                "server-template-5566ec861a4a",
-                &[("v0", format!("{}", value))],
-            )
-        })?;
-        return money_from_decimal(amount, currency)
-            .map(ScriptValue::Money)
-            .map_err(Status::failed_precondition);
-    }
-
-    if matches!(field_type, Some(FieldType::Boolean)) {
-        match value.to_ascii_lowercase().as_str() {
-            "true" | "t" | "1" | "yes" | "on" => return Ok(ScriptValue::Boolean(true)),
-            "false" | "f" | "0" | "no" | "off" => return Ok(ScriptValue::Boolean(false)),
-            _ => {}
-        }
-    }
-    Ok(ScriptValue::Plain(value.to_string()))
+    common::steel::client_runtime::script_value(value, field_type, currency)
+        .map_err(Status::failed_precondition)
 }
 
 fn is_prohibited_reference_type(field_type: &FieldType) -> bool {
@@ -854,7 +827,7 @@ mod tests {
         for raw in ["true", "false", "#true", "#false"] {
             assert!(matches!(
                 script_value(raw, Some(&FieldType::Text), None).unwrap(),
-                ScriptValue::Plain(value) if value == raw
+                ScriptValue::Text(value) if value == raw
             ));
         }
     }
@@ -983,38 +956,40 @@ mod tests {
         let row_data =
             PhysicalRow::from_storage(HashMap::from([("amount".to_string(), "12.50".to_string())]));
 
-        let ScriptValue::Plain(sum) = pending_current_row_aggregate_value(
+        let ScriptValue::Decimal(sum) = pending_current_row_aggregate_value(
             AggregateOperation::Sum,
             Some("amount"),
             &row_data,
             None,
+            Some(&FieldType::Numeric),
         )
         .expect("pending sum should use the current value") else {
             panic!("plain pending sum expected");
         };
-        let ScriptValue::Plain(count_rows) = pending_current_row_aggregate_value(
+        let ScriptValue::Decimal(count_rows) = pending_current_row_aggregate_value(
             AggregateOperation::CountRows,
             None,
             &row_data,
             None,
+            Some(&FieldType::Numeric),
         )
         .expect("pending row should count itself") else {
             panic!("plain row count expected");
         };
 
-        assert_eq!(sum, "12.50");
-        assert_eq!(count_rows, "1");
+        assert_eq!(sum, Decimal::new(1250, 2));
+        assert_eq!(count_rows, Decimal::ONE);
     }
 
     #[test]
     fn pending_unreachable_relationship_uses_empty_set_aggregates() {
-        let ScriptValue::Plain(count_rows) =
+        let ScriptValue::Decimal(count_rows) =
             empty_aggregate_value(AggregateOperation::CountRows, None)
                 .expect("an unreachable pending relationship should contain no rows")
         else {
             panic!("plain row count expected");
         };
-        let ScriptValue::Plain(exists) = empty_aggregate_value(AggregateOperation::Exists, None)
+        let ScriptValue::Boolean(exists) = empty_aggregate_value(AggregateOperation::Exists, None)
             .expect("an unreachable pending relationship should not exist")
         else {
             panic!("plain existence value expected");
@@ -1025,8 +1000,8 @@ mod tests {
             panic!("money sum expected");
         };
 
-        assert_eq!(count_rows, "0");
-        assert_eq!(exists, "false");
+        assert_eq!(count_rows, Decimal::ZERO);
+        assert!(!exists);
         assert_eq!(*sum.amount(), Decimal::ZERO);
         assert_eq!(sum.currency().iso_alpha_code, "EUR");
     }

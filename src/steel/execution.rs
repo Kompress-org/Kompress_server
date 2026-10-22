@@ -265,8 +265,11 @@ fn process_string_results(
                 *money.inner(),
                 target_money_rounding,
             ))
+        } else if let Ok(decimal) = common::steel::decimal::ScriptDecimal::from_steelval(&result) {
+            common::decimal::format_decimal(decimal.inner())
         } else {
             match result {
+                SteelVal::Void => String::new(),
                 SteelVal::StringV(value) => value.to_string(),
                 SteelVal::NumV(value) => {
                     return Err(ExecutionError::TypeConversionError(crate::i18n::text_args(
@@ -310,7 +313,10 @@ mod tests {
     fn single_string_result(results: Vec<SteelVal>) -> String {
         match results.as_slice() {
             [SteelVal::StringV(value)] => value.to_string(),
-            other => panic!("expected one string result, got {:?}", other),
+            [value] => common::decimal::format_decimal(
+                common::steel::decimal::ScriptDecimal::from_steelval(value).unwrap().inner(),
+            ),
+            other => panic!("expected one result, got {:?}", other),
         }
     }
 
@@ -320,8 +326,12 @@ mod tests {
             .into_iter()
             .map(|(column, value)| {
                 (
-                    ("test_table".to_string(), column),
-                    ScriptValue::Plain(value),
+                    ("test_table".to_string(), column.clone()),
+                    if matches!(column.as_str(), "left" | "right") {
+                        ScriptValue::Decimal(common::decimal::parse_decimal_exact(&value).unwrap())
+                    } else {
+                        ScriptValue::Text(value)
+                    },
                 )
             })
             .collect();
@@ -347,11 +357,27 @@ mod tests {
     fn decimal_math_runs_on_a_bare_engine() {
         let mut vm = get_fresh_engine().expect("engine should initialize");
         let result = vm
-            .compile_and_run_raw_program(r#"(decimal-add "1.5" "2.5")"#)
+            .compile_and_run_raw_program(
+                common::steel::decimal_transform::transform(r#"(decimal-add 1.5 2.5)"#)
+                    .unwrap(),
+            )
             .expect("decimal math should run with no request context");
         // The exact formatting isn't the point - the engine simply has the
         // math functions available without any per-request registration.
         assert_eq!(result.len(), 1);
+    }
+
+    #[test]
+    fn typed_decimal_results_write_canonical_text() {
+        use steel::rvals::IntoSteelVal;
+        let decimal = common::steel::decimal::ScriptDecimal::new(Decimal::new(350, 2));
+        let result = process_string_results(
+            vec![decimal.into_steelval().unwrap(), SteelVal::StringV("2".into()), SteelVal::BoolV(true)],
+            None,
+            common::proto::komp_ac::table_definition::MoneyRounding::None,
+            ScriptLedgerEffects::default(),
+        ).unwrap();
+        assert_eq!(result.into_strings_and_ledger_effects().0, vec!["3.50", "2", "true"]);
     }
 
     #[test]
@@ -373,7 +399,8 @@ mod tests {
         let mut vm = get_fresh_engine().expect("engine should initialize");
         let results = vm
             .compile_and_run_raw_program(
-                r#"(money-mul (money-add (money-new "EUR" "10") (money-new "EUR" "2.5")) "2")"#,
+                common::steel::decimal_transform::transform(r#"(money-mul (money-add (money-new "EUR" 10) (money-new "EUR" 2.5)) 2)"#)
+                    .unwrap(),
             )
             .expect("money math should execute");
 
@@ -386,15 +413,18 @@ mod tests {
         .unwrap() else {
             panic!("expected string values without quantity effects");
         };
-        assert_eq!(values, vec!["25".to_string()]);
+        assert_eq!(values, vec!["25.00".to_string()]);
     }
 
     #[test]
     fn decimal_math_cannot_consume_money() {
         let mut vm = get_fresh_engine().expect("engine should initialize");
         assert!(
-            vm.compile_and_run_raw_program(r#"(decimal-add (money-new "EUR" "10") "1")"#,)
-                .is_err()
+            vm.compile_and_run_raw_program(
+                common::steel::decimal_transform::transform(r#"(decimal-add (money-new "EUR" 10) 1)"#)
+                    .unwrap(),
+            )
+            .is_err()
         );
     }
 
@@ -403,7 +433,8 @@ mod tests {
         let mut vm = get_fresh_engine().expect("engine should initialize");
         let results = vm
             .compile_and_run_raw_program(
-                r#"(decimal-add (money-amount (money-new "EUR" "10") "EUR") "2.5")"#,
+                common::steel::decimal_transform::transform(r#"(decimal-add (money-amount (money-new "EUR" 10) "EUR") 2.5)"#)
+                    .unwrap(),
             )
             .expect("money amount should feed decimal arithmetic");
 
@@ -471,14 +502,14 @@ mod tests {
 
         assert_eq!(
             single_string_result(
-                vm.compile_and_run_raw_program(r#"(steel_get_column "test_table" "amount")"#,)
+                vm.compile_and_run_raw_program(r#"(steel_get_column "test_table" "amount")"#)
                     .expect("current-table access should read prepared row data")
             ),
             "42"
         );
         assert_eq!(
             single_string_result(
-                vm.compile_and_run_raw_program(r#"(steel_get_column "test_table" "label")"#,)
+                vm.compile_and_run_raw_program(r#"(steel_get_column "test_table" "label")"#)
                     .expect("prepared text values should be returned unchanged")
             ),
             "#true"
@@ -496,7 +527,7 @@ mod tests {
             assert_eq!(
                 single_string_result(
                     first
-                        .compile_and_run_raw_program(r#"(steel_get_column "test_table" "value")"#,)
+                        .compile_and_run_raw_program(r#"(steel_get_column "test_table" "value")"#)
                         .expect("first request should read its own context")
                 ),
                 "first"
@@ -512,7 +543,7 @@ mod tests {
             assert_eq!(
                 single_string_result(
                     second
-                        .compile_and_run_raw_program(r#"(steel_get_column "test_table" "value")"#,)
+                        .compile_and_run_raw_program(r#"(steel_get_column "test_table" "value")"#)
                         .expect("second request should read its own context")
                 ),
                 "second"
@@ -527,7 +558,7 @@ mod tests {
             SteelContext::new(
                 HashMap::from([(
                     ("test_table".to_string(), "value".to_string()),
-                    ScriptValue::Plain(value.to_string()),
+                    ScriptValue::Text(value.to_string()),
                 )]),
                 HashMap::new(),
                 HashMap::from([("value".to_string(), ())])
@@ -612,7 +643,7 @@ mod tests {
     #[tokio::test]
     async fn quantity_subtract_records_server_effect() {
         let result = execute_script(
-            r#"(quantity-subtract "product" "stock" "5")"#.to_string(),
+            common::steel::decimal_transform::transform(r#"(quantity-subtract "product" "stock" 5)"#).unwrap(),
             "STRINGS",
             SteelContext::default(),
         )
@@ -679,14 +710,17 @@ mod regression_tests {
     use crate::steel::sandbox::safety::validate_script_is_read_only;
 
     fn run(vm: &mut Engine, src: &str) -> Result<Vec<SteelVal>, String> {
-        vm.compile_and_run_raw_program(src.to_string())
+        vm.compile_and_run_raw_program(common::steel::decimal_transform::transform(src).unwrap())
             .map_err(|e| e.to_string())
     }
 
     fn first_string(results: Vec<SteelVal>) -> String {
         match results.into_iter().next() {
             Some(SteelVal::StringV(s)) => s.to_string(),
-            other => panic!("expected a leading string result, got {:?}", other),
+            Some(value) => common::decimal::format_decimal(
+                common::steel::decimal::ScriptDecimal::from_steelval(&value).unwrap().inner(),
+            ),
+            other => panic!("expected a leading result, got {:?}", other),
         }
     }
 
@@ -704,7 +738,7 @@ mod regression_tests {
         let mut request_b = get_fresh_engine().expect("engine B");
         let b_result = {
             let _guard = PrecisionGuard::enter();
-            first_string(run(&mut request_b, r#"(decimal-div "10" "3")"#).expect("request B runs"))
+            first_string(run(&mut request_b, r#"(decimal-div 10 3)"#).expect("request B runs"))
         };
 
         assert_ne!(
@@ -726,7 +760,8 @@ mod regression_tests {
     }
 
     fn pooled(script: &str) -> Result<Vec<String>, ExecutionError> {
-        let script = script.to_string();
+        let script = common::steel::decimal_transform::transform(script)
+            .map_err(ExecutionError::RuntimeError)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("runtime");
@@ -756,7 +791,7 @@ mod regression_tests {
     fn a_failed_pooled_run_does_not_break_the_next_one() {
         assert!(pooled("(undefined-function 1)").is_err());
         assert_eq!(
-            pooled(r#"(decimal-add "1" "2")"#).expect("next run"),
+            pooled(r#"(decimal-add 1 2)"#).expect("next run"),
             vec!["3".to_string()]
         );
     }
@@ -768,7 +803,7 @@ mod regression_tests {
                 let context = SteelContext::new(
                     std::collections::HashMap::from([(
                         ("test_table".to_string(), "value".to_string()),
-                        crate::steel::builtins::functions::ScriptValue::Plain(index.to_string()),
+                        crate::steel::builtins::functions::ScriptValue::Decimal(rust_decimal::Decimal::from(index)),
                     )]),
                     std::collections::HashMap::new(),
                     std::collections::HashSet::new(),
@@ -776,8 +811,9 @@ mod regression_tests {
                 );
                 tokio::spawn(async move {
                     let value = execute_script_with_reused_engine(
-                        r#"(decimal-add (steel_get_column "test_table" "value") "1000")"#
-                            .to_string(),
+                        common::steel::decimal_transform::transform(
+                            r#"(decimal-add (steel_get_column "test_table" "value") 1000)"#,
+                        ).unwrap(),
                         "STRINGS",
                         context,
                     )
@@ -815,8 +851,8 @@ mod regression_tests {
     fn money_script_rounding_is_selected_at_the_target_boundary() {
         use common::proto::komp_ac::table_definition::MoneyRounding;
         let mut vm = get_fresh_engine().unwrap();
-        let script = r#"(money-div (money-new "EUR" "0.03") "2.0000000000000000000000000001")"#;
-        let results = vm.compile_and_run_raw_program(script).unwrap();
+        let script = r#"(money-div (money-new "EUR" 0.03) 2.0000000000000000000000000001)"#;
+        let results = vm.compile_and_run_raw_program(common::steel::decimal_transform::transform(script).unwrap()).unwrap();
         assert_eq!(
             process_string_results(
                 results,
@@ -827,7 +863,7 @@ mod regression_tests {
             .unwrap().into_strings_and_ledger_effects().0,
             vec!["0.015".to_string()]
         );
-        let results = vm.compile_and_run_raw_program(script).unwrap();
+        let results = vm.compile_and_run_raw_program(common::steel::decimal_transform::transform(script).unwrap()).unwrap();
         let rounded = process_string_results(
             results,
             Some("EUR"),
@@ -841,7 +877,8 @@ mod regression_tests {
         );
         let results = vm
             .compile_and_run_raw_program(
-                r#"(money-mul (money-div (money-new "EUR" "10") "3") "3")"#,
+                common::steel::decimal_transform::transform(r#"(money-mul (money-div (money-new "EUR" 10) 3) 3)"#)
+                    .unwrap(),
             )
             .unwrap();
         let exact = process_string_results(
@@ -853,7 +890,7 @@ mod regression_tests {
         .unwrap();
         assert_eq!(
             exact.into_strings_and_ledger_effects().0,
-            vec!["10".to_string()]
+            vec!["10.00".to_string()]
         );
     }
 }

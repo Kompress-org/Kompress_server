@@ -170,7 +170,7 @@ async fn test_reject_bigint_target_column() {
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
         target_column: "big_number".to_string(), // This is BIGINT
-        script: r#"(+ "10" "20")"#.to_string(),
+        script: r#"(+ 10 20)"#.to_string(),
         description: "Test script".to_string(),
     };
 
@@ -225,7 +225,7 @@ async fn test_reject_date_target_column() {
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
         target_column: "event_date".to_string(), // This is DATE
-        script: r#"(+ "10" "20")"#.to_string(),
+        script: r#"(+ 10 20)"#.to_string(),
         description: "Test script".to_string(),
     };
 
@@ -280,7 +280,7 @@ async fn test_reject_timestamptz_target_column() {
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
         target_column: "created_time".to_string(), // This is TIMESTAMPTZ
-        script: r#"(+ "10" "20")"#.to_string(),
+        script: r#"(+ 10 20)"#.to_string(),
         description: "Test script".to_string(),
     };
 
@@ -347,7 +347,7 @@ async fn test_reject_text_in_mathematical_operations() {
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
         target_column: "result".to_string(),
-        script: r#"(+ (steel_get_column "text_math_table" "description") "10")"#.to_string(),
+        script: r#"(+ (steel_get_column "text_math_table" "description") 10)"#.to_string(),
         description: "Script that tries to use TEXT in math".to_string(),
     };
 
@@ -414,7 +414,7 @@ async fn test_reject_boolean_in_mathematical_operations() {
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
         target_column: "result".to_string(),
-        script: r#"(* (steel_get_column "boolean_math_table" "is_active") "5")"#.to_string(),
+        script: r#"(* (steel_get_column "boolean_math_table" "is_active") 5)"#.to_string(),
         description: "Script that tries to use BOOLEAN in math".to_string(),
     };
 
@@ -471,7 +471,7 @@ async fn test_reject_bigint_in_mathematical_operations() {
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
         target_column: "result".to_string(),
-        script: r#"(/ (steel_get_column "bigint_math_table" "big_value") "2")"#.to_string(),
+        script: r#"(/ (steel_get_column "bigint_math_table" "big_value") 2)"#.to_string(),
         description: "Script that tries to use BIGINT in math".to_string(),
     };
 
@@ -706,7 +706,7 @@ async fn test_script_without_table_links_should_fail() {
     let request = PostTableScriptRequest {
         table_definition_id: table_a_id,
         target_column: "result".to_string(),
-        script: r#"(+ (steel_get_column "table_b" "value_b") "10")"#.to_string(),
+        script: r#"(+ (steel_get_column "table_b" "value_b") 10)"#.to_string(),
         description: "Script trying to access unlinked table".to_string(),
     };
 
@@ -781,7 +781,7 @@ async fn test_script_with_table_links_should_succeed() {
     let request = PostTableScriptRequest {
         table_definition_id: table_a_id,
         target_column: "result".to_string(),
-        script: r#"(+ (steel_get_column "linked_b" "value_b") "10")"#.to_string(),
+        script: r#"(+ (steel_get_column "linked_b" "value_b") 10)"#.to_string(),
         description: "Script accessing properly linked table".to_string(),
     };
 

@@ -165,7 +165,7 @@ async fn test_steel_decimal_literal_operations(
     }];
     let table_id = create_test_table(&pool, schema_id, "literal_test", columns).await;
 
-    let script = format!(r#"({} "{}" "{}")"#, operation, value1, value2);
+    let script = format!(r#"({} {} {})"#, operation, value1, value2);
 
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
@@ -229,7 +229,7 @@ async fn test_steel_decimal_column_operations(#[case] column_type: &str, #[case]
         }
         _ => {
             format!(
-                r#"({} (steel_get_column "column_test" "test_value") "10")"#,
+                r#"({} (steel_get_column "column_test" "test_value") 10)"#,
                 operation
             )
         }
@@ -321,7 +321,7 @@ async fn test_complex_financial_calculation(
         (*
             (steel_get_column "financial_calc" "principal")
             (pow
-                (+ "1"
+                (+ 1
                    (/ (steel_get_column "financial_calc" "annual_rate")
                       (steel_get_column "financial_calc" "compounding_periods")))
                 (* (steel_get_column "financial_calc" "years")
@@ -396,7 +396,7 @@ async fn test_scientific_precision_calculations() {
     // Complex scientific calculation with high precision
     let scientific_script = r#"
         (+
-            (sqrt (pow (steel_get_column "scientific_data" "measurement_a") "2"))
+            (sqrt (pow (steel_get_column "scientific_data" "measurement_a") 2))
             (* (steel_get_column "scientific_data" "coefficient")
                (abs (- (steel_get_column "scientific_data" "measurement_b")
                        (steel_get_column "scientific_data" "measurement_a")))))
@@ -452,7 +452,7 @@ async fn test_precision_boundary_conditions(#[case] numeric_type: &str, #[case] 
 
     let table_id = create_test_table(&pool, schema_id, "boundary_test", columns).await;
 
-    let script = r#"(+ (steel_get_column "boundary_test" "boundary_value") "0.00001")"#;
+    let script = r#"(+ (steel_get_column "boundary_test" "boundary_value") 0.00001)"#;
 
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
@@ -525,7 +525,7 @@ async fn test_mixed_integer_and_numeric_operations() {
         (*
             (* (steel_get_column "mixed_types_calc" "integer_quantity")
                (steel_get_column "mixed_types_calc" "numeric_price"))
-            (+ "1" (steel_get_column "mixed_types_calc" "numeric_tax_rate")))
+            (+ 1 (steel_get_column "mixed_types_calc" "numeric_tax_rate")))
     "#;
 
     let request = PostTableScriptRequest {
@@ -583,16 +583,16 @@ async fn test_mathematical_edge_cases(
 
     let script = match operation {
         "sqrt" => {
-            format!(r#"(sqrt "{}")"#, problematic_value)
+            format!(r#"(sqrt {})"#, problematic_value)
         }
         "/" => {
-            format!(r#"(/ "10" "{}")"#, problematic_value)
+            format!(r#"(/ 10 {})"#, problematic_value)
         }
         "pow" => {
-            format!(r#"(pow "2" "{}")"#, problematic_value)
+            format!(r#"(pow 2 {})"#, problematic_value)
         }
         _ => {
-            format!(r#"({} "10" "{}")"#, operation, problematic_value)
+            format!(r#"({} 10 {})"#, operation, problematic_value)
         }
     };
 
@@ -747,8 +747,8 @@ async fn test_nested_mathematical_expressions() {
         (+
             (sqrt
                 (/
-                    (+ (pow (steel_get_column "nested_calc" "x") "2")
-                       (pow (steel_get_column "nested_calc" "y") "2"))
+                    (+ (pow (steel_get_column "nested_calc" "x") 2)
+                       (pow (steel_get_column "nested_calc" "y") 2))
                     (steel_get_column "nested_calc" "z")))
             (abs
                 (- (steel_get_column "nested_calc" "x")

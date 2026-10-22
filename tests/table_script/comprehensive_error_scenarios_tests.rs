@@ -93,37 +93,37 @@ pub fn error_scenarios() -> Vec<(&'static str, &'static str, Vec<&'static str>, 
         // [target_column, script, expected_error_keywords, description]
         (
             "bigint_target",
-            r#"(+ "10" "20")"#,
+            r#"(+ 10 20)"#,
             vec!["cannot", "create", "script", "bigint"],
             "BIGINT target column should be rejected",
         ),
         (
             "date_target",
-            r#"(+ "10" "20")"#,
+            r#"(+ 10 20)"#,
             vec!["cannot", "create", "script", "date"],
             "DATE target column should be rejected",
         ),
         (
             "timestamp_target",
-            r#"(+ "10" "20")"#,
+            r#"(+ 10 20)"#,
             vec!["cannot", "create", "script", "timestamptz"],
             "TIMESTAMPTZ target column should be rejected",
         ),
         (
             "valid_numeric",
-            r#"(+ (steel_get_column "error_table" "text_col") "10")"#,
+            r#"(+ (steel_get_column "error_table" "text_col") 10)"#,
             vec!["mathematical", "text", "operations"],
             "TEXT in mathematical operations should be rejected",
         ),
         (
             "valid_numeric",
-            r#"(* (steel_get_column "error_table" "boolean_col") "5")"#,
+            r#"(* (steel_get_column "error_table" "boolean_col") 5)"#,
             vec!["mathematical", "boolean", "operations"],
             "BOOLEAN in mathematical operations should be rejected",
         ),
         (
             "valid_numeric",
-            r#"(/ (steel_get_column "error_table" "bigint_col") "2")"#,
+            r#"(/ (steel_get_column "error_table" "bigint_col") 2)"#,
             vec!["mathematical", "bigint", "operations"],
             "BIGINT in mathematical operations should be rejected",
         ),
@@ -135,13 +135,13 @@ pub fn error_scenarios() -> Vec<(&'static str, &'static str, Vec<&'static str>, 
         ),
         (
             "valid_numeric",
-            r#"(+ (steel_get_column "nonexistent_table" "column") "10")"#,
+            r#"(+ (steel_get_column "nonexistent_table" "column") 10)"#,
             vec!["table", "neither a link", "nonexistent_table"],
             "Nonexistent table should be rejected",
         ),
         (
             "valid_numeric",
-            r#"(+ (steel_get_column "error_table" "nonexistent_column") "10")"#,
+            r#"(+ (steel_get_column "error_table" "nonexistent_column") 10)"#,
             vec!["column", "has no column", "nonexistent_column"],
             "Nonexistent column should be rejected",
         ),
@@ -475,7 +475,7 @@ async fn test_circular_dependency_is_recorded() {
     create_table_link(&pool, table_b_id, table_a_id, "a_side").await; // table_b -> table_a
 
     // First dependency should work
-    let script_a = r#"(+ (steel_get_column "b_side" "value_b") "10")"#;
+    let script_a = r#"(+ (steel_get_column "b_side" "value_b") 10)"#;
     let request_a = PostTableScriptRequest {
         table_definition_id: table_a_id,
         target_column: "result_a".to_string(),
@@ -488,7 +488,7 @@ async fn test_circular_dependency_is_recorded() {
 
     // The second script closes a dependency cycle. The graph is metadata and
     // must not block a valid linked-table script.
-    let script_b = r#"(* (steel_get_column "a_side" "result_a") "2")"#;
+    let script_b = r#"(* (steel_get_column "a_side" "result_a") 2)"#;
     let request_b = PostTableScriptRequest {
         table_definition_id: table_b_id,
         target_column: "result_b".to_string(),
@@ -528,7 +528,7 @@ async fn test_edge_case_identifiers(#[case] identifier: String, #[case] descript
     let table_id = create_test_table(&pool, schema_id, "identifier_test", columns).await;
 
     // Test with edge case identifier in script
-    let script = r#"(+ "10" "20")"#.to_string(); // Simple script, focus on identifier handling
+    let script = r#"(+ 10 20)"#.to_string(); // Simple script, focus on identifier handling
 
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
@@ -650,18 +650,18 @@ async fn test_performance_with_deeply_nested_expressions() {
         (+
             (+
                 (+
-                    (+ (steel_get_column "performance_test" "x") "1")
-                    (+ (steel_get_column "performance_test" "x") "2"))
+                    (+ (steel_get_column "performance_test" "x") 1)
+                    (+ (steel_get_column "performance_test" "x") 2))
                 (+
-                    (+ (steel_get_column "performance_test" "x") "3")
-                    (+ (steel_get_column "performance_test" "x") "4")))
+                    (+ (steel_get_column "performance_test" "x") 3)
+                    (+ (steel_get_column "performance_test" "x") 4)))
             (+
                 (+
-                    (+ (steel_get_column "performance_test" "x") "5")
-                    (+ (steel_get_column "performance_test" "x") "6"))
+                    (+ (steel_get_column "performance_test" "x") 5)
+                    (+ (steel_get_column "performance_test" "x") 6))
                 (+
-                    (+ (steel_get_column "performance_test" "x") "7")
-                    (+ (steel_get_column "performance_test" "x") "8"))))
+                    (+ (steel_get_column "performance_test" "x") 7)
+                    (+ (steel_get_column "performance_test" "x") 8))))
     "#;
 
     let request = PostTableScriptRequest {
@@ -741,7 +741,7 @@ async fn test_concurrent_script_creation() {
                 let request = PostTableScriptRequest {
                     table_definition_id: table_id,
                     target_column: "result1".to_string(),
-                    script: r#"(+ (steel_get_column "concurrent_test" "value") "10")"#.to_string(),
+                    script: r#"(+ (steel_get_column "concurrent_test" "value") 10)"#.to_string(),
                     description: "Concurrent script 1".to_string(), // Fixed: removed Some()
                 };
                 post_table_script(&pool, request).await
@@ -753,7 +753,7 @@ async fn test_concurrent_script_creation() {
                 let request = PostTableScriptRequest {
                     table_definition_id: table_id,
                     target_column: "result2".to_string(),
-                    script: r#"(* (steel_get_column "concurrent_test" "value") "2")"#.to_string(),
+                    script: r#"(* (steel_get_column "concurrent_test" "value") 2)"#.to_string(),
                     description: "Concurrent script 2".to_string(), // Fixed: removed Some()
                 };
                 post_table_script(&pool, request).await
@@ -765,7 +765,7 @@ async fn test_concurrent_script_creation() {
                 let request = PostTableScriptRequest {
                     table_definition_id: table_id,
                     target_column: "result3".to_string(),
-                    script: r#"(/ (steel_get_column "concurrent_test" "value") "3")"#.to_string(),
+                    script: r#"(/ (steel_get_column "concurrent_test" "value") 3)"#.to_string(),
                     description: "Concurrent script 3".to_string(), // Fixed: removed Some()
                 };
                 post_table_script(&pool, request).await
@@ -818,7 +818,7 @@ async fn test_error_message_localization_and_clarity() {
     let table_id = create_test_table(&pool, schema_id, "error_clarity_test", columns).await;
 
     // Test that error messages are clear and specific
-    let script = r#"(+ (steel_get_column "error_clarity_test" "text_col") "10")"#;
+    let script = r#"(+ (steel_get_column "error_clarity_test" "text_col") 10)"#;
 
     let request = PostTableScriptRequest {
         table_definition_id: table_id,

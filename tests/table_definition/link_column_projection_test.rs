@@ -900,7 +900,7 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
         common::proto::komp_ac::table_script::PostTableScriptRequest {
             table_definition_id: copies.id,
             target_column: "calculated".into(),
-            script: r#"(decimal-add (steel_get_column "copies" "stock") "1")"#.into(),
+            script: r#"(decimal-add (steel_get_column "copies" "stock") 1)"#.into(),
             description: "Read a system-copied value".into(),
         },
     )

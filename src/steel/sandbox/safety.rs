@@ -265,7 +265,7 @@ mod tests {
         assert!(
             validate_script_is_read_only(
                 r#"; (define leaked "value")
-(decimal-add "1" "2")"#
+(decimal-add 1 2)"#
             )
             .is_ok()
         );
@@ -278,7 +278,7 @@ mod tests {
                 r#"#| (define leaked "value")
                 #| (set! nested "value") |#
               |#
-(decimal-add "1" "2")"#
+(decimal-add 1 2)"#
             )
             .is_ok()
         );

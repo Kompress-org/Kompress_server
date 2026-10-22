@@ -122,7 +122,7 @@ async fn create_money_script_table(pool: &DatabaseContext) {
         PostTableScriptRequest {
             table_definition_id,
             target_column: "computed".to_string(),
-            script: r#"(money-new "EUR" "12.349")"#.to_string(),
+            script: r#"(money-new "EUR" 12.349)"#.to_string(),
             description: "Computed rounded invoice amount".to_string(),
         },
     )

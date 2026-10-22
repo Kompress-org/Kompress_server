@@ -703,6 +703,10 @@ fn is_generic_arithmetic(function: &str) -> bool {
                 | "decimal-sin"
                 | "decimal-cos"
                 | "decimal-tan"
+                | "decimal-format"
+                | "decimal-percentage"
+                | "decimal-compound"
+                | "to-decimal"
         )
 }
 
@@ -714,20 +718,14 @@ fn infer_money_expression_type(
 ) -> Result<ScriptValueType, String> {
     match expression {
         ExprKind::Atom(atom) => {
-            if let Some(literal) = expression.to_string_literal() {
-                return Ok(if literal.is_empty() {
-                    ScriptValueType::Unknown
-                } else if literal.parse::<rust_decimal::Decimal>().is_ok() {
-                    ScriptValueType::Decimal
-                } else {
-                    ScriptValueType::Other
-                });
+            if expression.to_string_literal().is_some() {
+                return Ok(ScriptValueType::Other);
             }
             let text = atom.to_string();
             if matches!(text.as_str(), "#true" | "#t" | "#false" | "#f") {
                 return Ok(ScriptValueType::Boolean);
             }
-            if text.parse::<rust_decimal::Decimal>().is_ok() {
+            if matches!(&atom.syn.ty, steel::parser::tokens::TokenType::Number(_)) {
                 return Ok(ScriptValueType::Decimal);
             }
             Ok(ScriptValueType::Unknown)
@@ -903,13 +901,20 @@ fn infer_call_type(
     };
 
     match function.as_str() {
+        "decimal" => {
+            let value = literal(1)?;
+            common::decimal::parse_decimal_exact(&value)?;
+            Ok(ScriptValueType::Decimal)
+        }
+        "decimal-zero" | "decimal-one" | "decimal-pi" | "decimal-e" => Ok(ScriptValueType::Decimal),
+        "decimal?" | "money?" => Ok(ScriptValueType::Boolean),
         "money-new" => {
             if list.args.len() != 3 {
                 return Err("money-new requires a currency and decimal amount".to_string());
             }
             let currency = literal(1)?;
             require_iso_currency_code(&currency)?;
-            if matches!(argument_types.get(1), Some(ScriptValueType::Money(_))) {
+            if !matches!(argument_types.get(1), Some(ScriptValueType::Decimal | ScriptValueType::Unknown)) {
                 return Err("money-new amount must be a non-money decimal".to_string());
             }
             Ok(ScriptValueType::Money(Some(currency)))
@@ -917,7 +922,7 @@ fn infer_call_type(
         "money-add" | "money-sub" => Ok(ScriptValueType::Money(require_same_money()?)),
         "money-mul" | "money-div" => {
             let currency = require_money(0)?;
-            if matches!(argument_types.get(1), Some(ScriptValueType::Money(_))) {
+            if !matches!(argument_types.get(1), Some(ScriptValueType::Decimal | ScriptValueType::Unknown)) {
                 return Err(crate::i18n::text_args(
                     "server-template-fbb069d30e3b",
                     &[("v0", format!("{}", function))],
@@ -960,6 +965,9 @@ fn infer_call_type(
                     "server-template-a2cec5a9025d",
                     &[("v0", format!("{}", function))],
                 ));
+            }
+            if argument_types.iter().any(|value| matches!(value, ScriptValueType::Other | ScriptValueType::Boolean)) {
+                return Err(format!("{function} requires decimal arguments; text and booleans are not decimals"));
             }
             if matches!(
                 function,
@@ -1305,7 +1313,7 @@ mod tests {
     #[test]
     fn money_type_inference_accepts_scalar_math_before_money_mul() {
         let expressions =
-            SteelParser::parse(r#"(money-mul (steel_get_column "invoice" "price") (+ "1" "1.5"))"#)
+            SteelParser::parse(r#"(money-mul (steel_get_column "invoice" "price") (+ 1 1.5))"#)
                 .unwrap();
         let columns = HashMap::from([(
             ("invoice".to_string(), "price".to_string()),
@@ -1321,7 +1329,7 @@ mod tests {
     #[test]
     fn money_type_inference_rejects_generic_decimal_arithmetic() {
         let expressions =
-            SteelParser::parse(r#"(decimal-add (steel_get_column "invoice" "price") "1")"#)
+            SteelParser::parse(r#"(decimal-add (steel_get_column "invoice" "price") 1)"#)
                 .unwrap();
         let columns = HashMap::from([(
             ("invoice".to_string(), "price".to_string()),
@@ -1335,7 +1343,7 @@ mod tests {
     #[test]
     fn money_type_inference_allows_decimal_arithmetic_after_amount_extraction() {
         let expressions = SteelParser::parse(
-            r#"(decimal-add (money-amount (steel_get_column "invoice" "price") "EUR") "1")"#,
+            r#"(decimal-add (money-amount (steel_get_column "invoice" "price") "EUR") 1)"#,
         )
         .unwrap();
         let columns = HashMap::from([(
@@ -1371,7 +1379,7 @@ mod tests {
         )]);
 
         for script in [
-            r#"(money-new "eur" "10")"#,
+            r#"(money-new "eur" 10)"#,
             r#"(money-amount (steel_get_column "invoice" "price") "eur")"#,
         ] {
             let expressions = SteelParser::parse(script).unwrap();
@@ -1410,13 +1418,13 @@ mod tests {
             ScriptValueType::Money(None),
         )]);
         let safe =
-            SteelParser::parse(r#"(money-mul (steel_get_column "transfer" "13") "2")"#).unwrap();
+            SteelParser::parse(r#"(money-mul (steel_get_column "transfer" "13") 2)"#).unwrap();
         assert_eq!(
             infer_money_expression_type(&safe[0], &columns).unwrap(),
             ScriptValueType::Money(None)
         );
         let unsafe_math =
-            SteelParser::parse(r#"(+ (steel_get_column "transfer" "13") "2")"#).unwrap();
+            SteelParser::parse(r#"(+ (steel_get_column "transfer" "13") 2)"#).unwrap();
         assert!(infer_money_expression_type(&unsafe_math[0], &columns).is_err());
     }
 
@@ -1476,11 +1484,34 @@ mod tests {
     }
 
     #[test]
-    fn string_literals_are_typed_by_what_they_hold() {
+    fn string_literals_are_always_text() {
         let columns = HashMap::new();
-        assert_eq!(result_type(r#""1.5""#, &columns), ScriptValueType::Decimal);
+        assert_eq!(result_type(r#""1.5""#, &columns), ScriptValueType::Other);
         assert_eq!(result_type(r#""hello""#, &columns), ScriptValueType::Other);
-        assert_eq!(result_type(r#""""#, &columns), ScriptValueType::Unknown);
+        assert_eq!(result_type(r#""""#, &columns), ScriptValueType::Other);
         assert!(check_result_type(&FieldType::Numeric, None, ScriptValueType::Unknown).is_ok());
     }
+    #[test]
+    fn arithmetic_rejects_text_and_boolean_arguments() {
+        for script in [r#"(+ "1" 2)"#, r#"(decimal-gt 2 "1")"#, "(* #t 2)"] {
+            let expressions = SteelParser::parse(script).unwrap();
+            let error = infer_money_expression_type(&expressions[0], &HashMap::new()).unwrap_err();
+            assert!(error.contains("requires decimal arguments"), "{script}: {error}");
+        }
+    }
+
+    #[test]
+    fn money_numeric_arguments_require_decimals() {
+        for script in [
+            r#"(money-new "EUR" "10")"#,
+            r#"(money-new "EUR" #t)"#,
+            r#"(money-mul (money-new "EUR" 10) "2")"#,
+            r#"(money-div (money-new "EUR" 10) #f)"#,
+        ] {
+            let expressions = SteelParser::parse(script).unwrap();
+            assert!(infer_money_expression_type(&expressions[0], &HashMap::new()).is_err(), "{script}");
+        }
+        assert_eq!(result_type(r#"(money-new "EUR" (+ 1 2))"#, &HashMap::new()), ScriptValueType::Money(Some("EUR".to_string())));
+    }
+
 }

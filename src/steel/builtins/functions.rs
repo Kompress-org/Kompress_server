@@ -3,13 +3,17 @@ use rust_decimal::Decimal;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use steel::rvals::{FromSteelVal, IntoSteelVal, SteelVal};
+use steel::rvals::{FromSteelVal, SteelVal};
+#[cfg(test)]
+use steel::rvals::IntoSteelVal;
 use steel::steel_vm::engine::Engine;
 use steel::steel_vm::register_fn::RegisterFn;
 use thiserror::Error;
 use tracing::{debug, error};
 
-use super::money::{IsoMoney, ScriptMoney, SteelValue, parse_decimal_exact};
+use super::money::{IsoMoney, ScriptMoney};
+#[cfg(test)]
+use super::money::SteelValue;
 
 thread_local! {
     /// The request context the currently-running script may read from.
@@ -211,26 +215,8 @@ impl ScriptLedgerEffects {
     }
 }
 
-#[derive(Clone, Debug)]
-pub enum ScriptValue {
-    Plain(String),
-    Boolean(bool),
-    Money(IsoMoney),
-}
-
-impl ScriptValue {
-    fn into_steel_value(self) -> Result<SteelVal, SteelVal> {
-        match self {
-            Self::Plain(value) => Ok(SteelVal::StringV(value.into())),
-            Self::Boolean(value) => Ok(SteelVal::BoolV(value)),
-            Self::Money(value) => {
-                SteelValue::new(value)
-                    .into_steelval()
-                    .map_err(|error| SteelVal::StringV(error.to_string().into()))
-            }
-        }
-    }
-}
+pub use common::steel::ScriptValue;
+use common::steel::decimal::ScriptDecimal;
 
 impl SteelContext {
     pub fn new(
@@ -271,25 +257,9 @@ impl SteelContext {
         let amount = if let Ok(money) = ScriptMoney::from_steelval(value) {
             ScriptLedgerAmount::Money(*money.inner())
         } else {
-            let value = match value {
-                SteelVal::StringV(value) => value.to_string(),
-                SteelVal::IntV(value) => value.to_string(),
-                SteelVal::NumV(value) => {
-                    return Err(crate::i18n::text_args(
-                        "server-template-516923af702d",
-                        &[("v0", format!("{:?}", value))],
-                    ));
-                }
-                _ => return Err("Quantity ledger amount must be numeric or money".to_string()),
-            };
-            ScriptLedgerAmount::Quantity(
-                parse_decimal_exact(&value).map_err(|_| {
-                    crate::i18n::text_args(
-                        "server-detail-9ffc7dcf28d3",
-                        &[("v0", format!("{}", value))],
-                    )
-                })?,
-            )
+            let decimal = ScriptDecimal::from_steelval(value)
+                .map_err(|_| "Quantity ledger amount must be decimal or money".to_string())?;
+            ScriptLedgerAmount::Quantity(decimal.into_inner())
         };
         if !amount.is_positive() {
             return Err("Quantity ledger amount must be greater than zero".to_string());
@@ -360,19 +330,7 @@ impl SteelContext {
         let value = self
             .aggregate_value(operation, table, column, anchor)
             .map_err(|error| SteelVal::StringV(error.to_string().into()))?;
-        if matches!(operation, AggregateOperation::Any | AggregateOperation::All) {
-            let ScriptValue::Plain(value) = value else {
-                return Err(SteelVal::StringV(
-                    "Boolean aggregate unexpectedly returned money".into(),
-                ));
-            };
-            Ok(SteelVal::BoolV(matches!(
-                value.as_str(),
-                "true" | "t" | "1"
-            )))
-        } else {
-            value.into_steel_value()
-        }
+        value.into_steel_value()
     }
 
     pub fn steel_related_count_rows(
@@ -389,15 +347,7 @@ impl SteelContext {
         let value = self
             .aggregate_value(AggregateOperation::Exists, table, "", anchor)
             .map_err(|error| SteelVal::StringV(error.to_string().into()))?;
-        let ScriptValue::Plain(value) = value else {
-            return Err(SteelVal::StringV(
-                "Exists aggregate unexpectedly returned money".into(),
-            ));
-        };
-        Ok(SteelVal::BoolV(matches!(
-            value.as_str(),
-            "true" | "t" | "1"
-        )))
+        value.into_steel_value()
     }
 
     pub fn has_variable(&self, name: &str) -> bool {
@@ -467,7 +417,23 @@ mod tests {
             )
             .expect_err("native floating-point quantities must never reach the ledger");
 
-        assert!(error.contains("Floating-point quantity ledger amount"));
+        assert!(error.contains("must be decimal or money"));
         assert!(context.ledger_effects().unwrap().quantity.is_empty());
     }
+    #[test]
+    fn quantity_effects_require_typed_decimal_values() {
+        let context = SteelContext::default();
+        let value = ScriptDecimal::new(Decimal::new(125, 2)).into_steelval().unwrap();
+        context.record_quantity_effect(
+            QuantityLedgerOperation::Add, "products".to_string(), "stock".to_string(), &value,
+        ).unwrap();
+        assert_eq!(context.ledger_effects().unwrap().quantity[0].amount,
+            ScriptLedgerAmount::Quantity(Decimal::new(125, 2)));
+        for value in [SteelVal::StringV("2".into()), SteelVal::IntV(2)] {
+            assert!(context.record_quantity_effect(
+                QuantityLedgerOperation::Add, "products".to_string(), "stock".to_string(), &value,
+            ).is_err());
+        }
+    }
+
 }

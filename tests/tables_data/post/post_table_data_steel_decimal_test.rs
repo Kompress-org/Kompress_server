@@ -32,13 +32,13 @@ async fn discover_steel_decimal_output(
         .map(|(column, value)| {
             (
                 ("test_table".to_string(), column),
-                ScriptValue::Plain(value),
+                ScriptValue::Decimal(common::decimal::parse_decimal_exact(&value).unwrap()),
             )
         })
         .collect();
     let context = SteelContext::new(column_values, HashMap::new(), present_variables, None);
 
-    let script_result = execution::execute_script(script.to_string(), "STRINGS", context)
+    let script_result = execution::execute_script(common::steel::decimal_transform::transform(script)?, "STRINGS", context)
         .await
         .map_err(|e| format!("Script execution failed: {}", e))?;
 
@@ -390,7 +390,7 @@ async fn test_steel_decimal_function_calls_directly(pool: sqlx::PgPool) {
     let script_request = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
-        script: r#"(decimal-add (decimal-mul (steel_get_column "test" "price") (steel_get_column "test" "quantity")) "5.00")"#.to_string(),
+        script: r#"(decimal-add (decimal-mul (steel_get_column "test" "price") (steel_get_column "test" "quantity")) 5.00)"#.to_string(),
         description: "Direct steel decimal functions".to_string(),
     };
 

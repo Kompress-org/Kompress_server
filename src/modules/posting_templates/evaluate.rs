@@ -75,7 +75,9 @@ impl InputValue {
     fn script_value(&self) -> ScriptValue {
         match self {
             Self::Money(money) => ScriptValue::Money(*money),
-            other => ScriptValue::Plain(other.column_text()),
+            Self::Decimal(value) => ScriptValue::Decimal(*value),
+            Self::Record(id) => ScriptValue::Decimal(Decimal::from(*id)),
+            other => ScriptValue::Text(other.column_text()),
         }
     }
 }

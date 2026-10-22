@@ -322,7 +322,7 @@ mod integration_tests {
                     source_col
                 ),
                 _ => format!(
-                    r#"({} (steel_get_column "comprehensive_table" "{}") "10")"#,
+                    r#"({} (steel_get_column "comprehensive_table" "{}") 10)"#,
                     operation, source_col
                 ),
             };
@@ -436,19 +436,19 @@ mod integration_tests {
         // Test that steel_decimal can handle various precision levels
         let precision_tests = vec![
             (
-                r#"(+ (steel_get_column "precision_table" "low_precision") "0.01")"#,
+                r#"(+ (steel_get_column "precision_table" "low_precision") 0.01)"#,
                 "Low precision addition",
             ),
             (
-                r#"(* (steel_get_column "precision_table" "currency") "1.0001")"#,
+                r#"(* (steel_get_column "precision_table" "currency") 1.0001)"#,
                 "Currency calculation with high precision multiplier",
             ),
             (
-                r#"(/ (steel_get_column "precision_table" "high_precision") "3")"#,
+                r#"(/ (steel_get_column "precision_table" "high_precision") 3)"#,
                 "High precision division",
             ),
             (
-                r#"(pow (steel_get_column "precision_table" "percentage") "2")"#,
+                r#"(pow (steel_get_column "precision_table" "percentage") 2)"#,
                 "Percentage squared",
             ),
             (
@@ -547,7 +547,7 @@ mod integration_tests {
                 (*
                     (steel_get_column "financial_instruments" "principal")
                     (pow
-                        (+ "1"
+                        (+ 1
                            (/ (steel_get_column "financial_instruments" "annual_rate")
                               (steel_get_column "financial_instruments" "compounding_periods")))
                         (* (steel_get_column "financial_instruments" "years")
@@ -612,7 +612,7 @@ mod integration_tests {
         let scientific_script = r#"
             (+
                 (steel_get_column "scientific_data" "large_number")
-                (* "1.5e-10" (steel_get_column "scientific_data" "small_number")))
+                (* 1.5e-10 (steel_get_column "scientific_data" "small_number")))
         "#;
 
         let result = helper
@@ -712,7 +712,7 @@ mod integration_tests {
         helper.link_tables(table_b_id, table_a_id, "table_a").await;
 
         // Create first script: table_a.result_a depends on table_b.value_b
-        let script_a = r#"(+ (steel_get_column "table_b" "value_b") "10")"#;
+        let script_a = r#"(+ (steel_get_column "table_b" "value_b") 10)"#;
         println!("Testing cross-table script: {}", script_a);
 
         let result_a: Result<TableScriptResponse, tonic::Status> =
@@ -751,7 +751,7 @@ mod integration_tests {
 
         // Create a circular dependency: table_b.result_b depends on table_a.result_a.
         // Dependency cycles are retained as metadata and do not block script creation.
-        let script_b = r#"(* (steel_get_column "table_a" "result_a") "2")"#;
+        let script_b = r#"(* (steel_get_column "table_a" "result_a") 2)"#;
         println!("Testing circular dependency script: {}", script_b);
 
         let result_b: Result<TableScriptResponse, tonic::Status> =
@@ -891,7 +891,7 @@ mod integration_tests {
         let error_scenarios = vec![
             (
                 "bigint_field",
-                "(+ \"10\" \"20\")",
+                "(+ 10 20)",
                 vec![
                     "cannot create script",
                     "BIGINT",
@@ -901,25 +901,25 @@ mod integration_tests {
             ),
             (
                 "numeric_field",
-                r#"(+ (steel_get_column "error_test_table" "text_field") "10")"#,
+                r#"(+ (steel_get_column "error_test_table" "text_field") 10)"#,
                 vec!["mathematical", "TEXT", "operations"],
                 "TEXT in math operations should give clear error",
             ),
             (
                 "numeric_field",
-                r#"(* (steel_get_column "error_test_table" "boolean_field") "5")"#,
+                r#"(* (steel_get_column "error_test_table" "boolean_field") 5)"#,
                 vec!["mathematical", "BOOLEAN", "operations"],
                 "BOOLEAN in math operations should give clear error",
             ),
             (
                 "numeric_field",
-                r#"(+ (steel_get_column "nonexistent_table" "field") "10")"#,
+                r#"(+ (steel_get_column "nonexistent_table" "field") 10)"#,
                 vec!["table", "neither a link", "nonexistent_table"],
                 "Nonexistent table should give clear error",
             ),
             (
                 "numeric_field",
-                r#"(+ (steel_get_column "error_test_table" "nonexistent_field") "10")"#,
+                r#"(+ (steel_get_column "error_test_table" "nonexistent_field") 10)"#,
                 vec!["column", "has no column", "nonexistent_field"],
                 "Nonexistent column should give clear error",
             ),
@@ -1010,13 +1010,13 @@ mod integration_tests {
         let complex_script = r#"
             (+
                 (*
-                    (pow (steel_get_column "performance_table" "x") "3")
+                    (pow (steel_get_column "performance_table" "x") 3)
                     (sqrt (steel_get_column "performance_table" "y")))
                 (-
                     (/
-                        (+ (steel_get_column "performance_table" "z") "100")
-                        (max (steel_get_column "performance_table" "w") "1"))
-                    (* "0.5"
+                        (+ (steel_get_column "performance_table" "z") 100)
+                        (max (steel_get_column "performance_table" "w") 1))
+                    (* 0.5
                        (abs (- (steel_get_column "performance_table" "x")
                                (steel_get_column "performance_table" "y"))))))
         "#;
@@ -1180,7 +1180,7 @@ mod integration_tests {
             .create_script(
                 faktura_id,
                 "total",
-                r#"(* (steel_get_column "dodavatel" "zlava") "2")"#,
+                r#"(* (steel_get_column "dodavatel" "zlava") 2)"#,
             )
             .await
             .expect("an alias names exactly one link");
@@ -1204,7 +1204,7 @@ mod integration_tests {
             .create_script(
                 faktura_id,
                 "total",
-                r#"(* (steel_get_column "adresar" "zlava") "2")"#,
+                r#"(* (steel_get_column "adresar" "zlava") 2)"#,
             )
             .await
             .expect_err("a table reached twice cannot be named by its table name");
@@ -1229,7 +1229,7 @@ mod integration_tests {
             .create_script(
                 faktura_id,
                 "total",
-                "(* (steel_get_column \"odberatel\" \"zlava\") \"2\") ; (steel_get_column \"duch\" \"neexistuje\")",
+                "(* (steel_get_column \"odberatel\" \"zlava\") 2) ; (steel_get_column \"duch\" \"neexistuje\")",
             )
             .await
             .expect("a name written in a comment names nothing and must not be looked up");
@@ -1279,7 +1279,7 @@ mod integration_tests {
             .create_script(
                 faktura_id,
                 "total",
-                r#"(* (steel_get_column "adresar" "zlava") "2")"#,
+                r#"(* (steel_get_column "adresar" "zlava") 2)"#,
             )
             .await
             .expect_err("a table name never names a link, however few links there are");
@@ -1332,7 +1332,7 @@ mod integration_tests {
             .create_script(
                 faktura_id,
                 "total",
-                r#"(* (steel_get_column "sklad" "mnozstvo") "2")"#,
+                r#"(* (steel_get_column "sklad" "mnozstvo") 2)"#,
             )
             .await
             .expect_err("a script cannot reach a table it has no link to");
@@ -1379,7 +1379,7 @@ mod steel_decimal_integration_tests {
         let present_variables = row_data.keys().cloned().collect();
         let column_values = row_data
             .into_iter()
-            .map(|(column, value)| ((table.to_string(), column), ScriptValue::Plain(value)))
+            .map(|(column, value)| ((table.to_string(), column), ScriptValue::Decimal(common::decimal::parse_decimal_exact(&value).unwrap())))
             .collect();
         SteelContext::new(column_values, HashMap::new(), present_variables, None)
     }

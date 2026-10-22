@@ -202,7 +202,7 @@ async fn test_allowed_types_in_math_operations(
         }
         _ => {
             format!(
-                r#"({} (steel_get_column "math_test_table" "{}") "10")"#,
+                r#"({} (steel_get_column "math_test_table" "{}") 10)"#,
                 operation, column_name
             )
         }
@@ -273,7 +273,7 @@ async fn test_prohibited_types_in_math_operations(
         }
         _ => {
             format!(
-                r#"({} (steel_get_column "prohibited_math_table" "{}") "10")"#,
+                r#"({} (steel_get_column "prohibited_math_table" "{}") 10)"#,
                 operation, column_name
             )
         }
@@ -339,7 +339,7 @@ async fn test_prohibited_target_column_types(
     let table_id = create_test_table(&pool, schema_id, "prohibited_target_table", columns).await;
 
     // Try to create script targeting prohibited column type
-    let script = r#"(+ "10" "20")"#;
+    let script = r#"(+ 10 20)"#;
 
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
@@ -384,7 +384,7 @@ async fn test_system_column_restrictions(#[case] target_column: &str, #[case] de
     }];
     let table_id = create_test_table(&pool, schema_id, "system_test_table", columns).await;
 
-    let script = r#"(+ "10" "20")"#;
+    let script = r#"(+ 10 20)"#;
 
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
@@ -535,7 +535,7 @@ async fn test_comprehensive_type_matrix() {
 
     for (source_col, operation, target_col, should_succeed) in test_matrix {
         let script = format!(
-            r#"({} (steel_get_column "comprehensive_table" "{}") "10")"#,
+            r#"({} (steel_get_column "comprehensive_table" "{}") 10)"#,
             operation, source_col
         );
 
@@ -627,7 +627,7 @@ async fn test_complex_mathematical_expressions() {
         (*
             (steel_get_column "financial_table" "principal")
             (pow
-                (+ "1" (steel_get_column "financial_table" "rate"))
+                (+ 1 (steel_get_column "financial_table" "rate"))
                 (steel_get_column "financial_table" "years")))
     "#;
 
@@ -676,7 +676,7 @@ async fn test_nonexistent_column_reference() {
 
     let table_id = create_test_table(&pool, schema_id, "simple_table", columns).await;
 
-    let script = r#"(+ (steel_get_column "simple_table" "nonexistent_column") "10")"#;
+    let script = r#"(+ (steel_get_column "simple_table" "nonexistent_column") 10)"#;
 
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
@@ -732,7 +732,7 @@ async fn test_nonexistent_table_reference() {
 
     let table_id = create_test_table(&pool, schema_id, "existing_table", columns).await;
 
-    let script = r#"(+ (steel_get_column "nonexistent_table" "amount") "10")"#;
+    let script = r#"(+ (steel_get_column "nonexistent_table" "amount") 10)"#;
 
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
