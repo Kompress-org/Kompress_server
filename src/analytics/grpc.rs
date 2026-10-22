@@ -189,7 +189,7 @@ fn system_column(name: &str, field_type: &str) -> AnalyticsCatalogColumn {
         field_type: field_type.to_string(),
         is_system: true,
         rounding: common::money::MoneyRounding::None.into(),
-        currency: String::new(),
+        currency: None,
     }
 }
 
@@ -390,9 +390,9 @@ fn decimal_kind(
     })
 }
 
-/// A currency as the wire spells it: its ISO code, or empty for no currency.
-fn currency_code(currency: Option<&'static iso::Currency>) -> String {
-    currency.map_or_else(String::new, |currency| currency.iso_alpha_code.to_string())
+/// A currency as the wire spells it: its ISO code, or absent for no currency.
+fn currency_code(currency: Option<&'static iso::Currency>) -> Option<String> {
+    currency.map(|c| c.iso_alpha_code.to_string())
 }
 
 /// An Arrow decimal without the zeros Arrow pads to its column's scale:
@@ -513,9 +513,9 @@ mod tests {
             table
                 .columns
                 .iter()
-                .map(|column| column.currency.as_str())
+                .map(|column| column.currency.as_deref())
                 .collect::<Vec<_>>(),
-            ["", "EUR", ""]
+            [None, Some("EUR"), None]
         );
     }
 
