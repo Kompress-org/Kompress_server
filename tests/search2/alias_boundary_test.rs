@@ -7,7 +7,6 @@ use common::proto::komp_ac::search2::{
 };
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use rust_decimal::Decimal;
-use search::SearcherService;
 use server::search::fulltext::grpc::AuthorizedSearchService;
 use server::search::structured::grpc::Search2Service;
 use server::search::{SearchIndexOperation, enqueue_search_index_job, synchronize_search_index};
@@ -334,8 +333,8 @@ async fn search_omits_row_and_link_version_columns() {
         .await
         .expect("linked row should be inserted");
 
-    let response = SearcherService::new(pool.pool().clone())
-        .search(Request::new(SearchRequest {
+    let response = AuthorizedSearchService::new(pool.pool().clone())
+        .search(superadmin_request(SearchRequest {
             profile_name,
             table_name: Some("uctovnictvo".to_string()),
             free_query: String::new(),

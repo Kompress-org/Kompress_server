@@ -179,7 +179,7 @@ pub(crate) async fn load_table_data_version_with_resolved(
             &profile_name,
             &target_plan,
             &requested_rows,
-            user_timezone,
+            InstantText::UserZone(user_timezone),
             target_readable,
         )
         .await?;
@@ -392,6 +392,30 @@ fn plan_row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Invalid table read metadata: {error}"))
 }
 
+/// Rows of one table at the given `(id, version)`, current or archived, read
+/// like any other row. A row missing at that version, or deleted in its
+/// current version, is left out. Instants keep their canonical spelling.
+pub(crate) async fn read_row_versions(
+    db_pool: &DatabaseContext,
+    read_plans: &crate::catalog::shared::read_plan_cache::ReadPlans,
+    profile_name: &str,
+    resolved: ResolvedTable,
+    rows: &[(i64, i64)],
+) -> Result<HashMap<(i64, i64), GetTableDataResponse>, Status> {
+    let plan = read_plans
+        .load(resolved.table_definition_id, || {
+            load_table_read_plan(db_pool, resolved)
+        })
+        .await?;
+    let loaded =
+        load_link_rows_batch(db_pool, profile_name, &plan, rows, InstantText::Canonical, true)
+            .await?;
+    Ok(loaded
+        .into_iter()
+        .map(|(key, row)| (key, row.saved))
+        .collect())
+}
+
 struct BatchedLinkRow {
     saved: GetTableDataResponse,
     current: Option<GetTableDataResponse>,
@@ -412,7 +436,7 @@ async fn load_link_rows_batch(
     profile_name: &str,
     plan: &TableReadPlan,
     requested_rows: &[(i64, i64)],
-    user_timezone: &str,
+    instants: InstantText<'_>,
     include_full_data: bool,
 ) -> Result<HashMap<(i64, i64), BatchedLinkRow>, Status> {
     if requested_rows.is_empty() {
@@ -520,7 +544,7 @@ async fn load_link_rows_batch(
             plan,
             &selected_public_columns,
             "__saved_",
-            user_timezone,
+            instants,
         )?;
         plan.value_bindings
             .expose_output(db_pool, profile_name, id, &mut saved_data)
@@ -549,7 +573,7 @@ async fn load_link_rows_batch(
                 plan,
                 &selected_public_columns,
                 "__current_",
-                user_timezone,
+                instants,
             )?;
             plan.value_bindings
                 .expose_output(db_pool, profile_name, id, &mut current_data)
@@ -587,7 +611,7 @@ fn decode_batched_row(
     plan: &TableReadPlan,
     selected_public_columns: &[String],
     alias_prefix: &str,
-    user_timezone: &str,
+    instants: InstantText<'_>,
 ) -> Result<HashMap<String, String>, Status> {
     let mut data = HashMap::new();
     for (index, column_name) in selected_public_columns.iter().enumerate() {
@@ -596,7 +620,14 @@ fn decode_batched_row(
             .column_mappings
             .iter()
             .find(|mapping| mapping.display_name == *column_name);
-        let value = decode_column_value(row, &alias, column_name, mapping, user_timezone)?;
+        let value = column_text(
+            row,
+            &alias,
+            column_name,
+            mapping.map(|mapping| mapping.field_type.as_str()),
+            mapping.and_then(|mapping| mapping.currency.as_deref()),
+            instants,
+        )?;
         data.insert(column_name.clone(), value);
     }
     Ok(data)

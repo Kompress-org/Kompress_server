@@ -11,6 +11,7 @@ use common::proto::komp_ac::tables_data::{
 };
 use prost_types::{Value, value::Kind};
 use search::SearcherService;
+use server::search::fulltext::grpc::AuthorizedSearchService;
 use server::search::synchronize_search_index;
 use server::table_definition::post_table_definition;
 use server::tables_data::{
@@ -19,12 +20,12 @@ use server::tables_data::{
     post_table_data, put_table_data, put_table_data_confirmed_for_timezone, table_update_impact,
 };
 use tokio::sync::mpsc;
-use tonic::Request;
 use uuid::Uuid;
 
 use crate::common::{
     SingleColumnAliasChange, create_account_fixture, provision_accounting, resolve_db_column_name,
-    set_single_column_alias, setup_isolated_db, test_profile_name, unique_profile_name,
+    set_single_column_alias, setup_isolated_db, superadmin_request, test_profile_name,
+    unique_profile_name,
 };
 
 fn column(name: &str, field_type: &str) -> ColumnDefinition {
@@ -83,7 +84,6 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
             SearchVersionScope::Current,
         )
         .await
-        .hits
         .len(),
         1
     );
@@ -126,7 +126,6 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
             SearchVersionScope::Current,
         )
         .await
-        .hits
         .is_empty()
     );
     let old = exact_versioned_search(
@@ -138,9 +137,9 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
         SearchVersionScope::Archived,
     )
     .await;
-    assert_eq!(old.hits.len(), 1);
-    assert!(old.hits[0].archived);
-    assert_eq!(old.hits[0].version_number, 1);
+    assert_eq!(old.len(), 1);
+    assert!(old[0].archived);
+    assert_eq!(old[0].version, 1);
     assert_eq!(
         exact_versioned_search(
             &service,
@@ -151,7 +150,6 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
             SearchVersionScope::Current,
         )
         .await
-        .hits
         .len(),
         1
     );
@@ -167,15 +165,24 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
     )
     .await
     .unwrap();
-    let renamed = exact_versioned_search(
-        &service,
-        &profile,
-        &table_name,
-        "renamed_name",
-        "Old searchable name",
-        SearchVersionScope::Archived,
-    )
-    .await;
+    let renamed = AuthorizedSearchService::new(pool.pool().clone())
+        .search(superadmin_request(SearchRequest {
+            profile_name: profile.clone(),
+            table_name: Some(table_name.clone()),
+            free_query: String::new(),
+            must: vec![ColumnConstraint {
+                column: "renamed_name".to_string(),
+                query: "Old searchable name".to_string(),
+                mode: MatchMode::Exact as i32,
+            }],
+            limit: Some(20),
+            offset: None,
+            order: None,
+            version_scope: SearchVersionScope::Archived as i32,
+        }))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(renamed.hits.len(), 1);
     let content: serde_json::Value = serde_json::from_str(&renamed.hits[0].content_json).unwrap();
     assert_eq!(content["renamed_name"], "Old searchable name");
@@ -202,12 +209,11 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
             SearchVersionScope::Current,
         )
         .await
-        .hits
         .is_empty(),
         "a stale indexed revision must not return current data"
     );
     let current_count = service
-        .count(Request::new(SearchRequest {
+        .count(SearchRequest {
             profile_name: profile.clone(),
             table_name: Some(table_name.clone()),
             free_query: String::new(),
@@ -220,12 +226,11 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
             offset: None,
             order: None,
             version_scope: SearchVersionScope::Current as i32,
-        }))
+        })
         .await
-        .unwrap()
-        .into_inner();
+        .unwrap();
     assert_eq!(
-        current_count.count, 0,
+        current_count, 0,
         "count must reject a stale indexed revision"
     );
 
@@ -237,7 +242,7 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
     .await
     .unwrap();
     let deleted_count = service
-        .count(Request::new(SearchRequest {
+        .count(SearchRequest {
             profile_name: profile,
             table_name: Some(table_name),
             free_query: String::new(),
@@ -250,12 +255,11 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
             offset: None,
             order: None,
             version_scope: SearchVersionScope::Current as i32,
-        }))
+        })
         .await
-        .unwrap()
-        .into_inner();
+        .unwrap();
     assert_eq!(
-        deleted_count.count, 0,
+        deleted_count, 0,
         "count must reject a deleted indexed row"
     );
 }
@@ -417,8 +421,8 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
             SearchVersionScope::Current,
         )
         .await;
-        assert_eq!(found.hits.len(), 1, "current {column_name} = {query}");
-        assert_eq!(found.hits[0].id, row_id);
+        assert_eq!(found.len(), 1, "current {column_name} = {query}");
+        assert_eq!(found[0].id, row_id);
     }
     for (column_name, query) in typed_numbers {
         let found = fuzzy_versioned_search(
@@ -430,8 +434,8 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
             SearchVersionScope::Current,
         )
         .await;
-        assert_eq!(found.hits.len(), 1, "current fuzzy {column_name:?} ~ {query}");
-        assert_eq!(found.hits[0].id, row_id);
+        assert_eq!(found.len(), 1, "current fuzzy {column_name:?} ~ {query}");
+        assert_eq!(found[0].id, row_id);
     }
     assert_eq!(exact_term_documents(&profile, &amount_name, "10.5"), 1);
     let unindexed_terms = [
@@ -488,10 +492,10 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
             SearchVersionScope::Archived,
         )
         .await;
-        assert_eq!(found.hits.len(), 1, "archived {column_name} = {query}");
-        assert_eq!(found.hits[0].id, row_id);
-        assert!(found.hits[0].archived);
-        assert_eq!(found.hits[0].version_number, archived.archived_version);
+        assert_eq!(found.len(), 1, "archived {column_name} = {query}");
+        assert_eq!(found[0].id, row_id);
+        assert!(found[0].archived);
+        assert_eq!(found[0].version, archived.archived_version);
     }
     for (column_name, query) in typed_numbers {
         let found = fuzzy_versioned_search(
@@ -503,8 +507,8 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
             SearchVersionScope::Archived,
         )
         .await;
-        assert_eq!(found.hits.len(), 1, "archived fuzzy {column_name:?} ~ {query}");
-        assert!(found.hits[0].archived);
+        assert_eq!(found.len(), 1, "archived fuzzy {column_name:?} ~ {query}");
+        assert!(found[0].archived);
     }
     for (column_name, query) in [(Some("amount"), "20.00"), (None, "20.00")] {
         let found = fuzzy_versioned_search(
@@ -516,8 +520,8 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
             SearchVersionScope::Current,
         )
         .await;
-        assert_eq!(found.hits.len(), 1, "current fuzzy {column_name:?} ~ {query}");
-        assert!(!found.hits[0].archived);
+        assert_eq!(found.len(), 1, "current fuzzy {column_name:?} ~ {query}");
+        assert!(!found[0].archived);
     }
     for (query, expected) in [("20", 1), ("20.00", 1), ("10.5", 0)] {
         let found = exact_versioned_search(
@@ -529,7 +533,7 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
             SearchVersionScope::Current,
         )
         .await;
-        assert_eq!(found.hits.len(), expected, "current amount = {query}");
+        assert_eq!(found.len(), expected, "current amount = {query}");
     }
     for (physical_name, value) in &unindexed_terms {
         assert_eq!(
@@ -549,7 +553,7 @@ async fn fuzzy_versioned_search(
     column_name: Option<&str>,
     query: &str,
     version_scope: SearchVersionScope,
-) -> common::proto::komp_ac::search::SearchResponse {
+) -> Vec<search::FoundRow> {
     let (free_query, must) = match column_name {
         Some(column) => (
             String::new(),
@@ -562,7 +566,7 @@ async fn fuzzy_versioned_search(
         None => (query.to_string(), Vec::new()),
     };
     service
-        .search(Request::new(SearchRequest {
+        .find(SearchRequest {
             profile_name: profile_name.to_string(),
             table_name: Some(table_name.to_string()),
             free_query,
@@ -571,10 +575,9 @@ async fn fuzzy_versioned_search(
             offset: None,
             order: None,
             version_scope: version_scope as i32,
-        }))
+        })
         .await
         .expect("fuzzy versioned search should succeed")
-        .into_inner()
 }
 
 /// Counts documents holding `value` under `physical_name` in the exact-search
@@ -649,7 +652,7 @@ async fn tantivy_paginates_after_rejecting_stale_revisions() {
 
     let service = SearcherService::new(pool.pool().clone());
     let response = service
-        .search(Request::new(SearchRequest {
+        .find(SearchRequest {
             profile_name: profile,
             table_name: Some(table_name),
             free_query: String::new(),
@@ -662,15 +665,13 @@ async fn tantivy_paginates_after_rejecting_stale_revisions() {
             offset: Some(0),
             order: None,
             version_scope: SearchVersionScope::Current as i32,
-        }))
+        })
         .await
-        .unwrap()
-        .into_inner();
+        .unwrap();
 
-    assert_eq!(response.hits.len(), 2);
+    assert_eq!(response.len(), 2);
     assert_eq!(
         response
-            .hits
             .iter()
             .map(|hit| hit.id)
             .collect::<HashSet<_>>(),
@@ -789,14 +790,13 @@ async fn tantivy_constraints_cover_accounting_and_link_columns() {
                 SearchVersionScope::Current,
             )
             .await
-            .hits
             .len(),
             1,
             "accounting constraint {alias} should match"
         );
     }
     let count = service
-        .count(Request::new(SearchRequest {
+        .count(SearchRequest {
             profile_name: profile,
             table_name: Some(entries),
             free_query: String::new(),
@@ -809,11 +809,10 @@ async fn tantivy_constraints_cover_accounting_and_link_columns() {
             offset: None,
             order: None,
             version_scope: SearchVersionScope::Current as i32,
-        }))
+        })
         .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(count.count, 1);
+        .unwrap();
+    assert_eq!(count, 1);
 }
 
 #[tokio::test]
@@ -935,9 +934,9 @@ async fn exact_versioned_search(
     column_name: &str,
     query: &str,
     version_scope: SearchVersionScope,
-) -> common::proto::komp_ac::search::SearchResponse {
+) -> Vec<search::FoundRow> {
     service
-        .search(Request::new(SearchRequest {
+        .find(SearchRequest {
             profile_name: profile_name.to_string(),
             table_name: Some(table_name.to_string()),
             free_query: String::new(),
@@ -950,10 +949,9 @@ async fn exact_versioned_search(
             offset: None,
             order: None,
             version_scope: version_scope as i32,
-        }))
+        })
         .await
         .expect("versioned search should succeed")
-        .into_inner()
 }
 
 #[tokio::test]

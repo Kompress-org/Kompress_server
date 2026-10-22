@@ -15,14 +15,14 @@ use std::sync::{
 };
 
 use common::proto::komp_ac::search::{
-    SearchCountResponse, SearchRequest, SearchResponse, searcher_server::Searcher,
+    SearchCountResponse, SearchRequest, SearchResponse, search_response::Hit,
+    searcher_server::Searcher,
 };
-use search::SearcherService;
+use search::{FoundRow, SearcherService};
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
 use crate::auth::rbac;
-use crate::column_types::money::{self as amounts, money_text};
 
 pub struct AuthorizedSearchService {
     inner: Arc<SearcherService>,
@@ -62,142 +62,111 @@ impl AuthorizedSearchService {
     }
 }
 
-async fn expose_option_aliases(
-    db_pool: &PgPool,
+/// The search only finds rows; what a hit contains is read here like any
+/// other row read, so values have their one spelling (money padded to its
+/// currency) and option aliases, account paths and hidden columns apply.
+async fn read_hits(
+    db_pool: &crate::db::DatabaseContext,
     profile_name: &str,
-    response: &mut SearchResponse,
-) -> Result<(), Status> {
+    found: Vec<FoundRow>,
+) -> Result<Vec<Hit>, Status> {
+    let read_plans = crate::catalog::shared::read_plan_cache::read(db_pool).await;
     let selected_modules = crate::capabilities::for_profile(db_pool, profile_name).await?;
-    let mut visibility_by_table = HashMap::new();
-    let mut aliases_by_table = HashMap::new();
-    let mut bindings_by_table = HashMap::new();
-    let mut projections_by_table = HashMap::new();
-    let mut money_by_table = HashMap::new();
-    for hit in &mut response.hits {
-        if !aliases_by_table.contains_key(&hit.table_name) {
-            let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
-                db_pool,
-                profile_name,
-                &hit.table_name,
-            )
-            .await?;
-            let aliases = crate::catalog::shared::option_aliases::load_output_aliases(
-                db_pool,
-                resolved.table_definition_id,
-            )
-            .await?;
-            let visibility = selected_modules
-                .load_column_visibility(db_pool, resolved.table_definition_id, &resolved.table_name)
-                .await?;
-            visibility_by_table.insert(hit.table_name.clone(), visibility);
-            aliases_by_table.insert(hit.table_name.clone(), aliases);
-            let bindings = crate::capabilities::registry()
-                .load_value_bindings(db_pool, resolved.table_definition_id)
-                .await?;
-            let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
-                db_pool,
-                resolved.table_definition_id,
-                &[],
-            )
-            .await
-            .map_err(crate::error::internal)?;
-            let names = mappings
-                .iter()
-                .map(|mapping| (mapping.physical_name.clone(), mapping.display_name.clone()))
-                .collect();
-            let money = mappings
-                .iter()
-                .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
-                .map(|mapping| (mapping.display_name.clone(), mapping.currency.clone()))
-                .collect::<Vec<_>>();
-            money_by_table.insert(hit.table_name.clone(), money);
-            let projections = selected_modules
-                .public_projections(
-                    db_pool,
-                    &crate::capabilities::PublicProjectionContext {
-                        profile_name,
-                        table_name: &resolved.table_name,
-                        physical_to_display: &names,
-                    },
-                )
-                .await?;
-            projections_by_table.insert(hit.table_name.clone(), projections);
-            bindings_by_table.insert(hit.table_name.clone(), bindings);
-        }
-        let Some(aliases) = aliases_by_table.get(&hit.table_name) else {
-            continue;
-        };
-        let mut content =
-            serde_json::from_str::<serde_json::Value>(&hit.content_json).map_err(|error| {
-                crate::error::internal(format!("Invalid indexed row data: {error}"))
-            })?;
-        if let Some(projections) = projections_by_table.get(&hit.table_name) {
-            projections.apply(hit.id, &mut content)?;
-            hit.row_display_columns = projections.row_display_columns(&hit.row_display_columns);
-            hit.row_display_values
-                .resize(hit.row_display_columns.len(), String::new());
-        }
-        let Some(object) = content.as_object_mut() else {
-            return Err(crate::error::internal("Indexed row data is not an object"));
-        };
-        if let Some(money) = money_by_table.get(&hit.table_name) {
-            pad_money(object, money)?;
-        }
-        crate::catalog::shared::option_aliases::expose_json_output_aliases(object, aliases);
-        if let Some(bindings) = bindings_by_table.get(&hit.table_name) {
-            let fallback = bindings
-                .expose_search_output(db_pool, profile_name, object)
-                .await?;
-            for display_column in &mut hit.row_display_columns {
-                *display_column = bindings.expose_name(display_column).to_string();
-            }
-            if hit.row_display_columns.is_empty()
-                && let Some(column) = fallback
-            {
-                hit.row_display_columns.push(column);
-                hit.row_display_values.push(String::new());
-            }
-        }
-        if let Some(visibility) = visibility_by_table.get(&hit.table_name) {
-            object.retain(|name, _| visibility.is_visible(name));
-            visibility
-                .retain_display_values(&mut hit.row_display_columns, &mut hit.row_display_values);
-        }
-        for (index, column) in hit.row_display_columns.iter().enumerate() {
-            let public_value = match object.get(column) {
-                Some(serde_json::Value::String(value)) => Some(value.clone()),
-                Some(serde_json::Value::Number(value)) => Some(value.to_string()),
-                Some(serde_json::Value::Bool(value)) => Some(value.to_string()),
-                _ => None,
-            };
-            if let Some(public_value) = public_value
-                && let Some(value) = hit.row_display_values.get_mut(index)
-            {
-                *value = public_value;
-            }
-        }
-        hit.content_json = content.to_string();
+    let mut requested: HashMap<&str, Vec<(i64, i64)>> = HashMap::new();
+    for row in &found {
+        requested
+            .entry(&row.table_name)
+            .or_default()
+            .push((row.id, row.version));
     }
-    Ok(())
-}
+    let mut tables = HashMap::new();
+    for (table_name, rows) in requested {
+        let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
+            db_pool,
+            profile_name,
+            table_name,
+        )
+        .await?;
+        let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
+            db_pool,
+            resolved.table_definition_id,
+            &[],
+        )
+        .await
+        .map_err(crate::error::internal)?;
+        let projections = selected_modules
+            .public_projections(
+                db_pool,
+                &crate::capabilities::PublicProjectionContext {
+                    profile_name,
+                    table_name: &resolved.table_name,
+                    physical_to_display:
+                        &crate::catalog::shared::column_mapping::physical_to_display_map(
+                            &mappings,
+                        ),
+                },
+            )
+            .await?;
+        let bindings = crate::capabilities::registry()
+            .load_value_bindings(db_pool, resolved.table_definition_id)
+            .await?;
+        let rows = crate::tables_data::operations::get_table_data::read_row_versions(
+            db_pool,
+            &read_plans,
+            profile_name,
+            resolved,
+            &rows,
+        )
+        .await?;
+        tables.insert(table_name.to_string(), (rows, projections, bindings));
+    }
 
-/// The search crate returns a stored amount as its exact text; money leaves
-/// the server padded to its currency like every other row value.
-fn pad_money(
-    object: &mut serde_json::Map<String, serde_json::Value>,
-    money: &[(String, Option<String>)],
-) -> Result<(), Status> {
-    for (column, currency) in money {
-        let Some(serde_json::Value::String(amount)) = object.get(column) else {
+    let mut hits = Vec::with_capacity(found.len());
+    for row in found {
+        // A row changed or deleted since it was found has nothing to show.
+        let Some((rows, projections, bindings)) = tables.get(&row.table_name) else {
             continue;
         };
-        let currency = currency.as_deref().ok_or_else(|| {
-            crate::error::internal(format!("MONEY column '{column}' is missing its currency"))
-        })?;
-        let text = money_text(&amounts::money(amount, currency)?);
-        object.insert(column.clone(), serde_json::Value::String(text));
+        let Some(read) = rows.get(&(row.id, row.version)) else {
+            continue;
+        };
+        let mut content = read
+            .data
+            .iter()
+            .map(|(name, value)| (name.clone(), serde_json::Value::String(value.clone())))
+            .collect::<serde_json::Map<_, _>>();
+        let fallback = bindings
+            .expose_search_output(db_pool, profile_name, &mut content)
+            .await?;
+        let mut row_display_columns = projections.row_display_columns(&read.row_display_columns);
+        if row_display_columns.is_empty() {
+            row_display_columns.extend(fallback);
+        }
+        // Hidden columns are already gone from the content.
+        row_display_columns.retain(|column| content.contains_key(column));
+        let row_display_values = row_display_columns
+            .iter()
+            .map(|column| {
+                content
+                    .get(column)
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect();
+        hits.push(Hit {
+            id: row.id,
+            score: row.score,
+            content_json: serde_json::Value::Object(content).to_string(),
+            table_name: row.table_name,
+            row_display_values,
+            row_display_columns,
+            position: row.position,
+            version_number: row.version,
+            archived: row.archived,
+        });
     }
-    Ok(())
+    Ok(hits)
 }
 
 async fn resolve_option_alias_constraints(
@@ -253,25 +222,25 @@ impl Searcher for AuthorizedSearchService {
             if !request.get_ref().free_query.is_empty() || !request.get_ref().must.is_empty() {
                 self.require_ready()?;
             }
-            let mut response = self
+            let found = self
                 .inner
-                .search(request)
+                .find(request.into_inner())
                 .await
                 .map_err(|error| crate::error::from_error(&error))?;
-            expose_option_aliases(&self.db_pool, &profile_name, response.get_mut()).await?;
-            return Ok(response);
+            let hits = read_hits(&self.db_pool, &profile_name, found).await?;
+            return Ok(Response::new(SearchResponse { hits }));
         }
 
         self.require_ready()?;
-        let mut response = self
+        let found = self
             .inner
-            .search(request)
+            .find(request.into_inner())
             .await
             .map_err(|error| crate::error::from_error(&error))?;
 
         let mut decisions: HashMap<String, bool> = HashMap::new();
-        let mut visible = Vec::with_capacity(response.get_ref().hits.len());
-        for hit in std::mem::take(&mut response.get_mut().hits) {
+        let mut visible = Vec::with_capacity(found.len());
+        for hit in found {
             // A failure here must surface, not read as "not permitted": a
             // database outage would otherwise look to the caller like an
             // ordinary empty result.
@@ -289,10 +258,9 @@ impl Searcher for AuthorizedSearchService {
                 visible.push(hit);
             }
         }
-        response.get_mut().hits = visible;
-        expose_option_aliases(&self.db_pool, &profile_name, response.get_mut()).await?;
+        let hits = read_hits(&self.db_pool, &profile_name, visible).await?;
 
-        Ok(response)
+        Ok(Response::new(SearchResponse { hits }))
     }
 
     async fn get_filtered_row(
@@ -430,31 +398,11 @@ impl Searcher for AuthorizedSearchService {
         .await?;
         resolve_option_alias_constraints(&self.db_pool, request.get_mut()).await?;
         self.require_ready()?;
-        self.inner
-            .count(request)
+        let count = self
+            .inner
+            .count(request.into_inner())
             .await
-            .map_err(|error| crate::error::from_error(&error))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn money_in_a_hit_is_padded_to_its_currency() {
-        let mut object = serde_json::json!({"Total": "10.5", "Count": "3", "Cost": "1.505"})
-            .as_object()
-            .unwrap()
-            .clone();
-        let money = [
-            ("Total".to_string(), Some("EUR".to_string())),
-            ("Cost".to_string(), Some("EUR".to_string())),
-        ];
-        pad_money(&mut object, &money).unwrap();
-        assert_eq!(object["Total"], "10.50");
-        assert_eq!(object["Cost"], "1.505");
-        assert_eq!(object["Count"], "3");
-        assert!(pad_money(&mut object, &[("Total".to_string(), None)]).is_err());
+            .map_err(|error| crate::error::from_error(&error))?;
+        Ok(Response::new(SearchCountResponse { count }))
     }
 }
