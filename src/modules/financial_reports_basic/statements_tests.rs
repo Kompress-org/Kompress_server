@@ -6,6 +6,17 @@ fn money(value: i64) -> IsoMoney {
     money_from_decimal(Decimal::from(value), "EUR").unwrap()
 }
 
+fn eur(amount: &str) -> Option<common::proto::komp_ac::common::Money> {
+    Some(common::proto::komp_ac::common::Money {
+        amount: amount.into(),
+        currency: "EUR".into(),
+    })
+}
+
+fn padded(value: IsoMoney) -> Option<common::proto::komp_ac::common::Money> {
+    Some(money_to_proto(&value))
+}
+
 fn input(rows: &[(&str, StatementClass, i64, i64, i64)]) -> ReportingInput {
     let mut balances: BTreeMap<Vec<String>, AccountBalance> = BTreeMap::new();
     let mut metadata = BTreeMap::new();
@@ -76,17 +87,17 @@ fn direct_parent_postings_are_counted_once_even_with_multiple_descendant_levels(
     )
     .unwrap();
     let sheet = report.balance_sheet.as_ref().unwrap();
-    assert_eq!(sheet.assets, "150");
+    assert_eq!(sheet.assets, eur("150.00"));
     assert_eq!(
         sheet
             .rows
             .iter()
-            .map(|row| (row.account.as_str(), row.amount.as_str()))
+            .map(|row| (row.account.as_str(), row.amount.clone()))
             .collect::<Vec<_>>(),
-        vec![("cash", "100"), ("cash/bank/current", "50")]
+        vec![("cash", eur("100.00")), ("cash/bank/current", eur("50.00"))]
     );
-    assert_eq!(sheet.untransferred_result, "150");
-    assert_eq!(sheet.difference, "0");
+    assert_eq!(sheet.untransferred_result, eur("150.00"));
+    assert_eq!(sheet.difference, eur("0.00"));
     assert_eq!(
         report
             .trial_balance
@@ -96,7 +107,7 @@ fn direct_parent_postings_are_counted_once_even_with_multiple_descendant_levels(
             .as_ref()
             .unwrap()
             .period_debit,
-        "150"
+        eur("150.00")
     );
     assert!(report.issues.is_empty());
     require_finalizable(&report).unwrap();
@@ -117,21 +128,21 @@ fn monthly_profit_excludes_opening_balances_but_balance_sheet_includes_accumulat
     let profit = report.profit_and_loss.unwrap();
     assert_eq!(
         (
-            profit.expenses.as_str(),
-            profit.revenue.as_str(),
-            profit.result.as_str()
+            profit.expenses.clone(),
+            profit.revenue.clone(),
+            profit.result.clone()
         ),
-        ("30", "80", "50")
+        (eur("30.00"), eur("80.00"), eur("50.00"))
     );
     let sheet = report.balance_sheet.unwrap();
     assert_eq!(
         (
-            sheet.assets.as_str(),
-            sheet.equity_and_liabilities.as_str(),
-            sheet.untransferred_result.as_str(),
-            sheet.difference.as_str()
+            sheet.assets.clone(),
+            sheet.equity_and_liabilities.clone(),
+            sheet.untransferred_result.clone(),
+            sheet.difference.clone()
         ),
-        ("150", "70", "80", "0")
+        (eur("150.00"), eur("70.00"), eur("80.00"), eur("0.00"))
     );
 }
 
@@ -146,7 +157,7 @@ fn selected_closing_journals_restore_profit_without_double_counting_transferred_
         ])
     };
     let posted = calculate(closed(), &ActivitySelection::Posted).unwrap();
-    assert_eq!(posted.profit_and_loss.as_ref().unwrap().result, "0");
+    assert_eq!(posted.profit_and_loss.as_ref().unwrap().result, eur("0.00"));
     let mut before = closed();
     before
         .closing_activity
@@ -166,8 +177,8 @@ fn selected_closing_journals_restore_profit_without_double_counting_transferred_
         )]),
     )
     .unwrap();
-    assert_eq!(report.profit_and_loss.as_ref().unwrap().result, "120");
-    assert_eq!(report.balance_sheet.as_ref().unwrap().assets, "120");
+    assert_eq!(report.profit_and_loss.as_ref().unwrap().result, eur("120.00"));
+    assert_eq!(report.balance_sheet.as_ref().unwrap().assets, eur("120.00"));
     assert_eq!(
         report
             .trial_balance
@@ -177,15 +188,15 @@ fn selected_closing_journals_restore_profit_without_double_counting_transferred_
             .as_ref()
             .unwrap()
             .period_debit,
-        "280"
+        eur("280.00")
     );
     let sheet = report.balance_sheet.as_ref().unwrap();
     assert_eq!(
         (
-            sheet.equity_and_liabilities.as_str(),
-            sheet.untransferred_result.as_str()
+            sheet.equity_and_liabilities.clone(),
+            sheet.untransferred_result.clone()
         ),
-        ("0", "120")
+        (eur("0.00"), eur("120.00"))
     );
     assert_eq!(
         report.source.as_ref().unwrap().closing_journals[0].journal_id,
@@ -211,14 +222,14 @@ fn contra_amounts_stay_signed_and_balance_side_is_only_a_warning() {
         .unwrap()
         .balance_side = Some(AccountBalanceSide::Credit);
     let report = calculate(source, &ActivitySelection::Posted).unwrap();
-    assert_eq!(report.balance_sheet.as_ref().unwrap().assets, "-20");
+    assert_eq!(report.balance_sheet.as_ref().unwrap().assets, eur("-20.00"));
     assert_eq!(
         report
             .balance_sheet
             .as_ref()
             .unwrap()
             .equity_and_liabilities,
-        "-20"
+        eur("-20.00")
     );
     assert_eq!(report.issues.len(), 2);
     assert!(
@@ -242,9 +253,9 @@ fn negative_expense_movements_and_foreign_denomination_do_not_trigger_reconversi
         .unwrap()
         .denomination_currency = "USD".into();
     let report = calculate(source, &ActivitySelection::Posted).unwrap();
-    assert_eq!(report.profit_and_loss.as_ref().unwrap().expenses, "-5");
-    assert_eq!(report.profit_and_loss.as_ref().unwrap().result, "5");
-    assert_eq!(report.balance_sheet.as_ref().unwrap().assets, "5");
+    assert_eq!(report.profit_and_loss.as_ref().unwrap().expenses, eur("-5.00"));
+    assert_eq!(report.profit_and_loss.as_ref().unwrap().result, eur("5.00"));
+    assert_eq!(report.balance_sheet.as_ref().unwrap().assets, eur("5.00"));
     assert_eq!(
         report.source.as_ref().unwrap().rows[0].denomination_currency,
         "USD"
@@ -412,13 +423,13 @@ fn complete_year_end_closing_restores_all_three_reports_and_keeps_currency_gain(
         ]),
     )
     .unwrap();
-    assert_eq!(report.balance_sheet.as_ref().unwrap().assets, "950");
+    assert_eq!(report.balance_sheet.as_ref().unwrap().assets, eur("950.00"));
     assert_eq!(
         report.balance_sheet.as_ref().unwrap().untransferred_result,
-        "950"
+        eur("950.00")
     );
-    assert_eq!(report.balance_sheet.as_ref().unwrap().difference, "0");
-    assert_eq!(report.profit_and_loss.as_ref().unwrap().result, "950");
+    assert_eq!(report.balance_sheet.as_ref().unwrap().difference, eur("0.00"));
+    assert_eq!(report.profit_and_loss.as_ref().unwrap().result, eur("950.00"));
     assert!(
         report
             .profit_and_loss
@@ -426,7 +437,7 @@ fn complete_year_end_closing_restores_all_three_reports_and_keeps_currency_gain(
             .unwrap()
             .rows
             .iter()
-            .any(|r| r.account == "fx_gain" && r.amount == "50")
+            .any(|r| r.account == "fx_gain" && r.amount == eur("50.00"))
     );
     let totals = report
         .trial_balance
@@ -437,7 +448,7 @@ fn complete_year_end_closing_restores_all_three_reports_and_keeps_currency_gain(
         .unwrap();
     assert_eq!(
         (&totals.period_debit, &totals.period_credit),
-        (&"950".to_string(), &"950".to_string())
+        (&eur("950.00"), &eur("950.00"))
     );
     require_finalizable(&report).unwrap();
 }
@@ -541,8 +552,8 @@ fn open_journal_basis_is_explicit_preview_only_even_when_balanced_and_closed() {
     )
     .unwrap();
     assert_eq!(report.source.as_ref().unwrap().basis, request.basis);
-    assert_eq!(report.balance_sheet.as_ref().unwrap().assets, "125");
-    assert_eq!(report.profit_and_loss.as_ref().unwrap().result, "125");
+    assert_eq!(report.balance_sheet.as_ref().unwrap().assets, eur("125.00"));
+    assert_eq!(report.profit_and_loss.as_ref().unwrap().result, eur("125.00"));
     assert_eq!(
         require_finalizable(&report).unwrap_err().code(),
         tonic::Code::FailedPrecondition
@@ -565,8 +576,8 @@ fn open_journal_preview_keeps_unbalanced_figures_and_reconciliation_issues() {
     source.snapshot.period.closed_at.clear();
     source.periods = vec![source.snapshot.period.clone()];
     let report = calculate(source, &ActivitySelection::IncludeOpen).unwrap();
-    assert_eq!(report.balance_sheet.as_ref().unwrap().difference, "30");
-    assert_eq!(report.profit_and_loss.as_ref().unwrap().result, "120");
+    assert_eq!(report.balance_sheet.as_ref().unwrap().difference, eur("30.00"));
+    assert_eq!(report.profit_and_loss.as_ref().unwrap().result, eur("120.00"));
     let totals = report
         .trial_balance
         .as_ref()
@@ -574,8 +585,8 @@ fn open_journal_preview_keeps_unbalanced_figures_and_reconciliation_issues() {
         .totals
         .as_ref()
         .unwrap();
-    assert_eq!(totals.period_debit, "150");
-    assert_eq!(totals.period_credit, "120");
+    assert_eq!(totals.period_debit, eur("150.00"));
+    assert_eq!(totals.period_credit, eur("120.00"));
     assert!(report.issues.iter().any(|issue| issue.kind
         == i32::from(FinancialReportIssueKind::UnadjustedOpenPeriod)
         && issue.message.contains("includes open journals")));
@@ -602,9 +613,9 @@ fn generated_transfers_and_reversals_preserve_reports_across_corrections() {
         ]);
         let report = calculate(source, &ActivitySelection::IncludeOpen).unwrap();
         let profit = report.profit_and_loss.as_ref().unwrap();
-        assert_eq!(profit.expenses, expense.to_string());
-        assert_eq!(profit.revenue, revenue.to_string());
-        assert_eq!(profit.result, (revenue - expense).to_string());
+        assert_eq!(profit.expenses, padded(money(expense)));
+        assert_eq!(profit.revenue, padded(money(revenue)));
+        assert_eq!(profit.result, padded(money(revenue - expense)));
         assert_eq!(report.source.as_ref().unwrap().closing_journals.len(), 2);
         assert_eq!(
             report.source.as_ref().unwrap().basis,
@@ -628,7 +639,7 @@ fn generated_transfer_exclusion_handles_negative_ordinary_debit_activity() {
         (vec!["result".into()], (money(0), money(20))),
     ]);
     let report = calculate(source, &ActivitySelection::Posted).unwrap();
-    assert_eq!(report.profit_and_loss.as_ref().unwrap().expenses, "-20");
-    assert_eq!(report.profit_and_loss.as_ref().unwrap().result, "20");
-    assert_eq!(report.balance_sheet.as_ref().unwrap().difference, "0");
+    assert_eq!(report.profit_and_loss.as_ref().unwrap().expenses, eur("-20.00"));
+    assert_eq!(report.profit_and_loss.as_ref().unwrap().result, eur("20.00"));
+    assert_eq!(report.balance_sheet.as_ref().unwrap().difference, eur("0.00"));
 }

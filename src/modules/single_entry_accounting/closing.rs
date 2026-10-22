@@ -147,14 +147,14 @@ pub(super) async fn revalue(
         let account = storage::cash_account(&mut **tx, schema, id, Some(period.ends_on)).await?;
         (
             Target::Cash(id),
-            amounts::money(&account.balance, &account.currency)?,
-            amounts::money(&account.balance_accounting, &accounting)?,
+            amounts::read_money_proto_in(account.balance.as_ref(), &account.currency)?,
+            amounts::read_money_proto_in(account.balance_accounting.as_ref(), &accounting)?,
             String::new(),
         )
     } else {
         let obligation = storage::obligation(&mut **tx, schema, id, Some(period.ends_on)).await?;
-        let balance = amounts::money(&obligation.outstanding, &obligation.currency)?;
-        let balance_accounting = amounts::money(&obligation.outstanding_accounting, &accounting)?;
+        let balance = amounts::read_money_proto_in(obligation.outstanding.as_ref(), &obligation.currency)?;
+        let balance_accounting = amounts::read_money_proto_in(obligation.outstanding_accounting.as_ref(), &accounting)?;
         if balance.is_zero() && balance_accounting.is_zero() {
             return Err(Status::failed_precondition(
                 "A fully settled obligation does not need revaluation",
@@ -269,13 +269,13 @@ async fn valued(
     ends_on: jiff::civil::Date,
     column: &'static str,
     id: i64,
-    balance: &str,
-    balance_accounting: &str,
+    balance: Option<&common::proto::komp_ac::common::Money>,
+    balance_accounting: Option<&common::proto::komp_ac::common::Money>,
     currency: &str,
     accounting: &str,
 ) -> Result<bool, Status> {
-    let balance = amounts::money(balance, currency)?;
-    let balance_accounting = amounts::money(balance_accounting, accounting)?;
+    let balance = amounts::read_money_proto_in(balance, currency)?;
+    let balance_accounting = amounts::read_money_proto_in(balance_accounting, accounting)?;
     if balance.is_zero() && balance_accounting.is_zero() {
         return Ok(true);
     }
@@ -361,8 +361,8 @@ pub(super) async fn checklist(
             period.ends_on,
             "cash_account_id",
             id,
-            &account.balance,
-            &account.balance_accounting,
+            account.balance.as_ref(),
+            account.balance_accounting.as_ref(),
             &account.currency,
             accounting,
         )
@@ -390,8 +390,8 @@ pub(super) async fn checklist(
             period.ends_on,
             "obligation_id",
             id,
-            &obligation.outstanding,
-            &obligation.outstanding_accounting,
+            obligation.outstanding.as_ref(),
+            obligation.outstanding_accounting.as_ref(),
             &obligation.currency,
             accounting,
         )
@@ -405,7 +405,7 @@ pub(super) async fn checklist(
     let mut disagreeing = Vec::new();
     for item in &workspace.register_items {
         let quantity = model::decimal(&item.quantity, "register quantity")?;
-        let value = amounts::money(&item.value_accounting, accounting)?;
+        let value = amounts::read_money_proto_in(item.value_accounting.as_ref(), accounting)?;
         let line = latest.and_then(|count| count.lines.iter().find(|line| line.item_id == item.id));
         let label = format!("{} {}", item.reference, item.name)
             .trim()
@@ -416,7 +416,7 @@ pub(super) async fn checklist(
             Some(line) => {
                 if model::decimal(&line.counted_quantity, "counted quantity")? != quantity
                     || !amounts::same(
-                        &amounts::money(&line.counted_value_accounting, accounting)?,
+                        &amounts::read_money_proto_in(line.counted_value_accounting.as_ref(), accounting)?,
                         &value,
                     )?
                 {
@@ -438,7 +438,7 @@ pub(super) async fn checklist(
             == api::ObligationKind::Receivable
             && !obligation.due_on.is_empty()
             && model::date(&obligation.due_on, "due date")? < period.ends_on
-            && !amounts::money(&obligation.outstanding, &obligation.currency)?.is_zero()
+            && !amounts::read_money_proto_in(obligation.outstanding.as_ref(), &obligation.currency)?.is_zero()
         {
             overdue.push(format!(
                 "{} {}",

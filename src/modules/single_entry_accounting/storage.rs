@@ -9,7 +9,7 @@ use uuid::Uuid;
 use super::model::{self, StoredChoice};
 use super::posting::{self, Flow, Line, Target};
 use crate::column_types::money::{
-    format_decimal, money_from_decimal, money_text, money_to_proto, optional_money_to_proto,
+    format_decimal, money_from_decimal, money_to_proto, optional_money_to_proto,
 };
 use crate::column_types::stored_decimal;
 use crate::column_types::stored_money::read_money;
@@ -64,9 +64,13 @@ pub(super) fn amount(row: &PgRow, name: &str) -> Result<Decimal, Status> {
 }
 
 /// The money amount in `name`, padded to `currency`'s decimals.
-pub(super) fn money_field(row: &PgRow, name: &str, currency: &str) -> Result<String, Status> {
+pub(super) fn money_field(
+    row: &PgRow,
+    name: &str,
+    currency: &str,
+) -> Result<Option<common::proto::komp_ac::common::Money>, Status> {
     money_from_decimal(amount(row, name)?, currency)
-        .map(|money| money_text(&money))
+        .map(|money| Some(money_to_proto(&money)))
         .map_err(crate::error::internal)
 }
 

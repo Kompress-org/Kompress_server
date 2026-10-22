@@ -12,7 +12,7 @@ use tonic::Status;
 
 use super::{books, model, statements, storage};
 use crate::column_types::money::{
-    self as amounts, IsoMoney, format_decimal, money_from_decimal, money_text,
+    self as amounts, IsoMoney, format_decimal, money_from_decimal, money_to_proto,
 };
 use crate::column_types::stored_decimal::StoredDecimal;
 
@@ -102,14 +102,14 @@ fn line(
     quantities: bool,
 ) -> Result<api::BookLine, Status> {
     Ok(api::BookLine {
-        opening: money_text(&item.amount.opening),
-        increases: money_text(&item.amount.increases),
-        decreases: money_text(&item.amount.decreases),
-        closing: money_text(&item.amount.closing_money()?),
-        opening_accounting: money_text(&item.accounting.opening),
-        increases_accounting: money_text(&item.accounting.increases),
-        decreases_accounting: money_text(&item.accounting.decreases),
-        closing_accounting: money_text(&item.accounting.closing_money()?),
+        opening: Some(money_to_proto(&item.amount.opening)),
+        increases: Some(money_to_proto(&item.amount.increases)),
+        decreases: Some(money_to_proto(&item.amount.decreases)),
+        closing: Some(money_to_proto(&item.amount.closing_money()?)),
+        opening_accounting: Some(money_to_proto(&item.accounting.opening)),
+        increases_accounting: Some(money_to_proto(&item.accounting.increases)),
+        decreases_accounting: Some(money_to_proto(&item.accounting.decreases)),
+        closing_accounting: Some(money_to_proto(&item.accounting.closing_money()?)),
         opening_quantity: if quantities {
             format_decimal(&item.quantity.opening)
         } else {

@@ -559,7 +559,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
         .unwrap()
         .into_inner();
     assert_eq!(workspace.register_items[0].quantity, "10");
-    assert_eq!(workspace.register_items[0].value_accounting, "60");
+    assert_eq!(workspace.register_items[0].value_accounting.as_ref().unwrap().amount, "60.00");
     assert_eq!(workspace.postings.len(), 2);
     assert!(
         workspace

@@ -17,7 +17,7 @@ use tonic::{Code, Request};
 use uuid::Uuid;
 
 use crate::common::{
-    enable_profile_modules, setup_isolated_db, superadmin_request, test_profile_name,
+    enable_profile_modules, money, setup_isolated_db, superadmin_request, test_profile_name,
 };
 
 fn text(value: &str) -> Value {
@@ -224,14 +224,14 @@ async fn post(
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
                     account: debit.into(),
-                    amount: "100".into(),
+                    amount: money("100", "EUR"),
                     description: String::new(),
                     conversion_options: None,
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
                     account: credit.into(),
-                    amount: "100".into(),
+                    amount: money("100", "EUR"),
                     description: String::new(),
                     conversion_options: None,
                 },
@@ -274,8 +274,8 @@ async fn financial_reports_use_catalogue_fields_and_preserve_saved_sources_after
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(preview.profit_and_loss.as_ref().unwrap().result, "100");
-    assert_eq!(preview.balance_sheet.as_ref().unwrap().assets, "100");
+    assert_eq!(preview.profit_and_loss.as_ref().unwrap().result.as_ref().unwrap().amount, "100.00");
+    assert_eq!(preview.balance_sheet.as_ref().unwrap().assets.as_ref().unwrap().amount, "100.00");
     assert_eq!(
         service
             .finalize_financial_reports(superadmin_request(request.clone()))
@@ -350,8 +350,11 @@ async fn financial_reports_use_catalogue_fields_and_preserve_saved_sources_after
             .into_inner()
             .profit_and_loss
             .unwrap()
-            .result,
-        "0"
+            .result
+            .as_ref()
+            .unwrap()
+            .amount,
+        "0.00"
     );
     assert_eq!(
         service
@@ -447,8 +450,11 @@ async fn financial_reports_validate_closing_scope_and_require_user_and_module_pe
             .into_inner()
             .profit_and_loss
             .unwrap()
-            .result,
-        "0"
+            .result
+            .as_ref()
+            .unwrap()
+            .amount,
+        "0.00"
     );
     request.basis = FinancialReportBasis::BeforeTechnicalClosing.into();
     request.closing_journals = vec![technical_closing(closing)];
@@ -457,12 +463,12 @@ async fn financial_reports_validate_closing_scope_and_require_user_and_module_pe
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(report.profit_and_loss.unwrap().result, "100");
+    assert_eq!(report.profit_and_loss.unwrap().result.as_ref().unwrap().amount, "100.00");
     assert_eq!(
-        report.balance_sheet.as_ref().unwrap().untransferred_result,
-        "100"
+        report.balance_sheet.as_ref().unwrap().untransferred_result.as_ref().unwrap().amount,
+        "100.00"
     );
-    assert_eq!(report.balance_sheet.unwrap().equity_and_liabilities, "0");
+    assert_eq!(report.balance_sheet.unwrap().equity_and_liabilities.as_ref().unwrap().amount, "0.00");
     request.closing_journals = vec![technical_closing(i64::MAX)];
     assert_eq!(
         service
@@ -682,9 +688,9 @@ async fn financial_reports_restore_complete_technical_closing() {
         .unwrap()
         .into_inner();
     let report = saved.report.unwrap();
-    assert_eq!(report.balance_sheet.as_ref().unwrap().assets, "100");
-    assert_eq!(report.balance_sheet.as_ref().unwrap().difference, "0");
-    assert_eq!(report.profit_and_loss.as_ref().unwrap().result, "100");
+    assert_eq!(report.balance_sheet.as_ref().unwrap().assets.as_ref().unwrap().amount, "100.00");
+    assert_eq!(report.balance_sheet.as_ref().unwrap().difference.as_ref().unwrap().amount, "0.00");
+    assert_eq!(report.profit_and_loss.as_ref().unwrap().result.as_ref().unwrap().amount, "100.00");
     let totals = report
         .trial_balance
         .as_ref()
@@ -692,8 +698,8 @@ async fn financial_reports_restore_complete_technical_closing() {
         .totals
         .as_ref()
         .unwrap();
-    assert_eq!(totals.period_debit, "100");
-    assert_eq!(totals.period_credit, "100");
+    assert_eq!(totals.period_debit.as_ref().unwrap().amount, "100.00");
+    assert_eq!(totals.period_credit.as_ref().unwrap().amount, "100.00");
 }
 
 #[tokio::test]
@@ -824,13 +830,13 @@ async fn financial_reports_combine_months_and_track_every_saved_period_generatio
                 JournalLineInput {
                     account: "cash".into(),
                     side: JournalSide::Debit.into(),
-                    amount: "250".into(),
+                    amount: money("250", "EUR"),
                     ..Default::default()
                 },
                 JournalLineInput {
                     account: "sales".into(),
                     side: JournalSide::Credit.into(),
-                    amount: "250".into(),
+                    amount: money("250", "EUR"),
                     ..Default::default()
                 },
             ],
@@ -855,8 +861,8 @@ async fn financial_reports_combine_months_and_track_every_saved_period_generatio
         .unwrap()
         .into_inner();
     assert_eq!(
-        annual_preview.profit_and_loss.as_ref().unwrap().result,
-        "350"
+        annual_preview.profit_and_loss.as_ref().unwrap().result.as_ref().unwrap().amount,
+        "350.00"
     );
     assert_eq!(annual_preview.source.as_ref().unwrap().periods.len(), 1);
     let mut mixed = query(&profile, annual.id);
@@ -874,8 +880,8 @@ async fn financial_reports_combine_months_and_track_every_saved_period_generatio
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(preview.profit_and_loss.as_ref().unwrap().result, "350");
-    assert_eq!(preview.balance_sheet.as_ref().unwrap().assets, "350");
+    assert_eq!(preview.profit_and_loss.as_ref().unwrap().result.as_ref().unwrap().amount, "350.00");
+    assert_eq!(preview.balance_sheet.as_ref().unwrap().assets.as_ref().unwrap().amount, "350.00");
     assert_eq!(preview.source.as_ref().unwrap().periods.len(), 2);
     assert_eq!(
         service
@@ -964,7 +970,7 @@ async fn financial_reports_include_open_journals_only_when_requested() {
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
                 account: "cash".into(),
-                amount: "25".into(),
+                amount: money("25", "EUR"),
                 description: String::new(),
                 conversion_options: None,
             }],
@@ -978,7 +984,7 @@ async fn financial_reports_include_open_journals_only_when_requested() {
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(posted.balance_sheet.as_ref().unwrap().assets, "100");
+    assert_eq!(posted.balance_sheet.as_ref().unwrap().assets.as_ref().unwrap().amount, "100.00");
     let mut draft_request = posted_request.clone();
     draft_request.basis = FinancialReportBasis::IncludeOpenJournals.into();
     let preview = service
@@ -988,9 +994,9 @@ async fn financial_reports_include_open_journals_only_when_requested() {
         .into_inner();
     assert_eq!(preview.source.as_ref().unwrap().basis, draft_request.basis);
     let sheet = preview.balance_sheet.as_ref().unwrap();
-    assert_eq!(sheet.assets, "125");
-    assert_eq!(sheet.difference, "25");
-    assert_eq!(preview.profit_and_loss.as_ref().unwrap().result, "100");
+    assert_eq!(sheet.assets.as_ref().unwrap().amount, "125.00");
+    assert_eq!(sheet.difference.as_ref().unwrap().amount, "25.00");
+    assert_eq!(preview.profit_and_loss.as_ref().unwrap().result.as_ref().unwrap().amount, "100.00");
     let totals = preview
         .trial_balance
         .as_ref()
@@ -998,9 +1004,9 @@ async fn financial_reports_include_open_journals_only_when_requested() {
         .totals
         .as_ref()
         .unwrap();
-    assert_eq!(totals.opening_debit, "0");
-    assert_eq!(totals.period_debit, "125");
-    assert_eq!(totals.period_credit, "100");
+    assert_eq!(totals.opening_debit.as_ref().unwrap().amount, "0.00");
+    assert_eq!(totals.period_debit.as_ref().unwrap().amount, "125.00");
+    assert_eq!(totals.period_credit.as_ref().unwrap().amount, "100.00");
     assert!(
         preview
             .issues
@@ -1028,7 +1034,7 @@ async fn financial_reports_include_open_journals_only_when_requested() {
             lines: vec![JournalLineInput {
                 side: JournalSide::Credit.into(),
                 account: "sales".into(),
-                amount: "25".into(),
+                amount: money("25", "EUR"),
                 description: String::new(),
                 conversion_options: None,
             }],
@@ -1041,14 +1047,14 @@ async fn financial_reports_include_open_journals_only_when_requested() {
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(balanced.profit_and_loss.as_ref().unwrap().result, "125");
-    assert_eq!(balanced.balance_sheet.as_ref().unwrap().difference, "0");
+    assert_eq!(balanced.profit_and_loss.as_ref().unwrap().result.as_ref().unwrap().amount, "125.00");
+    assert_eq!(balanced.balance_sheet.as_ref().unwrap().difference.as_ref().unwrap().amount, "0.00");
     let posted = service
         .preview_financial_reports(superadmin_request(posted_request.clone()))
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(posted.profit_and_loss.as_ref().unwrap().result, "100");
+    assert_eq!(posted.profit_and_loss.as_ref().unwrap().result.as_ref().unwrap().amount, "100.00");
     close_journal(
         &pool,
         CloseJournalRequest {
@@ -1182,8 +1188,11 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
             .profit_and_loss
             .as_ref()
             .unwrap()
-            .result,
-        "100"
+            .result
+            .as_ref()
+            .unwrap()
+            .amount,
+        "100.00"
     );
     assert_eq!(
         saved
@@ -1254,7 +1263,7 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(fresh.profit_and_loss.as_ref().unwrap().result, "-100");
+    assert_eq!(fresh.profit_and_loss.as_ref().unwrap().result.as_ref().unwrap().amount, "-100.00");
     let second: (i64, serde_json::Value) = sqlx::query_as("SELECT journal_id, evidence FROM accounting_profit_loss_transfer_runs WHERE period_id = $1 AND reversed_at IS NULL")
         .bind(annual.id).fetch_one(&pool).await.unwrap();
     assert_ne!(second.0, first.1);
@@ -1272,7 +1281,7 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
         history.period_state,
         i32::from(FinancialReportPeriodState::ReopenedOrChanged)
     );
-    for (correction, result) in [("salezero", "0"), ("saleprofit", "100")] {
+    for (correction, result) in [("salezero", "0.00"), ("saleprofit", "100.00")] {
         reopen_accounting_period(&pool, reopen.clone(), actor)
             .await
             .unwrap();
@@ -1285,7 +1294,7 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
             .await
             .unwrap()
             .into_inner();
-        assert_eq!(report.profit_and_loss.as_ref().unwrap().result, result);
+        assert_eq!(report.profit_and_loss.as_ref().unwrap().result.as_ref().unwrap().amount, result);
         let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path IN ('sales', 'custom-expense') AND total <> 0")
             .bind(&profile).fetch_one(&pool).await.unwrap();
         assert_eq!(remaining, 0);
@@ -1541,13 +1550,13 @@ async fn annual_profit_loss_transfer_refreshes_internal_snapshots_and_rolls_back
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(report.profit_and_loss.as_ref().unwrap().result, "100");
+    assert_eq!(report.profit_and_loss.as_ref().unwrap().result.as_ref().unwrap().amount, "100.00");
     let last_report = service
         .preview_financial_reports(superadmin_request(query(&profile, last)))
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(last_report.profit_and_loss.as_ref().unwrap().result, "0");
+    assert_eq!(last_report.profit_and_loss.as_ref().unwrap().result.as_ref().unwrap().amount, "0.00");
 }
 
 #[tokio::test]

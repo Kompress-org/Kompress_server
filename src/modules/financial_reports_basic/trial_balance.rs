@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::column_types::money::{
-    IsoMoney, money_from_decimal, money_text,
+    IsoMoney, money_from_decimal, money_to_proto,
 };
 use common::proto::komp_ac::accounting::{
     GetTrialBalanceRequest, GetTrialBalanceResponse, TrialBalanceRow, TrialBalanceTotals,
@@ -115,12 +115,12 @@ pub(super) fn build_trial_balance(
             depth: balance.account_segments.len() as u32,
             is_summary: summary_accounts.contains(&balance.account_segments),
             currency: balance.currency,
-            opening_debit: money_text(&opening_debit),
-            opening_credit: money_text(&opening_credit),
-            period_debit: money_text(&debit),
-            period_credit: money_text(&credit),
-            closing_debit: money_text(&closing_debit),
-            closing_credit: money_text(&closing_credit),
+            opening_debit: Some(money_to_proto(&opening_debit)),
+            opening_credit: Some(money_to_proto(&opening_credit)),
+            period_debit: Some(money_to_proto(&debit)),
+            period_credit: Some(money_to_proto(&credit)),
+            closing_debit: Some(money_to_proto(&closing_debit)),
+            closing_credit: Some(money_to_proto(&closing_credit)),
         });
     }
 
@@ -129,12 +129,12 @@ pub(super) fn build_trial_balance(
         currency: snapshot.currency,
         rows,
         totals: Some(TrialBalanceTotals {
-            opening_debit: money_text(&totals.opening_debit),
-            opening_credit: money_text(&totals.opening_credit),
-            period_debit: money_text(&totals.period_debit),
-            period_credit: money_text(&totals.period_credit),
-            closing_debit: money_text(&totals.closing_debit),
-            closing_credit: money_text(&totals.closing_credit),
+            opening_debit: Some(money_to_proto(&totals.opening_debit)),
+            opening_credit: Some(money_to_proto(&totals.opening_credit)),
+            period_debit: Some(money_to_proto(&totals.period_debit)),
+            period_credit: Some(money_to_proto(&totals.period_credit)),
+            closing_debit: Some(money_to_proto(&totals.closing_debit)),
+            closing_credit: Some(money_to_proto(&totals.closing_credit)),
         }),
     })
 }
@@ -160,6 +160,10 @@ mod tests {
     use common::proto::komp_ac::accounting::{
         AccountingPeriod, AccountingPeriodStatus, AccountingPeriodType,
     };
+
+    fn text(value: &Option<common::proto::komp_ac::common::Money>) -> &str {
+        &value.as_ref().unwrap().amount
+    }
 
     fn period(status: AccountingPeriodStatus) -> AccountingPeriod {
         AccountingPeriod {
@@ -220,16 +224,16 @@ mod tests {
         assert!(report.rows[0].is_summary);
         assert_eq!(report.rows[1].account, "100/1");
         assert!(!report.rows[1].is_summary);
-        assert_eq!(report.rows[2].opening_credit, "50");
-        assert_eq!(report.rows[2].closing_credit, "65");
+        assert_eq!(text(&report.rows[2].opening_credit), "50.00");
+        assert_eq!(text(&report.rows[2].closing_credit), "65.00");
 
         let totals = report.totals.unwrap();
-        assert_eq!(totals.opening_debit, "50");
-        assert_eq!(totals.opening_credit, "50");
-        assert_eq!(totals.period_debit, "25");
-        assert_eq!(totals.period_credit, "25");
-        assert_eq!(totals.closing_debit, "65");
-        assert_eq!(totals.closing_credit, "65");
+        assert_eq!(text(&totals.opening_debit), "50.00");
+        assert_eq!(text(&totals.opening_credit), "50.00");
+        assert_eq!(text(&totals.period_debit), "25.00");
+        assert_eq!(text(&totals.period_credit), "25.00");
+        assert_eq!(text(&totals.closing_debit), "65.00");
+        assert_eq!(text(&totals.closing_credit), "65.00");
     }
 
     #[test]
@@ -244,7 +248,7 @@ mod tests {
             report.period.unwrap().status,
             AccountingPeriodStatus::Open as i32
         );
-        assert_eq!(report.rows[0].closing_debit, "10");
+        assert_eq!(text(&report.rows[0].closing_debit), "10.00");
     }
 
     #[test]
@@ -278,10 +282,10 @@ mod tests {
         ))
         .unwrap();
         let totals = report.totals.unwrap();
-        assert_eq!(totals.closing_debit, "100");
-        assert_eq!(totals.closing_credit, "100");
-        assert_eq!(totals.period_debit, "100");
-        assert_eq!(totals.period_credit, "100");
-        assert_eq!(report.rows[0].closing_debit, "0");
+        assert_eq!(text(&totals.closing_debit), "100.00");
+        assert_eq!(text(&totals.closing_credit), "100.00");
+        assert_eq!(text(&totals.period_debit), "100.00");
+        assert_eq!(text(&totals.period_credit), "100.00");
+        assert_eq!(text(&report.rows[0].closing_debit), "0.00");
     }
 }

@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::model::{self, StoredChoice};
 use super::storage;
-use crate::column_types::money::{self as amounts, IsoMoney, money_text};
+use crate::column_types::money::{self as amounts, IsoMoney, money_to_proto};
 
 /// The statement whose detail lines a section holds.
 pub(super) fn section_statement(section: api::LineSection) -> Option<api::Statement> {
@@ -362,14 +362,14 @@ pub(super) fn evaluate(
                     values
                         .iter()
                         .find(|value| value.line_id == line.id)
-                        .map(|value| amounts::money(&value.amount_accounting, currency))
+                        .map(|value| amounts::read_money_proto_in(value.amount_accounting.as_ref(), currency))
                         .unwrap_or_else(|| amounts::zero(currency))
-                        .map(|amount| money_text(&amount))
+                        .map(|amount| money_to_proto(&amount))
                 })
                 .transpose()?;
             Ok(api::StatementLine {
-                amount_accounting: money_text(&evaluation.amount(&line.id)?),
-                previous_amount_accounting: previous_amount.unwrap_or_default(),
+                amount_accounting: Some(money_to_proto(&evaluation.amount(&line.id)?)),
+                previous_amount_accounting: previous_amount,
                 line_id: line.id.clone(),
                 label: line.label.clone(),
                 total: line.section == 0,
@@ -492,6 +492,10 @@ pub(super) fn standard_form() -> Vec<api::FormLine> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn amount(value: &Option<common::proto::komp_ac::common::Money>) -> &str {
+        &value.as_ref().unwrap().amount
+    }
     use rust_decimal::Decimal;
     use rust_decimal_macros::dec;
 
@@ -558,7 +562,7 @@ mod tests {
         assert_eq!(
             result
                 .iter()
-                .map(|line| line.amount_accounting.as_str())
+                .map(|line| amount(&line.amount_accounting))
                 .collect::<Vec<_>>(),
             ["100.00", "30.00", "100.00", "70.00"]
         );
@@ -570,7 +574,7 @@ mod tests {
         assert!(
             result
                 .iter()
-                .all(|line| line.previous_amount_accounting.is_empty())
+                .all(|line| line.previous_amount_accounting.is_none())
         );
     }
 
@@ -597,7 +601,7 @@ mod tests {
         let lines = vec![detail("1", 1, S::Asset), detail("2", 2, S::Liability)];
         let previous = [api::StatementLine {
             line_id: "1".into(),
-            amount_accounting: "12.34".into(),
+            amount_accounting: Some(money_to_proto(&amounts::money("12.34", "EUR").unwrap())),
             ..Default::default()
         }];
         let result = evaluate(
@@ -608,9 +612,9 @@ mod tests {
             "EUR",
         )
         .unwrap();
-        assert_eq!(result[0].previous_amount_accounting, "12.34");
-        assert_eq!(result[1].previous_amount_accounting, "0.00");
-        assert_eq!(result[0].amount_accounting, "0.00");
+        assert_eq!(amount(&result[0].previous_amount_accounting), "12.34");
+        assert_eq!(amount(&result[1].previous_amount_accounting), "0.00");
+        assert_eq!(amount(&result[0].amount_accounting), "0.00");
     }
 
     #[test]

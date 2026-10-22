@@ -20,7 +20,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use crate::column_types::money::{
-    IsoMoney, money_from_strings, money_text, require_iso_currency_code,
+    self as amounts, IsoMoney, money_to_proto, require_iso_currency_code,
 };
 use crate::currency_conversion::{
     ConversionContext, ConversionRequest, ConversionTarget, RecordReference,
@@ -1336,13 +1336,13 @@ fn validate_journal_line_input(
             &[("v0", format!("{}", line_number))],
         )
     })?;
-    let money = money_from_strings(currency, &input.amount).map_err(|error| {
+    let money = amounts::read_money_proto_in(input.amount.as_ref(), currency).map_err(|error| {
         crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-cea61ad1f326",
             &[
                 ("v0", format!("{}", line_number)),
-                ("detail1", format!("{}", error)),
+                ("detail1", error.message().to_string()),
             ],
         )
     })?;
@@ -1539,7 +1539,7 @@ async fn load_journal(
                 })?;
                 path
             },
-            amount: money_text(&amount),
+            amount: Some(money_to_proto(&amount)),
             description: row.try_get("description").map_err(row_error)?,
             deleted,
             created_at: timestamp_text(&row, "created_at", row_error)?,
@@ -1585,9 +1585,9 @@ async fn load_journal(
         description: header.try_get("description").map_err(row_error)?,
         created_at: timestamp_text(&header, "created_at", row_error)?,
         lines,
-        total_debit: journal_money_text(&header, "total_debit", &currency)?,
-        total_credit: journal_money_text(&header, "total_credit", &currency)?,
-        balance: journal_money_text(&header, "balance", &currency)?,
+        total_debit: journal_money(&header, "total_debit", &currency)?,
+        total_credit: journal_money(&header, "total_credit", &currency)?,
+        balance: journal_money(&header, "balance", &currency)?,
         closed: header.try_get("closed").map_err(row_error)?,
         closed_at: optional_timestamp_text(&header, "closed_at", row_error)?,
         closed_by_user_id: header.try_get("closed_by_user_id").map_err(row_error)?,
@@ -1652,11 +1652,11 @@ fn unbalanced_journal_from_row(
             .try_get("description")
             .map_err(unbalanced_journal_row_error)?,
         currency: currency.clone(),
-        total_debit: journal_money_text(&row, "total_debit", &currency)?,
-        total_credit: journal_money_text(&row, "total_credit", &currency)?,
-        balance: journal_money_text(&row, "balance", &currency)?,
+        total_debit: journal_money(&row, "total_debit", &currency)?,
+        total_credit: journal_money(&row, "total_credit", &currency)?,
+        balance: journal_money(&row, "balance", &currency)?,
         missing_side: missing_side.into(),
-        missing_amount: journal_money_text(&row, "missing_amount", &currency)?,
+        missing_amount: journal_money(&row, "missing_amount", &currency)?,
         active_line_count: row
             .try_get("active_line_count")
             .map_err(unbalanced_journal_row_error)?,
@@ -1682,9 +1682,9 @@ fn journal_summary_from_row(row: sqlx::postgres::PgRow) -> Result<JournalSummary
         description: row
             .try_get("description")
             .map_err(journal_search_row_error)?,
-        total_debit: journal_money_text(&row, "total_debit", &currency)?,
-        total_credit: journal_money_text(&row, "total_credit", &currency)?,
-        balance: journal_money_text(&row, "balance", &currency)?,
+        total_debit: journal_money(&row, "total_debit", &currency)?,
+        total_credit: journal_money(&row, "total_credit", &currency)?,
+        balance: journal_money(&row, "balance", &currency)?,
         active_line_count: row
             .try_get("active_line_count")
             .map_err(journal_search_row_error)?,
@@ -1811,12 +1811,12 @@ pub(super) async fn reserve_journal_line_id(
     .map_err(|error| crate::error::internal(format!("Failed to reserve journal line: {error}")))
 }
 
-fn journal_money_text(
+fn journal_money(
     row: &sqlx::postgres::PgRow,
     column: &str,
     currency: &str,
-) -> Result<String, Status> {
-    read_money(row, column, currency).map(|money| money_text(&money))
+) -> Result<Option<common::proto::komp_ac::common::Money>, Status> {
+    read_money(row, column, currency).map(|money| Some(money_to_proto(&money)))
 }
 
 pub(super) fn journal_mutation_error(action: &str, error: sqlx::Error) -> Status {
@@ -1866,6 +1866,13 @@ fn journal_search_row_error(error: sqlx::Error) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn eur(amount: &str) -> Option<common::proto::komp_ac::common::Money> {
+        Some(common::proto::komp_ac::common::Money {
+            amount: amount.into(),
+            currency: "EUR".into(),
+        })
+    }
 
     #[sqlx::test(migrations = false)]
     async fn accounting_posts_same_currency_without_exchange_rate_storage(pool: sqlx::PgPool) {
@@ -1946,13 +1953,13 @@ mod tests {
             JournalLineInput {
                 account: "311".into(),
                 side: JournalSide::Debit.into(),
-                amount: "100".into(),
+                amount: eur("100"),
                 ..Default::default()
             },
             JournalLineInput {
                 account: "604".into(),
                 side: JournalSide::Credit.into(),
-                amount: "100".into(),
+                amount: eur("100"),
                 ..Default::default()
             },
         ];
@@ -1972,7 +1979,7 @@ mod tests {
         assert_eq!(posted.currency, "EUR");
         assert_eq!(posted.lines.len(), 2);
         for line in posted.lines {
-            assert_eq!(line.amount, "100");
+            assert_eq!(line.amount.unwrap().amount, "100.00");
             assert!(line.original.is_none());
             assert_eq!(line.conversion_evidence_id, 0);
             assert_eq!(line.conversion_table_definition_id, 0);
@@ -1988,7 +1995,16 @@ mod tests {
                 journal_name: "FOREIGN".into(),
                 currency: "CZK".into(),
                 accounting_date: "2026-01-01".into(),
-                lines,
+                lines: lines
+                    .into_iter()
+                    .map(|line| JournalLineInput {
+                        amount: Some(common::proto::komp_ac::common::Money {
+                            amount: "100".into(),
+                            currency: "CZK".into(),
+                        }),
+                        ..line
+                    })
+                    .collect(),
                 ..Default::default()
             },
             actor,
@@ -2033,13 +2049,13 @@ mod tests {
                 JournalLineInput {
                     account: "311".into(),
                     side: JournalSide::Debit.into(),
-                    amount: "30".into(),
+                    amount: eur("30"),
                     ..Default::default()
                 },
                 JournalLineInput {
                     account: "604".into(),
                     side: JournalSide::Credit.into(),
-                    amount: "30".into(),
+                    amount: eur("30"),
                     ..Default::default()
                 },
             ],
@@ -2175,14 +2191,14 @@ mod tests {
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
                     account: "311".to_string(),
-                    amount: "120".to_string(),
+                    amount: eur("120"),
                     description: "Receivable".to_string(),
                     conversion_options: None,
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
                     account: "604".to_string(),
-                    amount: "100".to_string(),
+                    amount: eur("100"),
                     description: "Revenue".to_string(),
                     conversion_options: None,
                 },
@@ -2209,7 +2225,7 @@ mod tests {
                 vec![JournalLineInput {
                     side: JournalSide::Debit.into(),
                     account: account.to_string(),
-                    amount: "1".to_string(),
+                    amount: eur("1"),
                     description: String::new(),
                     conversion_options: None,
                 }],
@@ -2235,7 +2251,7 @@ mod tests {
                 vec![JournalLineInput {
                     side: JournalSide::Debit.into(),
                     account: "311".to_string(),
-                    amount: amount.to_string(),
+                    amount: eur(amount),
                     description: String::new(),
                     conversion_options: None,
                 }],

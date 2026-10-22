@@ -31,7 +31,7 @@ use super::{
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::column_types::money::{
-    IsoMoney, format_decimal, money_from_decimal, money_share, money_text, quantity_share,
+    IsoMoney, format_decimal, money_from_decimal, money_share, money_to_proto, quantity_share,
     round_money,
 };
 use crate::column_types::{stored_decimal, stored_money};
@@ -2281,9 +2281,9 @@ fn report_allocation(
     let (denomination_currency, quantity) = match &allocation.quantity {
         Some(quantity) => (
             quantity.currency().iso_alpha_code.to_owned(),
-            money_text(&quantity),
+            Some(money_to_proto(quantity)),
         ),
-        None => (String::new(), String::new()),
+        None => (String::new(), None),
     };
     Ok(CarryForwardAllocation {
         transfer_id: transfer.id,
@@ -2302,15 +2302,14 @@ fn report_allocation(
             .unwrap_or_default(),
         source_amount: allocation
             .source_amount
-            .map(|amount| money_text(&amount))
-            .unwrap_or_default(),
+            .map(|amount| money_to_proto(&amount)),
         share: allocation
             .share
             .as_ref()
             .map(|share| format_decimal(share))
             .unwrap_or_default(),
         target_account: path_text(&allocation.target)?,
-        amount: money_text(&allocation.amount),
+        amount: Some(money_to_proto(&allocation.amount)),
         denomination_currency,
         quantity,
     })
@@ -2330,7 +2329,7 @@ fn report_issue(transfer_id: i64, issue: &Issue) -> Result<CarryForwardIssue, St
             report.amount = Some(common::iso_money::money_to_proto(amount));
             if let Some(quantity) = quantity {
                 report.denomination_currency = quantity.currency().iso_alpha_code.to_owned();
-                report.quantity = money_text(&quantity);
+                report.quantity = Some(money_to_proto(quantity));
             }
             (CarryForwardIssueKind::LeftBehind, Some(account))
         }
@@ -2358,7 +2357,7 @@ fn report_issue(transfer_id: i64, issue: &Issue) -> Result<CarryForwardIssue, St
         } => {
             report.line_ids = vec![*line_id];
             report.denomination_currency = quantity.currency().iso_alpha_code.to_owned();
-            report.quantity = money_text(&quantity);
+            report.quantity = Some(money_to_proto(quantity));
             (CarryForwardIssueKind::QuantityNotCarried, Some(account))
         }
         Issue::FixedFromZero { line_id } => {
@@ -2387,24 +2386,16 @@ fn report_accounts(evaluation: &Evaluation) -> Result<Vec<CarryForwardSourceAcco
             let foreign = !record.quantity.is_zero();
             Ok(CarryForwardSourceAccount {
                 account: path_text(&record.account)?,
-                balance: money_text(&record.amount),
-                converted: money_text(&record.converted),
-                taken: money_text(&evaluation.taken[index]),
+                balance: Some(money_to_proto(&record.amount)),
+                converted: Some(money_to_proto(&record.converted)),
+                taken: Some(money_to_proto(&evaluation.taken[index])),
                 denomination_currency: if foreign {
                     record.denomination.clone()
                 } else {
                     String::new()
                 },
-                quantity: if foreign {
-                    money_text(&record.quantity)
-                } else {
-                    String::new()
-                },
-                taken_quantity: if foreign {
-                    money_text(&evaluation.taken_quantity[index])
-                } else {
-                    String::new()
-                },
+                quantity: foreign.then(|| money_to_proto(&record.quantity)),
+                taken_quantity: foreign.then(|| money_to_proto(&evaluation.taken_quantity[index])),
             })
         })
         .collect()
@@ -2469,7 +2460,7 @@ async fn carry_forward_report(
             accounts: report_accounts(&live)?,
         });
     }
-    response.opening_total = money_text(&total);
+    response.opening_total = Some(money_to_proto(&total));
     Ok(response)
 }
 

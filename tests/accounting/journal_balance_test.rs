@@ -1,5 +1,5 @@
 use crate::common::{
-    SingleColumnAliasChange, create_account_fixture, provision_accounting, set_single_column_alias,
+    SingleColumnAliasChange, create_account_fixture, money, provision_accounting, set_single_column_alias,
     setup_isolated_db, setup_isolated_db_with_max_connections, test_profile_name,
 };
 use common::proto::komp_ac::accounting::{
@@ -244,14 +244,14 @@ async fn foreign_currency_posting_uses_its_existing_transaction_connection() {
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
                     account: "311".to_string(),
-                    amount: "120".to_string(),
+                    amount: money("120", "USD"),
                     description: "receivable".to_string(),
                     conversion_options: None,
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
                     account: "604".to_string(),
-                    amount: "120".to_string(),
+                    amount: money("120", "USD"),
                     description: "revenue".to_string(),
                     conversion_options: None,
                 },
@@ -265,9 +265,9 @@ async fn foreign_currency_posting_uses_its_existing_transaction_connection() {
         .expect("posting must not wait for a second pool connection")
         .expect("foreign-currency journal must post");
 
-    assert_eq!(journal.total_debit, "100");
-    assert_eq!(journal.total_credit, "100");
-    assert_eq!(journal.balance, "0");
+    assert_eq!(journal.total_debit.as_ref().unwrap().amount, "100.00");
+    assert_eq!(journal.total_credit.as_ref().unwrap().amount, "100.00");
+    assert_eq!(journal.balance.as_ref().unwrap().amount, "0.00");
 }
 
 #[tokio::test]
@@ -1495,7 +1495,7 @@ async fn journals_are_registered_read_only_system_tables() {
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
                 account: ["311".to_string()].join("/"),
-                amount: "1".to_string(),
+                amount: money("1", "EUR"),
                 description: String::new(),
                 conversion_options: None,
             }],
@@ -1587,7 +1587,7 @@ async fn robust_accounting_storage_is_isolated_per_profile() {
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
                 account: ["311".to_string()].join("/"),
-                amount: "1".to_string(),
+                amount: money("1", "EUR"),
                 description: String::new(),
                 conversion_options: None,
             }],
@@ -1606,7 +1606,7 @@ async fn robust_accounting_storage_is_isolated_per_profile() {
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
                 account: ["311".to_string()].join("/"),
-                amount: "1".to_string(),
+                amount: money("1", "EUR"),
                 description: String::new(),
                 conversion_options: None,
             }],
@@ -1689,21 +1689,21 @@ async fn robust_rust_totals_follow_supported_journal_line_transitions() {
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
                     account: ["311".to_string()].join("/"),
-                    amount: "120".to_string(),
+                    amount: money("120", "EUR"),
                     description: "Receivable".to_string(),
                     conversion_options: None,
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
                     account: ["604".to_string()].join("/"),
-                    amount: "100".to_string(),
+                    amount: money("100", "EUR"),
                     description: "Revenue".to_string(),
                     conversion_options: None,
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
                     account: ["343".to_string()].join("/"),
-                    amount: "20".to_string(),
+                    amount: money("20", "EUR"),
                     description: "VAT".to_string(),
                     conversion_options: None,
                 },
@@ -1778,14 +1778,14 @@ async fn robust_rust_totals_follow_supported_journal_line_transitions() {
     let summary = &response.journals[0];
     assert_eq!(summary.journal_id, created.id);
     assert_eq!(summary.journal_name, "Sales 2026");
-    assert_eq!(summary.total_debit, "120");
-    assert_eq!(summary.total_credit, "100");
-    assert_eq!(summary.balance, "-20");
+    assert_eq!(summary.total_debit.as_ref().unwrap().amount, "120.00");
+    assert_eq!(summary.total_credit.as_ref().unwrap().amount, "100.00");
+    assert_eq!(summary.balance.as_ref().unwrap().amount, "-20.00");
     assert_eq!(
         JournalSide::try_from(summary.missing_side).unwrap(),
         JournalSide::Credit
     );
-    assert_eq!(summary.missing_amount, "20");
+    assert_eq!(summary.missing_amount.as_ref().unwrap().amount, "20.00");
     assert_eq!(summary.active_line_count, 2);
 
     post_journal(
@@ -1799,7 +1799,7 @@ async fn robust_rust_totals_follow_supported_journal_line_transitions() {
             lines: vec![JournalLineInput {
                 side: JournalSide::Credit.into(),
                 account: ["343".to_string()].join("/"),
-                amount: "20".to_string(),
+                amount: money("20", "EUR"),
                 description: "Replacement VAT line".to_string(),
                 conversion_options: None,
             }],
@@ -1830,7 +1830,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
                 account: ["311".to_string()].join("/"),
-                amount: "120".to_string(),
+                amount: money("120", "EUR"),
                 description: "Receivable".to_string(),
                 conversion_options: None,
             }],
@@ -1839,10 +1839,10 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
     )
     .await
     .expect("posting without journal_id must create the journal and first line");
-    assert_eq!(created.total_debit, "120");
+    assert_eq!(created.total_debit.as_ref().unwrap().amount, "120.00");
     assert_eq!(created.journal_name, "Sales 2026");
-    assert_eq!(created.total_credit, "0");
-    assert_eq!(created.balance, "-120");
+    assert_eq!(created.total_credit.as_ref().unwrap().amount, "0.00");
+    assert_eq!(created.balance.as_ref().unwrap().amount, "-120.00");
     assert_eq!(created.lines.len(), 1);
 
     let indexing_job = sqlx::query(
@@ -1889,7 +1889,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
                 account: ["311".to_string()].join("/"),
-                amount: "1".to_string(),
+                amount: money("1", "EUR"),
                 description: String::new(),
                 conversion_options: None,
             }],
@@ -1912,14 +1912,14 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
                     account: ["604".to_string()].join("/"),
-                    amount: "100".to_string(),
+                    amount: money("100", "EUR"),
                     description: "Revenue".to_string(),
                     conversion_options: None,
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
                     account: ["343".to_string()].join("/"),
-                    amount: "20".to_string(),
+                    amount: money("20", "EUR"),
                     description: "VAT".to_string(),
                     conversion_options: None,
                 },
@@ -1930,9 +1930,9 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
     .await
     .expect("posting with journal_id must append every line");
     assert_eq!(appended.id, created.id);
-    assert_eq!(appended.total_debit, "120");
-    assert_eq!(appended.total_credit, "120");
-    assert_eq!(appended.balance, "0");
+    assert_eq!(appended.total_debit.as_ref().unwrap().amount, "120.00");
+    assert_eq!(appended.total_credit.as_ref().unwrap().amount, "120.00");
+    assert_eq!(appended.balance.as_ref().unwrap().amount, "0.00");
     assert_eq!(appended.lines.len(), 3);
     assert_eq!(
         appended
@@ -1955,14 +1955,14 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
                     account: ["311".to_string()].join("/"),
-                    amount: "10".to_string(),
+                    amount: money("10", "EUR"),
                     description: String::new(),
                     conversion_options: None,
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
                     account: ["604".to_string()].join("/"),
-                    amount: "not-a-number".to_string(),
+                    amount: money("not-a-number", "EUR"),
                     description: String::new(),
                     conversion_options: None,
                 },
@@ -1986,7 +1986,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
                 account: ["311".to_string()].join("/"),
-                amount: "1".to_string(),
+                amount: money("1", "EUR"),
                 description: String::new(),
                 conversion_options: None,
             }],
@@ -2025,7 +2025,7 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
                 account: ["311".to_string()].join("/"),
-                amount: "120".to_string(),
+                amount: money("120", "EUR"),
                 description: "Receivable".to_string(),
                 conversion_options: None,
             }],
@@ -2061,7 +2061,7 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
             lines: vec![JournalLineInput {
                 side: JournalSide::Credit.into(),
                 account: ["604".to_string()].join("/"),
-                amount: "120".to_string(),
+                amount: money("120", "EUR"),
                 description: "Revenue".to_string(),
                 conversion_options: None,
             }],
@@ -2070,7 +2070,7 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
     )
     .await
     .expect("journal must be balanceable while open");
-    assert_eq!(balanced.balance, "0");
+    assert_eq!(balanced.balance.as_ref().unwrap().amount, "0.00");
     assert!(
         !balanced.closed,
         "becoming balanced must never close automatically"
@@ -2114,7 +2114,7 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
                 account: ["311".to_string()].join("/"),
-                amount: "1".to_string(),
+                amount: money("1", "EUR"),
                 description: String::new(),
                 conversion_options: None,
             }],
@@ -2227,14 +2227,14 @@ async fn account_projection_tracks_open_and_closed_money_through_quantity_ledger
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
                     account: ["311".to_string()].join("/"),
-                    amount: "120".to_string(),
+                    amount: money("120", "EUR"),
                     description: String::new(),
                     conversion_options: None,
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
                     account: ["604".to_string()].join("/"),
-                    amount: "120".to_string(),
+                    amount: money("120", "EUR"),
                     description: String::new(),
                     conversion_options: None,
                 },
@@ -2337,21 +2337,21 @@ async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
                     account: ["311".to_string(), "105".to_string(), "11".to_string()].join("/"),
-                    amount: "120".to_string(),
+                    amount: money("120", "EUR"),
                     description: String::new(),
                     conversion_options: None,
                 },
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
                     account: ["311".to_string()].join("/"),
-                    amount: "50".to_string(),
+                    amount: money("50", "EUR"),
                     description: String::new(),
                     conversion_options: None,
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
                     account: ["604".to_string()].join("/"),
-                    amount: "170".to_string(),
+                    amount: money("170", "EUR"),
                     description: String::new(),
                     conversion_options: None,
                 },
@@ -2449,7 +2449,7 @@ async fn robust_close_recalculates_totals_from_actual_active_lines() {
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
                 account: ["311".to_string()].join("/"),
-                amount: "10".to_string(),
+                amount: money("10", "EUR"),
                 description: String::new(),
                 conversion_options: None,
             }],
@@ -2648,7 +2648,7 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
         |side: JournalSide, account: &str, rate: &str, reason: &str| JournalLineInput {
             side: side as i32,
             account: account.to_string(),
-            amount: "100".to_string(),
+            amount: money("100", "USD"),
             description: "foreign invoice".to_string(),
             conversion_options: Some(manual_selection(rate, reason)),
         };
@@ -2671,8 +2671,8 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
     )
     .await
     .expect("manual-rate journal must be posted");
-    assert_eq!(created.balance, "0");
-    assert!(created.lines.iter().all(|line| line.amount == "50"));
+    assert_eq!(created.balance.as_ref().unwrap().amount, "0.00");
+    assert!(created.lines.iter().all(|line| line.amount.as_ref().unwrap().amount == "50.00"));
 
     let closed = close_journal(
         &pool,
@@ -2764,13 +2764,13 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
     .await
     .expect("balanced multi-line correction must commit and close again");
     assert!(corrected.closed);
-    assert_eq!(corrected.balance, "0");
-    assert!(corrected.lines.iter().all(|line| line.amount == "25"));
+    assert_eq!(corrected.balance.as_ref().unwrap().amount, "0.00");
+    assert!(corrected.lines.iter().all(|line| line.amount.as_ref().unwrap().amount == "25.00"));
     assert!(corrected.lines.iter().all(|line| {
         original_ids.contains(&line.supersedes_line_id)
             && line.correction_reason == "Wrong rate copied from source document"
             && line.corrected_by_user_id == accountant_id.to_string()
-            && line.original.as_ref().is_some_and(|value| value.amount == "100" && value.currency == "USD")
+            && line.original.as_ref().is_some_and(|value| value.amount == "100.00" && value.currency == "USD")
             && line.conversion_evidence_id > 0
     }));
 
@@ -2855,7 +2855,7 @@ async fn concurrent_journal_appends_receive_unique_contiguous_line_numbers() {
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
                 account: "311".to_string(),
-                amount: APPENDS.to_string(),
+                amount: money(&APPENDS.to_string(), "EUR"),
                 description: "opening debit".to_string(),
                 conversion_options: None,
             }],
@@ -2884,7 +2884,7 @@ async fn concurrent_journal_appends_receive_unique_contiguous_line_numbers() {
                     lines: vec![JournalLineInput {
                         side: JournalSide::Credit.into(),
                         account: "604".to_string(),
-                        amount: "1".to_string(),
+                        amount: money("1", "EUR"),
                         description: format!("concurrent credit {index}"),
                         conversion_options: None,
                     }],
@@ -2911,9 +2911,9 @@ async fn concurrent_journal_appends_receive_unique_contiguous_line_numbers() {
     )
     .await
     .expect("concurrently appended journal must load");
-    assert_eq!(stored.total_debit, APPENDS.to_string());
-    assert_eq!(stored.total_credit, APPENDS.to_string());
-    assert_eq!(stored.balance, "0");
+    assert_eq!(stored.total_debit.as_ref().unwrap().amount, format!("{APPENDS}.00"));
+    assert_eq!(stored.total_credit.as_ref().unwrap().amount, format!("{APPENDS}.00"));
+    assert_eq!(stored.balance.as_ref().unwrap().amount, "0.00");
     assert_eq!(stored.lines.len(), APPENDS + 1);
     assert_eq!(
         stored
@@ -2951,7 +2951,7 @@ async fn concurrent_corrections_of_one_line_have_exactly_one_winner() {
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
                 account: "311".to_string(),
-                amount: "1".to_string(),
+                amount: money("1", "EUR"),
                 description: "original".to_string(),
                 conversion_options: None,
             }],
@@ -2982,7 +2982,7 @@ async fn concurrent_corrections_of_one_line_have_exactly_one_winner() {
                         replacement: Some(JournalLineInput {
                             side: JournalSide::Debit.into(),
                             account: "311".to_string(),
-                            amount: (index + 2).to_string(),
+                            amount: money(&(index + 2).to_string(), "EUR"),
                             description: format!("replacement {index}"),
                             conversion_options: None,
                         }),
@@ -3040,7 +3040,7 @@ async fn concurrent_corrections_of_one_line_have_exactly_one_winner() {
                 replacement: Some(JournalLineInput {
                     side: JournalSide::Debit.into(),
                     account: "311".to_string(),
-                    amount: "99".to_string(),
+                    amount: money("99", "EUR"),
                     description: "must not be inserted".to_string(),
                     conversion_options: None,
                 }),
@@ -3092,14 +3092,14 @@ async fn search_outbox_insert_failure_rolls_back_the_complete_journal() {
             JournalLineInput {
                 side: JournalSide::Debit.into(),
                 account: "311".to_string(),
-                amount: "100".to_string(),
+                amount: money("100", "EUR"),
                 description: String::new(),
                 conversion_options: None,
             },
             JournalLineInput {
                 side: JournalSide::Credit.into(),
                 account: "604".to_string(),
-                amount: "100".to_string(),
+                amount: money("100", "EUR"),
                 description: String::new(),
                 conversion_options: None,
             },

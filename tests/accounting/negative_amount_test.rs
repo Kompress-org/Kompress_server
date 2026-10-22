@@ -3,7 +3,7 @@
 //! Only zero is rejected, because it moves nothing.
 
 use crate::common::close_balance_only_fixture as close_accounting_period;
-use crate::common::setup_isolated_db;
+use crate::common::{money, setup_isolated_db};
 use common::proto::komp_ac::accounting::{
     AccountingPeriodStatus, AccountingPeriodType, CloseAccountingPeriodRequest,
     CloseJournalRequest, ConfigureAccountingPeriodRequest, JournalLineInput, JournalSide,
@@ -361,7 +361,7 @@ fn line(side: JournalSide, account: &str, amount: &str) -> JournalLineInput {
     JournalLineInput {
         side: side.into(),
         account: account.to_string(),
-        amount: amount.to_string(),
+        amount: money(amount, "EUR"),
         description: String::new(),
         conversion_options: None,
     }
@@ -939,9 +939,9 @@ async fn a_closed_period_freezes_negative_activity_totals() {
         .iter()
         .find(|balance| balance.account == "221")
         .expect("cash balance must exist");
-    assert_eq!(cash.period_debit, "-1000");
-    assert_eq!(cash.period_credit, "0");
-    assert_eq!(cash.closing_balance, "-1000");
+    assert_eq!(cash.period_debit.as_ref().unwrap().amount, "-1000.00");
+    assert_eq!(cash.period_credit.as_ref().unwrap().amount, "0.00");
+    assert_eq!(cash.closing_balance.as_ref().unwrap().amount, "-1000.00");
 
     pool.close().await;
 }

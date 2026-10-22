@@ -6,7 +6,7 @@ use quick_xml::{NsReader, escape::resolve_xml_entity, events::Event, name::Resol
 use tonic::Status;
 
 use super::model;
-use crate::column_types::money::{IsoMoney, money_text};
+use crate::column_types::money::{IsoMoney, money_to_proto};
 
 pub(super) const PARSER_VERSION: &str = "camt053-v1";
 pub(super) const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
@@ -571,8 +571,8 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                 currency: currency.into(),
                 from_date,
                 to_date,
-                opening_balance: money_text(&opening),
-                closing_balance: money_text(&closing),
+                opening_balance: Some(money_to_proto(&opening)),
+                closing_balance: Some(money_to_proto(&closing)),
                 parser_version: PARSER_VERSION.into(),
                 ..Default::default()
             }),

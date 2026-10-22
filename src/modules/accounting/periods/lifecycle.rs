@@ -1,7 +1,7 @@
 //! Accounting-period lifecycle and snapshots.
 
 use super::PeriodStatus;
-use crate::column_types::money::money_text;
+use crate::column_types::money::money_to_proto;
 use crate::column_types::stored_money::read_money;
 use common::proto::komp_ac::accounting::{
     AccountingPeriod, AccountingPeriodStatus, AccountingPeriodType, ApproveProfileRequest,
@@ -803,10 +803,10 @@ pub async fn list_period_balances(
             .map_err(crate::error::internal)?
             .as_external(),
             currency: currency.clone(),
-            opening_balance: money_text(&read_money(&row, "opening_balance", &currency)?),
-            period_debit: money_text(&read_money(&row, "period_debit", &currency)?),
-            period_credit: money_text(&read_money(&row, "period_credit", &currency)?),
-            closing_balance: money_text(&read_money(&row, "closing_balance", &currency)?),
+            opening_balance: Some(money_to_proto(&read_money(&row, "opening_balance", &currency)?)),
+            period_debit: Some(money_to_proto(&read_money(&row, "period_debit", &currency)?)),
+            period_credit: Some(money_to_proto(&read_money(&row, "period_credit", &currency)?)),
+            closing_balance: Some(money_to_proto(&read_money(&row, "closing_balance", &currency)?)),
         });
     }
     let denomination_rows = sqlx::query(
@@ -838,18 +838,18 @@ pub async fn list_period_balances(
             .map_err(crate::error::internal)?
             .as_external(),
             denomination_currency: currency.clone(),
-            opening_quantity: money_text(&read_money(&row, "opening_quantity", &currency)?),
-            period_debit_quantity: money_text(&read_money(
+            opening_quantity: Some(money_to_proto(&read_money(&row, "opening_quantity", &currency)?)),
+            period_debit_quantity: Some(money_to_proto(&read_money(
                 &row,
                 "period_debit_quantity",
                 &currency,
-            )?),
-            period_credit_quantity: money_text(&read_money(
+            )?)),
+            period_credit_quantity: Some(money_to_proto(&read_money(
                 &row,
                 "period_credit_quantity",
                 &currency,
-            )?),
-            closing_quantity: money_text(&read_money(&row, "closing_quantity", &currency)?),
+            )?)),
+            closing_quantity: Some(money_to_proto(&read_money(&row, "closing_quantity", &currency)?)),
         });
     }
     Ok(ListPeriodBalancesResponse {

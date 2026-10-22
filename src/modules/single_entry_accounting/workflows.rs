@@ -883,4 +883,74 @@ mod tests {
         values.insert(Field::IssueDate, "2025-11-15".into());
         assert_eq!(issued(&values), ("2025-11-15".into(), "2026-01-01".into()));
     }
+
+    #[sqlx::test(migrations = false)]
+    async fn foreign_amounts_take_the_currency_of_their_item(pool: sqlx::PgPool) {
+        use common::proto::komp_ac::common::Money;
+
+        crate::db::migrate(&pool).await.unwrap();
+        let schema: i64 =
+            sqlx::query_scalar("INSERT INTO schemas (name, accounting_currency) VALUES ('books', 'EUR') RETURNING id")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let line: i64 = sqlx::query_scalar(
+            "INSERT INTO single_entry_form_lines (schema_id, statement, form_row, label, section) VALUES ($1, 'assets_and_liabilities', 900, 'Cash', 'asset') RETURNING id",
+        )
+        .bind(schema)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let cash: i64 = sqlx::query_scalar(
+            "INSERT INTO single_entry_cash_accounts (schema_id, name, kind, currency, line_id) VALUES ($1, 'Dollars', 'cash', 'USD', $2) RETURNING id",
+        )
+        .bind(schema)
+        .bind(line)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let line = |target: api::LineTarget, item_id: String| api::PostingLine {
+            target: target as i32,
+            item_id,
+            ..Default::default()
+        };
+        let lines = vec![
+            (line(api::LineTarget::CashAccount, cash.to_string()), Some(Decimal::new(105, 1))),
+            (line(api::LineTarget::Obligation, String::new()), Some(Decimal::new(3, 0))),
+            (line(api::LineTarget::Category, "1".into()), None),
+        ];
+        let workflow = api::TableWorkflow {
+            operation: api::WorkflowOperation::SaveObligation as i32,
+            ..Default::default()
+        };
+        let values = BTreeMap::from([(Field::Currency, "CZK".to_string())]);
+        let mut connection = pool.acquire().await.unwrap();
+        let result = priced(&mut connection, schema, "EUR", &workflow, &values, lines)
+            .await
+            .unwrap();
+        let money = |amount: &str, currency: &str| {
+            Some(Money {
+                amount: amount.into(),
+                currency: currency.into(),
+            })
+        };
+        // The cash account's own currency, and the new obligation's.
+        assert_eq!(result[0].amount, money("10.50", "USD"));
+        assert_eq!(result[1].amount, money("3.00", "CZK"));
+        // A line without a foreign amount gets none.
+        assert_eq!(result[2].amount, None);
+
+        // Without an obligation being saved, an obligation line has no item.
+        let post = api::TableWorkflow {
+            operation: api::WorkflowOperation::Post as i32,
+            ..Default::default()
+        };
+        let lines = vec![(line(api::LineTarget::Obligation, String::new()), Some(Decimal::ONE))];
+        assert!(
+            priced(&mut connection, schema, "EUR", &post, &values, lines)
+                .await
+                .is_err()
+        );
+    }
 }

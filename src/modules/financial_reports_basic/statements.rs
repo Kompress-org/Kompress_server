@@ -8,7 +8,7 @@ use rust_decimal::Decimal;
 use tonic::Status;
 
 use crate::column_types::money::{
-    IsoMoney, add, money_from_decimal, money_text, subtract as sub,
+    IsoMoney, add, money_from_decimal, money_text, money_to_proto, subtract as sub,
 };
 use crate::modules::accounting::AccountPath;
 use crate::modules::accounting::account_values::{AccountBalanceSide, StatementClass};
@@ -325,12 +325,12 @@ pub(super) fn calculate(
                 .unwrap_or_default(),
             statement_class: proto_class(class).into(),
             balance_side: proto_side(side).into(),
-            opening_balance: money_text(&aggregate.opening_balance),
-            period_debit: money_text(&aggregate.period_debit),
-            period_credit: money_text(&aggregate.period_credit),
-            closing_balance: money_text(&aggregate.closing_balance),
-            excluded_debit: money_text(&excluded_debit),
-            excluded_credit: money_text(&excluded_credit),
+            opening_balance: Some(money_to_proto(&aggregate.opening_balance)),
+            period_debit: Some(money_to_proto(&aggregate.period_debit)),
+            period_credit: Some(money_to_proto(&aggregate.period_credit)),
+            closing_balance: Some(money_to_proto(&aggregate.closing_balance)),
+            excluded_debit: Some(money_to_proto(&excluded_debit)),
+            excluded_credit: Some(money_to_proto(&excluded_credit)),
         });
     }
     for (kind, amount, message_key) in [
@@ -379,16 +379,16 @@ pub(super) fn calculate(
         trial_balance: Some(trial_balance),
         balance_sheet: Some(BalanceSheet {
             rows: balance_rows,
-            assets: money_text(&assets),
-            equity_and_liabilities: money_text(&liabilities),
-            untransferred_result: money_text(&untransferred),
-            difference: money_text(&sub(sub(assets, liabilities)?, untransferred)?),
+            assets: Some(money_to_proto(&assets)),
+            equity_and_liabilities: Some(money_to_proto(&liabilities)),
+            untransferred_result: Some(money_to_proto(&untransferred)),
+            difference: Some(money_to_proto(&sub(sub(assets, liabilities)?, untransferred)?)),
         }),
         profit_and_loss: Some(ProfitAndLoss {
             rows: profit_rows,
-            expenses: money_text(&expenses),
-            revenue: money_text(&revenue),
-            result: money_text(&sub(revenue, expenses)?),
+            expenses: Some(money_to_proto(&expenses)),
+            revenue: Some(money_to_proto(&revenue)),
+            result: Some(money_to_proto(&sub(revenue, expenses)?)),
         }),
         issues,
     })
@@ -473,7 +473,7 @@ fn statement_row(
     FinancialStatementRow {
         account: account.into(),
         statement_class: class.into(),
-        amount: money_text(&amount),
+        amount: Some(money_to_proto(&amount)),
     }
 }
 

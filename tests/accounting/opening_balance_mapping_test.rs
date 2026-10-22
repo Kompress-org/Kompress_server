@@ -1,6 +1,6 @@
 use crate::common::close_balance_only_fixture as close_accounting_period;
 use crate::common::{
-    create_account_fixture, provision_accounting, setup_isolated_db, test_profile_name,
+    create_account_fixture, money, provision_accounting, setup_isolated_db, test_profile_name,
 };
 use common::proto::komp_ac::accounting::{
     AccountingPeriodType, CarryForwardAllocation, CarryForwardIssueKind, CarryForwardSource,
@@ -300,6 +300,9 @@ fn landed(opening: &ListCarryForwardResponse, target: &str) -> String {
         .map(|allocation| {
             allocation
                 .amount
+                .as_ref()
+                .unwrap()
+                .amount
                 .parse::<Decimal>()
                 .expect("allocation amounts are decimal")
         })
@@ -445,19 +448,19 @@ async fn set_manual_revaluation(pool: &DatabaseContext, profile_name: &str, acco
     }
 }
 
-fn lines(debit: &str, credit: &str, amount: &str) -> Vec<JournalLineInput> {
+fn lines(debit: &str, credit: &str, amount: &str, currency: &str) -> Vec<JournalLineInput> {
     vec![
         JournalLineInput {
             side: JournalSide::Debit.into(),
             account: [debit.to_string()].join("/"),
-            amount: amount.to_string(),
+            amount: money(amount, currency),
             description: debit.to_string(),
             conversion_options: None,
         },
         JournalLineInput {
             side: JournalSide::Credit.into(),
             account: [credit.to_string()].join("/"),
-            amount: amount.to_string(),
+            amount: money(amount, currency),
             description: credit.to_string(),
             conversion_options: None,
         },
@@ -657,7 +660,7 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         &source_profile,
         "OPEN10000",
         "2026-01-15",
-        lines("311", "602", "10000"),
+        lines("311", "602", "10000", "EUR"),
         accountant_id,
     )
     .await;
@@ -690,7 +693,7 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         &target_profile,
         "PAY2000",
         "2027-01-20",
-        lines("221", "311", "2000"),
+        lines("221", "311", "2000", "EUR"),
         accountant_id,
     )
     .await;
@@ -745,7 +748,7 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         &source_profile,
         "LATE500",
         "2026-12-20",
-        lines("311", "602", "500"),
+        lines("311", "602", "500", "EUR"),
         accountant_id,
     )
     .await;
@@ -773,7 +776,7 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         "closing the predecessor stores the allocations"
     );
     assert_eq!(source(&june).status, i32::from(OpeningBalanceStatus::Final));
-    assert_eq!(june.opening_total, "10500.00");
+    assert_eq!(june.opening_total.as_ref().unwrap().amount, "10500.00");
 
     create_account_fixture(
         &pool,
@@ -789,7 +792,7 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         .await
         .expect("the balancing source account must carry");
     let complete = carry_forward(&pool, target_period.id).await;
-    assert_eq!(complete.opening_total, "0.00");
+    assert_eq!(complete.opening_total.as_ref().unwrap().amount, "0.00");
     assert!(left_behind(&complete).is_empty());
     assert_eq!(landed(&complete, "602"), "-10500");
     let stored = sqlx::query_scalar::<_, i64>(
@@ -827,9 +830,9 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         .iter()
         .find(|balance| balance.account == ["311"].join("/"))
         .expect("mapped receivable must be present");
-    assert_eq!(receivable.opening_balance, "10500.00");
-    assert_eq!(receivable.period_credit, "2000");
-    assert_eq!(receivable.closing_balance, "8500.00");
+    assert_eq!(receivable.opening_balance.as_ref().unwrap().amount, "10500.00");
+    assert_eq!(receivable.period_credit.as_ref().unwrap().amount, "2000.00");
+    assert_eq!(receivable.closing_balance.as_ref().unwrap().amount, "8500.00");
 }
 
 #[tokio::test]
@@ -925,7 +928,7 @@ async fn internal_closing_periods_carry_balances_by_account_path() {
         &profile,
         "AUTOCARRY",
         "2027-01-15",
-        lines("311", "602", "10000"),
+        lines("311", "602", "10000", "EUR"),
         actor,
     )
     .await;
@@ -969,18 +972,18 @@ async fn internal_closing_periods_carry_balances_by_account_path() {
         )
         .await
         .unwrap();
-        for (account, debit, credit) in [("311", "10000", "0"), ("602", "0", "10000")] {
+        for (account, debit, credit) in [("311", "10000.00", "0.00"), ("602", "0.00", "10000.00")] {
             let balance = report
                 .rows
                 .iter()
                 .find(|balance| balance.account == account)
                 .expect("live February report must include the carried account");
-            assert_eq!(balance.opening_debit, debit);
-            assert_eq!(balance.opening_credit, credit);
-            assert_eq!(balance.period_debit, "0");
-            assert_eq!(balance.period_credit, "0");
-            assert_eq!(balance.closing_debit, debit);
-            assert_eq!(balance.closing_credit, credit);
+            assert_eq!(balance.opening_debit.as_ref().unwrap().amount, debit);
+            assert_eq!(balance.opening_credit.as_ref().unwrap().amount, credit);
+            assert_eq!(balance.period_debit.as_ref().unwrap().amount, "0.00");
+            assert_eq!(balance.period_credit.as_ref().unwrap().amount, "0.00");
+            assert_eq!(balance.closing_debit.as_ref().unwrap().amount, debit);
+            assert_eq!(balance.closing_credit.as_ref().unwrap().amount, credit);
         }
     }
     close_accounting_period(
@@ -1002,16 +1005,16 @@ async fn internal_closing_periods_carry_balances_by_account_path() {
     )
     .await
     .unwrap();
-    for (account, expected) in [("311", "10000"), ("602", "-10000")] {
+    for (account, expected) in [("311", "10000.00"), ("602", "-10000.00")] {
         let balance = balances
             .balances
             .iter()
             .find(|balance| balance.account == account)
             .expect("closed February snapshot must include the carried account");
-        assert_eq!(balance.opening_balance, expected);
-        assert_eq!(balance.period_debit, "0");
-        assert_eq!(balance.period_credit, "0");
-        assert_eq!(balance.closing_balance, expected);
+        assert_eq!(balance.opening_balance.as_ref().unwrap().amount, expected);
+        assert_eq!(balance.period_debit.as_ref().unwrap().amount, "0.00");
+        assert_eq!(balance.period_credit.as_ref().unwrap().amount, "0.00");
+        assert_eq!(balance.closing_balance.as_ref().unwrap().amount, expected);
     }
 }
 
@@ -1063,7 +1066,7 @@ async fn mapped_opening_balance_transfers_between_months_in_different_profiles()
         &profile_name,
         "JANOPEN",
         "2027-01-15",
-        lines("311", "602", "10000"),
+        lines("311", "602", "10000", "EUR"),
         accountant_id,
     )
     .await;
@@ -1104,7 +1107,7 @@ async fn mapped_opening_balance_transfers_between_months_in_different_profiles()
         &target_profile,
         "FEBPAY",
         "2027-02-15",
-        lines("221", "315", "2000"),
+        lines("221", "315", "2000", "EUR"),
         accountant_id,
     )
     .await;
@@ -1114,7 +1117,7 @@ async fn mapped_opening_balance_transfers_between_months_in_different_profiles()
         ["602"],
         "a balance without a destination is reported, not enforced"
     );
-    assert_eq!(pending.opening_total, "10000.00");
+    assert_eq!(pending.opening_total.as_ref().unwrap().amount, "10000.00");
 
     carry_balance(&pool, &target_profile, "602", "602")
         .await
@@ -1144,9 +1147,9 @@ async fn mapped_opening_balance_transfers_between_months_in_different_profiles()
         .iter()
         .find(|balance| balance.account == ["315"].join("/"))
         .expect("carried target account must be present");
-    assert_eq!(receivable.opening_balance, "10000.00");
-    assert_eq!(receivable.period_credit, "2000");
-    assert_eq!(receivable.closing_balance, "8000.00");
+    assert_eq!(receivable.opening_balance.as_ref().unwrap().amount, "10000.00");
+    assert_eq!(receivable.period_credit.as_ref().unwrap().amount, "2000.00");
+    assert_eq!(receivable.closing_balance.as_ref().unwrap().amount, "8000.00");
 }
 
 #[tokio::test]
@@ -1201,14 +1204,14 @@ async fn unmapped_source_balances_report_value_left_behind() {
             JournalLineInput {
                 side: JournalSide::Debit.into(),
                 account: ["311".to_string(), "10".to_string()].join("/"),
-                amount: "10000".to_string(),
+                amount: money("10000", "EUR"),
                 description: "receivable".to_string(),
                 conversion_options: None,
             },
             JournalLineInput {
                 side: JournalSide::Credit.into(),
                 account: ["602".to_string()].join("/"),
-                amount: "10000".to_string(),
+                amount: money("10000", "EUR"),
                 description: "revenue".to_string(),
                 conversion_options: None,
             },
@@ -1285,7 +1288,7 @@ async fn unmapped_source_balances_report_value_left_behind() {
         left_behind(&complete).is_empty(),
         "nothing is left behind once every source balance is carried"
     );
-    assert_eq!(complete.opening_total, "0.00");
+    assert_eq!(complete.opening_total.as_ref().unwrap().amount, "0.00");
 }
 
 #[tokio::test]
@@ -1331,7 +1334,7 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
         "CZKOPEN",
         "2027-01-15",
         "CZK",
-        lines("311", "602", "26000"),
+        lines("311", "602", "26000", "CZK"),
         accountant_id,
     )
     .await;
@@ -1362,7 +1365,7 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
         .find(|balance| balance.account == ["311"].join("/"))
         .expect("source CZK quantity must be frozen");
     assert_eq!(source_receivable.denomination_currency, "CZK");
-    assert_eq!(source_receivable.closing_quantity, "26000");
+    assert_eq!(source_receivable.closing_quantity.as_ref().unwrap().amount, "26000.00");
 
     for account in ["311", "602"] {
         create_account_fixture(
@@ -1429,15 +1432,15 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
         .iter()
         .find(|balance| balance.account == ["311"].join("/"))
         .expect("target CZK quantity must be carried");
-    assert_eq!(target_receivable.opening_quantity, "26000.00");
-    assert_eq!(target_receivable.closing_quantity, "26000.00");
+    assert_eq!(target_receivable.opening_quantity.as_ref().unwrap().amount, "26000.00");
+    assert_eq!(target_receivable.closing_quantity.as_ref().unwrap().amount, "26000.00");
     let target_book_receivable = target_snapshot
         .balances
         .iter()
         .find(|balance| balance.account == ["311"].join("/"))
         .expect("target EUR carrying amount must be carried");
-    assert_eq!(target_book_receivable.opening_balance, "1000.00");
-    assert_eq!(target_book_receivable.closing_balance, "1000.00");
+    assert_eq!(target_book_receivable.opening_balance.as_ref().unwrap().amount, "1000.00");
+    assert_eq!(target_book_receivable.closing_balance.as_ref().unwrap().amount, "1000.00");
 }
 
 #[tokio::test]
@@ -1487,7 +1490,7 @@ async fn first_year_opens_from_manual_values() {
             .all(|allocation| allocation.source_account.is_empty())
     );
     assert!(opening.issues.is_empty());
-    assert_eq!(opening.opening_total, "0");
+    assert_eq!(opening.opening_total.as_ref().unwrap().amount, "0.00");
 
     close_accounting_period(
         &pool,
@@ -1508,14 +1511,14 @@ async fn first_year_opens_from_manual_values() {
     )
     .await
     .expect("first month balances must load");
-    for (account, expected) in [("211", "1500"), ("411", "-1500")] {
+    for (account, expected) in [("211", "1500.00"), ("411", "-1500.00")] {
         let row = balances
             .balances
             .iter()
             .find(|balance| balance.account == account)
             .expect("manual opening must be present");
-        assert_eq!(row.opening_balance, expected);
-        assert_eq!(row.closing_balance, expected);
+        assert_eq!(row.opening_balance.as_ref().unwrap().amount, expected);
+        assert_eq!(row.closing_balance.as_ref().unwrap().amount, expected);
     }
 }
 
@@ -1566,7 +1569,7 @@ async fn result_value_sums_chosen_statement_classes_into_one_target() {
         &profile_name,
         "RESSALE",
         "2027-01-10",
-        lines("311", "602", "1000"),
+        lines("311", "602", "1000", "EUR"),
         accountant_id,
     )
     .await;
@@ -1575,7 +1578,7 @@ async fn result_value_sums_chosen_statement_classes_into_one_target() {
         &profile_name,
         "RESCOST",
         "2027-01-20",
-        lines("501", "311", "300"),
+        lines("501", "311", "300", "EUR"),
         accountant_id,
     )
     .await;
@@ -1602,7 +1605,7 @@ async fn result_value_sums_chosen_statement_classes_into_one_target() {
             .iter()
             .all(|allocation| allocation.line_label == "Result")
     );
-    assert_eq!(opening.opening_total, "0.00");
+    assert_eq!(opening.opening_total.as_ref().unwrap().amount, "0.00");
     assert!(left_behind(&opening).is_empty());
     assert!(used_twice(&opening).is_empty());
 
@@ -1635,7 +1638,7 @@ async fn result_value_sums_chosen_statement_classes_into_one_target() {
         left_behind(&stored).is_empty(),
         "the income transfer leaves nothing behind in the result account"
     );
-    assert_eq!(stored.opening_total, "0.00");
+    assert_eq!(stored.opening_total.as_ref().unwrap().amount, "0.00");
 
     close_accounting_period(
         &pool,
@@ -1661,7 +1664,7 @@ async fn result_value_sums_chosen_statement_classes_into_one_target() {
         .iter()
         .find(|balance| balance.account == "431")
         .expect("the result account must open");
-    assert_eq!(result.opening_balance, "-700.00");
+    assert_eq!(result.opening_balance.as_ref().unwrap().amount, "-700.00");
 }
 
 #[tokio::test]
@@ -1711,7 +1714,7 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
         &profile_name,
         "JANPARENT",
         "2027-01-10",
-        lines("311", "602", "3000"),
+        lines("311", "602", "3000", "EUR"),
         accountant_id,
     )
     .await;
@@ -1725,14 +1728,14 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
             JournalLineInput {
                 side: JournalSide::Debit.into(),
                 account: ["311".to_string(), "10".to_string()].join("/"),
-                amount: "10000".to_string(),
+                amount: money("10000", "EUR"),
                 description: "child receivable".to_string(),
                 conversion_options: None,
             },
             JournalLineInput {
                 side: JournalSide::Credit.into(),
                 account: ["604".to_string()].join("/"),
-                amount: "10000".to_string(),
+                amount: money("10000", "EUR"),
                 description: "child revenue".to_string(),
                 conversion_options: None,
             },
@@ -1835,7 +1838,7 @@ async fn predecessor_correction_updates_successor_opening_then_freezes_on_close(
         &profile_name,
         "JAN-CORR",
         "2027-01-15",
-        lines("311", "602", "100"),
+        lines("311", "602", "100", "EUR"),
         accountant_id,
     )
     .await;
@@ -1854,7 +1857,7 @@ async fn predecessor_correction_updates_successor_opening_then_freezes_on_close(
             replacement: Some(JournalLineInput {
                 side: line.side,
                 account: line.account.clone(),
-                amount: "150".to_string(),
+                amount: money("150", "EUR"),
                 description: "corrected predecessor amount".to_string(),
                 conversion_options: None,
             }),
@@ -1960,7 +1963,7 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
         &profile_name,
         "JAN-REMAP",
         "2027-01-15",
-        lines("311", "602", "100"),
+        lines("311", "602", "100", "EUR"),
         accountant_id,
     )
     .await;

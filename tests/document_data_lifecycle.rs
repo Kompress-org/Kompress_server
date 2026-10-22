@@ -18,6 +18,7 @@ use crate::test_support::{setup_isolated_db, test_profile_name, unique_profile_n
 
 mod single_entry_scenarios {
     use super::*;
+    use common::proto::komp_ac::common::Money;
     use common::proto::komp_ac::single_entry_accounting::{
         self as book, single_entry_accounting_server::SingleEntryAccounting,
     };
@@ -483,11 +484,36 @@ mod single_entry_scenarios {
         other_expense: String,
     }
 
+    fn money(amount: &str, currency: &str) -> Option<Money> {
+        Some(Money {
+            amount: amount.into(),
+            currency: currency.into(),
+        })
+    }
+
+    fn eur(amount: &str) -> Option<Money> {
+        money(amount, "EUR")
+    }
+
+    /// The same line with its accounting amount in Czech koruna.
+    fn koruna(line: book::PostingLine) -> book::PostingLine {
+        let amount = line.amount_accounting.as_ref().unwrap().amount.clone();
+        book::PostingLine {
+            amount_accounting: money(&amount, "CZK"),
+            ..line
+        }
+    }
+
+    /// The amount a response sends, already padded to its currency.
+    fn shown(value: &Option<Money>) -> &str {
+        &value.as_ref().unwrap().amount
+    }
+
     fn category(id: &str, amount: &str) -> book::PostingLine {
         book::PostingLine {
             target: book::LineTarget::Category as i32,
             category_id: id.into(),
-            amount_accounting: amount.into(),
+            amount_accounting: eur(amount),
             ..Default::default()
         }
     }
@@ -496,7 +522,7 @@ mod single_entry_scenarios {
         book::PostingLine {
             target: book::LineTarget::CashAccount as i32,
             item_id: account.into(),
-            amount_accounting: amount.into(),
+            amount_accounting: eur(amount),
             ..Default::default()
         }
     }
@@ -505,7 +531,7 @@ mod single_entry_scenarios {
         book::PostingLine {
             target: book::LineTarget::Transit as i32,
             transfer_reference: reference.into(),
-            amount_accounting: amount.into(),
+            amount_accounting: eur(amount),
             ..Default::default()
         }
     }
@@ -533,6 +559,9 @@ mod single_entry_scenarios {
             .find(|line| line.label == format!("{item:?}"))
             .unwrap()
             .amount_accounting
+            .as_ref()
+            .unwrap()
+            .amount
     }
 
     async fn assert_midyear_category_only_reversal(fixture: Fixture, zero_book_line: bool) {
@@ -571,7 +600,7 @@ mod single_entry_scenarios {
                 vec![book::PostingLine {
                     target: L::RegisterItem as i32,
                     item_id: item.id.clone(),
-                    amount_accounting: "100".into(),
+                    amount_accounting: eur("100"),
                     quantity: "10".into(),
                     ..Default::default()
                 }],
@@ -582,7 +611,7 @@ mod single_entry_scenarios {
             closing_lines.push(book::PostingLine {
                 target: L::RegisterItem as i32,
                 item_id: item.id.clone(),
-                amount_accounting: "0".into(),
+                amount_accounting: eur("0"),
                 quantity: "0".into(),
                 ..Default::default()
             });
@@ -594,8 +623,8 @@ mod single_entry_scenarios {
             })
             .await;
         let before = fixture.preview(&period).await;
-        assert_eq!(amount(&before.income_and_expenses, S::OtherIncome), "40");
-        assert_eq!(amount(&before.income_and_expenses, S::OtherExpense), "40");
+        assert_eq!(amount(&before.income_and_expenses, S::OtherIncome), "40.00");
+        assert_eq!(amount(&before.income_and_expenses, S::OtherExpense), "40.00");
 
         let request = book::ReverseRequest {
             profile_name: fixture.profile.clone(),
@@ -614,7 +643,7 @@ mod single_entry_scenarios {
         assert_eq!(reversal.reverses_posting_id, original.id);
         assert_eq!(reversal.booked_on, "2026-06-15");
         assert_eq!(reversal.kind, K::Reversal as i32);
-        assert_eq!(reversal.lines[0].amount_accounting, "-100");
+        assert_eq!(shown(&reversal.lines[0].amount_accounting), "-100.00");
         assert_eq!(reversal.lines[0].quantity, "-10");
         assert_eq!(
             fixture
@@ -642,7 +671,7 @@ mod single_entry_scenarios {
                 .iter()
                 .find(|line| line.category_id == *id)
                 .unwrap();
-            assert_eq!(line.amount_accounting, "-40");
+            assert_eq!(shown(&line.amount_accounting), "-40.00");
         }
         if zero_book_line {
             let line = closing_reversal
@@ -650,7 +679,7 @@ mod single_entry_scenarios {
                 .iter()
                 .find(|line| line.target == L::RegisterItem as i32)
                 .unwrap();
-            assert_eq!(line.amount_accounting, "0");
+            assert_eq!(shown(&line.amount_accounting), "0.00");
             assert_eq!(line.quantity, "0");
         }
         assert_eq!(
@@ -664,10 +693,10 @@ mod single_entry_scenarios {
             .find(|value| value.id == item.id)
             .unwrap();
         assert_eq!(item.quantity, "0");
-        assert_eq!(item.value_accounting, "0");
+        assert_eq!(shown(&item.value_accounting), "0.00");
         let after = fixture.preview(&period).await;
-        assert_eq!(amount(&after.income_and_expenses, S::OtherIncome), "0");
-        assert_eq!(amount(&after.income_and_expenses, S::OtherExpense), "0");
+        assert_eq!(amount(&after.income_and_expenses, S::OtherIncome), "0.00");
+        assert_eq!(amount(&after.income_and_expenses, S::OtherExpense), "0.00");
     }
 
     #[tokio::test]
@@ -749,7 +778,7 @@ mod single_entry_scenarios {
             assert!(prior_closed.r#final);
             assert_eq!(
                 amount(&prior_closed.income_and_expenses, S::TotalIncome),
-                "100"
+                "100.00"
             );
             assert_eq!(
                 fixture
@@ -784,8 +813,8 @@ mod single_entry_scenarios {
                 ))
                 .await;
             let before = fixture.preview(&current).await;
-            assert_eq!(amount(&before.income_and_expenses, S::GoodsSales), "-40");
-            assert_eq!(amount(&before.income_and_expenses, S::Services), "-20");
+            assert_eq!(amount(&before.income_and_expenses, S::GoodsSales), "-40.00");
+            assert_eq!(amount(&before.income_and_expenses, S::Services), "-20.00");
             // Explicit accountant-selected closing reclassification for the no-income/no-expense case.
             fixture
                 .post(posting(
@@ -808,15 +837,15 @@ mod single_entry_scenarios {
                 .close(&fixture.preview(&current).await)
                 .await
                 .unwrap();
-            assert_eq!(amount(&closed.income_and_expenses, S::TotalIncome), "20");
-            assert_eq!(amount(&closed.income_and_expenses, S::TotalExpense), "40");
+            assert_eq!(amount(&closed.income_and_expenses, S::TotalIncome), "20.00");
+            assert_eq!(amount(&closed.income_and_expenses, S::TotalExpense), "40.00");
             assert_eq!(
                 amount(&closed.income_and_expenses, S::IncomeLessExpense),
-                "-20"
+                "-20.00"
             );
             assert_eq!(
                 amount(&closed.assets_and_liabilities, S::BankBalances),
-                "80"
+                "80.00"
             );
             assert_eq!(fixture.preview(&prior).await, prior_closed);
         })
@@ -860,13 +889,13 @@ mod single_entry_scenarios {
                 ))
                 .await;
             let preview = fixture.preview(&period).await;
-            assert_eq!(amount(&preview.income_and_expenses, S::GoodsSales), "-50");
-            assert_eq!(amount(&preview.income_and_expenses, S::Services), "-20");
-            assert_eq!(amount(&preview.income_and_expenses, S::TotalIncome), "950");
-            assert_eq!(amount(&preview.income_and_expenses, S::TotalExpense), "-20");
+            assert_eq!(amount(&preview.income_and_expenses, S::GoodsSales), "-50.00");
+            assert_eq!(amount(&preview.income_and_expenses, S::Services), "-20.00");
+            assert_eq!(amount(&preview.income_and_expenses, S::TotalIncome), "950.00");
+            assert_eq!(amount(&preview.income_and_expenses, S::TotalExpense), "-20.00");
             assert_eq!(
                 amount(&preview.income_and_expenses, S::IncomeLessExpense),
-                "970"
+                "970.00"
             );
             let closed = fixture.close(&preview).await.unwrap();
             assert!(closed.r#final);
@@ -877,7 +906,7 @@ mod single_entry_scenarios {
             assert_eq!(closed.income_and_expenses, preview.income_and_expenses);
             assert_eq!(
                 amount(&closed.assets_and_liabilities, S::BankBalances),
-                "970"
+                "970.00"
             );
             assert_eq!(fixture.preview(&period).await, closed);
             assert_eq!(fixture.close(&preview).await.unwrap(), closed);
@@ -914,7 +943,7 @@ mod single_entry_scenarios {
                         "2026-01-01",
                         K::Opening,
                         vec![book::PostingLine {
-                            amount: "100".into(),
+                            amount: money("100", "USD"),
                             ..cash(&usd.id, "90")
                         }],
                     )
@@ -939,7 +968,7 @@ mod single_entry_scenarios {
                         source_reference: "Previous signed statement".into(),
                         balances: vec![book::StatementLine {
                             line_id: fixture.line(S::BankBalances),
-                            amount_accounting: "777".into(),
+                            amount_accounting: eur("777"),
                             ..Default::default()
                         }],
                         ..Default::default()
@@ -951,7 +980,7 @@ mod single_entry_scenarios {
             let imported = fixture.preview(&period).await;
             assert_eq!(
                 amount(&imported.assets_and_liabilities, S::BankBalances),
-                "1090"
+                "1090.00"
             );
             assert_eq!(
                 imported
@@ -959,8 +988,11 @@ mod single_entry_scenarios {
                     .iter()
                     .find(|line| line.line_id == fixture.line(S::BankBalances))
                     .unwrap()
-                    .previous_amount_accounting,
-                "777"
+                    .previous_amount_accounting
+                    .as_ref()
+                    .unwrap()
+                    .amount,
+                "777.00"
             );
             let omit = book::SaveComparativesRequest {
                 profile_name: fixture.profile.clone(),
@@ -992,7 +1024,7 @@ mod single_entry_scenarios {
                     .await
                     .assets_and_liabilities
                     .iter()
-                    .all(|line| line.previous_amount_accounting.is_empty())
+                    .all(|line| line.previous_amount_accounting.is_none())
             );
             fixture
                 .post(posting(
@@ -1056,29 +1088,29 @@ mod single_entry_scenarios {
                 .unwrap();
             assert_eq!(
                 amount(&closed.assets_and_liabilities, S::BankBalances),
-                "1025"
+                "1025.00"
             );
             assert_eq!(
                 amount(&closed.assets_and_liabilities, S::FinancialAssets),
-                "500"
+                "500.00"
             );
             assert_eq!(
                 amount(&closed.assets_and_liabilities, S::TransfersInTransit),
-                "100"
+                "100.00"
             );
             assert_eq!(
                 amount(&closed.assets_and_liabilities, S::TotalAssets),
-                "1625"
+                "1625.00"
             );
-            assert_eq!(amount(&closed.income_and_expenses, S::TotalIncome), "10");
+            assert_eq!(amount(&closed.income_and_expenses, S::TotalIncome), "10.00");
             let workspace = fixture.workspace(&period).await;
             let foreign = workspace
                 .cash_accounts
                 .iter()
                 .find(|account| account.id == usd.id)
                 .unwrap();
-            assert_eq!(foreign.balance, "100");
-            assert_eq!(foreign.balance_accounting, "100");
+            assert_eq!(shown(&foreign.balance), "100.00");
+            assert_eq!(shown(&foreign.balance_accounting), "100.00");
             let next = fixture.period("2027-01-01", "2027-12-31").await;
             fixture
                 .post(posting(
@@ -1098,12 +1130,12 @@ mod single_entry_scenarios {
                 ))
                 .await;
             let after = fixture.preview(&next).await;
-            assert_eq!(after.transfers_in_transit_accounting, "-5");
-            assert_eq!(amount(&after.income_and_expenses, S::TotalIncome), "0");
-            assert_eq!(amount(&after.income_and_expenses, S::TotalExpense), "5");
+            assert_eq!(shown(&after.transfers_in_transit_accounting), "-5.00");
+            assert_eq!(amount(&after.income_and_expenses, S::TotalIncome), "0.00");
+            assert_eq!(amount(&after.income_and_expenses, S::TotalExpense), "5.00");
             assert_eq!(
                 amount(&after.assets_and_liabilities, S::BankBalances),
-                "1025"
+                "1025.00"
             );
             fixture
                 .service
@@ -1118,8 +1150,8 @@ mod single_entry_scenarios {
                 .await
                 .unwrap();
             assert_eq!(
-                fixture.preview(&next).await.transfers_in_transit_accounting,
-                "0"
+                shown(&fixture.preview(&next).await.transfers_in_transit_accounting),
+                "0.00"
             );
             assert_eq!(fixture.preview(&period).await, closed);
         })
@@ -1193,7 +1225,7 @@ mod single_entry_scenarios {
             assert_eq!(workspace.postings.len(), 1);
             let posted = &workspace.postings[0];
             assert_eq!(posted.document_number, "RECEIPT-001");
-            assert!(posted.lines.iter().any(|line| line.item_id == bank.id && line.amount_accounting == "123"));
+            assert!(posted.lines.iter().any(|line| line.item_id == bank.id && shown(&line.amount_accounting) == "123.00"));
             let source = posted.source.as_ref().unwrap();
             assert_eq!(source.table_id, table_id.to_string());
             assert_eq!(source.record_id, inserted.inserted_id.to_string());
@@ -1212,12 +1244,12 @@ mod single_entry_scenarios {
                 ("2026-12-31", book::PostingKind::Ordinary, "1", "5", "COUNT-002", "Correction of COUNT-001: one additional piece found"),
             ] {
                 fixture.post(book::Posting { document_number: document.into(), description: reason.into(), ..posting(&period, date, kind, vec![book::PostingLine {
-                    target: book::LineTarget::RegisterItem as i32, item_id: stock.id.clone(), amount_accounting: value.into(), quantity: quantity.into(), ..Default::default()
+                    target: book::LineTarget::RegisterItem as i32, item_id: stock.id.clone(), amount_accounting: eur(value), quantity: quantity.into(), ..Default::default()
                 }]) }).await;
             }
             let inventory = fixture.workspace(&period).await;
             assert_eq!(inventory.register_items[0].quantity, "9");
-            assert_eq!(inventory.register_items[0].value_accounting, "45");
+            assert_eq!(shown(&inventory.register_items[0].value_accounting), "45.00");
             assert_eq!(inventory.postings.len(), 4);
             assert!(inventory.postings.iter().any(|posting| posting.document_number == "COUNT-001" && posting.lines[0].quantity == "-2"));
             assert_eq!(fixture.close(&fixture.preview(&period).await).await.unwrap_err().code(), Code::FailedPrecondition);
@@ -1225,12 +1257,12 @@ mod single_entry_scenarios {
                 profile_name: fixture.profile.clone(), request_key: Uuid::new_v4().to_string(), count: Some(book::InventoryCount {
                     period_id: period.id.clone(), counted_on: "2026-12-31".into(), document_number: "INV-2026".into(), responsible: "Store keeper".into(),
                     lines: vec![book::InventoryCountLine { item_id: stock.id.clone(), counted_quantity: counted_quantity.into(),
-                        counted_value_accounting: counted_value_accounting.into(), ..Default::default() }],
+                        counted_value_accounting: eur(counted_value_accounting), ..Default::default() }],
                     ..Default::default()
                 }),
             };
             let recorded = fixture.service.save_inventory_count(fixture.request(count("8", "40"))).await.unwrap().into_inner();
-            assert_eq!((recorded.lines[0].book_quantity.as_str(), recorded.lines[0].book_value_accounting.as_str()), ("9", "45"));
+            assert_eq!((recorded.lines[0].book_quantity.as_str(), shown(&recorded.lines[0].book_value_accounting)), ("9", "45.00"));
             let checklist = fixture.service.get_closing_checklist(fixture.request(book::StatementsRequest {
                 profile_name: fixture.profile.clone(), period_id: period.id.clone(),
             })).await.unwrap().into_inner();
@@ -1242,12 +1274,12 @@ mod single_entry_scenarios {
                 profile_name: fixture.profile.clone(), period_id: period.id.clone(),
             })).await.unwrap().into_inner();
             let stock_line = summary.lines.iter().find(|line| line.item_id == stock.id).unwrap();
-            assert_eq!((stock_line.opening_accounting.as_str(), stock_line.increases_accounting.as_str(), stock_line.decreases_accounting.as_str(), stock_line.closing_accounting.as_str()), ("50", "5", "10", "45"));
+            assert_eq!((shown(&stock_line.opening_accounting), shown(&stock_line.increases_accounting), shown(&stock_line.decreases_accounting), shown(&stock_line.closing_accounting)), ("50.00", "5.00", "10.00", "45.00"));
             assert_eq!((stock_line.opening_quantity.as_str(), stock_line.closing_quantity.as_str()), ("10", "9"));
             let closed = fixture.close(&fixture.preview(&period).await).await.unwrap();
-            assert_eq!(amount(&closed.income_and_expenses, S::TotalIncome), "123");
-            assert_eq!(amount(&closed.assets_and_liabilities, S::InventoryGoods), "45");
-            assert_eq!(amount(&closed.assets_and_liabilities, S::TotalAssets), "168");
+            assert_eq!(amount(&closed.income_and_expenses, S::TotalIncome), "123.00");
+            assert_eq!(amount(&closed.assets_and_liabilities, S::InventoryGoods), "45.00");
+            assert_eq!(amount(&closed.assets_and_liabilities, S::TotalAssets), "168.00");
 
             let template_name = format!("statement_{}", Uuid::new_v4().simple());
             let template = register_document_template_version(&fixture.db, DocumentTemplateVersionInput {
@@ -1285,7 +1317,7 @@ mod single_entry_scenarios {
                 profile_name: fixture.profile.clone(), document_run_id: draft.document_run_id, expected_version_number: 1,
             }).await.unwrap();
             let (output, _) = server::documents::render_text_document(&fixture.db, &fixture.profile, draft.document_run_id, 1).await.unwrap();
-            assert_eq!(output, "Income EUR 123; inventory EUR 45; assets EUR 168");
+            assert_eq!(output, "Income EUR 123.00; inventory EUR 45.00; assets EUR 168.00");
             let frozen = get_latest_snapshot_for_run(&fixture.db, &fixture.profile, draft.document_run_id).await.unwrap().unwrap();
             assert_eq!(frozen.state, DocumentState::Finalized);
             assert_eq!(frozen.finalized_at, Some(finalized_at));
@@ -1412,8 +1444,8 @@ mod single_entry_scenarios {
                     "2026-02-01",
                     K::Ordinary,
                     vec![
-                        cash(&bank.id, "1000.50"),
-                        category(&t.products_and_services, "1000.50"),
+                        koruna(cash(&bank.id, "1000.50")),
+                        koruna(category(&t.products_and_services, "1000.50")),
                     ],
                 ))
                 .await;
@@ -1426,10 +1458,10 @@ mod single_entry_scenarios {
                         K::Ordinary,
                         vec![
                             book::PostingLine {
-                                amount: "100".into(),
-                                ..cash(&euro.id, "2512.30")
+                                amount: eur("100"),
+                                ..koruna(cash(&euro.id, "2512.30"))
                             },
-                            category(&t.products_and_services, "2512.30"),
+                            koruna(category(&t.products_and_services, "2512.30")),
                         ],
                     )
                 })
@@ -1443,7 +1475,7 @@ mod single_entry_scenarios {
                         &period,
                         "2026-02-03",
                         K::Ordinary,
-                        vec![cash(&euro.id, "25"), category(&t.services, "-25")],
+                        vec![koruna(cash(&euro.id, "25")), koruna(category(&t.services, "-25"))],
                     )),
                 }))
                 .await
@@ -1462,19 +1494,19 @@ mod single_entry_scenarios {
                 .find(|account| account.id == euro.id)
                 .unwrap();
             assert_eq!(
-                (euro.balance.as_str(), euro.balance_accounting.as_str()),
-                ("100", "2512.3")
+                (shown(&euro.balance), shown(&euro.balance_accounting)),
+                ("100.00", "2512.30")
             );
             let statements = fixture.preview(&period).await;
             assert_eq!(statements.accounting_currency, "CZK");
-            assert_eq!(statements.bank_balance_accounting, "3512.8");
+            assert_eq!(shown(&statements.bank_balance_accounting), "3512.80");
             assert_eq!(
                 amount(&statements.assets_and_liabilities, S::BankBalances),
-                "3512.8"
+                "3512.80"
             );
             assert_eq!(
                 amount(&statements.income_and_expenses, S::TotalIncome),
-                "3512.8"
+                "3512.80"
             );
             let summary = fixture
                 .service

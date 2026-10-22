@@ -1,6 +1,6 @@
 use crate::common::close_balance_only_fixture as close_accounting_period;
 use crate::common::{
-    create_account_fixture, provision_accounting, setup_isolated_db, test_profile_name,
+    create_account_fixture, money, provision_accounting, setup_isolated_db, test_profile_name,
 };
 use common::proto::komp_ac::accounting::{
     AccountingPeriodStatus, AccountingPeriodType, ApproveProfileRequest,
@@ -81,14 +81,14 @@ fn balanced_lines() -> Vec<JournalLineInput> {
         JournalLineInput {
             side: JournalSide::Debit.into(),
             account: ["221".to_string()].join("/"),
-            amount: "1000".to_string(),
+            amount: money("1000", "EUR"),
             description: "cash".to_string(),
             conversion_options: None,
         },
         JournalLineInput {
             side: JournalSide::Credit.into(),
             account: ["311".to_string()].join("/"),
-            amount: "1000".to_string(),
+            amount: money("1000", "EUR"),
             description: "receivable".to_string(),
             conversion_options: None,
         },
@@ -282,16 +282,22 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
             .totals
             .as_ref()
             .unwrap()
-            .period_debit,
-        "1000",
+            .period_debit
+            .as_ref()
+            .unwrap()
+            .amount,
+        "1000.00",
     );
     assert_eq!(
         provisional_trial_balance
             .totals
             .as_ref()
             .unwrap()
-            .period_credit,
-        "1000",
+            .period_credit
+            .as_ref()
+            .unwrap()
+            .amount,
+        "1000.00",
     );
     let provisional_snapshot_rows = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*)::BIGINT FROM accounting_period_balances WHERE period_id = $1",
@@ -330,10 +336,10 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
         .iter()
         .find(|balance| balance.account == ["221"].join("/"))
         .expect("cash balance must exist");
-    assert_eq!(cash.opening_balance, "0");
-    assert_eq!(cash.period_debit, "1000");
-    assert_eq!(cash.period_credit, "0");
-    assert_eq!(cash.closing_balance, "1000");
+    assert_eq!(cash.opening_balance.as_ref().unwrap().amount, "0.00");
+    assert_eq!(cash.period_debit.as_ref().unwrap().amount, "1000.00");
+    assert_eq!(cash.period_credit.as_ref().unwrap().amount, "0.00");
+    assert_eq!(cash.closing_balance.as_ref().unwrap().amount, "1000.00");
 
     let trial_balance = get_trial_balance(
         &pool,
@@ -351,21 +357,21 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
         .iter()
         .find(|row| row.account == "221")
         .expect("cash trial balance row must exist");
-    assert_eq!(cash.opening_debit, "0");
-    assert_eq!(cash.period_debit, "1000");
-    assert_eq!(cash.closing_debit, "1000");
+    assert_eq!(cash.opening_debit.as_ref().unwrap().amount, "0.00");
+    assert_eq!(cash.period_debit.as_ref().unwrap().amount, "1000.00");
+    assert_eq!(cash.closing_debit.as_ref().unwrap().amount, "1000.00");
     let receivable = trial_balance
         .rows
         .iter()
         .find(|row| row.account == "311")
         .expect("receivable trial balance row must exist");
-    assert_eq!(receivable.period_credit, "1000");
-    assert_eq!(receivable.closing_credit, "1000");
+    assert_eq!(receivable.period_credit.as_ref().unwrap().amount, "1000.00");
+    assert_eq!(receivable.closing_credit.as_ref().unwrap().amount, "1000.00");
     let totals = trial_balance.totals.unwrap();
-    assert_eq!(totals.period_debit, "1000");
-    assert_eq!(totals.period_credit, "1000");
-    assert_eq!(totals.closing_debit, "1000");
-    assert_eq!(totals.closing_credit, "1000");
+    assert_eq!(totals.period_debit.as_ref().unwrap().amount, "1000.00");
+    assert_eq!(totals.period_credit.as_ref().unwrap().amount, "1000.00");
+    assert_eq!(totals.closing_debit.as_ref().unwrap().amount, "1000.00");
+    assert_eq!(totals.closing_credit.as_ref().unwrap().amount, "1000.00");
 
     let rejected = post_journal(
         &pool,
@@ -487,15 +493,15 @@ async fn open_successor_uses_provisional_predecessor_closing_as_its_opening() {
         .iter()
         .find(|row| row.account == "221")
         .expect("cash opening must be carried provisionally");
-    assert_eq!(provisional_cash.opening_debit, "1000");
-    assert_eq!(provisional_cash.period_debit, "0");
+    assert_eq!(provisional_cash.opening_debit.as_ref().unwrap().amount, "1000.00");
+    assert_eq!(provisional_cash.period_debit.as_ref().unwrap().amount, "0.00");
     let provisional_receivable = provisional
         .rows
         .iter()
         .find(|row| row.account == "311")
         .expect("receivable opening must be carried provisionally");
-    assert_eq!(provisional_receivable.opening_credit, "1000");
-    assert_eq!(provisional_receivable.period_credit, "0");
+    assert_eq!(provisional_receivable.opening_credit.as_ref().unwrap().amount, "1000.00");
+    assert_eq!(provisional_receivable.period_credit.as_ref().unwrap().amount, "0.00");
 
     close_accounting_period(
         &pool,
@@ -560,8 +566,8 @@ async fn open_successor_uses_provisional_predecessor_closing_as_its_opening() {
         .iter()
         .find(|balance| balance.account == "311")
         .expect("February's frozen receivable opening must exist");
-    assert_eq!(frozen_cash.opening_balance, "1000");
-    assert_eq!(frozen_receivable.opening_balance, "-1000");
+    assert_eq!(frozen_cash.opening_balance.as_ref().unwrap().amount, "1000.00");
+    assert_eq!(frozen_receivable.opening_balance.as_ref().unwrap().amount, "-1000.00");
 
     pool.close().await;
 }
@@ -604,14 +610,14 @@ async fn period_balances_roll_analytic_activity_up_to_the_synthetic_account() {
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
                     account: ["311".to_string(), "105".to_string(), "11".to_string()].join("/"),
-                    amount: "120".to_string(),
+                    amount: money("120", "EUR"),
                     description: String::new(),
                     conversion_options: None,
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
                     account: ["604".to_string()].join("/"),
-                    amount: "120".to_string(),
+                    amount: money("120", "EUR"),
                     description: String::new(),
                     conversion_options: None,
                 },
@@ -656,9 +662,9 @@ async fn period_balances_roll_analytic_activity_up_to_the_synthetic_account() {
             .iter()
             .find(|balance| balance.account == account_segments.join("/"))
             .expect("analytic and synthetic balances must both exist");
-        assert_eq!(balance.period_debit, "120");
-        assert_eq!(balance.period_credit, "0");
-        assert_eq!(balance.closing_balance, "120");
+        assert_eq!(balance.period_debit.as_ref().unwrap().amount, "120.00");
+        assert_eq!(balance.period_credit.as_ref().unwrap().amount, "0.00");
+        assert_eq!(balance.closing_balance.as_ref().unwrap().amount, "120.00");
     }
 
     pool.close().await;
@@ -987,10 +993,10 @@ async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
         .iter()
         .find(|balance| balance.account == ["221"].join("/"))
         .expect("cash balance must exist");
-    assert_eq!(cash.opening_balance, "1000");
-    assert_eq!(cash.period_debit, "1000");
-    assert_eq!(cash.period_credit, "0");
-    assert_eq!(cash.closing_balance, "2000");
+    assert_eq!(cash.opening_balance.as_ref().unwrap().amount, "1000.00");
+    assert_eq!(cash.period_debit.as_ref().unwrap().amount, "1000.00");
+    assert_eq!(cash.period_credit.as_ref().unwrap().amount, "0.00");
+    assert_eq!(cash.closing_balance.as_ref().unwrap().amount, "2000.00");
 
     let reopen_earlier = reopen_accounting_period(
         &pool,
@@ -1611,7 +1617,7 @@ async fn internal_closes_preserve_the_annual_workspace_and_close_atomically() {
     )
     .await
     .unwrap();
-    assert_eq!(annual_report.totals.unwrap().period_debit, "2000");
+    assert_eq!(annual_report.totals.unwrap().period_debit.as_ref().unwrap().amount, "2000.00");
     let february_balances = list_period_balances(
         &pool,
         ListPeriodBalancesRequest {
@@ -1626,9 +1632,9 @@ async fn internal_closes_preserve_the_annual_workspace_and_close_atomically() {
         .iter()
         .find(|b| b.account == "221")
         .unwrap();
-    assert_eq!(cash.opening_balance, "1000");
-    assert_eq!(cash.period_debit, "1000");
-    assert_eq!(cash.closing_balance, "2000");
+    assert_eq!(cash.opening_balance.as_ref().unwrap().amount, "1000.00");
+    assert_eq!(cash.period_debit.as_ref().unwrap().amount, "1000.00");
+    assert_eq!(cash.closing_balance.as_ref().unwrap().amount, "2000.00");
     assert_eq!(
         reopen_accounting_period(
             &pool,

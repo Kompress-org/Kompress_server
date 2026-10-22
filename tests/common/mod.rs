@@ -852,3 +852,11 @@ pub async fn close_balance_only_fixture(
     }
     server::modules::accounting::close_accounting_period(pool, request, actor).await
 }
+
+/// A money amount as a request carries it.
+pub fn money(amount: &str, currency: &str) -> Option<::common::proto::komp_ac::common::Money> {
+    Some(::common::proto::komp_ac::common::Money {
+        amount: amount.to_string(),
+        currency: currency.to_string(),
+    })
+}

@@ -34,7 +34,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use crate::common::{
-    create_account_fixture, provision_accounting, setup_isolated_db, test_profile_name,
+    create_account_fixture, money, provision_accounting, setup_isolated_db, test_profile_name,
 };
 
 const FRIDAY: (i16, i8, i8) = (2026, 7, 3);
@@ -313,7 +313,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
             .map(|(account, side)| JournalLineInput {
                 side: side.into(),
                 account: account.into(),
-                amount: amount.into(),
+                amount: money(amount, "CZK"),
                 description: String::new(),
                 conversion_options: Some(
                     server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
@@ -469,8 +469,11 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
             .iter()
             .find(|row| row.account == "bank-czk")
             .unwrap()
-            .closing_quantity,
-        "5000"
+            .closing_quantity
+            .as_ref()
+            .unwrap()
+            .amount,
+        "5000.00"
     );
     let adjustment: Decimal = frozen
         .balances
@@ -478,6 +481,9 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         .find(|row| row.account == "valuation")
         .unwrap()
         .closing_balance
+        .as_ref()
+        .unwrap()
+        .amount
         .parse()
         .unwrap();
     assert_eq!(adjustment, dec!(-50));
@@ -487,8 +493,11 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
             .iter()
             .find(|row| row.account == "loss")
             .unwrap()
-            .closing_balance,
-        "0"
+            .closing_balance
+            .as_ref()
+            .unwrap()
+            .amount,
+        "0.00"
     );
     assert_eq!(
         frozen
@@ -496,8 +505,11 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
             .iter()
             .find(|row| row.account == "result")
             .unwrap()
-            .closing_balance,
-        "50"
+            .closing_balance
+            .as_ref()
+            .unwrap()
+            .amount,
+        "50.00"
     );
 
     reopen_accounting_period(
@@ -631,14 +643,17 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
             .iter()
             .find(|row| row.account == "bank-czk")
             .unwrap()
-            .closing_quantity,
-        "4000"
+            .closing_quantity
+            .as_ref()
+            .unwrap()
+            .amount,
+        "4000.00"
     );
     let net: Decimal = frozen
         .balances
         .iter()
         .filter(|row| ["bank-czk", "valuation"].contains(&row.account.as_str()))
-        .map(|row| row.closing_balance.parse::<Decimal>().unwrap())
+        .map(|row| row.closing_balance.as_ref().unwrap().amount.parse::<Decimal>().unwrap())
         .sum();
     assert_eq!(net, dec!(160));
     approve_profile(
@@ -1507,14 +1522,14 @@ async fn preview_answers_for_whichever_rate_the_posting_will_ask_for() {
         .await
         .unwrap();
     assert_eq!(official.determination_method, "official");
-    assert_eq!(official.converted.as_ref().unwrap().amount, "50");
+    assert_eq!(official.converted.as_ref().unwrap().amount, "50.00");
     assert!(official.custom_rate_record_id.is_none());
 
     let chosen = preview_direct_conversion(&pool, request(true))
         .await
         .unwrap();
     assert_eq!(chosen.determination_method, "saved_custom");
-    assert_eq!(chosen.converted.as_ref().unwrap().amount, "25");
+    assert_eq!(chosen.converted.as_ref().unwrap().amount, "25.00");
     assert_eq!(chosen.foreign_units.as_deref(), Some("4"));
     assert_eq!(chosen.rate_date.as_deref(), Some("2026-07-03"));
     assert_eq!(chosen.custom_rate_note.as_deref(), Some("board minute 12"));
@@ -1539,7 +1554,7 @@ async fn official_preview_does_not_require_custom_rate_configuration() {
     .unwrap();
 
     assert_eq!(response.determination_method, "official");
-    assert_eq!(response.converted.as_ref().unwrap().amount, "50");
+    assert_eq!(response.converted.as_ref().unwrap().amount, "50.00");
 }
 
 #[tokio::test]
@@ -1639,7 +1654,7 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
     assert_eq!(evidence.evidence_id, evidence_id);
     assert_eq!(evidence.determination_method, "saved_custom");
     assert_eq!(evidence.foreign_units, "4");
-    assert_eq!(evidence.converted.as_ref().unwrap().amount, "25");
+    assert_eq!(evidence.converted.as_ref().unwrap().amount, "25.00");
     assert_eq!(evidence.rate_date.as_deref(), Some("2026-07-03"));
     assert_eq!(evidence.custom_rate_record_id, Some(rate.inserted_id));
     assert_eq!(evidence.custom_rate_row_revision, Some(1));
@@ -1662,7 +1677,7 @@ fn foreign_posting(
         lines: vec![JournalLineInput {
             side: JournalSide::Debit as i32,
             account: ["501".to_string()].join("/"),
-            amount: "100".to_string(),
+            amount: money("100", "USD"),
             description: String::new(),
             conversion_options: select_saved_custom.then(|| {
                 server::modules::exchange_rates::conversion_options(saved_custom_selection())
@@ -1943,7 +1958,7 @@ async fn profit_loss_transfer_clears_and_reverses_foreign_income_at_recorded_boo
             .map(|(account, side)| JournalLineInput {
                 account: account.into(),
                 side: side.into(),
-                amount: "100".into(),
+                amount: money("100", "CZK"),
                 conversion_options: Some(
                     server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
                         date_rule: ExchangeRateDateRule::PreviousPublication.into(),

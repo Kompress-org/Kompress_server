@@ -77,8 +77,8 @@ pub(super) async fn run(
     let mut report = api::Reconciliation {
         binding_id: binding.id.clone(),
         through_date: input.through_date.clone(),
-        ledger_opening_balance: money_text(&opening),
-        ledger_closing_balance: money_text(&closing),
+        ledger_opening_balance: Some(money_to_proto(&opening)),
+        ledger_closing_balance: Some(money_to_proto(&closing)),
         created_at: storage::timestamp(connection).await?,
         ..Default::default()
     };
@@ -145,7 +145,11 @@ pub(super) async fn run(
                     .map(|record| record.amount),
             ),
         )?;
-        if !amounts::money(&statement.opening_balance, &binding.currency)?
+        let statement_opening =
+            amounts::read_money_proto_in(statement.opening_balance.as_ref(), &binding.currency)?;
+        let statement_closing =
+            amounts::read_money_proto_in(statement.closing_balance.as_ref(), &binding.currency)?;
+        if !statement_opening
             .eq(&ledger_opening)
             .map_err(crate::error::money)?
         {
@@ -155,14 +159,14 @@ pub(super) async fn run(
                     "server-bank-opening-difference",
                     &[
                         ("reference", statement.bank_reference.clone()),
-                        ("bank", statement.opening_balance.clone()),
+                        ("bank", money_text(&statement_opening)),
                         ("ledger", money_text(&ledger_opening)),
                     ],
                 ),
                 true,
             ));
         }
-        if !amounts::money(&statement.closing_balance, &binding.currency)?
+        if !statement_closing
             .eq(&ledger_closing)
             .map_err(crate::error::money)?
         {
@@ -172,18 +176,18 @@ pub(super) async fn run(
                     "server-bank-closing-difference",
                     &[
                         ("reference", statement.bank_reference.clone()),
-                        ("bank", statement.closing_balance.clone()),
+                        ("bank", money_text(&statement_closing)),
                         ("ledger", money_text(&ledger_closing)),
                     ],
                 ),
                 true,
             ));
         }
-        if report.statement_opening_balance.is_empty() {
-            report.statement_opening_balance = statement.opening_balance.clone();
+        if report.statement_opening_balance.is_none() {
+            report.statement_opening_balance = Some(money_to_proto(&statement_opening));
         }
         if coverage.covered.is_none_or(|previous| to >= previous) {
-            report.statement_closing_balance = statement.closing_balance.clone();
+            report.statement_closing_balance = Some(money_to_proto(&statement_closing));
         }
         let entry_ids: Vec<i64> = sqlx::query_scalar(
             "SELECT entry_id FROM bank_statement_entries WHERE statement_id = $1 ORDER BY ordinal",

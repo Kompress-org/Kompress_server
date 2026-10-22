@@ -7,7 +7,7 @@ use tonic::Status;
 
 use super::form::{self, collect};
 use super::{books, model, storage};
-use crate::column_types::money::{IsoMoney, money_text};
+use crate::column_types::money::{IsoMoney, money_to_proto};
 
 type Details = BTreeMap<String, IsoMoney>;
 
@@ -43,7 +43,7 @@ fn income(
             name: category.name.clone(),
             kind: category.kind,
             line_id: category.line_id.clone(),
-            amount_accounting: money_text(&amount),
+            amount_accounting: Some(money_to_proto(&amount)),
         });
     }
     if !amounts.is_empty() {
@@ -97,7 +97,7 @@ fn assets(
     let accounting = workspace.accounting_currency.as_str();
     let mut details = Details::new();
     for account in &workspace.cash_accounts {
-        let amount = amounts::money(&account.balance_accounting, accounting)?;
+        let amount = amounts::read_money_proto_in(account.balance_accounting.as_ref(), accounting)?;
         let bank = model::choice::<api::CashAccountKind>(account.kind, "cash account kind")?
             == api::CashAccountKind::Bank;
         if bank && amount.is_negative() {
@@ -115,7 +115,7 @@ fn assets(
     }
     for obligation in &workspace.obligations {
         let class = item_class(&workspace.classes, &obligation.class_id)?;
-        let amount = amounts::money(&obligation.outstanding_accounting, accounting)?;
+        let amount = amounts::read_money_proto_in(obligation.outstanding_accounting.as_ref(), accounting)?;
         collect(
             &mut details,
             super::obligations::line_id(obligation, class),
@@ -127,7 +127,7 @@ fn assets(
         collect(
             &mut details,
             &class.line_id,
-            amounts::money(&register.value_accounting, accounting)?,
+            amounts::read_money_proto_in(register.value_accounting.as_ref(), accounting)?,
         )?;
     }
     if let Some(line) = transit_line(workspace, transit)? {
@@ -167,7 +167,7 @@ fn normalize_comparatives(
     let mut supplied = Details::new();
     let mut details = Details::new();
     for value in values {
-        let amount = amounts::money(&value.amount_accounting, accounting)?;
+        let amount = amounts::read_money_proto_in(value.amount_accounting.as_ref(), accounting)?;
         if supplied.insert(value.line_id.clone(), amount).is_some() {
             return Err(Status::invalid_argument(
                 "A comparative statement line is repeated",
@@ -196,7 +196,7 @@ fn normalize_comparatives(
     )?;
     for line in &result {
         if let Some(amount) = supplied.get(&line.line_id) {
-            if !amounts::same(amount, &amounts::money(&line.amount_accounting, accounting)?)? {
+            if !amounts::same(amount, &amounts::read_money_proto_in(line.amount_accounting.as_ref(), accounting)?)? {
                 return Err(Status::invalid_argument(
                     "Comparative totals do not match the individual balances",
                 ));
@@ -351,7 +351,7 @@ pub(super) async fn preview(
     let mut cash = amounts::zero(accounting)?;
     let mut bank = cash;
     for account in &workspace.cash_accounts {
-        let amount = amounts::money(&account.balance_accounting, accounting)?;
+        let amount = amounts::read_money_proto_in(account.balance_accounting.as_ref(), accounting)?;
         if model::choice::<api::CashAccountKind>(account.kind, "cash account kind")?
             == api::CashAccountKind::Cash
         {
@@ -369,9 +369,9 @@ pub(super) async fn preview(
         income_and_expenses,
         assets_and_liabilities,
         categories,
-        cash_balance_accounting: money_text(&cash),
-        bank_balance_accounting: money_text(&bank),
-        transfers_in_transit_accounting: money_text(&transit),
+        cash_balance_accounting: Some(money_to_proto(&cash)),
+        bank_balance_accounting: Some(money_to_proto(&bank)),
+        transfers_in_transit_accounting: Some(money_to_proto(&transit)),
         generated_at: String::new(),
         r#final: false,
         fingerprint: String::new(),
@@ -392,22 +392,31 @@ mod tests {
     use super::form::standard_form;
 
     fn amount(lines: &[api::StatementLine], line: u32) -> Decimal {
-        *amounts::money(
-            &lines
+        *amounts::read_money_proto_in(
+            lines
                 .iter()
                 .find(|value| value.line_id == line.to_string())
                 .unwrap()
-                .amount_accounting,
+                .amount_accounting
+                .as_ref(),
             "EUR",
         )
         .unwrap()
         .amount()
     }
 
+    fn eur(value: &str) -> Option<common::proto::komp_ac::common::Money> {
+        Some(money_to_proto(&amounts::money(value, "EUR").unwrap()))
+    }
+
+    fn text(value: &Option<common::proto::komp_ac::common::Money>) -> &str {
+        &value.as_ref().unwrap().amount
+    }
+
     fn balance(line: u32, value: &str) -> api::StatementLine {
         api::StatementLine {
             line_id: line.to_string(),
-            amount_accounting: value.into(),
+            amount_accounting: eur(value),
             ..Default::default()
         }
     }
@@ -441,7 +450,7 @@ mod tests {
             input
                 .balances
                 .iter()
-                .all(|line| line.amount_accounting == "0.00")
+                .all(|line| text(&line.amount_accounting) == "0.00")
         );
     }
 
@@ -481,7 +490,7 @@ mod tests {
         let category = |id: &str, amount: &str| api::PostingLine {
             target: api::LineTarget::Category as i32,
             category_id: id.into(),
-            amount_accounting: Some(amounts::money_to_proto(&amounts::money(amount, "EUR").unwrap())),
+            amount_accounting: eur(amount),
             ..Default::default()
         };
         let row = |id: &str, kind: api::CategoryKind, line: &str| api::Category {
@@ -532,7 +541,7 @@ mod tests {
         assert_eq!(
             categories
                 .iter()
-                .map(|total| total.amount_accounting.as_str())
+                .map(|total| text(&total.amount_accounting))
                 .collect::<Vec<_>>(),
             ["80.00", "23.00", "30.00"]
         );
@@ -556,7 +565,7 @@ mod tests {
     fn overdrafts_are_liabilities_and_inventory_subtotals_are_not_counted_twice() {
         let register = |class: &str, value: &str| api::RegisterItem {
             class_id: class.into(),
-            value_accounting: value.into(),
+            value_accounting: eur(value),
             ..Default::default()
         };
         let mut workspace = api::Workspace {
@@ -570,7 +579,7 @@ mod tests {
                 kind: api::CashAccountKind::Bank as i32,
                 line_id: "19".into(),
                 overdraft_line_id: "35".into(),
-                balance_accounting: "-10".into(),
+                balance_accounting: eur("-10"),
                 ..Default::default()
             }],
             register_items: vec![
@@ -593,14 +602,14 @@ mod tests {
         assert!(
             lines
                 .iter()
-                .all(|line| line.previous_amount_accounting.is_empty())
+                .all(|line| line.previous_amount_accounting.is_none())
         );
         workspace.cash_accounts[0].overdraft_line_id.clear();
         assert!(
             assets(&workspace, amounts::money("7", "EUR").unwrap(), None).is_err(),
             "an overdraft needs its line"
         );
-        workspace.cash_accounts[0].balance_accounting = "0".into();
+        workspace.cash_accounts[0].balance_accounting = eur("0");
         workspace.settings = None;
         assert!(
             assets(&workspace, amounts::money("7", "EUR").unwrap(), None).is_err(),
@@ -622,8 +631,8 @@ mod tests {
         };
         let lines = assets(&workspace, amounts::zero("EUR").unwrap(), Some(&previous)).unwrap();
         let cash = lines.iter().find(|line| line.line_id == "18").unwrap();
-        assert_eq!(cash.previous_amount_accounting, "12.34");
-        assert_eq!(cash.amount_accounting, "0.00");
+        assert_eq!(text(&cash.previous_amount_accounting), "12.34");
+        assert_eq!(text(&cash.amount_accounting), "0.00");
         assert_eq!(cash.label, "Line 18");
     }
 
@@ -635,7 +644,7 @@ mod tests {
             cash_accounts: vec![api::CashAccount {
                 kind: api::CashAccountKind::Bank as i32,
                 line_id: "15".into(),
-                balance_accounting: "10000".into(),
+                balance_accounting: eur("10000"),
                 ..Default::default()
             }],
             ..Default::default()
