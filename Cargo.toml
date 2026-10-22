@@ -19,8 +19,7 @@ fluent-templates = "0.14.0"
 web = { path = "../web" }
 common = { path = "../common" }
 search = { path = "../search", optional = true }
-# steel-decimal = { path = "../../steel-decimal" }
-steel-decimal = { version = "1.1.0" }
+steel-decimal = { path = "../../steel-decimal" }
 validation-core = { package = "tui-canvas-validation-core", path = "../tui-canvas/tui-canvas-validation-core" }
 
 anyhow = { workspace = true }

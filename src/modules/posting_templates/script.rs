@@ -59,7 +59,7 @@ impl AmountScript {
             .iter()
             .map(|name| InputKey::parse(name))
             .collect::<Result<_, _>>()?;
-        let executable = crate::steel::decimal_transform::transform(&rewritten)
+        let executable = steel_decimal::SteelDecimal::new().transform(&rewritten)
             .map_err(|error| script_error(&error))?;
         Ok(Self { executable, inputs })
     }

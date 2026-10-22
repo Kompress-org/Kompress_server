@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use steel::parser::interner::InternedString;
 use steel::rvals::{FromSteelVal, SteelVal};
 use steel::steel_vm::engine::Engine;
-use steel_decimal::set_execution_precision;
+use steel_decimal::{PrecisionGuard, ScriptDecimal};
 use thiserror::Error;
 use tracing::{error, warn};
 
@@ -51,25 +51,6 @@ impl From<RuntimeError> for ExecutionError {
     }
 }
 
-/// Clears steel-decimal's thread-local precision for one script run.
-///
-/// Table scripts may call `(set-precision ...)`, and that setting lives in a
-/// thread-local owned by steel-decimal. Clear it before and after execution so a
-/// worker thread never carries decimal rounding policy between requests.
-struct PrecisionGuard;
-
-impl PrecisionGuard {
-    fn enter() -> Self {
-        set_execution_precision(None);
-        Self
-    }
-}
-
-impl Drop for PrecisionGuard {
-    fn drop(&mut self) {
-        set_execution_precision(None);
-    }
-}
 
 pub async fn execute_script(
     script: String,
@@ -103,6 +84,8 @@ fn run_script(
     let target_money_currency = context.target_money_currency().map(str::to_string);
     let target_money_rounding = context.target_money_rounding();
     let context = Arc::new(context);
+    // Scripts may call `(set-precision ...)`; a worker thread must not carry it
+    // into the next request.
     let _precision_guard = PrecisionGuard::enter();
 
     // Expose this request's context to the base-registered functions for
@@ -265,8 +248,8 @@ fn process_string_results(
                 *money.inner(),
                 target_money_rounding,
             ))
-        } else if let Ok(decimal) = common::steel::decimal::ScriptDecimal::from_steelval(&result) {
-            common::decimal::format_decimal(decimal.inner())
+        } else if let Ok(decimal) = ScriptDecimal::from_steelval(&result) {
+            common::decimal::format_decimal(&decimal.get())
         } else {
             match result {
                 SteelVal::Void => String::new(),
@@ -314,7 +297,7 @@ mod tests {
         match results.as_slice() {
             [SteelVal::StringV(value)] => value.to_string(),
             [value] => common::decimal::format_decimal(
-                common::steel::decimal::ScriptDecimal::from_steelval(value).unwrap().inner(),
+                &ScriptDecimal::from_steelval(value).unwrap().get(),
             ),
             other => panic!("expected one result, got {:?}", other),
         }
@@ -358,7 +341,7 @@ mod tests {
         let mut vm = get_fresh_engine().expect("engine should initialize");
         let result = vm
             .compile_and_run_raw_program(
-                common::steel::decimal_transform::transform(r#"(decimal-add 1.5 2.5)"#)
+                steel_decimal::SteelDecimal::new().transform(r#"(decimal-add 1.5 2.5)"#)
                     .unwrap(),
             )
             .expect("decimal math should run with no request context");
@@ -370,7 +353,7 @@ mod tests {
     #[test]
     fn typed_decimal_results_write_canonical_text() {
         use steel::rvals::IntoSteelVal;
-        let decimal = common::steel::decimal::ScriptDecimal::new(Decimal::new(350, 2));
+        let decimal = ScriptDecimal::new(Decimal::new(350, 2));
         let result = process_string_results(
             vec![decimal.into_steelval().unwrap(), SteelVal::StringV("2".into()), SteelVal::BoolV(true)],
             None,
@@ -399,7 +382,7 @@ mod tests {
         let mut vm = get_fresh_engine().expect("engine should initialize");
         let results = vm
             .compile_and_run_raw_program(
-                common::steel::decimal_transform::transform(r#"(money-mul (money-add (money-new "EUR" 10) (money-new "EUR" 2.5)) 2)"#)
+                steel_decimal::SteelDecimal::new().transform(r#"(money-mul (money-add (money-new "EUR" 10) (money-new "EUR" 2.5)) 2)"#)
                     .unwrap(),
             )
             .expect("money math should execute");
@@ -421,7 +404,7 @@ mod tests {
         let mut vm = get_fresh_engine().expect("engine should initialize");
         assert!(
             vm.compile_and_run_raw_program(
-                common::steel::decimal_transform::transform(r#"(decimal-add (money-new "EUR" 10) 1)"#)
+                steel_decimal::SteelDecimal::new().transform(r#"(decimal-add (money-new "EUR" 10) 1)"#)
                     .unwrap(),
             )
             .is_err()
@@ -433,7 +416,7 @@ mod tests {
         let mut vm = get_fresh_engine().expect("engine should initialize");
         let results = vm
             .compile_and_run_raw_program(
-                common::steel::decimal_transform::transform(r#"(decimal-add (money-amount (money-new "EUR" 10) "EUR") 2.5)"#)
+                steel_decimal::SteelDecimal::new().transform(r#"(decimal-add (money-amount (money-new "EUR" 10) "EUR") 2.5)"#)
                     .unwrap(),
             )
             .expect("money amount should feed decimal arithmetic");
@@ -643,7 +626,7 @@ mod tests {
     #[tokio::test]
     async fn quantity_subtract_records_server_effect() {
         let result = execute_script(
-            common::steel::decimal_transform::transform(r#"(quantity-subtract "product" "stock" 5)"#).unwrap(),
+            steel_decimal::SteelDecimal::new().transform(r#"(quantity-subtract "product" "stock" 5)"#).unwrap(),
             "STRINGS",
             SteelContext::default(),
         )
@@ -710,7 +693,7 @@ mod regression_tests {
     use crate::steel::sandbox::safety::validate_script_is_read_only;
 
     fn run(vm: &mut Engine, src: &str) -> Result<Vec<SteelVal>, String> {
-        vm.compile_and_run_raw_program(common::steel::decimal_transform::transform(src).unwrap())
+        vm.compile_and_run_raw_program(steel_decimal::SteelDecimal::new().transform(src).unwrap())
             .map_err(|e| e.to_string())
     }
 
@@ -718,7 +701,7 @@ mod regression_tests {
         match results.into_iter().next() {
             Some(SteelVal::StringV(s)) => s.to_string(),
             Some(value) => common::decimal::format_decimal(
-                common::steel::decimal::ScriptDecimal::from_steelval(&value).unwrap().inner(),
+                &ScriptDecimal::from_steelval(&value).unwrap().get(),
             ),
             other => panic!("expected a leading result, got {:?}", other),
         }
@@ -760,7 +743,7 @@ mod regression_tests {
     }
 
     fn pooled(script: &str) -> Result<Vec<String>, ExecutionError> {
-        let script = common::steel::decimal_transform::transform(script)
+        let script = steel_decimal::SteelDecimal::new().transform(script)
             .map_err(ExecutionError::RuntimeError)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -811,7 +794,7 @@ mod regression_tests {
                 );
                 tokio::spawn(async move {
                     let value = execute_script_with_reused_engine(
-                        common::steel::decimal_transform::transform(
+                        steel_decimal::SteelDecimal::new().transform(
                             r#"(decimal-add (steel_get_column "test_table" "value") 1000)"#,
                         ).unwrap(),
                         "STRINGS",
@@ -852,7 +835,7 @@ mod regression_tests {
         use common::proto::komp_ac::table_definition::MoneyRounding;
         let mut vm = get_fresh_engine().unwrap();
         let script = r#"(money-div (money-new "EUR" 0.03) 2.0000000000000000000000000001)"#;
-        let results = vm.compile_and_run_raw_program(common::steel::decimal_transform::transform(script).unwrap()).unwrap();
+        let results = vm.compile_and_run_raw_program(steel_decimal::SteelDecimal::new().transform(script).unwrap()).unwrap();
         assert_eq!(
             process_string_results(
                 results,
@@ -863,7 +846,7 @@ mod regression_tests {
             .unwrap().into_strings_and_ledger_effects().0,
             vec!["0.015".to_string()]
         );
-        let results = vm.compile_and_run_raw_program(common::steel::decimal_transform::transform(script).unwrap()).unwrap();
+        let results = vm.compile_and_run_raw_program(steel_decimal::SteelDecimal::new().transform(script).unwrap()).unwrap();
         let rounded = process_string_results(
             results,
             Some("EUR"),
@@ -877,7 +860,7 @@ mod regression_tests {
         );
         let results = vm
             .compile_and_run_raw_program(
-                common::steel::decimal_transform::transform(r#"(money-mul (money-div (money-new "EUR" 10) 3) 3)"#)
+                steel_decimal::SteelDecimal::new().transform(r#"(money-mul (money-div (money-new "EUR" 10) 3) 3)"#)
                     .unwrap(),
             )
             .unwrap();

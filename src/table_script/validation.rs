@@ -706,7 +706,6 @@ fn is_generic_arithmetic(function: &str) -> bool {
                 | "decimal-format"
                 | "decimal-percentage"
                 | "decimal-compound"
-                | "to-decimal"
         )
 }
 
@@ -903,7 +902,7 @@ fn infer_call_type(
     match function.as_str() {
         "decimal" => {
             let value = literal(1)?;
-            common::decimal::parse_decimal_exact(&value)?;
+            steel_decimal::ScriptDecimal::parse(&value)?;
             Ok(ScriptValueType::Decimal)
         }
         "decimal-zero" | "decimal-one" | "decimal-pi" | "decimal-e" => Ok(ScriptValueType::Decimal),

@@ -115,7 +115,7 @@ pub(crate) async fn store_table_script(
             &[("detail0", format!("{}", error))],
         )
     })?;
-    let parsed_script = crate::steel::decimal_transform::transform(&request.script)
+    let parsed_script = steel_decimal::SteelDecimal::new().transform(&request.script)
         .map_err(Status::invalid_argument)?;
     validate_script_before_storage(&parsed_script)?;
 

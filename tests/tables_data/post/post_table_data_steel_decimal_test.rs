@@ -38,7 +38,7 @@ async fn discover_steel_decimal_output(
         .collect();
     let context = SteelContext::new(column_values, HashMap::new(), present_variables, None);
 
-    let script_result = execution::execute_script(common::steel::decimal_transform::transform(script)?, "STRINGS", context)
+    let script_result = execution::execute_script(steel_decimal::SteelDecimal::new().transform(script)?, "STRINGS", context)
         .await
         .map_err(|e| format!("Script execution failed: {}", e))?;
 

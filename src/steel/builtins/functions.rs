@@ -54,7 +54,7 @@ impl Drop for ContextGuard {
 
 pub(crate) fn register(engine: &mut Engine) {
     debug!("Registering decimal math functions");
-    common::steel::decimal::register(engine);
+    steel_decimal::FunctionRegistry::register_all(engine);
 
     engine.register_fn(
         "steel_get_column",
@@ -216,7 +216,7 @@ impl ScriptLedgerEffects {
 }
 
 pub use common::steel::ScriptValue;
-use common::steel::decimal::ScriptDecimal;
+use steel_decimal::ScriptDecimal;
 
 impl SteelContext {
     pub fn new(
@@ -259,7 +259,7 @@ impl SteelContext {
         } else {
             let decimal = ScriptDecimal::from_steelval(value)
                 .map_err(|_| "Quantity ledger amount must be decimal or money".to_string())?;
-            ScriptLedgerAmount::Quantity(decimal.into_inner())
+            ScriptLedgerAmount::Quantity(decimal.get())
         };
         if !amount.is_positive() {
             return Err("Quantity ledger amount must be greater than zero".to_string());
