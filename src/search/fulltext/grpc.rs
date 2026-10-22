@@ -22,6 +22,7 @@ use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
 use crate::auth::rbac;
+use crate::column_types::money::{self as amounts, money_text};
 
 pub struct AuthorizedSearchService {
     inner: Arc<SearcherService>,
@@ -71,6 +72,7 @@ async fn expose_option_aliases(
     let mut aliases_by_table = HashMap::new();
     let mut bindings_by_table = HashMap::new();
     let mut projections_by_table = HashMap::new();
+    let mut money_by_table = HashMap::new();
     for hit in &mut response.hits {
         if !aliases_by_table.contains_key(&hit.table_name) {
             let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
@@ -103,6 +105,12 @@ async fn expose_option_aliases(
                 .iter()
                 .map(|mapping| (mapping.physical_name.clone(), mapping.display_name.clone()))
                 .collect();
+            let money = mappings
+                .iter()
+                .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
+                .map(|mapping| (mapping.display_name.clone(), mapping.currency.clone()))
+                .collect::<Vec<_>>();
+            money_by_table.insert(hit.table_name.clone(), money);
             let projections = selected_modules
                 .public_projections(
                     db_pool,
@@ -132,6 +140,9 @@ async fn expose_option_aliases(
         let Some(object) = content.as_object_mut() else {
             return Err(crate::error::internal("Indexed row data is not an object"));
         };
+        if let Some(money) = money_by_table.get(&hit.table_name) {
+            pad_money(object, money)?;
+        }
         crate::catalog::shared::option_aliases::expose_json_output_aliases(object, aliases);
         if let Some(bindings) = bindings_by_table.get(&hit.table_name) {
             let fallback = bindings
@@ -166,6 +177,25 @@ async fn expose_option_aliases(
             }
         }
         hit.content_json = content.to_string();
+    }
+    Ok(())
+}
+
+/// The search crate returns a stored amount as its exact text; money leaves
+/// the server padded to its currency like every other row value.
+fn pad_money(
+    object: &mut serde_json::Map<String, serde_json::Value>,
+    money: &[(String, Option<String>)],
+) -> Result<(), Status> {
+    for (column, currency) in money {
+        let Some(serde_json::Value::String(amount)) = object.get(column) else {
+            continue;
+        };
+        let currency = currency.as_deref().ok_or_else(|| {
+            crate::error::internal(format!("MONEY column '{column}' is missing its currency"))
+        })?;
+        let text = money_text(&amounts::money(amount, currency)?);
+        object.insert(column.clone(), serde_json::Value::String(text));
     }
     Ok(())
 }
@@ -404,5 +434,27 @@ impl Searcher for AuthorizedSearchService {
             .count(request)
             .await
             .map_err(|error| crate::error::from_error(&error))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn money_in_a_hit_is_padded_to_its_currency() {
+        let mut object = serde_json::json!({"Total": "10.5", "Count": "3", "Cost": "1.505"})
+            .as_object()
+            .unwrap()
+            .clone();
+        let money = [
+            ("Total".to_string(), Some("EUR".to_string())),
+            ("Cost".to_string(), Some("EUR".to_string())),
+        ];
+        pad_money(&mut object, &money).unwrap();
+        assert_eq!(object["Total"], "10.50");
+        assert_eq!(object["Cost"], "1.505");
+        assert_eq!(object["Count"], "3");
+        assert!(pad_money(&mut object, &[("Total".to_string(), None)]).is_err());
     }
 }

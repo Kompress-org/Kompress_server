@@ -19,7 +19,8 @@
 //! is nearly right is refused rather than guessed at, and a name held by two
 //! rows is refused rather than resolved to the first of them.
 
-use crate::column_types::temporal::{InstantText, TemporalType, read_temporal_text};
+use crate::column_types::column_text::{column_text, reads_natively};
+use crate::column_types::temporal::InstantText;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use futures::TryStreamExt;
 use prost_types::{Value as ProtoValue, value::Kind};
@@ -44,7 +45,16 @@ struct LinkTarget {
     /// Physical columns behind the target's `row_display_columns`, in their
     /// declared order. Empty when the target nominated none, which is what
     /// makes it impossible to name one of its rows by anything but an id.
-    display_columns: Vec<(String, Option<TemporalType>)>,
+    display_columns: Vec<DisplayColumn>,
+}
+
+/// A physical column behind a target's `row_display_columns`, with what
+/// `column_text` needs to spell it the way the target's rows are shown.
+#[derive(Clone, Debug)]
+struct DisplayColumn {
+    name: String,
+    field_type: String,
+    currency: Option<String>,
 }
 
 /// Link metadata and label lookups already paid for, reused across the rows of
@@ -263,17 +273,17 @@ async fn resolve_label(
     let rows = if link
         .display_columns
         .iter()
-        .any(|(_, temporal)| temporal.is_some())
+        .any(|column| reads_natively(&column.field_type))
     {
         let selections = link
             .display_columns
             .iter()
-            .map(|(name, temporal)| {
-                let column = quote(name);
-                if temporal.is_some() {
-                    column
+            .map(|column| {
+                let name = quote(&column.name);
+                if reads_natively(&column.field_type) {
+                    name
                 } else {
-                    format!("{column}::TEXT AS {column}")
+                    format!("{name}::TEXT AS {name}")
                 }
             })
             .collect::<Vec<_>>()
@@ -292,12 +302,15 @@ async fn resolve_label(
             let parts = link
                 .display_columns
                 .iter()
-                .map(|(name, temporal)| match temporal {
-                    Some(kind) => read_temporal_text(&row, name, *kind, InstantText::Canonical),
-                    None => row
-                        .try_get::<Option<String>, _>(name.as_str())
-                        .map(|value| value.unwrap_or_default())
-                        .map_err(crate::error::internal),
+                .map(|column| {
+                    column_text(
+                        &row,
+                        &column.name,
+                        &column.name,
+                        Some(column.field_type.as_str()),
+                        column.currency.as_deref(),
+                        InstantText::Canonical,
+                    )
                 })
                 .collect::<Result<Vec<_>, Status>>()?;
             if parts
@@ -319,7 +332,7 @@ async fn resolve_label(
         let parts = link
             .display_columns
             .iter()
-            .map(|(name, _)| format!("NULLIF({}::TEXT, '')", quote(name)))
+            .map(|column| format!("NULLIF({}::TEXT, '')", quote(&column.name)))
             .collect::<Vec<_>>()
             .join(", ");
         // Two rows are as much as this needs to see: one answers the lookup, the
@@ -421,13 +434,13 @@ async fn display_columns(
     db_pool: &PgPool,
     table_definition_id: i64,
     display_names: &[String],
-) -> Result<Vec<(String, Option<TemporalType>)>, Status> {
+) -> Result<Vec<DisplayColumn>, Status> {
     if display_names.is_empty() {
         return Ok(Vec::new());
     }
 
     let rows = sqlx::query(
-        r#"SELECT display_name, physical_name, field_type
+        r#"SELECT display_name, physical_name, field_type, currency
            FROM table_definition_columns
            WHERE table_definition_id = $1"#,
     )
@@ -444,7 +457,15 @@ async fn display_columns(
         let display: String = row.try_get("display_name").map_err(row_error)?;
         let physical: String = row.try_get("physical_name").map_err(row_error)?;
         let field_type: String = row.try_get("field_type").map_err(row_error)?;
-        physical_by_display.insert(display, (physical, TemporalType::parse(&field_type).ok()));
+        let currency: Option<String> = row.try_get("currency").map_err(row_error)?;
+        physical_by_display.insert(
+            display,
+            DisplayColumn {
+                name: physical,
+                field_type,
+                currency,
+            },
+        );
     }
 
     display_names
@@ -505,6 +526,53 @@ mod tests {
         assert_eq!(display_label(&string("aaa ")).as_deref(), Some("aaa "));
     }
 
+    fn column(name: &str, field_type: &str, currency: Option<&str>) -> DisplayColumn {
+        DisplayColumn {
+            name: name.into(),
+            field_type: field_type.into(),
+            currency: currency.map(Into::into),
+        }
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn money_labels_use_the_padded_amount(pool: PgPool) {
+        // A temporary table lives on one connection.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*pool.connect_options()).clone())
+            .await
+            .unwrap();
+        sqlx::query("CREATE TEMP TABLE money_labels (id BIGINT, label TEXT, total NUMERIC, deleted BOOLEAN DEFAULT FALSE)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO money_labels (id, label, total) VALUES (1, 'Invoice', 10.5)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let link = LinkTarget {
+            link_name: "1".into(),
+            display_name: "Invoice".into(),
+            target_schema: "pg_temp".into(),
+            target_table: "money_labels".into(),
+            read_source: "money_labels".into(),
+            display_columns: vec![
+                column("label", "text", None),
+                column("total", "money", Some("EUR")),
+            ],
+        };
+        assert_eq!(
+            resolve_label(&pool, &link, "Invoice 10.50", None)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(
+            resolve_label(&pool, &link, "Invoice 10.5", None)
+                .await
+                .is_err()
+        );
+        pool.close().await;
+    }
+
     #[sqlx::test(migrations = false)]
     async fn temporal_labels_use_canonical_values(pool: PgPool) {
         let pool = sqlx::postgres::PgPoolOptions::new()
@@ -539,12 +607,9 @@ mod tests {
             target_table: "temporal_labels".into(),
             read_source: "temporal_labels".into(),
             display_columns: vec![
-                ("label".into(), None),
-                ("day".into(), Some(TemporalType::parse("date").unwrap())),
-                (
-                    "moment".into(),
-                    Some(TemporalType::parse("instant(6)").unwrap()),
-                ),
+                column("label", "text", None),
+                column("day", "date", None),
+                column("moment", "instant(6)", None),
             ],
         };
         let label = "Receipt 2024-02-29 2026-03-29T01:30:00.123456Z";

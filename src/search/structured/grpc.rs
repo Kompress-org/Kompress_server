@@ -5,7 +5,8 @@ use crate::catalog::shared::column_mapping::{
     load_table_column_mappings, physical_to_display_map, remap_row_json_to_display_names,
 };
 use crate::catalog::shared::schema_qualifier::qualify_table_name_for_data;
-use crate::column_types::temporal::{InstantText, TemporalType, read_temporal_text};
+use crate::column_types::column_text::{column_text, reads_natively};
+use crate::column_types::temporal::InstantText;
 use crate::table_definition::models::map_field_type;
 use common::alias::canonical_alias;
 use common::proto::komp_ac::search2::{
@@ -250,10 +251,12 @@ async fn build_search_query(
         format!("{row_json} AS data"),
         "t.created_at AS __system_created_at".to_string(),
     ];
+    // Dates and numbers are read natively and spelled by `column_text`, so
+    // money comes back padded like everywhere else.
     for (index, mapping) in column_mappings.iter().enumerate() {
-        if TemporalType::parse(&mapping.field_type).is_ok() {
+        if reads_natively(&mapping.field_type) {
             result_columns.push(format!(
-                "t.\"{}\" AS __temporal_{}",
+                "t.\"{}\" AS __typed_{}",
                 mapping.physical_name, index
             ));
         }
@@ -482,19 +485,21 @@ async fn execute_query(
                         .unwrap_or(serde_json::Value::Null),
                 );
                 for (index, mapping) in column_mappings.iter().enumerate() {
-                    let Ok(temporal_type) = TemporalType::parse(&mapping.field_type) else {
+                    if !reads_natively(&mapping.field_type) {
                         continue;
-                    };
+                    }
                     if object
                         .get(&mapping.physical_name)
                         .is_some_and(|value| !value.is_null())
                     {
                         object.insert(
                             mapping.physical_name.clone(),
-                            serde_json::Value::String(read_temporal_text(
+                            serde_json::Value::String(column_text(
                                 &row,
-                                format!("__temporal_{}", index).as_str(),
-                                temporal_type,
+                                format!("__typed_{}", index).as_str(),
+                                &mapping.physical_name,
+                                Some(mapping.field_type.as_str()),
+                                mapping.currency.as_deref(),
                                 InstantText::Canonical,
                             )?),
                         );
