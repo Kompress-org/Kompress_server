@@ -1,8 +1,9 @@
+use common::field_type::FieldType;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use std::collections::HashMap;
 
-use common::proto::komp_ac::table_definition::ColumnDefinition;
+use crate::table_definition::models::ColumnDeclaration;
 use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
@@ -415,7 +416,7 @@ async fn resolve_target(
     // The stored column definitions are the outward-facing ones, so the column
     // is found among them by the alias it currently carries.
     let column_alias: String = row.try_get("display_name").map_err(internal_row_error)?;
-    let columns: Vec<ColumnDefinition> = serde_json::from_value(columns).map_err(|error| {
+    let columns: Vec<ColumnDeclaration> = crate::table_script::validation::read_columns(columns).map_err(|error| {
         crate::error::internal(format!(
             "Failed to parse quantity ledger target metadata: {error}"
         ))
@@ -481,12 +482,12 @@ async fn resolve_stored_target(
 }
 
 fn quantity_metadata(
-    column: &ColumnDefinition,
+    column: &ColumnDeclaration,
     column_currency: Option<&str>,
     effect_amount: ScriptLedgerAmount,
 ) -> Result<Contribution, Status> {
-    let field_type = column.field_type.to_ascii_lowercase();
-    if matches!(field_type.as_str(), "int" | "bigint") {
+    let field_type = &column.field_type;
+    if field_type.is_integer() {
         let ScriptLedgerAmount::Quantity(amount) = effect_amount else {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
@@ -499,7 +500,7 @@ fn quantity_metadata(
             amount,
         });
     }
-    if field_type == "numeric" {
+    if *field_type == FieldType::Numeric {
         let ScriptLedgerAmount::Quantity(amount) = effect_amount else {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
@@ -512,7 +513,7 @@ fn quantity_metadata(
             amount,
         });
     }
-    if field_type == "money" {
+    if field_type.is_money() {
         let currency = column_currency.ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-1fe38155b1a7")
         })?;

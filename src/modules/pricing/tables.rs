@@ -1,3 +1,4 @@
+use common::field_type::PricingField;
 use crate::catalog::module_tables::exposure::ExposedTable;
 
 pub(super) const POLICIES: &str = "pricing_policies";
@@ -20,10 +21,10 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
             "rounding",
         ])
         .catalog_managed()
-        .logical_type("selection_strategy", "pricing_selection_strategy")
-        .logical_type("missing_price", "pricing_missing_policy")
-        .logical_type("manual_price", "pricing_manual_policy")
-        .logical_type("rounding", "pricing_rounding")
+        .logical_type("selection_strategy", PricingField::SelectionStrategy)
+        .logical_type("missing_price", PricingField::MissingPolicy)
+        .logical_type("manual_price", PricingField::ManualPolicy)
+        .logical_type("rounding", PricingField::Rounding)
         .display_by("name");
     let mut sources = ExposedTable::shared(SOURCES)
         .columns([
@@ -43,8 +44,8 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
             "assignment_until_column_id",
         ])
         .catalog_managed()
-        .logical_type("entry_table_id", "pricing_table_ref")
-        .logical_type("assignment_table_id", "pricing_table_ref")
+        .logical_type("entry_table_id", PricingField::TableRef)
+        .logical_type("assignment_table_id", PricingField::TableRef)
         .display_by("name");
     for column in [
         "list_column_id",
@@ -59,7 +60,7 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
         "assignment_from_column_id",
         "assignment_until_column_id",
     ] {
-        sources = sources.logical_type(column, "pricing_column_ref");
+        sources = sources.logical_type(column, PricingField::ColumnRef);
     }
     let lists = ExposedTable::shared(LISTS)
         .columns([
@@ -70,7 +71,7 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
             "valid_until",
         ])
         .catalog_managed()
-        .logical_type("publication", "pricing_publication")
+        .logical_type("publication", PricingField::Publication)
         .link("source_id", SOURCES, "source_version")
         .display_by("name");
     let mut bindings = ExposedTable::shared(BINDINGS)
@@ -93,7 +94,7 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
         .link("source_id", SOURCES, "source_version")
         .link("policy_id", POLICIES, "policy_version")
         .link("default_list_id", LISTS, "default_list_version")
-        .logical_type("sale_table_id", "pricing_table_ref")
+        .logical_type("sale_table_id", PricingField::TableRef)
         .display_by("name");
     for column in [
         "item_column_id",
@@ -104,7 +105,7 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
         "date_column_id",
         "price_column_id",
     ] {
-        bindings = bindings.logical_type(column, "pricing_column_ref");
+        bindings = bindings.logical_type(column, PricingField::ColumnRef);
     }
     vec![
         policies,
@@ -138,7 +139,7 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
                 "evidence",
                 "selected_by",
             ])
-            .logical_type("origin", "pricing_origin")
+            .logical_type("origin", PricingField::Origin)
             .display_columns([
                 "sale_table_id",
                 "sale_row_id",

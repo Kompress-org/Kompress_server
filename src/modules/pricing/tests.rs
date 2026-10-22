@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use common::proto::komp_ac::table_definition::MoneyRounding;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
@@ -553,7 +554,7 @@ fn source_column_mapping_uses_metadata_identity_after_alias_changes() {
         id: 8,
         physical: "3".into(),
         alias: "Unit price".into(),
-        field_type: "MONEY".into(),
+        field_type: FieldType::Money,
         currency: Some("EUR".into()),
         target_table: None,
         version_column: None,
@@ -561,7 +562,7 @@ fn source_column_mapping_uses_metadata_identity_after_alias_changes() {
     columns[0].alias = "3".into();
     let price = column(&columns, 8).unwrap();
     assert_eq!(price.physical, "3");
-    price.require_type(&["money"]).unwrap();
+    price.require_type(&[FieldType::Money]).unwrap();
     assert!(price.require_link().is_err());
     assert!(column(&columns, 3).is_err());
     assert!(column(&columns, 9).is_err());

@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use sqlx::{PgConnection, Row};
 use tonic::Status;
 
@@ -107,7 +108,7 @@ impl AssignmentSource {
             .map(|id| source::column(&columns, id))
             .transpose()?;
         for column in [&valid_from, &valid_until].into_iter().flatten() {
-            column.require_type(&["date"])?;
+            column.require_type(&[FieldType::Date])?;
         }
         Ok(Some(Self {
             table_id,

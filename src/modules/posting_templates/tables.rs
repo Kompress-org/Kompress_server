@@ -1,3 +1,4 @@
+use common::field_type::PostingTemplateField;
 use crate::catalog::module_tables::exposure::ExposedTable;
 
 pub(super) const TEMPLATES: &str = "posting_templates";
@@ -13,7 +14,7 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
         ExposedTable::shared(TEMPLATES)
             .columns(["name", "target_table_id", "active"])
             .catalog_managed()
-            .logical_type("target_table_id", "posting_template_table_ref")
+            .logical_type("target_table_id", PostingTemplateField::TableRef)
             .display_by("name"),
         ExposedTable::shared(INPUTS)
             .columns([
@@ -27,8 +28,8 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
             ])
             .catalog_managed()
             .link("template_id", TEMPLATES, "template_version")
-            .logical_type("kind", "posting_template_input_kind")
-            .logical_type("target_column_id", "posting_template_column_ref")
+            .logical_type("kind", PostingTemplateField::InputKind)
+            .logical_type("target_column_id", PostingTemplateField::ColumnRef)
             .display_columns(["template_id", "key"]),
         ExposedTable::shared(LINES)
             .columns([
@@ -42,14 +43,14 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
             ])
             .catalog_managed()
             .link("template_id", TEMPLATES, "template_version")
-            .logical_type("side", "posting_template_side")
+            .logical_type("side", PostingTemplateField::Side)
             .display_columns(["template_id", "ordinal"]),
         ExposedTable::shared(VALUES)
             .columns(["template_id", "line_id", "column_id", "value"])
             .catalog_managed()
             .link("template_id", TEMPLATES, "template_version")
             .link("line_id", LINES, "line_version")
-            .logical_type("column_id", "posting_template_column_ref")
+            .logical_type("column_id", PostingTemplateField::ColumnRef)
             .display_columns(["template_id", "column_id"]),
         ExposedTable::shared(APPLICATIONS)
             .columns(["template_id", "template_version", "actor_id"])

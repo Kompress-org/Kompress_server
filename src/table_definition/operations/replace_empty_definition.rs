@@ -154,7 +154,7 @@ pub(super) async fn apply_order(
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    let definitions: Vec<ColumnDefinition> =
+    let definitions: Vec<crate::table_definition::models::ColumnDeclaration> =
         serde_json::from_value(stored).map_err(crate::error::internal)?;
     let mut by_alias = definitions
         .into_iter()

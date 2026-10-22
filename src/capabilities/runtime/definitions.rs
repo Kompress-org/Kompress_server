@@ -1,13 +1,15 @@
+use common::field_type::FieldType;
 use std::collections::HashSet;
 
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tonic::Status;
 
 use super::*;
 use crate::column_types::registry::ColumnTypeSpec;
 use crate::table_definition::managed_table::ManagedColumnDefinition;
-use crate::table_definition::models::{ColumnSemantics, ExpandedColumn};
+use crate::table_definition::models::{
+    ColumnSemantics, ColumnDeclaration, ExpandedColumn, TableDefinitionRequest,
+};
 
 impl CapabilityRegistry {
     pub(crate) fn column_types(&self) -> impl Iterator<Item = &'static ColumnTypeSpec> + '_ {
@@ -30,7 +32,7 @@ impl CapabilityRegistry {
             .filter(|entry| entry.id() == role.module_id())
             .flat_map(|entry| entry.column_roles())
             .find(|definition| definition.role == role)
-            .copied()
+            .cloned()
             .ok_or_else(|| {
                 crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
@@ -40,39 +42,27 @@ impl CapabilityRegistry {
             })
     }
 
-    pub(crate) fn storage_type(&self, field_type: &str) -> Option<&'static str> {
+    pub(crate) fn storage_type(&self, field_type: &FieldType) -> Option<&'static str> {
         self.entries
             .iter()
             .find_map(|entry| entry.storage_type(field_type))
     }
 
-    pub(crate) fn validation_type(&self, field_type: &str) -> Option<&'static str> {
+    pub(crate) fn validation_type(&self, field_type: &FieldType) -> Option<&'static str> {
         self.entries
             .iter()
             .find_map(|entry| entry.validation_type(field_type))
     }
 
-    pub(crate) fn intrinsic_options(&self, field_type: &str) -> Option<IntrinsicOptions> {
+    pub(crate) fn intrinsic_options(&self, field_type: &FieldType) -> Option<IntrinsicOptions> {
         self.entries
             .iter()
             .find_map(|entry| entry.intrinsic_options(field_type))
     }
 
-    pub(crate) fn decimal_type(&self, field_type: &str) -> bool {
-        self.entries
-            .iter()
-            .any(|entry| entry.decimal_type(field_type))
-    }
-
-    pub(crate) fn column_semantics(&self, field_type: &str) -> Option<ColumnSemantics> {
-        self.entries
-            .iter()
-            .find_map(|entry| entry.column_semantics(field_type))
-    }
-
     pub(crate) fn definition_modules(
         &self,
-        request: &PostTableDefinitionRequest,
+        request: &TableDefinitionRequest,
     ) -> Vec<&'static str> {
         self.entries
             .iter()
@@ -83,7 +73,7 @@ impl CapabilityRegistry {
 
     pub(crate) fn validate_field_types<'b>(
         &self,
-        field_types: impl IntoIterator<Item = &'b str>,
+        field_types: impl IntoIterator<Item = &'b FieldType>,
     ) -> Result<(), Status> {
         let installed = super::registry();
         for field_type in field_types {
@@ -106,9 +96,9 @@ impl CapabilityRegistry {
         Ok(())
     }
 
-    pub(crate) fn validate_declarations(&self, columns: &[ColumnDefinition]) -> Result<(), Status> {
+    pub(crate) fn validate_declarations(&self, columns: &[ColumnDeclaration]) -> Result<(), Status> {
         self.validate()?;
-        self.validate_field_types(columns.iter().map(|column| column.field_type.as_str()))?;
+        self.validate_field_types(columns.iter().map(|column| &column.field_type))?;
         for entry in &self.entries {
             entry.validate_declarations(columns)?;
         }
@@ -117,7 +107,7 @@ impl CapabilityRegistry {
 
     pub(crate) fn expand_column(
         &self,
-        column: &ColumnDefinition,
+        column: &ColumnDeclaration,
         context: &mut ExpansionContext<'_>,
     ) -> Result<Option<Vec<ExpandedColumn>>, Status> {
         for entry in &self.entries {
@@ -140,7 +130,7 @@ impl CapabilityRegistry {
 
     pub(crate) fn column_policy(
         &self,
-        column: &ColumnDefinition,
+        column: &ColumnDeclaration,
         state: Option<&[ModuleDefinition]>,
     ) -> Result<ColumnPolicy, Status> {
         let unprepared;
@@ -312,7 +302,7 @@ impl CapabilityRegistry {
 
     pub(crate) fn validate_column_additions(
         &self,
-        columns: &[ColumnDefinition],
+        columns: &[ColumnDeclaration],
     ) -> Result<(), Status> {
         self.validate_declarations(columns)?;
         for column in columns {
@@ -323,7 +313,7 @@ impl CapabilityRegistry {
                 return Err(crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
                     "server-template-e95d367a5db6",
-                    &[("v0", format!("{}", column.field_type.to_ascii_uppercase()))],
+                    &[("v0", column.field_type.to_string().to_ascii_uppercase())],
                 ));
             }
             self.column_policy(column, None)?;
@@ -333,7 +323,7 @@ impl CapabilityRegistry {
 
     pub(crate) fn prepare_definition(
         &self,
-        request: &mut PostTableDefinitionRequest,
+        request: &mut TableDefinitionRequest,
         global: bool,
     ) -> Result<Vec<ModuleDefinition>, Status> {
         self.validate()?;
@@ -346,7 +336,7 @@ impl CapabilityRegistry {
 
     pub(crate) fn validate_public_definition(
         &self,
-        request: &PostTableDefinitionRequest,
+        request: &TableDefinitionRequest,
     ) -> Result<(), Status> {
         self.validate()?;
         for entry in &self.entries {

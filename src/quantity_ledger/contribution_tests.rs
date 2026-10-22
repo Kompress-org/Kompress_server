@@ -53,10 +53,12 @@ fn script_targets_match_the_previous_resolution() {
         ScriptLedgerAmount::Money(eur),
         ScriptLedgerAmount::Money(usd),
     ];
-    for field_type in ["int", "bigint", "INT", "numeric", "money", "Money", "text"] {
+    for field_type in [
+        FieldType::Int, FieldType::BigInt, FieldType::Numeric, FieldType::Money, FieldType::Text,
+    ] {
         for currency in [None, Some("EUR"), Some("USD"), Some("kg")] {
             for amount in amounts {
-                let new = quantity_metadata(&column(field_type), currency, amount).map(
+                let new = quantity_metadata(&column(field_type.clone()), currency, amount).map(
                     |contribution| {
                         (
                             contribution.quantity_type(),
@@ -66,7 +68,7 @@ fn script_targets_match_the_previous_resolution() {
                     },
                 );
                 let old =
-                    old::quantity_metadata(&column(field_type), currency, old_amount(amount))
+                    old::quantity_metadata(&column(field_type.clone()), currency, old_amount(amount))
                         .map(|(quantity_type, unit)| (quantity_type, unit, old_amount(amount)));
                 assert_eq!(
                     outcome(new),
@@ -81,13 +83,15 @@ fn script_targets_match_the_previous_resolution() {
 #[test]
 fn reconciliation_matches_the_previous_contributions() {
     let values = [dec!(-2.5), dec!(-1), dec!(0), dec!(1), dec!(2.5), dec!(3)];
-    for (field_type, currency) in [("money", Some("EUR")), ("numeric", None), ("int", None)] {
+    for (field_type, currency) in [
+        (FieldType::Money, Some("EUR")), (FieldType::Numeric, None), (FieldType::Int, None),
+    ] {
         let script_amount = |value| match currency {
             Some(code) => ScriptLedgerAmount::Money(money_from_decimal(value, code).unwrap()),
             None => ScriptLedgerAmount::Quantity(value),
         };
         let resolve = |value| {
-            quantity_metadata(&column(field_type), currency, script_amount(value)).unwrap()
+            quantity_metadata(&column(field_type.clone()), currency, script_amount(value)).unwrap()
         };
         for value in values {
             // The previous run's stored signed amount, for either operation.
@@ -129,28 +133,24 @@ fn reconciliation_matches_the_previous_contributions() {
     }
 }
 
-fn column(field_type: &str) -> ColumnDefinition {
-    ColumnDefinition {
-        name: "stock".to_string(),
-        field_type: field_type.to_string(),
-        ..Default::default()
-    }
+fn column(field_type: FieldType) -> ColumnDeclaration {
+    ColumnDeclaration::new("stock", field_type)
 }
 
 #[test]
 fn script_boundary_selects_one_typed_ledger() {
     let money = money_from_decimal(dec!(2.50), "EUR").unwrap();
-    for field_type in ["int", "bigint", "numeric"] {
+    for field_type in [FieldType::Int, FieldType::BigInt, FieldType::Numeric] {
         assert!(
             quantity_metadata(
-                &column(field_type),
+                &column(field_type.clone()),
                 None,
                 ScriptLedgerAmount::Money(money),
             )
             .is_err()
         );
         let contribution = quantity_metadata(
-            &column(field_type),
+            &column(field_type.clone()),
             None,
             ScriptLedgerAmount::Quantity(dec!(2)),
         )
@@ -161,7 +161,7 @@ fn script_boundary_selects_one_typed_ledger() {
         ));
     }
     let contribution = quantity_metadata(
-        &column("money"),
+        &column(FieldType::Money),
         Some("EUR"),
         ScriptLedgerAmount::Money(money),
     )
@@ -170,7 +170,7 @@ fn script_boundary_selects_one_typed_ledger() {
     for currency in [None, Some("USD"), Some("kg")] {
         assert!(
             quantity_metadata(
-                &column("money"),
+                &column(FieldType::Money),
                 currency,
                 ScriptLedgerAmount::Money(money),
             )
@@ -179,7 +179,7 @@ fn script_boundary_selects_one_typed_ledger() {
     }
     assert!(
         quantity_metadata(
-            &column("money"),
+            &column(FieldType::Money),
             Some("EUR"),
             ScriptLedgerAmount::Quantity(dec!(2)),
         )

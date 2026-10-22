@@ -124,7 +124,7 @@ pub(crate) async fn insert_catalog_columns(
         .bind(&column.physical_name)
         .bind(&column.display_name)
         .bind(common::alias::canonical_alias(&column.display_name))
-        .bind(&column.field_type)
+        .bind(column.field_type.to_string())
         .bind(column.rounding.as_storage_str())
         .bind(&column.currency)
         .bind(&column.generated_from_physical_column)

@@ -2,7 +2,7 @@
 use crate::script_support::naming::ScriptNaming;
 use crate::table_definition::managed_table::ManagedTableKind;
 use common::proto::komp_ac::table_definition::{
-    ColumnBehavior, ColumnDefinition, GetProfileDetailsRequest, GetProfileDetailsResponse,
+    ColumnBehavior, GetProfileDetailsRequest, GetProfileDetailsResponse,
     LinkedValueDefinition, ScriptInfo, TableDetail,
 };
 use sqlx::{PgPool, Row};
@@ -158,7 +158,7 @@ pub async fn get_profile_details(
         let script_info = ScriptInfo {
             script_id: rec.id,
             target_column: rec.target_column,
-            target_column_type: rec.target_column_type,
+            target_column_type: rec.target_column_type.to_string(),
             script: naming.to_alias(&rec.script)?,
             description: rec.description.unwrap_or_default(),
         };
@@ -257,8 +257,7 @@ pub async fn get_profile_details(
         let physical_name: String = row.try_get("physical_name").map_err(|error| {
             crate::error::internal(format!("Invalid physical column name: {error}"))
         })?;
-        let field_type: String = row
-            .try_get("field_type")
+        let field_type = crate::table_definition::models::read_field_type(&row, "field_type")
             .map_err(|error| crate::error::internal(format!("Invalid column type: {error}")))?;
         let table_name = table_names_by_id
             .get(&table_id)
@@ -300,9 +299,10 @@ pub async fn get_profile_details(
         let column_id: i64 = row
             .try_get("column_id")
             .map_err(|error| crate::error::internal(format!("Invalid option column: {error}")))?;
-        let field_type: String = row.try_get("field_type").map_err(|error| {
-            crate::error::internal(format!("Invalid option field type: {error}"))
-        })?;
+        let field_type = crate::table_definition::models::read_field_type(&row, "field_type")
+            .map_err(|error| {
+                crate::error::internal(format!("Invalid option field type: {error}"))
+            })?;
         let physical_name: String = row
             .try_get("physical_name")
             .map_err(|error| crate::error::internal(format!("Invalid option data key: {error}")))?;
@@ -359,7 +359,7 @@ pub async fn get_profile_details(
         .into_iter()
         .map(|rec| -> Result<TableDetail, Status> {
             let table_name = rec.table_name;
-            let mut columns: Vec<ColumnDefinition> =
+            let mut columns: Vec<crate::table_definition::models::ColumnDeclaration> =
                 serde_json::from_value(rec.columns).map_err(|e| {
                     crate::error::internal(format!(
                         "Failed to parse columns for table '{}': {}",
@@ -484,7 +484,9 @@ pub async fn get_profile_details(
                 name: table_name,
                 id: rec.id,
                 row_version: rec.row_revision,
-                columns,
+                columns: columns.iter()
+                    .map(crate::table_definition::models::ColumnDeclaration::to_request)
+                    .collect(),
                 scripts,
                 row_display_columns,
                 column_behaviors,

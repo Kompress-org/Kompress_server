@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
 use common::proto::komp_ac::pricing::{CreatePricingTablesRequest, CreatePricingTablesResponse};
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::field_type::FieldType;
+use crate::table_definition::models::{ColumnDeclaration, TableDefinitionRequest};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
@@ -30,12 +31,10 @@ async fn target(
     Ok(table.relation)
 }
 
-fn column(name: &str, field_type: &str, required: bool) -> ColumnDefinition {
-    ColumnDefinition {
-        name: name.to_owned(),
-        field_type: field_type.to_owned(),
+fn column(name: &str, field_type: FieldType, required: bool) -> ColumnDeclaration {
+    ColumnDeclaration {
         required,
-        ..Default::default()
+        ..ColumnDeclaration::new(name, field_type)
     }
 }
 
@@ -64,20 +63,20 @@ pub(super) async fn create(
         None => None,
     };
     let mut columns = vec![
-        column("Price list", &format!("LINK({})", tables::LISTS), true),
-        column("Item", &format!("LINK({item})"), true),
-        column("Minimum quantity", "NUMERIC", true),
-        ColumnDefinition {
+        column("Price list", FieldType::Link(tables::LISTS.into()), true),
+        column("Item", FieldType::Link(item), true),
+        column("Minimum quantity", FieldType::Numeric, true),
+        ColumnDeclaration {
             currency: input.currency.clone(),
-            ..column("Unit price", "MONEY", true)
+            ..column("Unit price", FieldType::Money, true)
         },
-        column("Valid from", "DATE", false),
-        column("Valid until", "DATE", false),
+        column("Valid from", FieldType::Date, false),
+        column("Valid until", FieldType::Date, false),
     ];
     if let Some(customer) = &customer {
-        columns.push(column("Customer", &format!("LINK({customer})"), false));
+        columns.push(column("Customer", FieldType::Link(customer.clone()), false));
     }
-    let definition = PostTableDefinitionRequest {
+    let definition = TableDefinitionRequest {
         profile_name: profile.clone(),
         table_name: input.entry_table_name.clone(),
         columns,
@@ -121,14 +120,14 @@ pub(super) async fn create(
         let customer = customer.ok_or_else(|| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-7f40652960d8")
         })?;
-        let definition = PostTableDefinitionRequest {
+        let definition = TableDefinitionRequest {
             profile_name: profile.clone(),
             table_name: name.clone(),
             columns: vec![
-                column("Customer", &format!("LINK({customer})"), true),
-                column("Price list", &format!("LINK({})", tables::LISTS), true),
-                column("Valid from", "DATE", false),
-                column("Valid until", "DATE", false),
+                column("Customer", FieldType::Link(customer.clone()), true),
+                column("Price list", FieldType::Link(tables::LISTS.into()), true),
+                column("Valid from", FieldType::Date, false),
+                column("Valid until", FieldType::Date, false),
             ],
             row_display_columns: vec!["Customer".into(), "Price list".into()],
             ..Default::default()

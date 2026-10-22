@@ -1,3 +1,4 @@
+use common::field_type::AccountingField;
 use crate::catalog::module_tables::exposure::ExposedTable;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
@@ -66,11 +67,11 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
                 "enabled",
             ])
             .catalog_managed()
-            .logical_type("table_id", "accounting_table_ref")
-            .logical_type("amount_due_column_id", "accounting_column_ref")
-            .logical_type("amount_due_link_column_id", "accounting_column_ref")
-            .logical_type("amount_paid_column_id", "accounting_column_ref")
-            .logical_type("payment_method_column_id", "accounting_column_ref"),
+            .logical_type("table_id", AccountingField::TableRef)
+            .logical_type("amount_due_column_id", AccountingField::ColumnRef)
+            .logical_type("amount_due_link_column_id", AccountingField::ColumnRef)
+            .logical_type("amount_paid_column_id", AccountingField::ColumnRef)
+            .logical_type("payment_method_column_id", AccountingField::ColumnRef),
         ExposedTable::shared(super::transfer_policy::TABLE)
             .columns(super::transfer_policy::COLUMNS.iter().copied())
             .catalog_managed(),
@@ -113,23 +114,23 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
             )
             .logical_type(
                 "kind",
-                super::periods::balance_carry_forward::CARRY_FORWARD_LINE_KIND_TYPE,
+                AccountingField::CarryForwardLineKind,
             )
             .logical_type(
                 "group_by",
-                super::periods::balance_carry_forward::CARRY_FORWARD_GROUP_BY_TYPE,
+                AccountingField::CarryForwardGroupBy,
             )
             .logical_type(
                 "take",
-                super::periods::balance_carry_forward::CARRY_FORWARD_TAKE_TYPE,
+                AccountingField::CarryForwardTake,
             )
             .logical_type(
                 "when_sign",
-                super::periods::balance_carry_forward::CARRY_FORWARD_WHEN_TYPE,
+                AccountingField::CarryForwardWhen,
             )
             .logical_type(
                 "target_mode",
-                super::periods::balance_carry_forward::CARRY_FORWARD_TARGET_MODE_TYPE,
+                AccountingField::CarryForwardTargetMode,
             )
             .display_columns(["label", "target_account"]),
         ExposedTable::shared(super::periods::balance_carry_forward::CARRY_FORWARD_CONDITIONS)
@@ -142,11 +143,11 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
             )
             .logical_type(
                 "attribute",
-                super::periods::balance_carry_forward::CARRY_FORWARD_ATTRIBUTE_TYPE,
+                AccountingField::CarryForwardAttribute,
             )
             .logical_type(
                 "operator",
-                super::periods::balance_carry_forward::CARRY_FORWARD_OPERATOR_TYPE,
+                AccountingField::CarryForwardOperator,
             )
             .display_columns(["attribute", "operator", "value"]),
         ExposedTable::shared(super::periods::balance_carry_forward::CARRY_FORWARD_ALLOCATIONS)
@@ -188,10 +189,10 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
                 "period",
             ])
             .catalog_managed()
-            .logical_type("mode", "account_revaluation_mode")
-            .logical_type("policy", "account_revaluation_policy")
-            .logical_type("rate_source", "account_revaluation_source")
-            .logical_type("period", "account_revaluation_period")
+            .logical_type("mode", AccountingField::RevaluationMode)
+            .logical_type("policy", AccountingField::RevaluationPolicy)
+            .logical_type("rate_source", AccountingField::RevaluationSource)
+            .logical_type("period", AccountingField::RevaluationPeriod)
             .link("account", "ledger_accounts", "account_version")
             .link(
                 "adjustment_account",

@@ -260,7 +260,7 @@ pub(super) async fn preview(
         .iter()
         .map(|column| ColumnDefinition {
             name: column.physical_name.clone(),
-            field_type: column.field_type.clone(),
+            field_type: column.field_type.to_string(),
             ..Default::default()
         })
         .collect();
@@ -325,10 +325,7 @@ pub(super) async fn preview(
             Some(Kind::NumberValue(value))
                 if mappings.iter().any(|column| {
                     column.physical_name == *physical
-                        && matches!(
-                            column.field_type.to_ascii_lowercase().as_str(),
-                            "int" | "bigint"
-                        )
+                        && column.field_type.is_integer()
                 }) =>
             {
                 value.to_string()

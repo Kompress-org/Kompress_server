@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use common::money::MoneyRounding;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,7 +28,7 @@ pub(crate) struct ColumnContract {
     pub ordinal: i32,
     pub physical_name: String,
     pub display_name: String,
-    pub field_type: String,
+    pub field_type: FieldType,
     #[serde(with = "common::money::rounding_serde")]
     pub rounding: MoneyRounding,
     pub currency: Option<String>,
@@ -75,7 +76,7 @@ pub(crate) struct ValidationContract {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ScriptContract {
     pub target_column: String,
-    pub target_column_type: String,
+    pub target_column_type: FieldType,
     pub script: String,
     pub description: Option<String>,
 }

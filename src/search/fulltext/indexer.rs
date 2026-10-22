@@ -24,6 +24,7 @@ use crate::search::fulltext::schema::{self as search_schema, SchemaFields};
 use crate::search::outbox::SearchIndexOperation;
 #[cfg(test)]
 use common::search::JOURNAL_TABLE_NAME;
+use common::field_type::{FieldPrecision, FieldType};
 use common::search::archived_search_row_key;
 use common::search::normalize_column_name;
 use serde_json::Value;
@@ -355,11 +356,9 @@ async fn load_indexed_columns(
         .into_iter()
         .filter(|column| !internal_columns.contains(&column.physical_name))
         .map(|column| -> anyhow::Result<IndexedColumn> {
-            let kind = if let Ok(temporal_type) = TemporalType::parse(&column.field_type) {
+            let kind = if let Ok(temporal_type) = TemporalType::try_from(&column.field_type) {
                 IndexedColumnKind::Temporal(temporal_type)
-            } else if crate::table_definition::models::map_field_type(&column.field_type)?
-                .starts_with("NUMERIC")
-            {
+            } else if column.field_type.is_decimal() {
                 IndexedColumnKind::Decimal
             } else {
                 IndexedColumnKind::Text
@@ -455,7 +454,7 @@ fn decode_archived_row(
     ]);
     let created_at = IndexedColumn {
         physical_name: "created_at".to_string(),
-        kind: IndexedColumnKind::Temporal(TemporalType::parse("instant")?),
+        kind: IndexedColumnKind::Temporal(TemporalType::try_from(&FieldType::Instant(FieldPrecision::ZERO))?),
     };
     for column in columns.iter().chain([&created_at]) {
         let value = match (object.get(&column.physical_name), column.kind) {
@@ -1718,7 +1717,7 @@ mod tests {
 
     #[test]
     fn archived_rows_index_catalog_columns_by_kind_but_not_version_companions() {
-        let instant = TemporalType::parse("instant").unwrap();
+        let instant = TemporalType::try_from(&FieldType::Instant(FieldPrecision::ZERO)).unwrap();
         let columns = [
             indexed_column("1", IndexedColumnKind::Text),
             indexed_column("account_id", IndexedColumnKind::Text),
@@ -1778,7 +1777,7 @@ mod tests {
             (IndexedColumnKind::Text, json!(10.5)),
             (IndexedColumnKind::Text, json!({"nested": 1})),
             (
-                IndexedColumnKind::Temporal(TemporalType::parse("date").unwrap()),
+                IndexedColumnKind::Temporal(TemporalType::try_from(&FieldType::Date).unwrap()),
                 json!(20261012),
             ),
         ] {

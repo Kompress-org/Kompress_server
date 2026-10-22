@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use sqlx::{PgConnection, Row};
 use tonic::Status;
 
@@ -135,9 +136,9 @@ impl Binding {
             ));
         }
         let quantity = own_column("quantity_column_id")?;
-        quantity.require_type(&["numeric", "int", "bigint"])?;
+        quantity.require_type(&[FieldType::Numeric, FieldType::Int, FieldType::BigInt])?;
         let price = own_column("price_column_id")?;
-        price.require_type(&["money"])?;
+        price.require_type(&[FieldType::Money])?;
         let currency = price.currency.as_deref().ok_or_else(|| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-d3e46e30c32d")
         })?;
@@ -200,7 +201,7 @@ impl Binding {
                 .map_err(crate::error::internal)?,
         )
         .await?;
-        date.column.require_type(&["date"])?;
+        date.column.require_type(&[FieldType::Date])?;
         let policy_id = row.try_get("policy_id").map_err(crate::error::internal)?;
         let policy_version = row
             .try_get("policy_version")

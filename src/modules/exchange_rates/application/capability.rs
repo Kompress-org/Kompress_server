@@ -1,4 +1,5 @@
-use common::proto::komp_ac::table_definition::PostTableDefinitionRequest;
+use common::field_type::FieldType;
+use crate::table_definition::models::TableDefinitionRequest;
 use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 
@@ -34,11 +35,11 @@ impl Capability for ExchangeRatesCapability {
         super::currency_sources::COLUMN_TYPES
     }
 
-    fn storage_type(&self, field_type: &str) -> Option<&'static str> {
+    fn storage_type(&self, field_type: &FieldType) -> Option<&'static str> {
         super::currency_sources::storage_type(field_type)
     }
 
-    fn validation_type(&self, field_type: &str) -> Option<&'static str> {
+    fn validation_type(&self, field_type: &FieldType) -> Option<&'static str> {
         super::currency_sources::storage_type(field_type)
     }
 
@@ -101,7 +102,7 @@ impl Capability for ExchangeRatesCapability {
 
     fn validate_public_definition(
         &self,
-        request: &PostTableDefinitionRequest,
+        request: &TableDefinitionRequest,
     ) -> Result<(), Status> {
         if reserved(&request.table_name) {
             return Err(crate::i18n::status_args(
@@ -173,7 +174,7 @@ impl Capability for ExchangeRatesCapability {
 
     fn prepare_definition(
         &self,
-        request: &mut PostTableDefinitionRequest,
+        request: &mut TableDefinitionRequest,
         _global: bool,
     ) -> Result<Option<Self::DefinitionState>, Status> {
         if reserved(&request.table_name) {

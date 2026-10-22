@@ -309,7 +309,7 @@ impl CapabilityRegistry {
                     || !entry
                         .column_types()
                         .iter()
-                        .any(|spec| spec.describes(role.field_type))
+                        .any(|spec| spec.describes(&role.field_type))
                 {
                     return Err(Status::failed_precondition(crate::i18n::text(
                         "server-extra-c95b02f65625",
@@ -325,11 +325,10 @@ impl CapabilityRegistry {
                 }
             }
             for spec in entry.column_types() {
-                if !valid_name(spec.name)
-                    || !types.insert(spec.name)
+                if !types.insert(spec.kind.clone())
                     || crate::column_types::registry::CORE_COLUMN_TYPES
                         .iter()
-                        .any(|core| core.name == spec.name)
+                        .any(|core| core.describes(&spec.kind))
                 {
                     return Err(Status::failed_precondition(crate::i18n::text(
                         "server-extra-46dd5126fc75",

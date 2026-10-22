@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use iban::{Iban, IbanLike};
 use prost_types::{Value, value::Kind};
 use std::collections::HashMap;
@@ -44,20 +45,17 @@ pub fn normalize_iban(value: &str) -> Result<NormalizedIban, Status> {
 /// companions has to keep the name it was given by default.
 pub fn enrich_iban_values(
     data: &mut HashMap<String, Value>,
-    logical_types: &HashMap<String, String>,
+    logical_types: &HashMap<String, FieldType>,
     companions: &CompanionColumns,
 ) -> Result<(), Status> {
     for (column_name, field_type) in logical_types {
-        if matches!(
-            field_type.to_ascii_lowercase().as_str(),
-            "iban_country" | "iban_bban" | "iban_bank_identifier" | "iban_branch_identifier"
-        ) {
+        if field_type.is_generated_iban() {
             data.remove(column_name);
         }
     }
 
     for (column_name, field_type) in logical_types {
-        if !field_type.eq_ignore_ascii_case("iban") {
+        if *field_type != FieldType::Iban {
             continue;
         }
         let Some(value) = data.get(column_name).cloned() else {
@@ -159,6 +157,7 @@ fn null_value() -> Value {
 
 #[cfg(test)]
 mod tests {
+    use common::field_type::FieldType;
     use super::{enrich_iban_values, normalize_iban};
     use crate::catalog::shared::column_mapping::{CompanionColumns, TableColumnMapping};
     use prost_types::{Value, value::Kind};
@@ -172,7 +171,7 @@ mod tests {
             ordinal: 1,
             physical_name: parent.to_string(),
             display_name: parent.to_string(),
-            field_type: "text".to_string(),
+            field_type: FieldType::Text,
             rounding: common::money::MoneyRounding::None,
             currency: None,
             generated_from_physical_column: None,
@@ -184,7 +183,7 @@ mod tests {
                 ordinal: index as i32 + 2,
                 physical_name: (*name).to_string(),
                 display_name: (*name).to_string(),
-                field_type: "text".to_string(),
+                field_type: FieldType::Text,
                 rounding: common::money::MoneyRounding::None,
                 currency: None,
                 generated_from_physical_column: Some(parent.to_string()),
@@ -228,11 +227,11 @@ mod tests {
             ),
         ]);
         let logical_types = HashMap::from([
-            ("ucet".to_string(), "iban".to_string()),
-            ("krajina".to_string(), "iban_country".to_string()),
-            ("bban".to_string(), "iban_bban".to_string()),
-            ("banka".to_string(), "iban_bank_identifier".to_string()),
-            ("pobocka".to_string(), "iban_branch_identifier".to_string()),
+            ("ucet".to_string(), FieldType::Iban),
+            ("krajina".to_string(), FieldType::IbanCountry),
+            ("bban".to_string(), FieldType::IbanBban),
+            ("banka".to_string(), FieldType::IbanBankIdentifier),
+            ("pobocka".to_string(), FieldType::IbanBranchIdentifier),
         ]);
 
         let companions = companions(
@@ -268,7 +267,7 @@ mod tests {
 
     #[test]
     fn only_an_empty_iban_clears_the_column_and_whitespace_is_rejected() {
-        let logical_types = HashMap::from([("ucet".to_string(), "iban".to_string())]);
+        let logical_types = HashMap::from([("ucet".to_string(), FieldType::Iban)]);
         let companions = companions(
             "ucet",
             &[

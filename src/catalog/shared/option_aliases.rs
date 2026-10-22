@@ -144,7 +144,7 @@ pub(crate) fn resolve_validation_alias_inputs(
 /// authoritative, while the type default covers columns whose validation row
 /// has not been materialized yet.
 pub(crate) fn option_vocabulary(
-    field_type: &str,
+    field_type: &common::field_type::FieldType,
     data_key: &str,
     config: Option<serde_json::Value>,
 ) -> Result<Option<OptionVocabulary>, Status> {
@@ -244,7 +244,7 @@ pub(crate) async fn resolve_option_alias_inputs(
         let display_alias: String = row
             .try_get("display_alias")
             .map_err(|error| crate::error::internal(format!("Invalid option alias: {error}")))?;
-        let field_type: String = row.try_get("field_type").map_err(|error| {
+        let field_type = crate::table_definition::models::read_field_type(&row, "field_type").map_err(|error| {
             crate::error::internal(format!("Invalid option field type: {error}"))
         })?;
         let physical_name: String = row
@@ -367,7 +367,7 @@ mod tests {
         .unwrap();
 
         let vocabulary = option_vocabulary(
-            crate::modules::accounting::schema::ACCOUNT_BALANCE_SIDE_FIELD_TYPE,
+            &common::field_type::FieldType::Accounting(common::field_type::AccountingField::BalanceSide),
             "side",
             Some(config),
         )
@@ -380,7 +380,7 @@ mod tests {
     #[test]
     fn statement_class_has_intrinsic_option_vocabulary() {
         let vocabulary = option_vocabulary(
-            crate::modules::accounting::schema::ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
+            &common::field_type::FieldType::Accounting(common::field_type::AccountingField::StatementClass),
             "class",
             None,
         )

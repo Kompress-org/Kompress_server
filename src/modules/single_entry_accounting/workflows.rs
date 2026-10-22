@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use common::proto::komp_ac::single_entry_accounting::{
@@ -370,7 +371,7 @@ pub(super) async fn save(
         .iter()
         .find(|column| column.id.to_string() == input.posting_column_id)
         .ok_or_else(|| Status::invalid_argument("Posting flag column is missing"))?;
-    if !posting.field_type.eq_ignore_ascii_case("boolean") {
+    if posting.field_type != FieldType::Boolean {
         return Err(Status::invalid_argument(
             "The posting flag must be a boolean column",
         ));
@@ -684,7 +685,7 @@ pub(super) async fn row(
                     &row,
                     &column.physical_name,
                     &column.display_name,
-                    Some(column.field_type.as_str()),
+                    Some(&column.field_type),
                     column.currency.as_deref(),
                     InstantText::Canonical,
                 )?,

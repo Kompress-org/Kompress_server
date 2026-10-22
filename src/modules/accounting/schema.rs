@@ -1,101 +1,79 @@
+use common::field_type::{AccountingField, FieldType};
 use common::alias::canonical_alias;
-use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
+use common::proto::komp_ac::table_definition::MoneyRounding;
 use common::system_column::ACCOUNT_API_COLUMN;
 use tonic::Status;
 
 use crate::capabilities::contracts::ExpansionContext;
 use crate::column_types::registry::ColumnTypeSpec;
-use crate::table_definition::models::ExpandedColumn;
+use crate::table_definition::models::{ColumnDeclaration, ExpandedColumn};
 
-/// A user-owned account path. The value is stored as text in the dynamic
-/// account catalogue and materialized into the internal ledger hierarchy.
-pub const ACCOUNT_FIELD_TYPE: &str = "account";
-
-/// A user-defined grouping key used to select accounts for balance calculations.
-pub const ACCOUNT_GROUP_FIELD_TYPE: &str = "account_group";
-
-/// The debit/credit applicability of an account-group membership.
-pub const ACCOUNT_BALANCE_SIDE_FIELD_TYPE: &str = "account_balance_side";
-
-/// The financial-statement classification of an account: A, P, N, or V.
-pub const ACCOUNT_STATEMENT_CLASS_FIELD_TYPE: &str = "account_statement_class";
-
-pub const ACCOUNTING_FIELD_TYPE: &str = "accounting";
-
-pub fn has_account_column(columns: &[ColumnDefinition]) -> bool {
+pub fn has_account_column(columns: &[ColumnDeclaration]) -> bool {
     columns
         .iter()
-        .any(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE))
+        .any(|column| column.field_type == FieldType::Accounting(AccountingField::Account))
 }
 pub const ACCOUNTING_NAME_COLUMN: &str = "name";
 pub const ACCOUNTING_TAX_POINT_DATE_COLUMN: &str = "tax_point_date";
 pub const ACCOUNTING_DEBIT_COLUMN: &str = "debit";
 pub const ACCOUNTING_CREDIT_COLUMN: &str = "credit";
-pub fn has_accounting_column(columns: &[ColumnDefinition]) -> bool {
+pub fn has_accounting_column(columns: &[ColumnDeclaration]) -> bool {
     columns.iter().any(|column| {
-        column
-            .field_type
-            .eq_ignore_ascii_case(ACCOUNTING_FIELD_TYPE)
+        column.field_type == FieldType::Accounting(AccountingField::Accounting)
     })
 }
 
-const FIELD_TYPES: &[(&str, &str)] = &[
-    ("accounting_payment_method", "TEXT"),
-    ("accounting_table_ref", "BIGINT"),
-    ("accounting_column_ref", "BIGINT"),
-    (ACCOUNT_FIELD_TYPE, "BIGINT"),
-    ("account_currency", "TEXT"),
-    ("account_revaluation_mode", "TEXT"),
-    ("account_revaluation_adjustment", "TEXT"),
-    ("account_revaluation_gain", "TEXT"),
-    ("account_revaluation_loss", "TEXT"),
-    ("account_revaluation_policy", "TEXT"),
-    ("account_revaluation_source", "TEXT"),
-    ("account_revaluation_period", "TEXT"),
-    (ACCOUNT_GROUP_FIELD_TYPE, "TEXT"),
-    (ACCOUNT_BALANCE_SIDE_FIELD_TYPE, "TEXT"),
-    (ACCOUNT_STATEMENT_CLASS_FIELD_TYPE, "TEXT"),
-];
-
 pub(crate) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
-    ColumnTypeSpec::declarable("accounting_payment_method").projection_atomic(),
-    ColumnTypeSpec::generated("accounting_table_ref"),
-    ColumnTypeSpec::generated("accounting_column_ref"),
-    ColumnTypeSpec::generated("inventory_account_ref").requiring_modules(&["inventory_valuation"]),
-    ColumnTypeSpec::generated("inventory_accounting_effect")
+    ColumnTypeSpec::declarable(FieldType::Accounting(AccountingField::PaymentMethod))
+        .projection_atomic(),
+    ColumnTypeSpec::generated(FieldType::Accounting(AccountingField::TableRef)),
+    ColumnTypeSpec::generated(FieldType::Accounting(AccountingField::ColumnRef)),
+    ColumnTypeSpec::generated(FieldType::Accounting(AccountingField::InventoryAccountRef))
         .requiring_modules(&["inventory_valuation"]),
-    ColumnTypeSpec::generated("inventory_recognition_trigger")
+    ColumnTypeSpec::generated(FieldType::Accounting(AccountingField::InventoryAccountingEffect))
         .requiring_modules(&["inventory_valuation"]),
-    ColumnTypeSpec::declarable(ACCOUNT_FIELD_TYPE).creation_only(),
-    ColumnTypeSpec::declarable("account_currency").requiring_modules(&["exchange_rates"]),
-    ColumnTypeSpec::generated("account_revaluation_mode").requiring_modules(&["exchange_rates"]),
-    ColumnTypeSpec::generated("account_revaluation_adjustment")
+    ColumnTypeSpec::generated(FieldType::Accounting(AccountingField::InventoryRecognitionTrigger))
+        .requiring_modules(&["inventory_valuation"]),
+    ColumnTypeSpec::declarable(FieldType::Accounting(AccountingField::Account)).creation_only(),
+    ColumnTypeSpec::declarable(FieldType::Accounting(AccountingField::AccountCurrency))
         .requiring_modules(&["exchange_rates"]),
-    ColumnTypeSpec::generated("account_revaluation_gain").requiring_modules(&["exchange_rates"]),
-    ColumnTypeSpec::generated("account_revaluation_loss").requiring_modules(&["exchange_rates"]),
-    ColumnTypeSpec::generated("account_revaluation_policy").requiring_modules(&["exchange_rates"]),
-    ColumnTypeSpec::generated("account_revaluation_source").requiring_modules(&["exchange_rates"]),
-    ColumnTypeSpec::generated("account_revaluation_period").requiring_modules(&["exchange_rates"]),
-    ColumnTypeSpec::declarable(ACCOUNT_GROUP_FIELD_TYPE).projection_atomic(),
-    ColumnTypeSpec::declarable(ACCOUNT_BALANCE_SIDE_FIELD_TYPE).projection_atomic(),
-    ColumnTypeSpec::declarable(ACCOUNT_STATEMENT_CLASS_FIELD_TYPE).projection_atomic(),
-    ColumnTypeSpec::compound(ACCOUNTING_FIELD_TYPE).with_currency(),
-    ColumnTypeSpec::generated(super::periods::balance_carry_forward::CARRY_FORWARD_LINE_KIND_TYPE),
-    ColumnTypeSpec::generated(super::periods::balance_carry_forward::CARRY_FORWARD_GROUP_BY_TYPE),
-    ColumnTypeSpec::generated(super::periods::balance_carry_forward::CARRY_FORWARD_TAKE_TYPE),
-    ColumnTypeSpec::generated(super::periods::balance_carry_forward::CARRY_FORWARD_WHEN_TYPE),
+    ColumnTypeSpec::generated(FieldType::Accounting(AccountingField::RevaluationMode))
+        .requiring_modules(&["exchange_rates"]),
+    ColumnTypeSpec::generated(FieldType::Accounting(AccountingField::RevaluationAdjustment))
+        .requiring_modules(&["exchange_rates"]),
+    ColumnTypeSpec::generated(FieldType::Accounting(AccountingField::RevaluationGain))
+        .requiring_modules(&["exchange_rates"]),
+    ColumnTypeSpec::generated(FieldType::Accounting(AccountingField::RevaluationLoss))
+        .requiring_modules(&["exchange_rates"]),
+    ColumnTypeSpec::generated(FieldType::Accounting(AccountingField::RevaluationPolicy))
+        .requiring_modules(&["exchange_rates"]),
+    ColumnTypeSpec::generated(FieldType::Accounting(AccountingField::RevaluationSource))
+        .requiring_modules(&["exchange_rates"]),
+    ColumnTypeSpec::generated(FieldType::Accounting(AccountingField::RevaluationPeriod))
+        .requiring_modules(&["exchange_rates"]),
+    ColumnTypeSpec::declarable(FieldType::Accounting(AccountingField::AccountGroup))
+        .projection_atomic(),
+    ColumnTypeSpec::declarable(FieldType::Accounting(AccountingField::BalanceSide))
+        .projection_atomic(),
+    ColumnTypeSpec::declarable(FieldType::Accounting(AccountingField::StatementClass))
+        .projection_atomic(),
+    ColumnTypeSpec::compound(FieldType::Accounting(AccountingField::Accounting)).with_currency(),
+    ColumnTypeSpec::generated(FieldType::Accounting(AccountingField::CarryForwardLineKind)),
+    ColumnTypeSpec::generated(FieldType::Accounting(AccountingField::CarryForwardGroupBy)),
+    ColumnTypeSpec::generated(FieldType::Accounting(AccountingField::CarryForwardTake)),
+    ColumnTypeSpec::generated(FieldType::Accounting(AccountingField::CarryForwardWhen)),
     ColumnTypeSpec::generated(
-        super::periods::balance_carry_forward::CARRY_FORWARD_TARGET_MODE_TYPE,
+        FieldType::Accounting(AccountingField::CarryForwardTargetMode),
     ),
-    ColumnTypeSpec::generated(super::periods::balance_carry_forward::CARRY_FORWARD_ATTRIBUTE_TYPE),
-    ColumnTypeSpec::generated(super::periods::balance_carry_forward::CARRY_FORWARD_OPERATOR_TYPE),
+    ColumnTypeSpec::generated(FieldType::Accounting(AccountingField::CarryForwardAttribute)),
+    ColumnTypeSpec::generated(FieldType::Accounting(AccountingField::CarryForwardOperator)),
 ];
 
-pub(crate) fn validate_declarations(columns: &[ColumnDefinition]) -> Result<(), Status> {
+pub(crate) fn validate_declarations(columns: &[ColumnDeclaration]) -> Result<(), Status> {
     if has_account_column(&columns)
         && columns
             .iter()
-            .any(|column| column.field_type.eq_ignore_ascii_case("account_currency"))
+            .any(|column| column.field_type == FieldType::Accounting(AccountingField::AccountCurrency))
     {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
@@ -106,35 +84,35 @@ pub(crate) fn validate_declarations(columns: &[ColumnDefinition]) -> Result<(), 
 }
 
 pub(crate) fn expand_column(
-    column: &ColumnDefinition,
+    column: &ColumnDeclaration,
     context: &mut ExpansionContext<'_>,
 ) -> Result<Option<Vec<ExpandedColumn>>, Status> {
     let aliases = context.aliases;
     let requested_names = context.requested_names;
     let generated_names = &mut *context.generated_names;
     let claimed = &mut *context.claimed_aliases;
-    let field_type = column.field_type.to_ascii_lowercase();
+    let field_type = &column.field_type;
     let source_name = column.name.clone();
     let mut expanded = Vec::new();
-    if field_type == ACCOUNTING_FIELD_TYPE {
-        if source_name != ACCOUNTING_FIELD_TYPE {
+    if *field_type == FieldType::Accounting(AccountingField::Accounting) {
+        if source_name != "accounting" {
             return Err(crate::i18n::status(
                 tonic::Code::InvalidArgument,
                 "server-b4f815b7807e",
             ));
         }
         for (generated_name, companion_type, rounding) in [
-            (ACCOUNTING_NAME_COLUMN, "text", MoneyRounding::None.into()),
+            (ACCOUNTING_NAME_COLUMN, FieldType::Text, MoneyRounding::None.into()),
             (
                 ACCOUNTING_TAX_POINT_DATE_COLUMN,
-                "date",
+                FieldType::Date,
                 MoneyRounding::None.into(),
             ),
-            (ACCOUNTING_DEBIT_COLUMN, "money", column.rounding),
-            (ACCOUNTING_CREDIT_COLUMN, "money", column.rounding),
+            (ACCOUNTING_DEBIT_COLUMN, FieldType::Money, column.rounding),
+            (ACCOUNTING_CREDIT_COLUMN, FieldType::Money, column.rounding),
             (
                 ACCOUNT_API_COLUMN,
-                "link(ledger_accounts)",
+                FieldType::Link("ledger_accounts".into()),
                 MoneyRounding::None.into(),
             ),
         ] {
@@ -156,24 +134,19 @@ pub(crate) fn expand_column(
             // ACCOUNTING records its own relationships in
             // `table_accounting_definitions`, by physical column, so its
             // columns need no provenance here.
-            expanded.push(ExpandedColumn::declared(ColumnDefinition {
-                name: name.to_string(),
-                field_type: companion_type.to_string(),
-                rounding,
-                quantity_ledger: false,
-                boolean_ledger: 0,
-                currency: if companion_type == "money" {
-                    column.currency.clone()
-                } else {
-                    String::new()
-                },
-                required: generated_name == ACCOUNT_API_COLUMN,
-                linked_value: None,
-            }));
+            let mut declaration = ColumnDeclaration::new(name, companion_type.clone());
+            declaration.rounding = rounding;
+            declaration.currency = if companion_type == FieldType::Money {
+                column.currency.clone()
+            } else {
+                String::new()
+            };
+            declaration.required = generated_name == ACCOUNT_API_COLUMN;
+            expanded.push(ExpandedColumn::declared(declaration));
         }
         return Ok(Some(expanded));
     }
-    if field_type == ACCOUNT_FIELD_TYPE {
+    if *field_type == FieldType::Accounting(AccountingField::Account) {
         if !context.selected_modules.contains(&"exchange_rates") {
             return Ok(Some(vec![ExpandedColumn::declared(column.clone())]));
         }
@@ -193,25 +166,11 @@ pub(crate) fn expand_column(
             ));
         }
         expanded.push(ExpandedColumn::declared(column.clone()));
-        expanded.push(ExpandedColumn::declared(ColumnDefinition {
+        expanded.push(ExpandedColumn::declared(ColumnDeclaration::new(
             name,
-            field_type: "account_currency".to_string(),
-            rounding: MoneyRounding::None.into(),
-            quantity_ledger: false,
-            boolean_ledger: 0,
-            currency: String::new(),
-            required: false,
-            linked_value: None,
-        }));
+            AccountingField::AccountCurrency,
+        )));
         return Ok(Some(expanded));
     }
     Ok(None)
-}
-
-pub(crate) fn storage_type(field_type: &str) -> Option<&'static str> {
-    let lower_field_type = field_type.to_ascii_lowercase();
-    FIELD_TYPES
-        .iter()
-        .find(|(name, _)| *name == lower_field_type)
-        .map(|(_, sql_type)| *sql_type)
 }

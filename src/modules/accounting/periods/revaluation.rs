@@ -1,3 +1,4 @@
+use common::field_type::{AccountingField, FieldType};
 use super::PeriodStatus;
 use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,14 +25,14 @@ use crate::modules::accounting::accounts::tracking::{
 };
 use crate::modules::accounting::relations::AccountingRelations;
 
-pub(crate) const CONFIG_TYPES: [&str; 7] = [
-    "account_currency",
-    "account_revaluation_adjustment",
-    "account_revaluation_gain",
-    "account_revaluation_loss",
-    "account_revaluation_policy",
-    "account_revaluation_source",
-    "account_revaluation_period",
+pub(crate) const CONFIG_TYPES: [AccountingField; 7] = [
+    AccountingField::AccountCurrency,
+    AccountingField::RevaluationAdjustment,
+    AccountingField::RevaluationGain,
+    AccountingField::RevaluationLoss,
+    AccountingField::RevaluationPolicy,
+    AccountingField::RevaluationSource,
+    AccountingField::RevaluationPeriod,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,17 +109,19 @@ fn db(error: sqlx::Error) -> Status {
 pub(crate) async fn config_columns(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
-) -> Result<BTreeMap<String, String>, Status> {
-    let rows = sqlx::query_as::<_, (String, String)>(
-        "SELECT LOWER(field_type), physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND LOWER(field_type) = ANY($2)",
+) -> Result<std::collections::HashMap<FieldType, String>, Status> {
+    let rows = sqlx::query(
+        "SELECT field_type, physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND LOWER(field_type) = ANY($2)",
     )
     .bind(table_id)
-    .bind(CONFIG_TYPES.to_vec())
+    .bind(CONFIG_TYPES.map(|kind| kind.to_string()).to_vec())
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    let mut columns = BTreeMap::new();
-    for (kind, physical) in rows {
+    let mut columns = std::collections::HashMap::new();
+    for row in rows {
+        let kind = crate::table_definition::models::read_field_type(&row, "field_type")?;
+        let physical: String = row.try_get("physical_name").map_err(db)?;
         if columns.insert(kind.clone(), physical).is_some() {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -138,7 +141,7 @@ pub(crate) async fn input_currency(
 ) -> Result<String, Status> {
     let columns = config_columns(tx, table_id).await?;
     let currency = match columns
-        .get("account_currency")
+        .get(&FieldType::Accounting(AccountingField::AccountCurrency))
         .and_then(|column| data.get(column))
         .and_then(|value| value.kind.as_ref())
     {
@@ -153,7 +156,7 @@ pub(crate) async fn input_currency(
         }
     };
     let currency = crate::column_types::money::normalize_currency_code(&currency)?;
-    if let Some(column) = columns.get("account_currency") {
+    if let Some(column) = columns.get(&FieldType::Accounting(AccountingField::AccountCurrency)) {
         data.insert(
             column.clone(),
             Value {
@@ -172,7 +175,7 @@ pub(crate) async fn guard_config_creation(
 ) -> Result<(), Status> {
     let columns = config_columns(tx, table_id).await?;
     let configured = columns.iter().any(|(kind, column)| {
-        kind != "account_currency"
+        *kind != FieldType::Accounting(AccountingField::AccountCurrency)
             && data
                 .get(column)
                 .and_then(|value| value.kind.as_ref())
@@ -367,7 +370,7 @@ pub(crate) async fn guard_config_edit(
             "server-7a30fe778bcf",
         ));
     }
-    if let Some(column) = columns.get("account_revaluation_adjustment") {
+    if let Some(column) = columns.get(&FieldType::Accounting(AccountingField::RevaluationAdjustment)) {
         let old = previous.get(column).map(String::as_str).unwrap_or_default();
         let new = next
             .get(column)
@@ -584,7 +587,7 @@ pub(crate) async fn validate_catalogue(
                 .get(column)
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default();
-            if kind == "account_currency" {
+            if *kind == FieldType::Accounting(AccountingField::AccountCurrency) {
                 if !value.is_empty() && value != currency {
                     return Err(crate::i18n::status(
                         tonic::Code::FailedPrecondition,

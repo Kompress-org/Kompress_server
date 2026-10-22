@@ -10,6 +10,7 @@
 //! and the new year opens from them. Checks never stop a year from opening;
 //! they are reported.
 
+use common::field_type::AccountingField;
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::proto::komp_ac::accounting::{
@@ -47,13 +48,6 @@ pub(crate) const ALLOCATIONS: &str = "accounting_carry_forward_allocations";
 /// Tables the accountant edits.
 pub(crate) const TABLES: [&str; 3] = [TRANSFERS, LINES, CONDITIONS];
 
-pub(crate) const LINE_KIND_TYPE: &str = "carry_forward_line_kind";
-pub(crate) const GROUP_BY_TYPE: &str = "carry_forward_group_by";
-pub(crate) const TAKE_TYPE: &str = "carry_forward_take";
-pub(crate) const WHEN_TYPE: &str = "carry_forward_when";
-pub(crate) const TARGET_MODE_TYPE: &str = "carry_forward_target_mode";
-pub(crate) const ATTRIBUTE_TYPE: &str = "carry_forward_attribute";
-pub(crate) const OPERATOR_TYPE: &str = "carry_forward_operator";
 
 const LINE_KINDS: [&str; 2] = ["query", "manual"];
 const GROUP_BYS: [&str; 2] = ["total", "account"];
@@ -64,16 +58,34 @@ const ATTRIBUTES: [&str; 4] = ["account", "class", "side", "currency"];
 const OPERATORS: [&str; 3] = ["is", "under", "not"];
 
 /// Values of the logical column types of the carry-forward tables.
-pub(crate) fn enum_values(field_type: &str) -> Option<&'static [&'static str]> {
-    match field_type {
-        LINE_KIND_TYPE => Some(&LINE_KINDS),
-        GROUP_BY_TYPE => Some(&GROUP_BYS),
-        TAKE_TYPE => Some(&TAKES),
-        WHEN_TYPE => Some(&WHENS),
-        TARGET_MODE_TYPE => Some(&TARGET_MODES),
-        ATTRIBUTE_TYPE => Some(&ATTRIBUTES),
-        OPERATOR_TYPE => Some(&OPERATORS),
-        _ => None,
+pub(crate) fn enum_values(kind: AccountingField) -> Option<&'static [&'static str]> {
+    match kind {
+        AccountingField::CarryForwardLineKind => Some(&LINE_KINDS),
+        AccountingField::CarryForwardGroupBy => Some(&GROUP_BYS),
+        AccountingField::CarryForwardTake => Some(&TAKES),
+        AccountingField::CarryForwardWhen => Some(&WHENS),
+        AccountingField::CarryForwardTargetMode => Some(&TARGET_MODES),
+        AccountingField::CarryForwardAttribute => Some(&ATTRIBUTES),
+        AccountingField::CarryForwardOperator => Some(&OPERATORS),
+        AccountingField::Account
+        | AccountingField::Accounting
+        | AccountingField::AccountGroup
+        | AccountingField::BalanceSide
+        | AccountingField::StatementClass
+        | AccountingField::AccountCurrency
+        | AccountingField::RevaluationMode
+        | AccountingField::RevaluationAdjustment
+        | AccountingField::RevaluationGain
+        | AccountingField::RevaluationLoss
+        | AccountingField::RevaluationPolicy
+        | AccountingField::RevaluationSource
+        | AccountingField::RevaluationPeriod
+        | AccountingField::PaymentMethod
+        | AccountingField::TableRef
+        | AccountingField::ColumnRef
+        | AccountingField::InventoryAccountRef
+        | AccountingField::InventoryAccountingEffect
+        | AccountingField::InventoryRecognitionTrigger => None,
     }
 }
 

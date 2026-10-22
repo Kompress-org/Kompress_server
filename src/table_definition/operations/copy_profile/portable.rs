@@ -8,6 +8,8 @@ use crate::table_definition::operations::post_table_definition::TableIdentifierK
 use crate::table_definition::operations::post_table_definition::validate_column_alias;
 #[cfg(test)]
 use common::money::MoneyRounding;
+#[cfg(test)]
+use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_definition::{
     ExportProfileBlueprintRequest, ExportProfileBlueprintResponse, ImportProfileBlueprintRequest,
     ImportProfileBlueprintResponse, PlanProfileBlueprintImportRequest,
@@ -467,16 +469,16 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
         ));
     }
     let mut blueprint: Blueprint = if header.version < VERSION {
-        let legacy: LegacyBlueprint = serde_json::from_str(json).map_err(|error| {
+        let mut value: Value = serde_json::from_str(json).map_err(crate::error::internal)?;
+        migrate_accounting_transfer_blueprint(&mut value);
+        let legacy: LegacyBlueprint = serde_json::from_value(value).map_err(|error| {
             crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-extra-60acabdc08ca",
                 &[("detail0", format!("{}", error))],
             )
         })?;
-        let mut upgraded = legacy.upgrade()?;
-        migrate_accounting_transfer_blueprint(&mut upgraded);
-        upgraded
+        legacy.upgrade()?
     } else {
         serde_json::from_str(json).map_err(|error| {
             crate::i18n::status_args(
@@ -501,28 +503,24 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
 /// twelve connectors stay as ordinary columns with the same names, order and
 /// scripts; only their types become plain. The `accounting_transfer` table
 /// setting only named those connectors, so nothing else depends on it.
-fn migrate_accounting_transfer_blueprint(blueprint: &mut Blueprint) {
-    for table in &mut blueprint.tables {
-        table.settings.remove("accounting_transfer");
-        for column in &mut table.columns {
-            if let Some(plain) = plain_transfer_type(&column.field_type) {
-                column.field_type = plain.to_string();
-            }
+fn migrate_accounting_transfer_blueprint(blueprint: &mut Value) {
+    let Some(tables) = blueprint.get_mut("tables").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for table in tables {
+        if let Some(settings) = table.as_object_mut() {
+            settings.remove("accounting_transfer");
         }
-        if let Some(columns) = table.columns_json.as_array_mut() {
+        for key in ["columns", "columns_json", "scripts"] {
+            let Some(columns) = table.get_mut(key).and_then(Value::as_array_mut) else {
+                continue;
+            };
+            let type_key = if key == "scripts" { "target_column_type" } else { "field_type" };
             for column in columns {
-                let plain = column
-                    .get("field_type")
-                    .and_then(Value::as_str)
-                    .and_then(plain_transfer_type);
+                let plain = column.get(type_key).and_then(Value::as_str).and_then(plain_transfer_type);
                 if let Some(plain) = plain {
-                    column["field_type"] = plain.into();
+                    column[type_key] = plain.to_string().into();
                 }
-            }
-        }
-        for script in &mut table.scripts {
-            if let Some(plain) = plain_transfer_type(&script.target_column_type) {
-                script.target_column_type = plain.to_string();
             }
         }
     }
@@ -530,12 +528,12 @@ fn migrate_accounting_transfer_blueprint(blueprint: &mut Blueprint) {
 
 /// Plain type of a removed ACCOUNTING_TRANSFER connector type, matching its
 /// storage: periods were BIGINT, amounts NUMERIC, accounts and currencies TEXT.
-fn plain_transfer_type(field_type: &str) -> Option<&'static str> {
+fn plain_transfer_type(field_type: &str) -> Option<FieldType> {
     let field_type = field_type.to_ascii_lowercase();
     Some(match field_type.strip_prefix("accounting_transfer_")? {
-        "source_period" | "target_period" => "bigint",
-        "source_number" | "target_number" => "numeric",
-        _ => "text",
+        "source_period" | "target_period" => FieldType::BigInt,
+        "source_number" | "target_number" => FieldType::Numeric,
+        _ => FieldType::Text,
     })
 }
 
@@ -584,12 +582,12 @@ fn migrate_custom_rate_blueprint(blueprint: &mut Blueprint) -> Result<(), Status
         return Err(transition("scripts"));
     }
     let expected = [
-        ("rate_date", "date"),
-        ("accounting_currency", "text"),
-        ("accounting_units", "numeric"),
-        ("foreign_currency", "text"),
-        ("foreign_units", "numeric"),
-        ("note", "text"),
+        ("rate_date", FieldType::Date),
+        ("accounting_currency", FieldType::Text),
+        ("accounting_units", FieldType::Numeric),
+        ("foreign_currency", FieldType::Text),
+        ("foreign_units", FieldType::Numeric),
+        ("note", FieldType::Text),
     ];
     if table.columns.len() != expected.len() {
         return Err(transition("columns"));
@@ -602,7 +600,7 @@ fn migrate_custom_rate_blueprint(blueprint: &mut Blueprint) -> Result<(), Status
             .iter()
             .find(|column| column.display_name == name)
             .ok_or_else(|| transition(&format!("columns.{name}")))?;
-        if !column.field_type.eq_ignore_ascii_case(kind)
+        if column.field_type != kind
             || column.rounding != MoneyRounding::None
             || column.currency.is_some()
             || column.generated_from_physical_column.is_some()
@@ -710,7 +708,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
                 &[("v0", format!("{}", table.name))],
             ));
         }
-        let stored: Vec<ColumnDefinition> = serde_json::from_value(table.columns_json.clone())
+        let stored: Vec<ColumnDeclaration> = serde_json::from_value(table.columns_json.clone())
             .map_err(|error| {
                 crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
@@ -734,15 +732,14 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
         for (index, column) in table.columns.iter().enumerate() {
             validate_physical_identifier(&column.physical_name, "Blueprint physical column")?;
             validate_column_alias(&column.display_name)?;
-            map_field_type(&column.field_type)?;
+            crate::table_definition::models::field_type_sql(&column.field_type)
+                .ok_or_else(|| Status::invalid_argument("Blueprint column has no storage type"))?;
             if column.ordinal
                 != i32::try_from(index + 1).map_err(|_| {
                     Status::invalid_argument(crate::i18n::text("server-extra-dfebc42c43c2"))
                 })?
                 || stored[index].name != column.display_name
-                || !stored[index]
-                    .field_type
-                    .eq_ignore_ascii_case(&column.field_type)
+                || stored[index].field_type != column.field_type
                 || stored[index].rounding != column.rounding as i32
                 || stored[index].currency != column.currency.clone().unwrap_or_default()
                 || stored[index].quantity_ledger != column.quantity_ledger
@@ -1540,10 +1537,12 @@ async fn load_table_contract(
     let scripts = sqlx::query(
         "SELECT target_column, target_column_type, script, description FROM table_scripts WHERE table_definitions_id = $1 ORDER BY target_column",
     ).bind(id).fetch_all(&mut **tx).await.map_err(internal("Failed to load blueprint scripts"))?
-        .into_iter().map(|row| ScriptContract {
-            target_column: row.get("target_column"), target_column_type: row.get("target_column_type"),
+        .into_iter().map(|row| Ok(ScriptContract {
+            target_column: row.get("target_column"),
+            target_column_type: crate::table_definition::models::read_field_type(&row, "target_column_type")
+                .map_err(crate::error::internal)?,
             script: row.get("script"), description: row.get("description"),
-        }).collect();
+        })).collect::<Result<Vec<_>, Status>>()?;
     let settings = crate::capabilities::registry()
         .export_table_blueprint(tx, id)
         .await?;
@@ -1652,7 +1651,7 @@ async fn plan_in_tx(
             table
                 .columns
                 .iter()
-                .map(|column| column.field_type.as_str()),
+                .map(|column| &column.field_type),
         )?;
         modules.validate_table_blueprint(table)?;
 
@@ -2523,7 +2522,7 @@ fn column_mappings(columns: &[ColumnContract]) -> Result<Vec<ColumnMapping>, Sta
 }
 
 fn column_quantity_ledger(columns_json: &Value, display_name: &str) -> bool {
-    serde_json::from_value::<Vec<ColumnDefinition>>(columns_json.clone())
+    serde_json::from_value::<Vec<ColumnDeclaration>>(columns_json.clone())
         .ok()
         .is_some_and(|columns| {
             columns
@@ -2611,7 +2610,7 @@ async fn insert_scripts(
     for script in scripts {
         let column_type: String = sqlx::query_scalar("SELECT field_type FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2")
             .bind(table_id).bind(&script.target_column).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        if !column_type.eq_ignore_ascii_case(&script.target_column_type) {
+        if FieldType::parse(&column_type).map_err(crate::error::internal)? != script.target_column_type {
             return Err(Status::invalid_argument(crate::i18n::text(
                 "server-extra-95756254be3b",
             )));
@@ -2713,19 +2712,19 @@ mod tests {
     fn legacy_custom_rates() -> TableContract {
         let mut source = table("custom_exchange_rates", true);
         let definitions = [
-            ("rate_date", "date"),
-            ("accounting_currency", "text"),
-            ("accounting_units", "numeric"),
-            ("foreign_currency", "text"),
-            ("foreign_units", "numeric"),
-            ("note", "text"),
+            ("rate_date", FieldType::Date),
+            ("accounting_currency", FieldType::Text),
+            ("accounting_units", FieldType::Numeric),
+            ("foreign_currency", FieldType::Text),
+            ("foreign_units", FieldType::Numeric),
+            ("note", FieldType::Text),
         ];
         source.columns_json = serde_json::to_value(
             definitions
                 .iter()
                 .map(|(name, kind)| ColumnDefinition {
                     name: (*name).into(),
-                    field_type: (*kind).into(),
+                    field_type: kind.to_string(),
                     ..Default::default()
                 })
                 .collect::<Vec<_>>(),
@@ -2738,7 +2737,7 @@ mod tests {
                 ordinal: index as i32 + 1,
                 physical_name: (index + 1).to_string(),
                 display_name: (*name).into(),
-                field_type: (*kind).into(),
+                field_type: kind.clone(),
                 rounding: MoneyRounding::None,
                 currency: None,
                 generated_from_physical_column: None,
@@ -2802,7 +2801,7 @@ mod tests {
         let mut source = legacy_custom_rates();
         source.scripts.push(ScriptContract {
             target_column: "6".into(),
-            target_column_type: "text".into(),
+            target_column_type: FieldType::Text,
             script: "return row[\"1\"]".into(),
             description: Some("Keep this script".into()),
         });
@@ -2950,32 +2949,32 @@ mod tests {
             (
                 "source_period_id",
                 "accounting_transfer_source_period",
-                "bigint",
+                FieldType::BigInt,
             ),
             (
                 "source_account_segments",
                 "accounting_transfer_source_account",
-                "text",
+                FieldType::Text,
             ),
             (
                 "source_book_balance",
                 "accounting_transfer_source_number",
-                "numeric",
+                FieldType::Numeric,
             ),
             (
                 "source_book_currency",
                 "accounting_transfer_source_currency",
-                "text",
+                FieldType::Text,
             ),
             (
                 "target_period_id",
                 "accounting_transfer_target_period",
-                "bigint",
+                FieldType::BigInt,
             ),
             (
                 "target_book_balance",
                 "accounting_transfer_target_number",
-                "numeric",
+                FieldType::Numeric,
             ),
         ];
         let mut migrated = table("opening_transfers", true);
@@ -2986,7 +2985,7 @@ mod tests {
                 ordinal: index as i32 + 1,
                 physical_name: (index + 1).to_string(),
                 display_name: name.to_string(),
-                field_type: plain.to_string(),
+                field_type: plain.clone(),
                 rounding: MoneyRounding::None,
                 currency: None,
                 generated_from_physical_column: None,
@@ -3011,7 +3010,7 @@ mod tests {
         .unwrap();
         migrated.scripts = vec![ScriptContract {
             target_column: "6".into(),
-            target_column_type: "numeric".into(),
+            target_column_type: FieldType::Numeric,
             script: "(* 2 source_book_balance)".into(),
             description: Some("doubled".into()),
         }];
@@ -3074,7 +3073,7 @@ mod tests {
         let mut expected = table("orders", true);
         expected.scripts.push(ScriptContract {
             target_column: "1".into(),
-            target_column_type: "TEXT".into(),
+            target_column_type: FieldType::Text,
             script: "\"imported\"".into(),
             description: None,
         });
@@ -3115,7 +3114,7 @@ mod tests {
         let mut actual = expected.clone();
         actual.scripts.push(ScriptContract {
             target_column: "total".into(),
-            target_column_type: "MONEY".into(),
+            target_column_type: FieldType::Money,
             script: "(+ 1 1)".into(),
             description: None,
         });
@@ -3185,7 +3184,7 @@ mod tests {
         });
         source.scripts.push(ScriptContract {
             target_column: "2".into(),
-            target_column_type: "bigint".into(),
+            target_column_type: FieldType::BigInt,
             script: "(steel_related_count_rows \"end\" \"anchor\")".into(),
             description: None,
         });
@@ -3242,7 +3241,7 @@ mod tests {
             ordinal: 1,
             physical_name: "amount\" text) cascade --".into(),
             display_name: "Total".into(),
-            field_type: "TEXT".into(),
+            field_type: FieldType::Text,
             rounding: MoneyRounding::None,
             currency: None,
             generated_from_physical_column: None,
@@ -3269,7 +3268,7 @@ mod tests {
             ordinal: 1,
             physical_name: "1".into(),
             display_name: "Total".into(),
-            field_type: "TEXT".into(),
+            field_type: FieldType::Text,
             rounding: MoneyRounding::None,
             currency: None,
             generated_from_physical_column: None,
@@ -3307,7 +3306,7 @@ mod tests {
             ordinal: 1,
             physical_name: "1".into(),
             display_name: "account".into(),
-            field_type: "ACCOUNT".into(),
+            field_type: FieldType::Accounting(common::field_type::AccountingField::Account),
             rounding: MoneyRounding::None,
             currency: None,
             generated_from_physical_column: None,

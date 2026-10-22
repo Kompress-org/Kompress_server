@@ -1,4 +1,6 @@
-use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
+use common::field_type::FieldType;
+use common::proto::komp_ac::table_definition::MoneyRounding;
+use crate::table_definition::models::ColumnDeclaration;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
@@ -174,11 +176,12 @@ async fn register_storage(
     let columns = configuration
         .columns
         .iter()
-        .map(|column| ColumnDefinition {
-            name: column.display_name.clone(),
-            field_type: super::processing::field_type(spec, &column.storage),
+        .map(|column| ColumnDeclaration {
             required: column.required,
-            ..Default::default()
+            ..ColumnDeclaration::new(
+                column.display_name.clone(),
+                super::processing::field_type(spec, &column.storage),
+            )
         })
         .collect::<Vec<_>>();
     let columns_json = serde_json::to_value(&columns).map_err(crate::error::internal)?;
@@ -288,7 +291,7 @@ async fn register_storage(
                  SET ordinal = EXCLUDED.ordinal, display_name = EXCLUDED.display_name, canonical_display_name = EXCLUDED.canonical_display_name, field_type = EXCLUDED.field_type",
             ).bind(id).bind(i32::try_from(index + 1).map_err(crate::error::internal)?)
                 .bind(&column.storage.physical_name).bind(&column.display_name)
-                .bind(common::alias::canonical_alias(&column.display_name)).bind(super::processing::field_type(spec, &column.storage))
+                .bind(common::alias::canonical_alias(&column.display_name)).bind(super::processing::field_type(spec, &column.storage).to_string())
                 .execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
         id
@@ -408,9 +411,17 @@ async fn validate_column_changes(
     table_id: i64,
     spec: &TableSpec,
 ) -> Result<(), Status> {
-    let columns = sqlx::query_as::<_, (i64, String, String)>(
+    let columns = sqlx::query(
         "SELECT id, physical_name, field_type FROM table_definition_columns WHERE table_definition_id = $1",
     ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let columns = columns.into_iter().map(|row| {
+        Ok((
+            row.try_get::<i64, _>("id").map_err(crate::error::internal)?,
+            row.try_get::<String, _>("physical_name").map_err(crate::error::internal)?,
+            crate::table_definition::models::read_field_type(&row, "field_type")
+                .map_err(crate::error::internal)?,
+        ))
+    }).collect::<Result<Vec<_>, Status>>()?;
     let changed = columns
         .iter()
         .filter(|(_, physical, field_type)| {

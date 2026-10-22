@@ -1,6 +1,6 @@
 // src/tables_data/operations/post_table_data.rs
 
-use crate::table_definition::models::{is_ledger_backed, map_field_type};
+use crate::table_definition::models::{is_ledger_backed, field_type_sql};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{PostTableDataRequest, PostTableDataResponse};
 use prost_types::value::Kind;
@@ -468,6 +468,9 @@ async fn post_table_data_attempt(
         &stored_columns,
         &column_mappings,
     )?;
+    let stored_columns = stored_columns.into_iter()
+        .map(crate::table_definition::models::ColumnDeclaration::from_request)
+        .collect::<Result<Vec<_>, _>>()?;
     if let Some(column) = stored_columns
         .iter()
         .find(|column| is_ledger_backed(column) && data.contains_key(&column.name))
@@ -488,13 +491,13 @@ async fn post_table_data_attempt(
     let mut logical_types = HashMap::new();
     for col_def in &stored_columns {
         let col_name = col_def.name.clone();
-        let sql_type = map_field_type(&col_def.field_type).map_err(|e| {
+        let sql_type = field_type_sql(&col_def.field_type).ok_or_else(|| {
             crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-d6c075c2ad9e",
                 &[
                     ("v0", format!("{}", col_name)),
-                    ("detail1", format!("{}", e)),
+                    ("detail1", format!("Unsupported compound field type")),
                 ],
             )
         })?;
@@ -940,7 +943,7 @@ async fn post_table_data_attempt(
                                 &[("v0", format!("{}", column_label))],
                             )
                         })?;
-                        add_null_for_sqlx(&mut params, TemporalType::parse(field_type)?)
+                        add_null_for_sqlx(&mut params, TemporalType::try_from(field_type)?)
                     }
                     "BIGINT" => params.add(None::<i64>),
                     "INTEGER" => params.add(None::<i32>),
@@ -1019,7 +1022,7 @@ async fn post_table_data_attempt(
                             &[("v0", format!("{}", column_label))],
                         )
                     })?;
-                    let temporal_type = TemporalType::parse(field_type)?;
+                    let temporal_type = TemporalType::try_from(field_type)?;
                     let normalized =
                         parse_for_sqlx(value, temporal_type, user_timezone).map_err(|error| {
                             crate::i18n::status_args(
@@ -1104,7 +1107,7 @@ async fn post_table_data_attempt(
                 };
                 let decimal_val = if let Some(mapping) = money_mappings
                     .get(col.as_str())
-                    .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
+                    .filter(|mapping| mapping.field_type.is_money())
                 {
                     let currency = mapping.currency.as_deref().ok_or_else(|| {
                         crate::error::internal(format!(

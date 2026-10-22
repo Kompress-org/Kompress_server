@@ -1,40 +1,53 @@
+use common::field_type::{FieldType, InventoryField};
 use crate::capabilities::contracts::IntrinsicOptions;
 use crate::column_types::registry::ColumnTypeSpec;
 
 use super::configuration_model::*;
 
 pub(super) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
-    ColumnTypeSpec::generated("inventory_costing_policy"),
-    ColumnTypeSpec::generated("inventory_temporal_precision"),
-    ColumnTypeSpec::generated("inventory_provisional_closure"),
-    ColumnTypeSpec::generated("inventory_closed_period_treatment"),
-    ColumnTypeSpec::generated("inventory_posting_trigger"),
-    ColumnTypeSpec::generated("inventory_amount_semantics"),
-    ColumnTypeSpec::generated("inventory_ownership"),
-    ColumnTypeSpec::generated("inventory_binding_effect"),
-    ColumnTypeSpec::generated("inventory_table_ref"),
-    ColumnTypeSpec::generated("inventory_column_ref"),
+    ColumnTypeSpec::generated(FieldType::Inventory(InventoryField::CostingPolicy)),
+    ColumnTypeSpec::generated(FieldType::Inventory(InventoryField::TemporalPrecision)),
+    ColumnTypeSpec::generated(FieldType::Inventory(InventoryField::ProvisionalClosure)),
+    ColumnTypeSpec::generated(FieldType::Inventory(InventoryField::ClosedPeriodTreatment)),
+    ColumnTypeSpec::generated(FieldType::Inventory(InventoryField::PostingTrigger)),
+    ColumnTypeSpec::generated(FieldType::Inventory(InventoryField::AmountSemantics)),
+    ColumnTypeSpec::generated(FieldType::Inventory(InventoryField::Ownership)),
+    ColumnTypeSpec::generated(FieldType::Inventory(InventoryField::BindingEffect)),
+    ColumnTypeSpec::generated(FieldType::Inventory(InventoryField::TableRef)),
+    ColumnTypeSpec::generated(FieldType::Inventory(InventoryField::ColumnRef)),
 ];
 
-pub(super) fn storage_type(field_type: &str) -> Option<&'static str> {
-    match field_type.to_ascii_lowercase().as_str() {
-        "inventory_table_ref" | "inventory_column_ref" => Some("BIGINT"),
-        value if options(value).is_some() => Some("TEXT"),
-        _ => None,
+pub(super) fn storage_type(field_type: &FieldType) -> Option<&'static str> {
+    let FieldType::Inventory(kind) = field_type else {
+        return None;
+    };
+    match kind {
+        InventoryField::TableRef | InventoryField::ColumnRef => Some("BIGINT"),
+        InventoryField::CostingPolicy
+        | InventoryField::TemporalPrecision
+        | InventoryField::ProvisionalClosure
+        | InventoryField::ClosedPeriodTreatment
+        | InventoryField::PostingTrigger
+        | InventoryField::AmountSemantics
+        | InventoryField::Ownership
+        | InventoryField::BindingEffect => Some("TEXT"),
     }
 }
 
-pub(super) fn options(field_type: &str) -> Option<IntrinsicOptions> {
-    let values = match field_type.to_ascii_lowercase().as_str() {
-        "inventory_costing_policy" => CostingPolicy::VALUES,
-        "inventory_temporal_precision" => TemporalPrecision::VALUES,
-        "inventory_provisional_closure" => ProvisionalClosure::VALUES,
-        "inventory_closed_period_treatment" => ClosedPeriodTreatment::VALUES,
-        "inventory_posting_trigger" => PostingTrigger::VALUES,
-        "inventory_amount_semantics" => AmountSemantics::VALUES,
-        "inventory_ownership" => Ownership::VALUES,
-        "inventory_binding_effect" => BindingEffect::VALUES,
-        _ => return None,
+pub(super) fn options(field_type: &FieldType) -> Option<IntrinsicOptions> {
+    let FieldType::Inventory(kind) = field_type else {
+        return None;
+    };
+    let values = match kind {
+        InventoryField::CostingPolicy => CostingPolicy::VALUES,
+        InventoryField::TemporalPrecision => TemporalPrecision::VALUES,
+        InventoryField::ProvisionalClosure => ProvisionalClosure::VALUES,
+        InventoryField::ClosedPeriodTreatment => ClosedPeriodTreatment::VALUES,
+        InventoryField::PostingTrigger => PostingTrigger::VALUES,
+        InventoryField::AmountSemantics => AmountSemantics::VALUES,
+        InventoryField::Ownership => Ownership::VALUES,
+        InventoryField::BindingEffect => BindingEffect::VALUES,
+        InventoryField::TableRef | InventoryField::ColumnRef => return None,
     };
     Some(IntrinsicOptions {
         values,

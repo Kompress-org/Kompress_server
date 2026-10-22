@@ -1,3 +1,7 @@
+use common::field_type::{
+    AccountingField, BankReconciliationField, EshopField, ExchangeRatesField, FieldType,
+    InventoryField, PostingTemplateField, PricingField, SalesField,
+};
 use super::{
     model::{self, Binding, Conversion, FieldBinding, Fields, Resource},
     storage, tables,
@@ -23,6 +27,113 @@ pub(super) struct Mapping {
     pub resource: Resource,
     pub table_name: String,
     pub columns: Vec<TableColumnMapping>,
+}
+
+fn direct_field_kind(field_type: &FieldType) -> Option<model::FieldKind> {
+    use model::FieldKind;
+
+    match field_type {
+        FieldType::Text
+        | FieldType::Phone
+        | FieldType::PhoneExtension
+        | FieldType::PhoneType
+        | FieldType::PhoneCountry
+        | FieldType::Iban
+        | FieldType::IbanCountry
+        | FieldType::IbanBban
+        | FieldType::IbanBankIdentifier
+        | FieldType::IbanBranchIdentifier
+        | FieldType::CreditCard
+        | FieldType::EmailAddress
+        | FieldType::Gtin8
+        | FieldType::Gtin12
+        | FieldType::Gtin13
+        | FieldType::Gtin14 => Some(FieldKind::Text),
+        FieldType::PhoneCallingCode | FieldType::Int | FieldType::BigInt | FieldType::Link(_) => {
+            Some(FieldKind::Integer)
+        }
+        FieldType::Boolean => Some(FieldKind::Boolean),
+        FieldType::Instant(_) => Some(FieldKind::Timestamp),
+        FieldType::Money | FieldType::Numeric | FieldType::Date | FieldType::Period
+        | FieldType::RawDateTime(_) | FieldType::Time(_) | FieldType::Duration(_) => None,
+        FieldType::Accounting(kind) => match kind {
+            AccountingField::Account
+            | AccountingField::TableRef
+            | AccountingField::ColumnRef
+            | AccountingField::InventoryAccountRef => Some(FieldKind::Integer),
+            AccountingField::AccountGroup
+            | AccountingField::BalanceSide
+            | AccountingField::StatementClass
+            | AccountingField::AccountCurrency
+            | AccountingField::RevaluationMode
+            | AccountingField::RevaluationAdjustment
+            | AccountingField::RevaluationGain
+            | AccountingField::RevaluationLoss
+            | AccountingField::RevaluationPolicy
+            | AccountingField::RevaluationSource
+            | AccountingField::RevaluationPeriod
+            | AccountingField::PaymentMethod
+            | AccountingField::InventoryAccountingEffect
+            | AccountingField::InventoryRecognitionTrigger
+            | AccountingField::CarryForwardLineKind
+            | AccountingField::CarryForwardGroupBy
+            | AccountingField::CarryForwardTake
+            | AccountingField::CarryForwardWhen
+            | AccountingField::CarryForwardTargetMode
+            | AccountingField::CarryForwardAttribute
+            | AccountingField::CarryForwardOperator => Some(FieldKind::Text),
+            AccountingField::Accounting => None,
+        },
+        FieldType::BankReconciliation(kind) => match kind {
+            BankReconciliationField::TableRef
+            | BankReconciliationField::ColumnRef => Some(FieldKind::Integer),
+            BankReconciliationField::Bank
+            | BankReconciliationField::SourceKind
+            | BankReconciliationField::Flow => Some(FieldKind::Text),
+        },
+        FieldType::Eshop(kind) => match kind {
+            EshopField::TableRef
+            | EshopField::ColumnRef => Some(FieldKind::Integer),
+            EshopField::Conversion => Some(FieldKind::Text),
+        },
+        FieldType::ExchangeRates(kind) => match kind {
+            ExchangeRatesField::Source
+            | ExchangeRatesField::Currency => Some(FieldKind::Text),
+        },
+        FieldType::Inventory(kind) => match kind {
+            InventoryField::TableRef
+            | InventoryField::ColumnRef => Some(FieldKind::Integer),
+            InventoryField::CostingPolicy
+            | InventoryField::TemporalPrecision
+            | InventoryField::ProvisionalClosure
+            | InventoryField::ClosedPeriodTreatment
+            | InventoryField::PostingTrigger
+            | InventoryField::AmountSemantics
+            | InventoryField::Ownership
+            | InventoryField::BindingEffect => Some(FieldKind::Text),
+        },
+        FieldType::PostingTemplates(kind) => match kind {
+            PostingTemplateField::TableRef
+            | PostingTemplateField::ColumnRef => Some(FieldKind::Integer),
+            PostingTemplateField::InputKind
+            | PostingTemplateField::Side => Some(FieldKind::Text),
+        },
+        FieldType::Pricing(kind) => match kind {
+            PricingField::TableRef
+            | PricingField::ColumnRef => Some(FieldKind::Integer),
+            PricingField::Publication
+            | PricingField::SelectionStrategy
+            | PricingField::MissingPolicy
+            | PricingField::ManualPolicy
+            | PricingField::Rounding
+            | PricingField::Origin => Some(FieldKind::Text),
+        },
+        FieldType::Sales(kind) => match kind {
+            SalesField::TableRef
+            | SalesField::ColumnRef => Some(FieldKind::Integer),
+            SalesField::DocumentKind => Some(FieldKind::Text),
+        },
+    }
 }
 
 impl Mapping {
@@ -203,15 +314,13 @@ impl Mapping {
                             .bind(self.schema).bind(field.reference.as_ref().unwrap()).bind(value).fetch_optional(db).await.map_err(crate::error::internal)?
                             .ok_or_else(|| Status::failed_precondition(format!("Receive linked {} record {} first", field.reference.as_ref().unwrap(), value)))?.to_string(),
                     };
-                    match crate::table_definition::models::map_field_type(&column.field_type)?
-                        .as_str()
-                    {
-                        "BOOLEAN" => Kind::BoolValue(
+                    match column.field_type {
+                        FieldType::Boolean => Kind::BoolValue(
                             value
                                 .parse()
                                 .map_err(|_| Status::invalid_argument("Invalid shop boolean"))?,
                         ),
-                        "INTEGER" => Kind::NumberValue(value.parse::<i32>().map_err(|_| {
+                        FieldType::PhoneCallingCode | FieldType::Int => Kind::NumberValue(value.parse::<i32>().map_err(|_| {
                             Status::out_of_range("Shop integer exceeds ERP column range")
                         })? as f64),
                         _ => Kind::StringValue(value),
@@ -340,9 +449,8 @@ pub(super) async fn check(
                     model::FieldKind::Boolean => "BOOLEAN",
                     model::FieldKind::Timestamp => "TIMESTAMPTZ",
                 };
-                let actual = crate::table_definition::models::map_field_type(&column.field_type)?;
                 if source_field.kind == model::FieldKind::Timestamp
-                    && crate::column_types::temporal::TemporalType::parse(&column.field_type)?
+                    && crate::column_types::temporal::TemporalType::try_from(&column.field_type)?
                         .precision()
                         != 6
                 {
@@ -350,10 +458,7 @@ pub(super) async fn check(
                         "Shop timestamps require an instant(6) column to preserve microseconds",
                     ));
                 }
-                if actual != expected
-                    && !(expected == "BIGINT" && actual == "INTEGER")
-                    && !(expected == "TIMESTAMPTZ" && actual.starts_with("TIMESTAMPTZ"))
-                {
+                if direct_field_kind(&column.field_type) != Some(source_field.kind.clone()) {
                     return Err(Status::invalid_argument(format!(
                         "{} requires a compatible {} column",
                         field.field, expected
@@ -363,7 +468,7 @@ pub(super) async fn check(
             Conversion::Cents => {
                 if !field.field.ends_with("_cents")
                     || column.currency.as_deref() != Some(currency.iso_alpha_code)
-                    || !column.field_type.starts_with("money")
+                    || !column.field_type.is_money()
                 {
                     return Err(Status::invalid_argument(format!(
                         "Cent conversion requires a {} money column",

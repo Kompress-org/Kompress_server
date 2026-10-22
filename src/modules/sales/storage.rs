@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 pub(super) use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use common::proto::komp_ac::sales::DocumentKind;
 use sqlx::{PgConnection, Row};
@@ -91,10 +92,11 @@ pub(super) async fn ordinary(
 pub(super) async fn column(
     connection: &mut PgConnection,
     id: i64,
-) -> Result<(i64, String, String), Status> {
-    sqlx::query_as("SELECT table_definition_id, physical_name, field_type FROM table_definition_columns WHERE id = $1")
+) -> Result<(i64, String, FieldType), Status> {
+    let (table, physical, kind): (i64, String, String) = sqlx::query_as("SELECT table_definition_id, physical_name, field_type FROM table_definition_columns WHERE id = $1")
         .bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-06e7531e3a1e"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-06e7531e3a1e"))?;
+    Ok((table, physical, crate::table_definition::models::parse_field_type(&kind)?))
 }
 
 pub(super) async fn business_columns(
@@ -142,7 +144,7 @@ pub(super) async fn business_columns(
         ));
     }
     let (owner, total_name, field_type) = column(connection, total).await?;
-    if owner != table || !field_type.eq_ignore_ascii_case("money") {
+    if owner != table || !field_type.is_money() {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-c9bd246a941b",
@@ -182,7 +184,7 @@ pub(super) async fn validate_binding(
     }
     let source = ordinary(connection, schema, table).await?;
     let (owner, state, field_type) = column(connection, binding.state_column_id).await?;
-    if owner != table || !field_type.eq_ignore_ascii_case("text") {
+    if owner != table || field_type != FieldType::Text {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-37c16b701fde",

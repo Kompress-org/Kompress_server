@@ -3,7 +3,8 @@ use crate::table_definition::managed_table::ManagedTableKind;
 use crate::catalog::shared::column_mapping::{load_table_column_mappings, physical_to_display_map};
 use crate::catalog::shared::features::CatalogFeatures;
 use crate::table_definition::models::column_semantics;
-use common::proto::komp_ac::table_definition::ColumnDefinition;
+use crate::table_definition::models::ColumnDeclaration;
+use common::field_type::FieldType;
 use common::proto::komp_ac::table_structure::{
     GetTableStructureRequest, GetTableStructureResponse, TableColumn, TableStructureResponse,
 };
@@ -164,7 +165,7 @@ pub async fn get_table_structure(
     let mut column_order_by_table = HashMap::<String, HashMap<String, i32>>::new();
     let mut quantity_ledger_by_table = HashMap::<String, HashMap<String, bool>>::new();
     let mut ledger_backed_by_table = HashMap::<String, HashMap<String, bool>>::new();
-    let mut logical_types_by_table = HashMap::<String, HashMap<String, String>>::new();
+    let mut logical_types_by_table = HashMap::<String, HashMap<String, FieldType>>::new();
     let mut behavior_by_table = HashMap::new();
     let mut system_tables = HashSet::new();
     let mut declared_storage = HashMap::new();
@@ -192,7 +193,7 @@ pub async fn get_table_structure(
         {
             system_tables.insert(table_name.clone());
         }
-        let stored_columns: Vec<ColumnDefinition> =
+        let stored_columns: Vec<ColumnDeclaration> =
             serde_json::from_value(row.try_get("columns").map_err(|e| {
                 crate::error::internal(format!("Failed to read column metadata: {}", e))
             })?)
@@ -275,11 +276,14 @@ pub async fn get_table_structure(
         let mut metadata = crate::capabilities::registry()
             .column_metadata(db_pool, table_definition_id)
             .await?;
-        let mappings = load_table_column_mappings(db_pool, table_definition_id, &stored_columns)
+        let mappings = load_table_column_mappings(db_pool, table_definition_id, &[])
             .await
             .map_err(|e| {
                 crate::error::internal(format!("Failed to load column mappings: {}", e))
             })?;
+        if mappings.is_empty() && !stored_columns.is_empty() {
+            return Err(crate::error::internal(sqlx::Error::RowNotFound));
+        }
         for mapping in &mappings {
             if let Some(semantics) = metadata.remove(&mapping.physical_name) {
                 if let Some(behavior) = behaviors.get_mut(&mapping.display_name) {
@@ -442,8 +446,7 @@ pub async fn get_table_structure(
                 public_name: &display_name,
                 logical_type: logical_types_by_table
                     .get(&table_name)
-                    .and_then(|columns| columns.get(&display_name))
-                    .map(String::as_str),
+                    .and_then(|columns| columns.get(&display_name)),
             },
         )?;
         if !selected_modules.column_visible(&crate::capabilities::ColumnPresentationContext {
@@ -452,8 +455,7 @@ pub async fn get_table_structure(
             public_name: &display_name,
             logical_type: logical_types_by_table
                 .get(&table_name)
-                .and_then(|columns| columns.get(&display_name))
-                .map(String::as_str),
+                .and_then(|columns| columns.get(&display_name)),
         })? {
             continue;
         }

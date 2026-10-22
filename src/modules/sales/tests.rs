@@ -1,5 +1,6 @@
 use super::{SalesCapability, model, rules};
 use crate::capabilities::contracts::Capability;
+use common::field_type::{FieldType, SalesField};
 use common::proto::komp_ac::sales::{DocumentKind as Kind, SaleState as State};
 use prost_types::{Value, value};
 
@@ -71,13 +72,13 @@ fn sales_setup_is_exposed_as_catalog_tables_with_typed_fields() {
     assert_eq!(SalesCapability.column_types().len(), 3);
     assert_eq!(
         SalesCapability
-            .intrinsic_options("sales_document_kind")
+            .intrinsic_options(&FieldType::Sales(SalesField::DocumentKind))
             .unwrap()
             .values,
         model::KINDS
     );
     assert_eq!(
-        SalesCapability.storage_type("sales_column_ref"),
+        SalesCapability.storage_type(&FieldType::Sales(SalesField::ColumnRef)),
         Some("BIGINT")
     );
     assert!(SalesCapability.migrations().is_some());
@@ -276,7 +277,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     let (_, customer_physical, _) = storage::column(&mut tx, *customer_column).await.unwrap();
     let mut optional = crate::table_validation::config::default_field_validation(
         customer_physical.clone(),
-        "link(customers)",
+        &FieldType::Link("customers".into()),
         true,
     );
     optional.required = false;

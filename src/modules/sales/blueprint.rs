@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use super::{configuration, model, storage};
 use crate::capabilities::contracts::*;
 use common::proto::komp_ac::sales as api;
@@ -302,7 +303,7 @@ impl ProfileBlueprint for SalesBlueprint {
                     "server-0d14baa95caf",
                 ));
             }
-            if !total.field_type.eq_ignore_ascii_case("money") {
+            if total.field_type != FieldType::Money {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
                     "server-3410aabf302c",
@@ -340,7 +341,7 @@ impl ProfileBlueprint for SalesBlueprint {
                     .ok_or_else(|| {
                         crate::i18n::status(tonic::Code::InvalidArgument, "server-8996b3a1170d")
                     })?;
-                if header && !column.field_type.eq_ignore_ascii_case("text") {
+                if header && column.field_type != FieldType::Text {
                     return Err(crate::i18n::status(
                         tonic::Code::InvalidArgument,
                         "server-b16a85f75b65",

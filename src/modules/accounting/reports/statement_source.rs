@@ -8,6 +8,8 @@ use jiff_sqlx::ToSqlx;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
+use common::field_type::{AccountingField, FieldType};
+
 use crate::capabilities::runtime::{Module, data_access};
 use crate::column_types::money::IsoMoney;
 use crate::column_types::stored_money::read_money;
@@ -137,8 +139,8 @@ pub(crate) async fn load_reporting_input_on(
     data_access::require_on(tx, requester, profile, REPORT_ACCOUNT_METADATA.id()).await?;
     let (catalogue_id, catalogue_name, account_column) =
         report_catalogue(&mut **tx, profile).await?;
-    let columns: Vec<(String, String)> = sqlx::query_as(
-        r#"SELECT LOWER(field_type), physical_name FROM table_definition_columns
+    let columns = sqlx::query(
+        r#"SELECT field_type, physical_name FROM table_definition_columns
            WHERE table_definition_id = $1 AND LOWER(field_type) = ANY($2)"#,
     )
     .bind(catalogue_id)
@@ -146,8 +148,12 @@ pub(crate) async fn load_reporting_input_on(
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    let class_column = optional_column(&columns, "account_statement_class")?;
-    let side_column = optional_column(&columns, "account_balance_side")?;
+    let columns = columns.iter().map(|row| {
+        Ok((crate::table_definition::models::read_field_type(row, "field_type")?,
+            row.try_get::<String, _>("physical_name").map_err(crate::error::internal)?))
+    }).collect::<Result<Vec<_>, Status>>()?;
+    let class_column = optional_column(&columns, AccountingField::StatementClass.into())?;
+    let side_column = optional_column(&columns, AccountingField::BalanceSide.into())?;
     let tracking = resolve_account_tracking_relation(&mut **tx, profile).await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT ledger.full_path, ledger.denomination_currency,
@@ -293,8 +299,8 @@ async fn generated_transfers(
         .collect()
 }
 
-fn optional_column(columns: &[(String, String)], field_type: &str) -> Result<String, Status> {
-    let mut matches = columns.iter().filter(|(kind, _)| kind == field_type);
+fn optional_column(columns: &[(FieldType, String)], field_type: FieldType) -> Result<String, Status> {
+    let mut matches = columns.iter().filter(|(kind, _)| *kind == field_type);
     let column = matches.next();
     if matches.next().is_some() {
         return Err(crate::i18n::status_args(
@@ -598,7 +604,7 @@ mod tests {
             "source.\"renamed\"\"physical\""
         );
         assert_eq!(
-            optional_column(&columns, "account_balance_side").unwrap(),
+            optional_column(&columns, AccountingField::BalanceSide.into()).unwrap(),
             "NULL::text"
         );
         let mut duplicate = columns.clone();

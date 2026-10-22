@@ -3,72 +3,230 @@ use crate::table_definition::operations::post_table_definition::TableIdentifierK
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
-use crate::column_types::temporal::{TemporalKind, TemporalType};
 use crate::table_definition::operations::post_table_definition::{
     validate_column_alias, validate_table_identifier,
 };
 use common::alias::canonical_alias;
+use common::field_type::{FieldType, ParseFieldTypeError, ParseFieldTypeErrorKind};
 use common::proto::komp_ac::table_definition::{
-    BooleanLedgerOperator, ColumnDefinition, GeneratedColumnAlias, MoneyRounding,
+    BooleanLedgerOperator, ColumnDefinition, GeneratedColumnAlias, LinkedValueDefinition,
+    MoneyRounding, PostTableDefinitionRequest,
 };
 
-/// Predefined static field mappings
-pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
-    ("text", "TEXT"),
-    ("boolean", "BOOLEAN"),
-    ("instant", "TIMESTAMPTZ(0)"),
-    // ("user_datetime", "TIMESTAMPTZ(0)"),
-    ("raw_datetime", "TIMESTAMP(0)"),
-    ("phone", "TEXT"),
-    ("phone_extension", "TEXT"),
-    ("phone_type", "TEXT"),
-    ("phone_country", "TEXT"),
-    ("phone_calling_code", "INTEGER"),
-    ("iban", "TEXT"),
-    ("iban_country", "TEXT"),
-    ("iban_bban", "TEXT"),
-    ("iban_bank_identifier", "TEXT"),
-    ("iban_branch_identifier", "TEXT"),
-    ("credit_card", "TEXT"),
-    ("email_address", "TEXT"),
-    ("gtin_8", "TEXT"),
-    ("gtin_12", "TEXT"),
-    ("gtin_13", "TEXT"),
-    ("gtin_14", "TEXT"),
-    ("money", "NUMERIC"),
-    ("numeric", "NUMERIC"),
-    ("int", "INTEGER"),
-    ("bigint", "BIGINT"),
-    ("date", "DATE"),
-    ("time", "TIME(0)"),
-    ("duration", "INTERVAL(0)"),
-    ("period", "INTERVAL"),
-];
-
-/// Field type of a link column, spelled `link(<table>)`. The column holds the
-/// id of a row in that table; the foreign key and its index are the server's
-/// to create.
-pub const LINK_FIELD_TYPE: &str = "link";
-
-/// The type `link(<table>)` maps to.
-pub(crate) const LINK_SQL_TYPE: &str = "BIGINT";
-
-/// The table a `link(<table>)` column points at, or `None` for anything else.
-///
-/// Only the spelling is checked here. Whether the table exists is settled where
-/// the profile is known, which is inside the writing transaction.
-pub fn link_target(field_type: &str) -> Option<String> {
-    let field_type = field_type.trim();
-    let open = field_type.find('(')?;
-    if !field_type[..open].eq_ignore_ascii_case(LINK_FIELD_TYPE) {
-        return None;
-    }
-    let target = field_type[open + 1..].strip_suffix(')')?;
-    Some(target.trim().to_string())
+/// The PostgreSQL type a core column type is stored as, or `None` for a
+/// module's type, which its capability stores; see [`field_type_sql`].
+fn core_sql_type(kind: &FieldType) -> Option<String> {
+    let precision = |precision: &common::field_type::FieldPrecision| precision.get();
+    Some(match kind {
+        FieldType::Text
+        | FieldType::Phone
+        | FieldType::PhoneExtension
+        | FieldType::PhoneType
+        | FieldType::PhoneCountry
+        | FieldType::Iban
+        | FieldType::IbanCountry
+        | FieldType::IbanBban
+        | FieldType::IbanBankIdentifier
+        | FieldType::IbanBranchIdentifier
+        | FieldType::CreditCard
+        | FieldType::EmailAddress
+        | FieldType::Gtin8
+        | FieldType::Gtin12
+        | FieldType::Gtin13
+        | FieldType::Gtin14 => "TEXT".to_string(),
+        FieldType::Boolean => "BOOLEAN".to_string(),
+        FieldType::PhoneCallingCode | FieldType::Int => "INTEGER".to_string(),
+        FieldType::BigInt | FieldType::Link(_) => "BIGINT".to_string(),
+        FieldType::Money | FieldType::Numeric => "NUMERIC".to_string(),
+        FieldType::Date => "DATE".to_string(),
+        FieldType::Period => "INTERVAL".to_string(),
+        FieldType::Instant(p) => format!("TIMESTAMPTZ({})", precision(p)),
+        FieldType::RawDateTime(p) => format!("TIMESTAMP({})", precision(p)),
+        FieldType::Time(p) => format!("TIME({})", precision(p)),
+        FieldType::Duration(p) => format!("INTERVAL({})", precision(p)),
+        FieldType::Accounting(_)
+        | FieldType::BankReconciliation(_)
+        | FieldType::Eshop(_)
+        | FieldType::ExchangeRates(_)
+        | FieldType::Inventory(_)
+        | FieldType::PostingTemplates(_)
+        | FieldType::Pricing(_)
+        | FieldType::Sales(_) => return None,
+    })
 }
 
-pub fn validate_ledger_configuration(column: &ColumnDefinition) -> Result<(), Status> {
-    let field_type = column.field_type.to_ascii_lowercase();
+/// The PostgreSQL type a column of this type is stored as: the core type's,
+/// or the one the owning module's capability names. `None` is a compound type
+/// such as `accounting`, which expands into other columns and is never stored.
+pub fn field_type_sql(kind: &FieldType) -> Option<String> {
+    core_sql_type(kind)
+        .or_else(|| crate::capabilities::registry().storage_type(kind).map(str::to_owned))
+}
+
+/// Reads a column type a client sent: in a table definition, a column change
+/// or a blueprint. A link must name a valid table identifier; whether that
+/// table exists is settled where the profile is known, inside the writing
+/// transaction.
+pub fn parse_field_type(value: &str) -> Result<FieldType, Status> {
+    let kind = FieldType::parse(value).map_err(|error| field_type_error(&error))?;
+    if let Some(target) = kind.link_target() {
+        validate_table_identifier(
+            target,
+            TableIdentifierKind::Reference {
+                label: "Linked table name",
+            },
+        )?;
+    }
+    Ok(kind)
+}
+
+fn field_type_error(error: &ParseFieldTypeError) -> Status {
+    let input = error.input.trim();
+    let head = input.split('(').next().unwrap_or(input).trim();
+    let argument = input
+        .split_once('(')
+        .map(|(_, rest)| rest.trim_end_matches(')').trim())
+        .unwrap_or_default();
+    let (key, value) = match error.kind {
+        ParseFieldTypeErrorKind::Unknown if head.eq_ignore_ascii_case("user_datetime") => {
+            return crate::i18n::status(tonic::Code::InvalidArgument, "server-final-9838648ba36d");
+        }
+        ParseFieldTypeErrorKind::InvalidPrecision => ("server-template-b6239c17f11a", input),
+        ParseFieldTypeErrorKind::PrecisionOutOfRange => ("server-template-4f9501dd38d0", argument),
+        ParseFieldTypeErrorKind::UnexpectedArgument
+            if head.eq_ignore_ascii_case("date") || head.eq_ignore_ascii_case("period") =>
+        {
+            ("server-template-2bb6553f3707", head)
+        }
+        ParseFieldTypeErrorKind::Unknown
+        | ParseFieldTypeErrorKind::UnexpectedArgument
+        | ParseFieldTypeErrorKind::MissingLinkTarget => ("server-template-4fea5ada3abe", input),
+    };
+    crate::i18n::status_args(
+        tonic::Code::InvalidArgument,
+        key,
+        &[("v0", value.to_string())],
+    )
+}
+
+/// Reads a column type the server stored. A spelling that no longer parses is
+/// corrupt metadata, not a client mistake.
+pub fn read_field_type(row: &sqlx::postgres::PgRow, name: &str) -> Result<FieldType, sqlx::Error> {
+    use sqlx::Row;
+    let value: String = row.try_get(name)?;
+    FieldType::parse(&value).map_err(|error| sqlx::Error::ColumnDecode {
+        index: name.to_string(),
+        source: Box::new(error),
+    })
+}
+
+/// A requested column whose type has been read. Everything after the request
+/// boundary works on this; [`ColumnDefinition`] carries the type as the text a
+/// client sent and is converted once, by [`ColumnDeclaration::from_request`].
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ColumnDeclaration {
+    pub name: String,
+    pub field_type: FieldType,
+    #[serde(default)]
+    pub rounding: i32,
+    #[serde(default)]
+    pub quantity_ledger: bool,
+    #[serde(default)]
+    pub currency: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub boolean_ledger: i32,
+    #[serde(default)]
+    pub linked_value: Option<LinkedValueDefinition>,
+}
+
+impl ColumnDeclaration {
+    /// A column the server declares itself, with no rounding, ledger,
+    /// currency or linked value.
+    pub fn new(name: impl Into<String>, field_type: impl Into<FieldType>) -> Self {
+        Self {
+            name: name.into(),
+            field_type: field_type.into(),
+            rounding: MoneyRounding::None.into(),
+            quantity_ledger: false,
+            currency: String::new(),
+            required: false,
+            boolean_ledger: 0,
+            linked_value: None,
+        }
+    }
+
+    pub fn from_request(column: ColumnDefinition) -> Result<Self, Status> {
+        Ok(Self {
+            field_type: parse_field_type(&column.field_type)?,
+            name: column.name,
+            rounding: column.rounding,
+            quantity_ledger: column.quantity_ledger,
+            currency: column.currency,
+            required: column.required,
+            boolean_ledger: column.boolean_ledger,
+            linked_value: column.linked_value,
+        })
+    }
+
+    /// The column as a client sees it, with the type in its canonical spelling.
+    pub fn to_request(&self) -> ColumnDefinition {
+        ColumnDefinition {
+            name: self.name.clone(),
+            field_type: self.field_type.to_string(),
+            rounding: self.rounding,
+            quantity_ledger: self.quantity_ledger,
+            currency: self.currency.clone(),
+            required: self.required,
+            boolean_ledger: self.boolean_ledger,
+            linked_value: self.linked_value.clone(),
+        }
+    }
+}
+
+/// [`PostTableDefinitionRequest`] with its column types read. Built once at
+/// the request boundary by `try_from`; modules and the definition pipeline
+/// work on this.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TableDefinitionRequest {
+    pub table_name: String,
+    pub columns: Vec<ColumnDeclaration>,
+    pub indexes: Vec<String>,
+    pub profile_name: String,
+    pub row_display_columns: Vec<String>,
+    pub accounting_currency: String,
+    pub rate_source_id: String,
+    pub foreign_currencies: Vec<String>,
+    pub global: bool,
+    pub generated_aliases: Vec<GeneratedColumnAlias>,
+}
+
+impl TryFrom<PostTableDefinitionRequest> for TableDefinitionRequest {
+    type Error = Status;
+
+    fn try_from(request: PostTableDefinitionRequest) -> Result<Self, Status> {
+        Ok(Self {
+            columns: request
+                .columns
+                .into_iter()
+                .map(ColumnDeclaration::from_request)
+                .collect::<Result<_, _>>()?,
+            table_name: request.table_name,
+            indexes: request.indexes,
+            profile_name: request.profile_name,
+            row_display_columns: request.row_display_columns,
+            accounting_currency: request.accounting_currency,
+            rate_source_id: request.rate_source_id,
+            foreign_currencies: request.foreign_currencies,
+            global: request.global,
+            generated_aliases: request.generated_aliases,
+        })
+    }
+}
+
+pub fn validate_ledger_configuration(column: &ColumnDeclaration) -> Result<(), Status> {
+    let field_type = &column.field_type;
     let boolean_ledger = BooleanLedgerOperator::try_from(column.boolean_ledger).map_err(|_| {
         crate::i18n::status_args(
             tonic::Code::InvalidArgument,
@@ -88,16 +246,14 @@ pub fn validate_ledger_configuration(column: &ColumnDefinition) -> Result<(), St
             &[("v0", format!("{}", column.name))],
         ));
     }
-    if column.quantity_ledger
-        && !matches!(field_type.as_str(), "int" | "bigint" | "numeric" | "money")
-    {
+    if column.quantity_ledger && !field_type.is_numeric() {
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-95b7688f7437",
             &[("v0", format!("{}", column.name))],
         ));
     }
-    if has_boolean_ledger && field_type != "boolean" {
+    if has_boolean_ledger && *field_type != FieldType::Boolean {
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-f7727d9bd994",
@@ -107,29 +263,15 @@ pub fn validate_ledger_configuration(column: &ColumnDefinition) -> Result<(), St
     Ok(())
 }
 
-pub fn has_boolean_ledger(column: &ColumnDefinition) -> bool {
+pub fn has_boolean_ledger(column: &ColumnDeclaration) -> bool {
     matches!(
         BooleanLedgerOperator::try_from(column.boolean_ledger),
         Ok(BooleanLedgerOperator::Any | BooleanLedgerOperator::All)
     )
 }
 
-pub fn is_ledger_backed(column: &ColumnDefinition) -> bool {
+pub fn is_ledger_backed(column: &ColumnDeclaration) -> bool {
     column.quantity_ledger || has_boolean_ledger(column)
-}
-
-pub fn is_generated_phone_field_type(field_type: &str) -> bool {
-    matches!(
-        field_type.to_ascii_lowercase().as_str(),
-        "phone_extension" | "phone_type" | "phone_country" | "phone_calling_code"
-    )
-}
-
-pub fn is_generated_iban_field_type(field_type: &str) -> bool {
-    matches!(
-        field_type.to_ascii_lowercase().as_str(),
-        "iban_country" | "iban_bban" | "iban_bank_identifier" | "iban_branch_identifier"
-    )
 }
 
 /// How a client should treat one column, independent of its stored identity.
@@ -145,23 +287,11 @@ pub struct ColumnSemantics {
     pub generated_from: String,
 }
 
-pub fn column_semantics(field_type: &str, generated_from: Option<&str>) -> ColumnSemantics {
-    let normalized = field_type.to_ascii_lowercase();
-    if let Some(semantics) = crate::capabilities::registry().column_semantics(&normalized) {
-        return semantics;
-    }
-    let generated =
-        is_generated_phone_field_type(&normalized) || is_generated_iban_field_type(&normalized);
-    let read_only = matches!(
-        normalized.as_str(),
-        "phone_type"
-            | "phone_country"
-            | "phone_calling_code"
-            | "iban_country"
-            | "iban_bban"
-            | "iban_bank_identifier"
-            | "iban_branch_identifier"
-    );
+pub fn column_semantics(field_type: &FieldType, generated_from: Option<&str>) -> ColumnSemantics {
+    let generated = field_type.is_generated_phone() || field_type.is_generated_iban();
+    // A phone extension is typed by the user; every other companion is
+    // derived from its parent's value.
+    let read_only = generated && *field_type != FieldType::PhoneExtension;
     ColumnSemantics {
         generated,
         read_only,
@@ -191,51 +321,51 @@ pub mod companion_role {
 /// The default name is still built from the parent's, because a default has to
 /// be called something and that is the name these columns have always had. It
 /// is only a default now: the role is what identifies the column afterwards.
-pub fn phone_companion_fields(phone_name: &str) -> [(String, &'static str, &'static str); 4] {
+pub fn phone_companion_fields(phone_name: &str) -> [(String, FieldType, &'static str); 4] {
     [
         (
             format!("{}_ext", phone_name),
-            "phone_extension",
+            FieldType::PhoneExtension,
             companion_role::EXTENSION,
         ),
         (
             format!("{}_type", phone_name),
-            "phone_type",
+            FieldType::PhoneType,
             companion_role::TYPE,
         ),
         (
             format!("{}_country", phone_name),
-            "phone_country",
+            FieldType::PhoneCountry,
             companion_role::COUNTRY,
         ),
         (
             format!("{}_calling_code", phone_name),
-            "phone_calling_code",
+            FieldType::PhoneCallingCode,
             companion_role::CALLING_CODE,
         ),
     ]
 }
 
-pub fn iban_companion_fields(iban_name: &str) -> [(String, &'static str, &'static str); 4] {
+pub fn iban_companion_fields(iban_name: &str) -> [(String, FieldType, &'static str); 4] {
     [
         (
             format!("{}_country", iban_name),
-            "iban_country",
+            FieldType::IbanCountry,
             companion_role::COUNTRY,
         ),
         (
             format!("{}_bban", iban_name),
-            "iban_bban",
+            FieldType::IbanBban,
             companion_role::BBAN,
         ),
         (
             format!("{}_bank_identifier", iban_name),
-            "iban_bank_identifier",
+            FieldType::IbanBankIdentifier,
             companion_role::BANK_IDENTIFIER,
         ),
         (
             format!("{}_branch_identifier", iban_name),
-            "iban_branch_identifier",
+            FieldType::IbanBranchIdentifier,
             companion_role::BRANCH_IDENTIFIER,
         ),
     ]
@@ -335,7 +465,7 @@ impl GeneratedAliases {
 /// the relationship stored with the generated column.
 #[derive(Debug, Clone)]
 pub struct ExpandedColumn {
-    pub definition: ColumnDefinition,
+    pub definition: ColumnDeclaration,
     /// Display name of the column this was generated from.
     pub generated_from: Option<String>,
     /// Which companion of that column this is. See [`companion_role`].
@@ -343,7 +473,7 @@ pub struct ExpandedColumn {
 }
 
 impl ExpandedColumn {
-    pub(crate) fn declared(definition: ColumnDefinition) -> Self {
+    pub(crate) fn declared(definition: ColumnDeclaration) -> Self {
         Self {
             definition,
             generated_from: None,
@@ -353,14 +483,14 @@ impl ExpandedColumn {
 }
 
 pub fn expand_generated_columns(
-    columns: Vec<ColumnDefinition>,
+    columns: Vec<ColumnDeclaration>,
     aliases: &GeneratedAliases,
 ) -> Result<Vec<ExpandedColumn>, Status> {
     expand_generated_columns_with_modules(columns, aliases, &crate::capabilities::registry())
 }
 
 pub(crate) fn expand_generated_columns_with_modules(
-    columns: Vec<ColumnDefinition>,
+    columns: Vec<ColumnDeclaration>,
     aliases: &GeneratedAliases,
     modules: &crate::capabilities::CapabilityRegistry,
 ) -> Result<Vec<ExpandedColumn>, Status> {
@@ -390,7 +520,7 @@ pub(crate) fn expand_generated_columns_with_modules(
                 &[("v0", format!("{}", column.field_type))],
             ));
         }
-        let field_type = column.field_type.to_ascii_lowercase();
+        let field_type = column.field_type.clone();
         let source_name = column.name.clone();
         if let Some(domain_columns) = modules.expand_column(
             &column,
@@ -406,9 +536,9 @@ pub(crate) fn expand_generated_columns_with_modules(
             continue;
         }
         expanded.push(ExpandedColumn::declared(column));
-        let companions = match field_type.as_str() {
-            "phone" => Some(phone_companion_fields(&source_name).to_vec()),
-            "iban" => Some(iban_companion_fields(&source_name).to_vec()),
+        let companions = match field_type {
+            FieldType::Phone => Some(phone_companion_fields(&source_name).to_vec()),
+            FieldType::Iban => Some(iban_companion_fields(&source_name).to_vec()),
             _ => None,
         };
         let Some(companions) = companions else {
@@ -428,22 +558,13 @@ pub(crate) fn expand_generated_columns_with_modules(
                     "server-template-4f552b12e18c",
                     &[
                         ("v0", format!("{}", name)),
-                        ("v1", format!("{}", field_type.to_ascii_uppercase())),
+                        ("v1", field_type.to_string().to_ascii_uppercase()),
                         ("v2", format!("{}", source_name)),
                     ],
                 ));
             }
             expanded.push(ExpandedColumn {
-                definition: ColumnDefinition {
-                    name,
-                    field_type: companion_type.to_string(),
-                    rounding: MoneyRounding::None.into(),
-                    quantity_ledger: false,
-                    boolean_ledger: 0,
-                    currency: String::new(),
-                    required: false,
-                    linked_value: None,
-                },
+                definition: ColumnDeclaration::new(name, companion_type),
                 generated_from: Some(source_name.clone()),
                 generated_role: Some(role),
             });
@@ -454,73 +575,52 @@ pub(crate) fn expand_generated_columns_with_modules(
     Ok(expanded)
 }
 
-/// reusable field type mapper
-pub fn map_field_type(field_type: &str) -> Result<String, Status> {
-    let lower_field_type = field_type.to_lowercase();
-
-    if let Some(sql_type) = crate::capabilities::registry().storage_type(&lower_field_type) {
-        return Ok(sql_type.to_string());
-    }
-
-    let possible_temporal_kind = lower_field_type
-        .split_once('(')
-        .map(|(kind, _)| kind)
-        .unwrap_or(lower_field_type.as_str());
-    if possible_temporal_kind == "user_datetime" {
-        return Err(Status::invalid_argument(crate::i18n::text(
-            "server-final-9838648ba36d",
-        )));
-    }
-    if TemporalKind::parse(possible_temporal_kind).is_ok() {
-        return TemporalType::parse(&lower_field_type).map(TemporalType::sql_type);
-    }
-
-    if let Some(target) = link_target(&lower_field_type) {
-        validate_table_identifier(
-            &target,
-            TableIdentifierKind::Reference {
-                label: "Linked table name",
-            },
-        )?;
-        return Ok(LINK_SQL_TYPE.to_string());
-    }
-
-    PREDEFINED_FIELD_TYPES
-        .iter()
-        .find(|(key, _)| *key == lower_field_type.as_str())
-        .map(|(_, sql_type)| sql_type.to_string())
-        .ok_or_else(|| {
-            crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-4fea5ada3abe",
-                &[("v0", format!("{}", field_type))],
-            )
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
         ExpandedColumn, GeneratedAliases, column_semantics, companion_role,
-        expand_generated_columns, map_field_type, validate_ledger_configuration,
+        ColumnDeclaration, expand_generated_columns, field_type_sql, validate_ledger_configuration,
     };
     use crate::modules::accounting::schema::*;
     use common::proto::komp_ac::table_definition::{
-        BooleanLedgerOperator, ColumnDefinition, GeneratedColumnAlias, MoneyRounding,
+        BooleanLedgerOperator, GeneratedColumnAlias, MoneyRounding,
     };
     use common::system_column::ACCOUNT_API_COLUMN;
 
-    fn column(name: &str, field_type: &str) -> ColumnDefinition {
-        ColumnDefinition {
-            name: name.to_string(),
-            field_type: field_type.to_string(),
-            rounding: MoneyRounding::None.into(),
-            quantity_ledger: false,
-            boolean_ledger: 0,
-            currency: String::new(),
-            required: false,
-            linked_value: None,
-        }
+    use common::field_type::{AccountingField, FieldType};
+
+    fn column(name: &str, field_type: FieldType) -> ColumnDeclaration {
+        ColumnDeclaration::new(name, field_type)
+    }
+
+    #[test]
+    fn request_boundary_preserves_link_targets_and_rejects_unknown_types() {
+        let column = ColumnDeclaration::from_request(
+            common::proto::komp_ac::table_definition::ColumnDefinition {
+                name: "Buyer".into(),
+                field_type: "LINK(Customers)".into(),
+                ..Default::default()
+            },
+        ).unwrap();
+        assert_eq!(column.field_type, FieldType::Link("Customers".into()));
+        assert_eq!(column.to_request().field_type, "link(Customers)");
+        assert!(super::parse_field_type("unknown_future_type").is_err());
+    }
+
+    #[test]
+    fn stored_declarations_accept_legacy_spelling_and_missing_default_fields() {
+        let column: ColumnDeclaration = serde_json::from_value(serde_json::json!({
+            "name": "Total",
+            "field_type": "NUMERIC",
+        })).unwrap();
+        assert_eq!(column.field_type, FieldType::Numeric);
+        assert!(!column.quantity_ledger);
+        assert_eq!(column.boolean_ledger, 0);
+        assert_eq!(serde_json::to_value(&column).unwrap()["field_type"], "numeric");
+        assert!(serde_json::from_value::<ColumnDeclaration>(serde_json::json!({
+            "name": "Unknown",
+            "field_type": "unknown_future_type",
+        })).is_err());
     }
 
     fn alias(generated_name: &str, alias: &str) -> GeneratedColumnAlias {
@@ -533,14 +633,17 @@ mod tests {
     #[test]
     fn account_expands_to_an_editable_currency_companion() {
         let expanded = expand_generated_columns(
-            vec![column("C.Uctu", "ACCOUNT")],
+            vec![column("C.Uctu", AccountingField::Account.into())],
             &GeneratedAliases::default(),
         )
         .unwrap();
         assert_eq!(expanded.len(), 2);
         assert_eq!(expanded[0].definition.name, "C.Uctu");
         assert_eq!(expanded[1].definition.name, "Account currency");
-        assert_eq!(expanded[1].definition.field_type, "account_currency");
+        assert_eq!(
+            expanded[1].definition.field_type,
+            FieldType::Accounting(AccountingField::AccountCurrency)
+        );
         assert!(!expanded[1].definition.required);
         assert!(expanded[1].generated_from.is_none());
         assert!(expanded[1].generated_role.is_none());
@@ -549,12 +652,14 @@ mod tests {
     #[test]
     fn account_currency_companion_supports_aliases_and_rejects_collisions() {
         let aliases = GeneratedAliases::new(&[alias("Account currency", "Mena")]).unwrap();
-        let expanded =
-            expand_generated_columns(vec![column("C.Uctu", "account")], &aliases).unwrap();
+        let expanded = expand_generated_columns(
+            vec![column("C.Uctu", AccountingField::Account.into())],
+            &aliases,
+        ).unwrap();
         assert_eq!(expanded[1].definition.name, "Mena");
         assert!(
             expand_generated_columns(
-                vec![column("C.Uctu", "account"), column("Mena", "text")],
+                vec![column("C.Uctu", AccountingField::Account.into()), column("Mena", FieldType::Text)],
                 &aliases
             )
             .is_err()
@@ -562,8 +667,8 @@ mod tests {
         assert!(
             expand_generated_columns(
                 vec![
-                    column("C.Uctu", "account"),
-                    column("Other currency", "account_currency")
+                    column("C.Uctu", AccountingField::Account.into()),
+                    column("Other currency", AccountingField::AccountCurrency.into())
                 ],
                 &GeneratedAliases::default()
             )
@@ -587,7 +692,7 @@ mod tests {
     #[test]
     fn accounting_generates_its_columns_under_the_names_the_request_asked_for() {
         let expanded = expand_generated_columns(
-            vec![column("accounting", "accounting")],
+            vec![column("accounting", AccountingField::Accounting.into())],
             &aliases(&[
                 alias(ACCOUNTING_DEBIT_COLUMN, "md"),
                 alias(ACCOUNTING_CREDIT_COLUMN, "dal"),
@@ -603,7 +708,7 @@ mod tests {
         // What a column *is* does not move with its name: the account link is
         // still the link, and is still the one companion a row must have.
         let account = &expanded.last().unwrap().definition;
-        assert_eq!(account.field_type, "link(ledger_accounts)");
+        assert_eq!(account.field_type, FieldType::Link("ledger_accounts".into()));
         assert!(account.required, "the account link stays required");
         assert!(
             !expanded[0].definition.required,
@@ -615,7 +720,7 @@ mod tests {
     /// under any name.
     #[test]
     fn an_aliased_money_companion_keeps_its_currency() {
-        let mut definition_row = column("accounting", "accounting");
+        let mut definition_row = column("accounting", AccountingField::Accounting.into());
         definition_row.currency = "EUR".to_string();
         definition_row.rounding = MoneyRounding::HalfUp.into();
 
@@ -640,7 +745,7 @@ mod tests {
     #[test]
     fn a_companion_can_be_named_and_remembers_what_it_is() {
         let expanded = expand_generated_columns(
-            vec![column("work_phone", "phone")],
+            vec![column("work_phone", FieldType::Phone)],
             &aliases(&[
                 alias("work_phone_country", "krajina"),
                 alias("work_phone_ext", "klapka"),
@@ -676,7 +781,7 @@ mod tests {
     #[test]
     fn an_iban_companion_records_its_role_too() {
         let expanded = expand_generated_columns(
-            vec![column("bank_account", "iban")],
+            vec![column("bank_account", FieldType::Iban)],
             &aliases(&[alias("bank_account_bban", "cislo_uctu")]),
         )
         .unwrap();
@@ -694,7 +799,7 @@ mod tests {
     #[test]
     fn refusing_a_companion_alias_leaves_the_expansion_alone() {
         let expanded = expand_generated_columns(
-            vec![column("work_phone", "phone")],
+            vec![column("work_phone", FieldType::Phone)],
             &GeneratedAliases::default(),
         )
         .unwrap();
@@ -716,7 +821,7 @@ mod tests {
     #[test]
     fn an_alias_must_name_a_column_the_request_generates() {
         let error = expand_generated_columns(
-            vec![column("accounting", "accounting")],
+            vec![column("accounting", AccountingField::Accounting.into())],
             &aliases(&[alias("dbit", "md")]),
         )
         .unwrap_err();
@@ -733,7 +838,7 @@ mod tests {
     #[test]
     fn an_alias_cannot_collide_with_another_column() {
         let error = expand_generated_columns(
-            vec![column("accounting", "accounting"), column("md", "text")],
+            vec![column("accounting", AccountingField::Accounting.into()), column("md", FieldType::Text)],
             &aliases(&[alias(ACCOUNTING_DEBIT_COLUMN, "md")]),
         )
         .unwrap_err();
@@ -747,7 +852,7 @@ mod tests {
         );
 
         let error = expand_generated_columns(
-            vec![column("accounting", "accounting")],
+            vec![column("accounting", AccountingField::Accounting.into())],
             &aliases(&[
                 alias(ACCOUNTING_DEBIT_COLUMN, "amount"),
                 alias(ACCOUNTING_CREDIT_COLUMN, "amount"),
@@ -793,13 +898,15 @@ mod tests {
 
     #[test]
     fn quantity_ledger_columns_require_supported_numeric_types() {
-        for field_type in ["int", "bigint", "numeric", "money"] {
+        for field_type in [
+            FieldType::Int, FieldType::BigInt, FieldType::Numeric, FieldType::Money,
+        ] {
             let mut column = column("balance", field_type);
             column.quantity_ledger = true;
             assert!(validate_ledger_configuration(&column).is_ok());
         }
 
-        let mut column = column("balance", "text");
+        let mut column = column("balance", FieldType::Text);
         column.quantity_ledger = true;
         assert!(validate_ledger_configuration(&column).is_err());
     }
@@ -807,17 +914,17 @@ mod tests {
     #[test]
     fn boolean_ledger_is_enabled_independently_from_quantity_ledger() {
         for operator in [BooleanLedgerOperator::Any, BooleanLedgerOperator::All] {
-            let mut column = column("approved", "boolean");
+            let mut column = column("approved", FieldType::Boolean);
             column.boolean_ledger = operator.into();
             assert!(validate_ledger_configuration(&column).is_ok());
             assert!(!column.quantity_ledger);
         }
 
-        let mut numeric = column("balance", "numeric");
+        let mut numeric = column("balance", FieldType::Numeric);
         numeric.boolean_ledger = BooleanLedgerOperator::Any.into();
         assert!(validate_ledger_configuration(&numeric).is_err());
 
-        let mut both = column("approved", "boolean");
+        let mut both = column("approved", FieldType::Boolean);
         both.quantity_ledger = true;
         both.boolean_ledger = BooleanLedgerOperator::Any.into();
         assert!(validate_ledger_configuration(&both).is_err());
@@ -826,7 +933,7 @@ mod tests {
     #[test]
     fn accounting_expands_to_posting_columns_and_an_account_link() {
         let expanded = expand_generated_columns(
-            vec![column("accounting", "accounting")],
+            vec![column("accounting", AccountingField::Accounting.into())],
             &GeneratedAliases::default(),
         )
         .unwrap();
@@ -835,7 +942,7 @@ mod tests {
             .map(|column| {
                 (
                     column.definition.name.as_str(),
-                    column.definition.field_type.as_str(),
+                    &column.definition.field_type,
                 )
             })
             .collect::<Vec<_>>();
@@ -843,11 +950,11 @@ mod tests {
         assert_eq!(
             fields,
             vec![
-                ("name", "text"),
-                ("tax_point_date", "date"),
-                ("debit", "money"),
-                ("credit", "money"),
-                ("account", "link(ledger_accounts)"),
+                ("name", &FieldType::Text),
+                ("tax_point_date", &FieldType::Date),
+                ("debit", &FieldType::Money),
+                ("credit", &FieldType::Money),
+                ("account", &FieldType::Link("ledger_accounts".into())),
             ]
         );
     }
@@ -856,7 +963,7 @@ mod tests {
     fn accounting_rejects_conflicting_generated_columns() {
         assert!(
             expand_generated_columns(
-                vec![column("accounting", "accounting"), column("name", "text"),],
+                vec![column("accounting", AccountingField::Accounting.into()), column("name", FieldType::Text),],
                 &GeneratedAliases::default()
             )
             .is_err()
@@ -865,42 +972,44 @@ mod tests {
 
     #[test]
     fn credit_card_maps_to_text() {
-        assert_eq!(map_field_type("credit_card").unwrap(), "TEXT");
+        assert_eq!(field_type_sql(&FieldType::CreditCard).unwrap(), "TEXT");
     }
 
     #[test]
     fn email_address_maps_to_text() {
-        assert_eq!(map_field_type("email_address").unwrap(), "TEXT");
+        assert_eq!(field_type_sql(&FieldType::EmailAddress).unwrap(), "TEXT");
     }
 
     #[test]
     fn numeric_maps_to_unconstrained_numeric() {
-        assert_eq!(map_field_type("numeric").unwrap(), "NUMERIC");
-        assert_eq!(map_field_type("NUMERIC").unwrap(), "NUMERIC");
+        assert_eq!(field_type_sql(&FieldType::Numeric).unwrap(), "NUMERIC");
+        assert_eq!(field_type_sql(&FieldType::Numeric).unwrap(), "NUMERIC");
     }
 
     #[test]
     fn gtin_formats_map_to_text() {
-        for field_type in ["gtin_8", "gtin_12", "gtin_13", "gtin_14"] {
-            assert_eq!(map_field_type(field_type).unwrap(), "TEXT");
+        for field_type in [
+            FieldType::Gtin8, FieldType::Gtin12, FieldType::Gtin13, FieldType::Gtin14,
+        ] {
+            assert_eq!(field_type_sql(&field_type).unwrap(), "TEXT");
         }
     }
 
     #[test]
     fn account_grouping_types_map_to_text() {
         for field_type in [
-            ACCOUNT_GROUP_FIELD_TYPE,
-            ACCOUNT_BALANCE_SIDE_FIELD_TYPE,
-            ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
+            FieldType::Accounting(AccountingField::AccountGroup),
+            FieldType::Accounting(AccountingField::BalanceSide),
+            FieldType::Accounting(AccountingField::StatementClass),
         ] {
-            assert_eq!(map_field_type(field_type).unwrap(), "TEXT");
+            assert_eq!(field_type_sql(&field_type).unwrap(), "TEXT");
         }
     }
 
     #[test]
     fn phone_column_expands_to_separate_companions() {
         let columns = expand_generated_columns(
-            vec![column("work_phone", "phone")],
+            vec![column("work_phone", FieldType::Phone)],
             &GeneratedAliases::default(),
         )
         .unwrap();
@@ -909,7 +1018,7 @@ mod tests {
             .map(|column| {
                 (
                     column.definition.name.as_str(),
-                    column.definition.field_type.as_str(),
+                    &column.definition.field_type,
                 )
             })
             .collect::<Vec<_>>();
@@ -917,11 +1026,11 @@ mod tests {
         assert_eq!(
             fields,
             vec![
-                ("work_phone", "phone"),
-                ("work_phone_ext", "phone_extension"),
-                ("work_phone_type", "phone_type"),
-                ("work_phone_country", "phone_country"),
-                ("work_phone_calling_code", "phone_calling_code"),
+                ("work_phone", &FieldType::Phone),
+                ("work_phone_ext", &FieldType::PhoneExtension),
+                ("work_phone_type", &FieldType::PhoneType),
+                ("work_phone_country", &FieldType::PhoneCountry),
+                ("work_phone_calling_code", &FieldType::PhoneCallingCode),
             ]
         );
     }
@@ -929,7 +1038,7 @@ mod tests {
     #[test]
     fn iban_column_expands_to_read_only_companions() {
         let columns = expand_generated_columns(
-            vec![column("bank_account", "iban")],
+            vec![column("bank_account", FieldType::Iban)],
             &GeneratedAliases::default(),
         )
         .unwrap();
@@ -938,7 +1047,7 @@ mod tests {
             .map(|column| {
                 (
                     column.definition.name.as_str(),
-                    column.definition.field_type.as_str(),
+                    &column.definition.field_type,
                 )
             })
             .collect::<Vec<_>>();
@@ -946,11 +1055,11 @@ mod tests {
         assert_eq!(
             fields,
             vec![
-                ("bank_account", "iban"),
-                ("bank_account_country", "iban_country"),
-                ("bank_account_bban", "iban_bban"),
-                ("bank_account_bank_identifier", "iban_bank_identifier"),
-                ("bank_account_branch_identifier", "iban_branch_identifier"),
+                ("bank_account", &FieldType::Iban),
+                ("bank_account_country", &FieldType::IbanCountry),
+                ("bank_account_bban", &FieldType::IbanBban),
+                ("bank_account_bank_identifier", &FieldType::IbanBankIdentifier),
+                ("bank_account_branch_identifier", &FieldType::IbanBranchIdentifier),
             ]
         );
 
@@ -965,20 +1074,22 @@ mod tests {
 
     #[test]
     fn phone_column_behaviors_identify_editable_and_detected_values() {
-        let phone = column_semantics("phone", None);
+        let phone = column_semantics(&FieldType::Phone, None);
         assert!(!phone.generated);
         assert!(!phone.read_only);
         assert!(phone.renameable);
         assert_eq!(phone.generated_from, "");
 
-        let extension = column_semantics("phone_extension", Some("work_phone"));
+        let extension = column_semantics(&FieldType::PhoneExtension, Some("work_phone"));
         assert!(extension.generated);
         assert!(!extension.read_only);
         assert!(extension.renameable);
         assert_eq!(extension.generated_from, "work_phone");
 
-        for field_type in ["phone_type", "phone_country", "phone_calling_code"] {
-            let behavior = column_semantics(field_type, Some("work_phone"));
+        for field_type in [
+            FieldType::PhoneType, FieldType::PhoneCountry, FieldType::PhoneCallingCode,
+        ] {
+            let behavior = column_semantics(&field_type, Some("work_phone"));
             assert!(behavior.generated);
             assert!(behavior.read_only);
             assert_eq!(behavior.generated_from, "work_phone");
@@ -989,7 +1100,7 @@ mod tests {
     /// nothing about it -- which is the whole point of recording it.
     #[test]
     fn a_renamed_companion_still_reports_what_it_came_from() {
-        let behavior = column_semantics("phone_country", Some("mobil"));
+        let behavior = column_semantics(&FieldType::PhoneCountry, Some("mobil"));
 
         assert!(behavior.generated);
         assert!(behavior.renameable);
@@ -1001,8 +1112,8 @@ mod tests {
         assert!(
             expand_generated_columns(
                 vec![
-                    column("work_phone", "phone"),
-                    column("work_phone_type", "text"),
+                    column("work_phone", FieldType::Phone),
+                    column("work_phone_type", FieldType::Text),
                 ],
                 &GeneratedAliases::default()
             )
@@ -1015,8 +1126,8 @@ mod tests {
         assert!(
             expand_generated_columns(
                 vec![
-                    column("bank_account", "iban"),
-                    column("bank_account_bban", "text"),
+                    column("bank_account", FieldType::Iban),
+                    column("bank_account_bban", FieldType::Text),
                 ],
                 &GeneratedAliases::default()
             )

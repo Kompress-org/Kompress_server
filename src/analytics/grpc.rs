@@ -3,6 +3,7 @@ use crate::analytics::engine::PreparedAnalyticsQuery;
 use crate::analytics::error::AnalyticsError;
 use crate::analytics::runtime::AnalyticsRuntime;
 use crate::auth::rbac;
+use common::field_type::{FieldPrecision, FieldType};
 use common::proto::komp_ac::analytics::analytics_service_server::AnalyticsService;
 use common::proto::komp_ac::analytics::analytics_value::Kind;
 use common::proto::komp_ac::analytics::{
@@ -155,15 +156,15 @@ pub(crate) fn analytics_status(error: AnalyticsError) -> Status {
 
 fn catalog_table(table: &AnalyticsTableMetadata) -> AnalyticsTable {
     let mut columns = Vec::with_capacity(table.columns.len() + 2);
-    columns.push(system_column("id", "bigint"));
+    columns.push(system_column("id", FieldType::BigInt));
     columns.extend(table.columns.iter().map(|column| AnalyticsCatalogColumn {
         name: column.display_name.clone(),
-        field_type: column.field_type.clone(),
+        field_type: column.field_type.to_string(),
         is_system: false,
         rounding: column.rounding.into(),
         currency: currency_code(column.currency),
     }));
-    columns.push(system_column("created_at", "timestamptz"));
+    columns.push(system_column("created_at", FieldType::Instant(FieldPrecision::ZERO)));
 
     AnalyticsTable {
         table_definition_id: table.id,
@@ -183,7 +184,7 @@ fn catalog_table(table: &AnalyticsTableMetadata) -> AnalyticsTable {
     }
 }
 
-fn system_column(name: &str, field_type: &str) -> AnalyticsCatalogColumn {
+fn system_column(name: &str, field_type: FieldType) -> AnalyticsCatalogColumn {
     AnalyticsCatalogColumn {
         name: name.to_string(),
         field_type: field_type.to_string(),
@@ -467,7 +468,7 @@ mod tests {
             columns: vec![AnalyticsColumnMetadata {
                 physical_name: "1".to_string(),
                 display_name: "customer".to_string(),
-                field_type: "link(address_book)".to_string(),
+                field_type: common::field_type::FieldType::Link("address_book".into()),
                 rounding: common::money::MoneyRounding::None,
                 currency: None,
                 option_aliases: HashMap::new(),
@@ -501,7 +502,7 @@ mod tests {
             columns: vec![AnalyticsColumnMetadata {
                 physical_name: "1".to_string(),
                 display_name: "total".to_string(),
-                field_type: "money".to_string(),
+                field_type: common::field_type::FieldType::Money,
                 rounding: common::money::MoneyRounding::None,
                 currency: Some(iso::EUR),
                 option_aliases: HashMap::new(),

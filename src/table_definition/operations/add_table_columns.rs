@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use crate::catalog::shared::object_naming::{
     column_index_name, foreign_key_index_name, foreign_key_name,
 };
@@ -6,7 +7,7 @@ use crate::db::DatabaseContext;
 use crate::quantity_ledger::provision_quantity_ledger_system_table;
 use crate::table_definition::managed_table::{ManagedTableKind, link_version_column_name};
 use crate::table_definition::models::{
-    GeneratedAliases, expand_generated_columns, link_target, map_field_type,
+    ColumnDeclaration, TableDefinitionRequest, GeneratedAliases, expand_generated_columns, field_type_sql,
     validate_ledger_configuration,
 };
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
@@ -16,7 +17,7 @@ use crate::table_definition::operations::post_table_definition::{
 use crate::table_validation::config::{default_field_validation, serialize_field_validation};
 use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::komp_ac::table_definition::{
-    AddTableColumnsRequest, ColumnDefinition, MoneyRounding, TableDefinitionResponse,
+    AddTableColumnsRequest, MoneyRounding, TableDefinitionResponse,
 };
 use sqlx::{Postgres, Transaction};
 use std::collections::HashSet;
@@ -32,7 +33,7 @@ struct ExistingTableDefinition {
 
 struct PreparedColumn {
     display_name: String,
-    field_type: String,
+    field_type: FieldType,
     sql_type: String,
     rounding: MoneyRounding,
     currency: Option<String>,
@@ -49,7 +50,7 @@ struct SqlColumnAddition {
     ordinal: i32,
     physical_name: String,
     display_name: String,
-    field_type: String,
+    field_type: FieldType,
     sql_type: String,
     rounding: MoneyRounding,
     currency: Option<String>,
@@ -111,6 +112,21 @@ async fn save_added_columns(
 pub(crate) fn prepare_add_columns(
     request: AddTableColumnsRequest,
 ) -> Result<PreparedAddColumns, Status> {
+    let request = TableDefinitionRequest {
+        columns: request.columns.into_iter().map(ColumnDeclaration::from_request)
+            .collect::<Result<_, _>>()?,
+        profile_name: request.profile_name,
+        table_name: request.table_name,
+        indexes: request.indexes,
+        generated_aliases: request.generated_aliases,
+        ..Default::default()
+    };
+    prepare_typed_add_columns(request)
+}
+
+pub(crate) fn prepare_typed_add_columns(
+    request: TableDefinitionRequest,
+) -> Result<PreparedAddColumns, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
         return Err(crate::i18n::status(
@@ -127,19 +143,19 @@ pub(crate) fn prepare_add_columns(
             "server-7d58b611f867",
         ));
     }
-    crate::capabilities::registry().validate_column_additions(&request.columns)?;
+    let columns = request.columns;
+    crate::capabilities::registry().validate_column_additions(&columns)?;
     let required_modules = crate::capabilities::registry().definition_modules(
-        &common::proto::komp_ac::table_definition::PostTableDefinitionRequest {
-            columns: request.columns.clone(),
+        &TableDefinitionRequest {
+            columns: columns.clone(),
             ..Default::default()
         },
     );
-    for column in &request.columns {
+    for column in &columns {
         validate_ledger_configuration(column)?;
     }
 
-    let requested_column_names = request
-        .columns
+    let requested_column_names = columns
         .iter()
         .map(|column| column.name.clone())
         .collect::<HashSet<_>>();
@@ -147,7 +163,7 @@ pub(crate) fn prepare_add_columns(
     // produce are the PHONE and IBAN companions -- which carry their own
     // provenance, and so may be named by the request like any other column.
     let aliases = GeneratedAliases::new(&request.generated_aliases)?;
-    let requested_columns = expand_generated_columns(request.columns, &aliases)?;
+    let requested_columns = expand_generated_columns(columns, &aliases)?;
     let mut seen_columns = HashSet::new();
     let mut columns = Vec::with_capacity(requested_columns.len());
     for expanded in requested_columns {
@@ -163,7 +179,8 @@ pub(crate) fn prepare_add_columns(
             ));
         }
 
-        let is_money = column.field_type.eq_ignore_ascii_case("money");
+        let field_type = column.field_type.clone();
+        let is_money = field_type.is_money();
         let rounding = MoneyRounding::try_from(column.rounding).map_err(|_| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-67bde3d7060c")
         })?;
@@ -192,8 +209,9 @@ pub(crate) fn prepare_add_columns(
         };
         columns.push(PreparedColumn {
             display_name,
-            field_type: column.field_type.clone(),
-            sql_type: map_field_type(&column.field_type)?,
+            field_type,
+            sql_type: field_type_sql(&column.field_type)
+                .ok_or_else(|| crate::error::internal("Compound column has no storage type"))?,
             rounding,
             currency,
             quantity_ledger: column.quantity_ledger,
@@ -287,7 +305,7 @@ pub(crate) async fn execute_add_columns(
     .await
     .map_err(crate::error::internal)?;
     for column in &mut prepared.columns {
-        if column.field_type.eq_ignore_ascii_case("money") {
+        if column.field_type.is_money() {
             column.currency = Some(super::post_table_definition::resolve_money_currency(
                 column.currency.as_deref(),
                 default_currency.as_deref(),
@@ -302,7 +320,7 @@ pub(crate) async fn execute_add_columns(
         source.storage.as_ref(),
     )
     .require(common::proto::komp_ac::table_definition::CatalogFeature::AddColumns)?;
-    let mut stored_columns: Vec<ColumnDefinition> =
+    let mut stored_columns: Vec<ColumnDeclaration> =
         serde_json::from_value(table_def.columns.clone())
             .map_err(|e| crate::error::internal(format!("Failed to parse table columns: {}", e)))?;
     let mut stored_indexes: Vec<String> = serde_json::from_value(table_def.indexes.clone())
@@ -345,7 +363,7 @@ pub(crate) async fn execute_add_columns(
         prepared
             .columns
             .iter()
-            .map(|column| column.field_type.as_str()),
+            .map(|column| &column.field_type),
     )?;
 
     let additions = prepared
@@ -377,7 +395,7 @@ pub(crate) async fn execute_add_columns(
     // as a database error halfway through altering the table.
     let mut resolved_links = Vec::new();
     for column in &additions {
-        let Some(linked_table) = link_target(&column.field_type) else {
+        let Some(linked_table) = column.field_type.link_target().map(str::to_owned) else {
             continue;
         };
 
@@ -425,7 +443,7 @@ pub(crate) async fn execute_add_columns(
     }
 
     for column in &additions {
-        stored_columns.push(ColumnDefinition {
+        stored_columns.push(ColumnDeclaration {
             name: column.display_name.clone(),
             field_type: column.field_type.clone(),
             rounding: column.rounding.into(),
@@ -505,7 +523,7 @@ pub(crate) async fn execute_add_columns(
         .bind(&column.physical_name)
         .bind(&column.display_name)
         .bind(canonical_alias(&column.display_name))
-        .bind(&column.field_type)
+        .bind(column.field_type.to_string())
         .bind(column.rounding.as_storage_str())
         .bind(&column.currency)
         .bind(generated_from_physical_column)
@@ -631,7 +649,7 @@ fn generate_alter_table_sql(
         .map(|column| {
             // A link brings its foreign key with it, exactly as it would had
             // the column been declared when the table was created.
-            if let Some(linked_table) = link_target(&column.field_type) {
+            if let Some(linked_table) = column.field_type.link_target().map(str::to_owned) {
                 let linked_schema = link_schemas
                     .get(&column.physical_name)
                     .expect("every prepared link has a resolved schema");
@@ -700,6 +718,7 @@ fn generate_index_sql(
 
 #[cfg(test)]
 mod tests {
+    use common::proto::komp_ac::table_definition::ColumnDefinition;
     use super::*;
 
     #[test]

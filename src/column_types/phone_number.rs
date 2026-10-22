@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use phonenumber::{Mode, ParseError, Type, country};
 use prost_types::{Value, value::Kind};
 use std::collections::HashMap;
@@ -151,7 +152,7 @@ pub fn validate_phone_extension(value: &str) -> Result<(), Status> {
 /// called whatever its table calls it.
 pub fn enrich_phone_values(
     data: &mut HashMap<String, Value>,
-    logical_types: &HashMap<String, String>,
+    logical_types: &HashMap<String, FieldType>,
     companions: &CompanionColumns,
     default_country: Option<&str>,
     require_phone_with_extension: bool,
@@ -161,11 +162,11 @@ pub fn enrich_phone_values(
         let Some(field_type) = logical_types.get(key) else {
             continue;
         };
-        match field_type.to_ascii_lowercase().as_str() {
-            "phone_type" | "phone_country" | "phone_calling_code" => {
+        match field_type {
+            FieldType::PhoneType | FieldType::PhoneCountry | FieldType::PhoneCallingCode => {
                 data.remove(key);
             }
-            "phone_extension" => {
+            FieldType::PhoneExtension => {
                 let value = data.get_mut(key).expect("submitted key must exist");
                 match &mut value.kind {
                     Some(Kind::StringValue(extension)) => {
@@ -186,7 +187,7 @@ pub fn enrich_phone_values(
     }
 
     for (phone_name, field_type) in logical_types {
-        if !field_type.eq_ignore_ascii_case("phone") {
+        if *field_type != FieldType::Phone {
             continue;
         }
         // Every companion the expansion creates is recorded, so a missing one
@@ -327,6 +328,7 @@ fn phone_number_type(number_type: Type) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use common::field_type::FieldType;
     use super::{
         enrich_phone_values, normalize_phone_number, validate_phone_country,
         validate_phone_extension,
@@ -343,7 +345,7 @@ mod tests {
             ordinal: 1,
             physical_name: parent.to_string(),
             display_name: parent.to_string(),
-            field_type: "text".to_string(),
+            field_type: FieldType::Text,
             rounding: common::money::MoneyRounding::None,
             currency: None,
             generated_from_physical_column: None,
@@ -355,7 +357,7 @@ mod tests {
                 ordinal: index as i32 + 2,
                 physical_name: (*name).to_string(),
                 display_name: (*name).to_string(),
-                field_type: "text".to_string(),
+                field_type: FieldType::Text,
                 rounding: common::money::MoneyRounding::None,
                 currency: None,
                 generated_from_physical_column: Some(parent.to_string()),
@@ -427,11 +429,11 @@ mod tests {
             ),
         ]);
         let logical_types = HashMap::from([
-            ("mobil".to_string(), "phone".to_string()),
-            ("klapka".to_string(), "phone_extension".to_string()),
-            ("druh".to_string(), "phone_type".to_string()),
-            ("krajina".to_string(), "phone_country".to_string()),
-            ("predvolba".to_string(), "phone_calling_code".to_string()),
+            ("mobil".to_string(), FieldType::Phone),
+            ("klapka".to_string(), FieldType::PhoneExtension),
+            ("druh".to_string(), FieldType::PhoneType),
+            ("krajina".to_string(), FieldType::PhoneCountry),
+            ("predvolba".to_string(), FieldType::PhoneCallingCode),
         ]);
 
         let companions = companions(

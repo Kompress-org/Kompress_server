@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use prost_types::Value;
 use std::collections::HashMap;
 use tonic::Status;
@@ -7,12 +8,12 @@ use super::string_values::{column_status, validate_string_values};
 
 pub fn validate_credit_card_values(
     data: &mut HashMap<String, Value>,
-    logical_types: &HashMap<String, String>,
+    logical_types: &HashMap<String, FieldType>,
 ) -> Result<(), Status> {
     validate_string_values(
         data,
         logical_types,
-        |field_type| field_type.eq_ignore_ascii_case("credit_card").then_some(()),
+        |field_type| (*field_type == FieldType::CreditCard).then_some(()),
         |(), column_name, card_number| {
             if card_number.validate_credit_card() {
                 Ok(())
@@ -26,6 +27,7 @@ pub fn validate_credit_card_values(
 
 #[cfg(test)]
 mod tests {
+    use common::field_type::FieldType;
     use super::validate_credit_card_values;
     use prost_types::{Value, value::Kind};
     use std::collections::HashMap;
@@ -41,7 +43,7 @@ mod tests {
         let mut data =
             HashMap::from([("payment_card".to_string(), string_value("4539571147647251"))]);
         let logical_types =
-            HashMap::from([("payment_card".to_string(), "credit_card".to_string())]);
+            HashMap::from([("payment_card".to_string(), FieldType::CreditCard)]);
 
         validate_credit_card_values(&mut data, &logical_types).unwrap();
 
@@ -56,7 +58,7 @@ mod tests {
         let mut data =
             HashMap::from([("payment_card".to_string(), string_value("4539571147647252"))]);
         let logical_types =
-            HashMap::from([("payment_card".to_string(), "credit_card".to_string())]);
+            HashMap::from([("payment_card".to_string(), FieldType::CreditCard)]);
 
         assert!(validate_credit_card_values(&mut data, &logical_types).is_err());
     }
@@ -65,7 +67,7 @@ mod tests {
     fn converts_an_empty_credit_card_number_to_null() {
         let mut data = HashMap::from([("payment_card".to_string(), string_value(""))]);
         let logical_types =
-            HashMap::from([("payment_card".to_string(), "credit_card".to_string())]);
+            HashMap::from([("payment_card".to_string(), FieldType::CreditCard)]);
 
         validate_credit_card_values(&mut data, &logical_types).unwrap();
 
@@ -76,7 +78,7 @@ mod tests {
     fn a_whitespace_only_credit_card_number_is_rejected_rather_than_nulled() {
         let mut data = HashMap::from([("payment_card".to_string(), string_value("  "))]);
         let logical_types =
-            HashMap::from([("payment_card".to_string(), "credit_card".to_string())]);
+            HashMap::from([("payment_card".to_string(), FieldType::CreditCard)]);
 
         assert!(validate_credit_card_values(&mut data, &logical_types).is_err());
     }

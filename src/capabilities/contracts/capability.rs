@@ -1,6 +1,7 @@
+use common::field_type::FieldType;
 use std::collections::HashSet;
 
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use crate::table_definition::models::{ColumnDeclaration, TableDefinitionRequest};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tonic::Status;
 
@@ -159,33 +160,25 @@ pub(crate) trait Capability {
         &[]
     }
 
-    fn storage_type(&self, _field_type: &str) -> Option<&'static str> {
+    fn storage_type(&self, _field_type: &FieldType) -> Option<&'static str> {
         None
     }
 
-    fn validation_type(&self, _field_type: &str) -> Option<&'static str> {
+    fn validation_type(&self, _field_type: &FieldType) -> Option<&'static str> {
         None
     }
 
-    fn intrinsic_options(&self, _field_type: &str) -> Option<IntrinsicOptions> {
+    fn intrinsic_options(&self, _field_type: &FieldType) -> Option<IntrinsicOptions> {
         None
     }
 
-    fn decimal_type(&self, _field_type: &str) -> bool {
-        false
-    }
-
-    fn column_semantics(&self, _field_type: &str) -> Option<ColumnSemantics> {
-        None
-    }
-
-    fn validate_declarations(&self, _columns: &[ColumnDefinition]) -> Result<(), Status> {
+    fn validate_declarations(&self, _columns: &[ColumnDeclaration]) -> Result<(), Status> {
         Ok(())
     }
 
     fn expand_column(
         &self,
-        _column: &ColumnDefinition,
+        _column: &ColumnDeclaration,
         _context: &mut ExpansionContext<'_>,
     ) -> Result<Option<Vec<ExpandedColumn>>, Status> {
         Ok(None)
@@ -200,7 +193,7 @@ pub(crate) trait Capability {
 
     fn column_policy(
         &self,
-        _column: &ColumnDefinition,
+        _column: &ColumnDeclaration,
         _state: Option<&Self::DefinitionState>,
     ) -> Result<ColumnPolicy, Status> {
         Ok(ColumnPolicy::default())
@@ -260,7 +253,7 @@ pub(crate) trait Capability {
         Ok(())
     }
 
-    fn uses_definition(&self, request: &PostTableDefinitionRequest) -> bool {
+    fn uses_definition(&self, request: &TableDefinitionRequest) -> bool {
         request.columns.iter().any(|column| {
             self.column_types()
                 .iter()
@@ -270,7 +263,7 @@ pub(crate) trait Capability {
 
     fn prepare_definition(
         &self,
-        _request: &mut PostTableDefinitionRequest,
+        _request: &mut TableDefinitionRequest,
         _global: bool,
     ) -> Result<Option<Self::DefinitionState>, Status> {
         Ok(None)
@@ -278,7 +271,7 @@ pub(crate) trait Capability {
 
     fn validate_public_definition(
         &self,
-        _request: &PostTableDefinitionRequest,
+        _request: &TableDefinitionRequest,
     ) -> Result<(), Status> {
         Ok(())
     }

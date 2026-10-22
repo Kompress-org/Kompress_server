@@ -83,12 +83,11 @@ pub async fn archive_table_data(
     ];
     for column in &columns {
         if common::system_column::is_internal_column(&column.physical_name)
-            || crate::column_types::temporal::TemporalType::parse(&column.field_type).is_ok()
+            || column.field_type.is_temporal()
         {
             continue;
         }
-        let numeric = crate::table_definition::models::map_field_type(&column.field_type)?
-            .starts_with("NUMERIC");
+        let numeric = column.field_type.is_decimal();
         json_fields.push(format!(
             "('{}', to_jsonb(current_row.{}{}))",
             column.physical_name.replace("'", "''"),
@@ -140,9 +139,8 @@ pub async fn archive_table_data(
         .as_object_mut()
         .ok_or_else(|| crate::error::internal("Archive snapshot is not a row"))?;
     for column in &columns {
-        if crate::column_types::temporal::TemporalType::parse(&column.field_type).is_ok()
-            || crate::table_definition::models::map_field_type(&column.field_type)?
-                .starts_with("NUMERIC")
+        if column.field_type.is_temporal()
+            || column.field_type.is_decimal()
         {
             let text = typed
                 .get(&column.physical_name)

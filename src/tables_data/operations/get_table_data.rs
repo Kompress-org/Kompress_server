@@ -624,7 +624,7 @@ fn decode_batched_row(
             row,
             &alias,
             column_name,
-            mapping.map(|mapping| mapping.field_type.as_str()),
+            mapping.map(|mapping| &mapping.field_type),
             mapping.and_then(|mapping| mapping.currency.as_deref()),
             instants,
         )?;
@@ -659,7 +659,7 @@ pub(crate) fn decode_column_value(
         row,
         sql_alias,
         public_name,
-        mapping.map(|mapping| mapping.field_type.as_str()),
+        mapping.map(|mapping| &mapping.field_type),
         mapping.and_then(|mapping| mapping.currency.as_deref()),
         InstantText::UserZone(user_timezone),
     )

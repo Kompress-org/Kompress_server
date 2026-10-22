@@ -1,3 +1,4 @@
+use common::field_type::{AccountingField, FieldType};
 use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
@@ -65,7 +66,8 @@ struct Rule {
 struct Column {
     table_definition_id: i64,
     physical_name: String,
-    field_type: String,
+    #[sqlx(try_from = "String")]
+    field_type: FieldType,
     currency: Option<String>,
 }
 
@@ -173,7 +175,7 @@ async fn bind(
         ));
     }
     for money in [&due, &paid] {
-        if !money.field_type.eq_ignore_ascii_case("money")
+        if !money.field_type.is_money()
             || money.currency.as_deref() != Some("EUR")
         {
             return Err(Status::invalid_argument(
@@ -181,9 +183,7 @@ async fn bind(
             ));
         }
     }
-    if !method
-        .field_type
-        .eq_ignore_ascii_case("accounting_payment_method")
+    if method.field_type != FieldType::Accounting(AccountingField::PaymentMethod)
     {
         return Err(Status::invalid_argument(
             "Cash rounding requires an accounting_payment_method column",

@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 
@@ -48,15 +49,15 @@ impl Capability for PostingTemplatesCapability {
         schema::COLUMN_TYPES
     }
 
-    fn storage_type(&self, field_type: &str) -> Option<&'static str> {
+    fn storage_type(&self, field_type: &FieldType) -> Option<&'static str> {
         schema::storage_type(field_type)
     }
 
-    fn validation_type(&self, field_type: &str) -> Option<&'static str> {
+    fn validation_type(&self, field_type: &FieldType) -> Option<&'static str> {
         schema::storage_type(field_type)
     }
 
-    fn intrinsic_options(&self, field_type: &str) -> Option<IntrinsicOptions> {
+    fn intrinsic_options(&self, field_type: &FieldType) -> Option<IntrinsicOptions> {
         schema::intrinsic_options(field_type)
     }
 

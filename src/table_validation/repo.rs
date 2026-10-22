@@ -43,7 +43,7 @@ pub(crate) async fn store_field_validation(
     declared_storage: Option<&crate::catalog::module_tables::table_spec::StorageSpec>,
 ) -> Result<i64, tonic::Status> {
     use super::config::{deserialize_field_validation, serialize_field_validation};
-    use common::proto::komp_ac::table_definition::ColumnDefinition;
+    use crate::table_definition::models::ColumnDeclaration;
     use tonic::Status;
 
     let table = sqlx::query(
@@ -79,7 +79,9 @@ pub(crate) async fn store_field_validation(
          FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
     ).bind(table_id).bind(physical).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-a55ebfd6d2bb"))?;
-    let mut definitions: Vec<ColumnDefinition> =
+    let field_type = common::field_type::FieldType::parse(&field_type)
+        .map_err(crate::error::internal)?;
+    let mut definitions: Vec<ColumnDeclaration> =
         serde_json::from_value(table.try_get("columns").map_err(crate::error::internal)?)
             .map_err(crate::error::internal)?;
     let definition = definitions
@@ -166,11 +168,11 @@ pub(crate) async fn store_field_validation(
                         .iter()
                         .find(|column| column.physical_name == physical)
                 })
-                .map_or(field_type.as_str(), |column| {
-                    column.column_type.field_type()
+                .map_or_else(|| field_type.clone(), |column| {
+                    crate::catalog::module_tables::table_spec::storage_field_type(column.column_type)
                 });
             let empty_text =
-                if crate::table_definition::models::map_field_type(effective_type)? == "TEXT" {
+                if crate::table_definition::models::field_type_sql(&effective_type).as_deref() == Some("TEXT") {
                     format!(" OR {quoted} = ''")
                 } else {
                     String::new()

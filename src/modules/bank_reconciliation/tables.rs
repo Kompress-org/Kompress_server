@@ -1,6 +1,5 @@
+use common::field_type::BankReconciliationField;
 use crate::catalog::module_tables::exposure::ExposedTable;
-
-use super::schema;
 
 pub(super) const BINDINGS: &str = "bank_bindings";
 pub(super) const SOURCES: &str = "bank_binding_sources";
@@ -28,11 +27,11 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
             "ledger_opening_balance",
         ])
         .catalog_managed()
-        .logical_type("bank", schema::BANK)
-        .logical_type("account_table_id", schema::TABLE_REF)
-        .logical_type("iban_column_id", schema::COLUMN_REF)
-        .logical_type("currency_column_id", schema::COLUMN_REF)
-        .logical_type("account_link_column_id", schema::COLUMN_REF)
+        .logical_type("bank", BankReconciliationField::Bank)
+        .logical_type("account_table_id", BankReconciliationField::TableRef)
+        .logical_type("iban_column_id", BankReconciliationField::ColumnRef)
+        .logical_type("currency_column_id", BankReconciliationField::ColumnRef)
+        .logical_type("account_link_column_id", BankReconciliationField::ColumnRef)
         .display_by("name");
     let mut sources = ExposedTable::shared(SOURCES)
         .columns([
@@ -50,9 +49,9 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
         ])
         .catalog_managed()
         .link("binding_id", BINDINGS, "binding_version")
-        .logical_type("kind", schema::SOURCE_KIND)
-        .logical_type("table_id", schema::TABLE_REF)
-        .logical_type("flow", schema::FLOW)
+        .logical_type("kind", BankReconciliationField::SourceKind)
+        .logical_type("table_id", BankReconciliationField::TableRef)
+        .logical_type("flow", BankReconciliationField::Flow)
         .display_columns(["binding_id", "kind"]);
     for column in [
         "amount_column_id",
@@ -63,7 +62,7 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
         "account_column_id",
         "currency_column_id",
     ] {
-        sources = sources.logical_type(column, schema::COLUMN_REF);
+        sources = sources.logical_type(column, BankReconciliationField::ColumnRef);
     }
     vec![
         bindings,

@@ -45,7 +45,8 @@ impl SalesService {
                 .into_iter().map(|row| Ok(api::Column {
                     id: row.try_get::<i64, _>("id").map_err(crate::error::internal)?.to_string(),
                     name: row.try_get("display_name").map_err(crate::error::internal)?,
-                    field_type: row.try_get("field_type").map_err(crate::error::internal)?,
+                    field_type: crate::table_definition::models::read_field_type(&row, "field_type")
+                        .map_err(crate::error::internal)?.to_string(),
                     linked_table_id: row.try_get::<Option<i64>, _>("linked_table_id").map_err(crate::error::internal)?.map(|id| id.to_string()).unwrap_or_default(),
                     required: row.try_get::<Option<serde_json::Value>, _>("config").map_err(crate::error::internal)?
                         .map(|config| crate::table_validation::config::deserialize_field_validation(String::new(), config))

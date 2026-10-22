@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::steel::{ScriptValue, aggregate_dependency_value};
@@ -22,7 +23,7 @@ struct RequestedAggregate {
     column: Option<String>,
     via_table: String,
     path: Vec<RelationshipHop>,
-    field_type: Option<String>,
+    field_type: Option<FieldType>,
     currency: Option<String>,
 }
 
@@ -33,7 +34,7 @@ struct RequestedColumnDependency {
     link_column: String,
     column: String,
     physical_name: String,
-    field_type: String,
+    field_type: FieldType,
     currency: Option<String>,
 }
 
@@ -128,6 +129,7 @@ pub async fn hydrate_script_dependencies(
         let field_type: Option<String> = row.try_get("field_type").map_err(|error| {
             crate::error::internal(format!("Invalid aggregate field type: {}", error))
         })?;
+        let field_type = field_type.as_deref().map(crate::table_definition::models::parse_field_type).transpose()?;
         let currency: Option<String> = row.try_get("currency").map_err(|error| {
             crate::error::internal(format!("Invalid aggregate currency: {}", error))
         })?;
@@ -254,7 +256,7 @@ pub async fn hydrate_script_dependencies(
             aggregate.operation,
             aggregate.column.as_deref(),
             &aggregate.path,
-            aggregate.field_type.as_deref(),
+            aggregate.field_type.as_ref(),
             aggregate.currency.as_deref(),
         )
         .await?;
@@ -277,7 +279,7 @@ pub async fn hydrate_script_dependencies(
             column: column.unwrap_or_default(),
             via_table: aggregate.via_table,
             value,
-            field_type: aggregate.field_type.unwrap_or_default(),
+            field_type: aggregate.field_type.map(|kind| kind.to_string()).unwrap_or_default(),
             currency: aggregate.currency.unwrap_or_default(),
         });
     }
@@ -370,7 +372,7 @@ async fn hydrate_column_values(
 
         for (index, column) in columns.into_iter().enumerate() {
             let value_name = format!("value_{}", index);
-            if column.field_type.eq_ignore_ascii_case("money") && column.currency.is_none() {
+            if column.field_type.is_money() && column.currency.is_none() {
                 return Err(crate::i18n::status_args(
                     tonic::Code::FailedPrecondition,
                     "server-template-c2889b96fb8c",
@@ -393,7 +395,7 @@ async fn hydrate_column_values(
                 row_id,
                 column: column.column,
                 value,
-                field_type: column.field_type,
+                field_type: column.field_type.to_string(),
                 currency: column.currency.unwrap_or_default(),
             });
         }

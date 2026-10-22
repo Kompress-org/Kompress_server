@@ -1,10 +1,12 @@
+use common::field_type::FieldType;
+use crate::table_definition::models::TableDefinitionRequest;
 use crate::capabilities::contracts::ModuleColumnRole;
 use crate::db::DatabaseContext;
 use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::komp_ac::table_definition::{
     ApplyInvoiceTemplateTableRequest, CreateInvoiceTemplateTableRequest,
     CreateInvoiceTemplateTableResponse, GeneratedInvoiceTemplateTable, InvoiceTemplateFieldBinding,
-    InvoiceTemplateTableDefinition, PostTableDefinitionRequest,
+    InvoiceTemplateTableDefinition,
 };
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
@@ -199,7 +201,7 @@ struct ApprovedTable {
     collection_path: Option<String>,
     parent_collection_path: Option<String>,
     table_name: String,
-    definition: PostTableDefinitionRequest,
+    definition: TableDefinitionRequest,
 }
 
 #[derive(Debug)]
@@ -253,6 +255,7 @@ fn validate_admin_bundle(
                 &[("v0", format!("{}", table.collection_path))],
             )
         })?;
+        let definition = TableDefinitionRequest::try_from(definition)?;
         if definition.profile_name != profile_name {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -329,9 +332,9 @@ fn validate_admin_bundle(
                         )],
                     )
                 })?;
-            let expected_link = format!("link({})", parent.table_name);
+            let expected_link = FieldType::Link(parent.table_name.clone());
             if !table.definition.columns.iter().any(|column| {
-                column.field_type.eq_ignore_ascii_case(&expected_link) && column.required
+                column.field_type == expected_link && column.required
             }) {
                 return Err(crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
@@ -411,9 +414,7 @@ fn validate_admin_bundle(
                 }
                 let role_definition = crate::capabilities::registry().column_role(role)?;
                 if !definition.columns.iter().any(|column| {
-                    column
-                        .field_type
-                        .eq_ignore_ascii_case(role_definition.field_type)
+                    column.field_type == role_definition.field_type
                 }) {
                     return Err(crate::i18n::status_args(
                         tonic::Code::InvalidArgument,
@@ -422,7 +423,7 @@ fn validate_admin_bundle(
                             ("v0", format!("{}", definition.table_name)),
                             (
                                 "v1",
-                                format!("{}", role_definition.field_type.to_ascii_uppercase()),
+                                role_definition.field_type.to_string().to_ascii_uppercase(),
                             ),
                         ],
                     ));
@@ -452,12 +453,12 @@ fn validate_admin_bundle(
                     ));
                 }
                 if !source_table_name.is_empty() {
-                    let expected_link = format!("link({source_table_name})");
+                    let expected_link = FieldType::Link(source_table_name.to_string());
                     let source_link = definition.columns.iter().find(|column| {
                         canonical_alias(&column.name) == canonical_alias(column_name)
                     });
                     if !source_link.is_some_and(|column| {
-                        column.field_type.eq_ignore_ascii_case(&expected_link)
+                        column.field_type == expected_link
                     }) {
                         return Err(crate::i18n::status_args(
                             tonic::Code::InvalidArgument,
@@ -802,17 +803,18 @@ fn collection_paths(path: &str) -> Result<Vec<String>, Status> {
 #[cfg(test)]
 mod tests {
     use super::{ModuleColumnRole, validate_admin_bundle};
+    use common::field_type::{AccountingField, FieldType};
     use common::proto::komp_ac::table_definition::{
         ColumnDefinition, GeneratedColumnAlias, InvoiceTemplateFieldBinding,
         InvoiceTemplateTableDefinition, MoneyRounding, PostTableDefinitionRequest,
     };
-    fn column(name: &str, field_type: &str) -> ColumnDefinition {
+    fn column(name: &str, field_type: FieldType) -> ColumnDefinition {
         ColumnDefinition {
             name: name.to_string(),
             field_type: field_type.to_string(),
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
-            currency: if field_type.eq_ignore_ascii_case("accounting") {
+            currency: if field_type == FieldType::Accounting(AccountingField::Accounting) {
                 "EUR".to_string()
             } else {
                 String::new()
@@ -830,7 +832,11 @@ mod tests {
     ) -> InvoiceTemplateTableDefinition {
         let generated_aliases = columns
             .iter()
-            .any(|column| column.field_type.eq_ignore_ascii_case("accounting"))
+            .any(|column| {
+                crate::table_definition::models::ColumnDeclaration::from_request(column.clone())
+                    .unwrap()
+                    .field_type == FieldType::Accounting(AccountingField::Accounting)
+            })
             .then(|| GeneratedColumnAlias {
                 generated_name: "debit".to_string(),
                 alias: "Má dať".to_string(),
@@ -897,8 +903,8 @@ mod tests {
                 "",
                 "invoice",
                 vec![
-                    column("invoice_number", "bigint"),
-                    column("accounting", "accounting"),
+                    column("invoice_number", FieldType::BigInt),
+                    column("accounting", FieldType::Accounting(AccountingField::Accounting)),
                 ],
             )],
             vec![
@@ -913,7 +919,10 @@ mod tests {
         .unwrap();
 
         assert_eq!(result.bindings.len(), contract.len());
-        assert_eq!(result.tables[0].definition.columns[0].field_type, "bigint");
+        assert_eq!(
+            result.tables[0].definition.columns[0].field_type,
+            FieldType::BigInt
+        );
         assert_eq!(
             result.bindings[0].module_role,
             Some(ModuleColumnRole::new("accounting", "account").unwrap())
@@ -934,7 +943,7 @@ mod tests {
             "sales",
             "invoice",
             &["number".to_string(), "issued_at".to_string()],
-            vec![table("", "invoice", vec![column("number", "text")])],
+            vec![table("", "invoice", vec![column("number", FieldType::Text)])],
             vec![regular("number", "", "number")],
         )
         .unwrap_err();
@@ -956,7 +965,7 @@ mod tests {
             };
             let binding = accounting("value", role);
             let approved =
-                validate(vec![column("accounting", "accounting")], binding.clone()).unwrap();
+                validate(vec![column("accounting", FieldType::Accounting(AccountingField::Accounting))], binding.clone()).unwrap();
             assert_eq!(
                 approved.bindings[0].module_role,
                 Some(ModuleColumnRole::new("accounting", role).unwrap())
@@ -964,9 +973,9 @@ mod tests {
             assert!(approved.bindings[0].column_name.is_none());
 
             for columns in [
-                vec![column(role, "text")],
-                vec![column("accounting", "text")],
-                vec![column("account", "account")],
+                vec![column(role, FieldType::Text)],
+                vec![column("accounting", FieldType::Text)],
+                vec![column("account", FieldType::Accounting(AccountingField::Account))],
             ] {
                 assert_eq!(
                     validate(columns, binding.clone()).unwrap_err().code(),
@@ -976,7 +985,7 @@ mod tests {
             let mut direct = binding.clone();
             direct.column_name = role.into();
             assert_eq!(
-                validate(vec![column("accounting", "accounting")], direct)
+                validate(vec![column("accounting", FieldType::Accounting(AccountingField::Accounting))], direct)
                     .unwrap_err()
                     .code(),
                 tonic::Code::InvalidArgument
@@ -985,7 +994,7 @@ mod tests {
             linked.source_table_name = "customers".into();
             linked.source_column_name = "name".into();
             assert_eq!(
-                validate(vec![column("accounting", "accounting")], linked)
+                validate(vec![column("accounting", FieldType::Accounting(AccountingField::Accounting))], linked)
                     .unwrap_err()
                     .code(),
                 tonic::Code::InvalidArgument
@@ -1005,7 +1014,7 @@ mod tests {
             vec![table(
                 "",
                 "invoice",
-                vec![column("customer", "link(customers)")],
+                vec![column("customer", FieldType::Link("customers".to_string()))],
             )],
             vec![binding],
         )
@@ -1029,8 +1038,8 @@ mod tests {
             "invoice",
             &["number".to_string(), "items[].quantity".to_string()],
             vec![
-                table("", "invoice", vec![column("number", "text")]),
-                table("items[]", "invoice_items", vec![column("quantity", "int")]),
+                table("", "invoice", vec![column("number", FieldType::Text)]),
+                table("items[]", "invoice_items", vec![column("quantity", FieldType::Int)]),
             ],
             vec![
                 regular("number", "", "number"),

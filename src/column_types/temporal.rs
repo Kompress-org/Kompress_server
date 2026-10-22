@@ -1,3 +1,4 @@
+use common::field_type::{FieldPrecision, FieldType};
 use jiff::{SignedDuration, Span, Timestamp, civil, tz::TimeZone};
 use jiff_sqlx::ToSqlx;
 use sqlx::postgres::{PgArguments, PgRow, types::PgInterval};
@@ -7,7 +8,6 @@ use tonic::Status;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TemporalKind {
     Instant,
-    UserDateTime,
     RawDateTime,
     Date,
     Time,
@@ -43,92 +43,14 @@ impl SqlxTemporalValue {
 }
 
 impl TemporalKind {
-    pub fn parse(field_type: &str) -> Result<Self, Status> {
-        match field_type.to_ascii_lowercase().as_str() {
-            "instant" => Ok(Self::Instant),
-            "user_datetime" => Ok(Self::UserDateTime),
-            "raw_datetime" => Ok(Self::RawDateTime),
-            "date" => Ok(Self::Date),
-            "time" => Ok(Self::Time),
-            "duration" => Ok(Self::Duration),
-            "period" => Ok(Self::Period),
-            _ => Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-70bdcc7f23c6",
-                &[("v0", format!("{}", field_type))],
-            )),
-        }
-    }
-
     pub fn source_timezone(self, user_timezone: &str) -> Option<String> {
-        matches!(self, Self::Instant | Self::UserDateTime).then(|| user_timezone.to_string())
+        matches!(self, Self::Instant).then(|| user_timezone.to_string())
     }
 }
 
 impl TemporalType {
-    pub const DEFAULT_PRECISION: u8 = 0;
-    pub const MAX_PRECISION: u8 = 6;
-
-    pub fn parse(field_type: &str) -> Result<Self, Status> {
-        let normalized = field_type.trim().to_ascii_lowercase();
-        let (kind_name, precision) =
-            if let Some((kind_name, precision_with_suffix)) = normalized.split_once('(') {
-                let precision = precision_with_suffix.strip_suffix(')').ok_or_else(|| {
-                    crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-0afca5079cde",
-                        &[("v0", format!("{}", field_type))],
-                    )
-                })?;
-                if precision.is_empty()
-                    || !precision
-                        .chars()
-                        .all(|character| character.is_ascii_digit())
-                {
-                    return Err(crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-b6239c17f11a",
-                        &[("v0", format!("{}", field_type))],
-                    ));
-                }
-                if precision.len() > 1 && precision.starts_with('0') {
-                    return Err(crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-d311bb77cf78",
-                        &[("v0", format!("{}", field_type))],
-                    ));
-                }
-                let precision = precision.parse::<u8>().map_err(|_| {
-                    crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-b6239c17f11a",
-                        &[("v0", format!("{}", field_type))],
-                    )
-                })?;
-                (kind_name, Some(precision))
-            } else {
-                (normalized.as_str(), None)
-            };
-
-        let kind = TemporalKind::parse(kind_name)?;
-        if precision.is_some() && matches!(kind, TemporalKind::Date | TemporalKind::Period) {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-2bb6553f3707",
-                &[("v0", format!("{}", kind_name))],
-            ));
-        }
-        let precision = precision.unwrap_or(Self::DEFAULT_PRECISION);
-        if precision > Self::MAX_PRECISION {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-4f9501dd38d0",
-                &[("v0", format!("{}", precision))],
-            ));
-        }
-
-        Ok(Self { kind, precision })
-    }
+    pub const DEFAULT_PRECISION: u8 = FieldPrecision::ZERO.get();
+    pub const MAX_PRECISION: u8 = FieldPrecision::MAX;
 
     pub fn kind(self) -> TemporalKind {
         self.kind
@@ -140,7 +62,7 @@ impl TemporalType {
 
     pub fn sql_type(self) -> String {
         match self.kind {
-            TemporalKind::Instant | TemporalKind::UserDateTime => {
+            TemporalKind::Instant => {
                 format!("TIMESTAMPTZ({})", self.precision)
             }
             TemporalKind::RawDateTime => format!("TIMESTAMP({})", self.precision),
@@ -149,6 +71,27 @@ impl TemporalType {
             TemporalKind::Duration => format!("INTERVAL({})", self.precision),
             TemporalKind::Period => "INTERVAL".to_string(),
         }
+    }
+}
+
+impl TryFrom<&FieldType> for TemporalType {
+    type Error = Status;
+
+    fn try_from(field_type: &FieldType) -> Result<Self, Status> {
+        let (kind, precision) = match field_type {
+            FieldType::Instant(p) => (TemporalKind::Instant, p.get()),
+            FieldType::RawDateTime(p) => (TemporalKind::RawDateTime, p.get()),
+            FieldType::Time(p) => (TemporalKind::Time, p.get()),
+            FieldType::Duration(p) => (TemporalKind::Duration, p.get()),
+            FieldType::Date => (TemporalKind::Date, 0),
+            FieldType::Period => (TemporalKind::Period, 0),
+            _ => {
+                return Err(Status::invalid_argument(format!(
+                    "Not a temporal field type: {field_type}"
+                )));
+            }
+        };
+        Ok(Self { kind, precision })
     }
 }
 
@@ -378,29 +321,6 @@ pub fn parse_for_sqlx(
                 })?;
             Ok(SqlxTemporalValue::Timestamp(zoned.timestamp().to_sqlx()))
         }
-        TemporalKind::UserDateTime => {
-            let timezone = validate_timezone(user_timezone)?;
-            let local = parse_civil_datetime(value, "User datetime")?;
-            require_configured_precision(
-                i64::from(local.subsec_nanosecond()),
-                precision,
-                "User datetime",
-            )?;
-            let zoned = timezone
-                .to_ambiguous_zoned(local)
-                .unambiguous()
-                .map_err(|error| {
-                    crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-9bd01fb46673",
-                        &[
-                            ("v0", format!("{}", user_timezone)),
-                            ("detail1", format!("{}", error)),
-                        ],
-                    )
-                })?;
-            Ok(SqlxTemporalValue::Timestamp(zoned.timestamp().to_sqlx()))
-        }
         TemporalKind::RawDateTime => {
             let datetime = parse_civil_datetime(value, "Raw datetime")?;
             require_configured_precision(
@@ -431,7 +351,7 @@ pub fn add_null_for_sqlx(
     temporal_type: TemporalType,
 ) -> Result<(), sqlx::error::BoxDynError> {
     match temporal_type.kind() {
-        TemporalKind::Instant | TemporalKind::UserDateTime => {
+        TemporalKind::Instant => {
             arguments.add(None::<jiff_sqlx::Timestamp>)
         }
         TemporalKind::RawDateTime => arguments.add(None::<jiff_sqlx::DateTime>),
@@ -489,7 +409,7 @@ pub fn read_for_sqlx(
     temporal_type: TemporalType,
 ) -> Result<Option<SqlxTemporalValue>, Status> {
     let value = match temporal_type.kind() {
-        TemporalKind::Instant | TemporalKind::UserDateTime => row
+        TemporalKind::Instant => row
             .try_get::<Option<jiff_sqlx::Timestamp>, _>(column)
             .map(|value| value.map(SqlxTemporalValue::Timestamp)),
         TemporalKind::RawDateTime => row
@@ -532,7 +452,7 @@ pub fn read_temporal_text(
         ))
     };
     match temporal_type.kind() {
-        TemporalKind::Instant | TemporalKind::UserDateTime => row
+        TemporalKind::Instant => row
             .try_get::<Option<jiff_sqlx::Timestamp>, _>(column)
             .map_err(read_error)?
             .map(|value| match instants {
@@ -578,13 +498,18 @@ pub fn read_temporal_text(
 
 #[cfg(test)]
 mod tests {
+    use common::field_type::{FieldPrecision, FieldType};
     use super::{
         SqlxTemporalValue, TemporalKind, TemporalType, format_interval_for_kind,
         format_timestamp_for_user, parse_for_sqlx,
     };
 
-    fn field_type(value: &str) -> TemporalType {
-        TemporalType::parse(value).unwrap()
+    const P2: FieldPrecision = FieldPrecision::new(2).unwrap();
+    const P3: FieldPrecision = FieldPrecision::new(3).unwrap();
+    const P6: FieldPrecision = FieldPrecision::new(6).unwrap();
+
+    fn field_type(value: FieldType) -> TemporalType {
+        TemporalType::try_from(&value).unwrap()
     }
 
     #[test]
@@ -624,7 +549,7 @@ mod tests {
         let stored = timestamp(
             parse_for_sqlx(
                 "2026-07-18 15:00:00",
-                field_type("instant"),
+                field_type(FieldType::Instant(FieldPrecision::ZERO)),
                 "Europe/Bratislava",
             )
             .unwrap(),
@@ -639,43 +564,12 @@ mod tests {
     fn instant_rejects_dst_gap_and_fold() {
         let gap = parse_for_sqlx(
             "2026-03-29 02:30:00",
-            field_type("instant"),
+            field_type(FieldType::Instant(FieldPrecision::ZERO)),
             "Europe/Bratislava",
         );
         let fold = parse_for_sqlx(
             "2026-10-25 02:30:00",
-            field_type("instant"),
-            "Europe/Bratislava",
-        );
-
-        assert!(gap.is_err());
-        assert!(fold.is_err());
-    }
-
-    #[test]
-    fn user_datetime_uses_the_profile_timezone() {
-        let stored = timestamp(
-            parse_for_sqlx(
-                "2026-07-18 15:00:00",
-                field_type("user_datetime"),
-                "Europe/Bratislava",
-            )
-            .unwrap(),
-        );
-
-        assert_eq!(stored.to_string(), "2026-07-18T13:00:00Z");
-    }
-
-    #[test]
-    fn user_datetime_rejects_dst_gap_and_fold() {
-        let gap = parse_for_sqlx(
-            "2026-03-29 02:30:00",
-            field_type("user_datetime"),
-            "Europe/Bratislava",
-        );
-        let fold = parse_for_sqlx(
-            "2026-10-25 02:30:00",
-            field_type("user_datetime"),
+            field_type(FieldType::Instant(FieldPrecision::ZERO)),
             "Europe/Bratislava",
         );
 
@@ -685,8 +579,10 @@ mod tests {
 
     #[test]
     fn duration_is_a_fixed_elapsed_interval() {
-        let stored =
-            interval(parse_for_sqlx("PT2H30M1.123456S", field_type("duration(6)"), "UTC").unwrap());
+        let stored = interval(
+            parse_for_sqlx("PT2H30M1.123456S", field_type(FieldType::Duration(P6)), "UTC")
+                .unwrap(),
+        );
 
         assert_eq!(stored.months, 0);
         assert_eq!(stored.days, 0);
@@ -695,13 +591,17 @@ mod tests {
 
     #[test]
     fn duration_rejects_calendar_units_and_unrepresentable_precision() {
-        assert!(parse_for_sqlx("P1D", field_type("duration"), "UTC").is_err());
-        assert!(parse_for_sqlx("PT0.000000001S", field_type("duration(6)"), "UTC").is_err());
+        assert!(parse_for_sqlx(
+            "P1D", field_type(FieldType::Duration(FieldPrecision::ZERO)), "UTC",
+        ).is_err());
+        assert!(parse_for_sqlx("PT0.000000001S", field_type(FieldType::Duration(P6)), "UTC").is_err());
     }
 
     #[test]
     fn period_preserves_calendar_components() {
-        let stored = interval(parse_for_sqlx("P1Y2M3W4D", field_type("period"), "UTC").unwrap());
+        let stored = interval(
+            parse_for_sqlx("P1Y2M3W4D", field_type(FieldType::Period), "UTC").unwrap(),
+        );
 
         assert_eq!(stored.months, 14);
         assert_eq!(stored.days, 25);
@@ -710,7 +610,7 @@ mod tests {
 
     #[test]
     fn period_rejects_elapsed_time_components() {
-        assert!(parse_for_sqlx("P1DT1H", field_type("period"), "UTC").is_err());
+        assert!(parse_for_sqlx("P1DT1H", field_type(FieldType::Period), "UTC").is_err());
     }
 
     #[test]
@@ -718,29 +618,30 @@ mod tests {
         assert!(
             parse_for_sqlx(
                 "2026-07-18 13:00:00.000000001",
-                field_type("instant(6)"),
+                field_type(FieldType::Instant(P6)),
                 "UTC",
             )
             .is_err()
         );
-        assert!(parse_for_sqlx("13:00:00.000000001", field_type("time(6)"), "UTC").is_err());
+        assert!(parse_for_sqlx("13:00:00.000000001", field_type(FieldType::Time(P6)), "UTC").is_err());
     }
 
     #[test]
     fn temporal_precision_defaults_to_whole_seconds() {
-        assert!(parse_for_sqlx("2026-07-18 13:00:00", field_type("instant"), "UTC",).is_ok());
-        assert!(parse_for_sqlx("2026-07-18 13:00:00.001", field_type("instant"), "UTC",).is_err());
+        let instant = field_type(FieldType::Instant(FieldPrecision::ZERO));
+        assert!(parse_for_sqlx("2026-07-18 13:00:00", instant, "UTC").is_ok());
+        assert!(parse_for_sqlx("2026-07-18 13:00:00.001", instant, "UTC").is_err());
     }
 
     #[test]
     fn declared_precision_controls_fractional_seconds() {
         assert!(
-            parse_for_sqlx("2026-07-18 13:00:00.123", field_type("instant(3)"), "UTC",).is_ok()
+            parse_for_sqlx("2026-07-18 13:00:00.123", field_type(FieldType::Instant(P3)), "UTC",).is_ok()
         );
         assert!(
             parse_for_sqlx(
                 "2026-07-18 13:00:00.123456",
-                field_type("instant(3)"),
+                field_type(FieldType::Instant(P3)),
                 "UTC",
             )
             .is_err()
@@ -748,7 +649,7 @@ mod tests {
         assert!(
             parse_for_sqlx(
                 "2026-07-18 13:00:00.123456",
-                field_type("instant(6)"),
+                field_type(FieldType::Instant(P6)),
                 "UTC",
             )
             .is_ok()
@@ -757,21 +658,21 @@ mod tests {
 
     #[test]
     fn temporal_precision_drives_postgres_types() {
-        assert_eq!(field_type("instant").sql_type(), "TIMESTAMPTZ(0)");
-        assert_eq!(field_type("user_datetime(3)").sql_type(), "TIMESTAMPTZ(3)");
-        assert_eq!(field_type("raw_datetime(6)").sql_type(), "TIMESTAMP(6)");
-        assert_eq!(field_type("time(2)").sql_type(), "TIME(2)");
-        assert_eq!(field_type("duration(6)").sql_type(), "INTERVAL(6)");
-        assert_eq!(field_type("date").sql_type(), "DATE");
-        assert_eq!(field_type("period").sql_type(), "INTERVAL");
+        assert_eq!(field_type(FieldType::Instant(FieldPrecision::ZERO)).sql_type(), "TIMESTAMPTZ(0)");
+        assert_eq!(field_type(FieldType::Instant(P3)).sql_type(), "TIMESTAMPTZ(3)");
+        assert_eq!(field_type(FieldType::RawDateTime(P6)).sql_type(), "TIMESTAMP(6)");
+        assert_eq!(field_type(FieldType::Time(P2)).sql_type(), "TIME(2)");
+        assert_eq!(field_type(FieldType::Duration(P6)).sql_type(), "INTERVAL(6)");
+        assert_eq!(field_type(FieldType::Date).sql_type(), "DATE");
+        assert_eq!(field_type(FieldType::Period).sql_type(), "INTERVAL");
     }
 
     #[test]
     fn nanosecond_and_non_fractional_precision_are_rejected() {
-        assert!(TemporalType::parse("instant(7)").is_err());
-        assert!(TemporalType::parse("instant(9)").is_err());
-        assert!(TemporalType::parse("date(0)").is_err());
-        assert!(TemporalType::parse("period(0)").is_err());
+        assert!(FieldType::parse("instant(7)").is_err());
+        assert!(FieldType::parse("instant(9)").is_err());
+        assert!(FieldType::parse("date(0)").is_err());
+        assert!(FieldType::parse("period(0)").is_err());
     }
 
     #[test]
@@ -779,7 +680,7 @@ mod tests {
         assert!(
             parse_for_sqlx(
                 "2026-07-18T13:00:00+02:00",
-                field_type("instant"),
+                field_type(FieldType::Instant(FieldPrecision::ZERO)),
                 "Europe/Bratislava",
             )
             .is_err()
@@ -787,7 +688,7 @@ mod tests {
         assert!(
             parse_for_sqlx(
                 "2026-07-18T13:00:00+02:00",
-                field_type("user_datetime"),
+                field_type(FieldType::Instant(FieldPrecision::ZERO)),
                 "Europe/Bratislava",
             )
             .is_err()
@@ -795,21 +696,17 @@ mod tests {
         assert!(
             parse_for_sqlx(
                 "2026-07-18T13:00:00+02:00",
-                field_type("raw_datetime"),
+                field_type(FieldType::RawDateTime(FieldPrecision::ZERO)),
                 "UTC",
             )
             .is_err()
         );
-        assert!(parse_for_sqlx("2026-07-18T13:00:00", field_type("date"), "UTC").is_err());
-        assert!(parse_for_sqlx("2026-07-18T13:00:00", field_type("time"), "UTC").is_err());
+        assert!(parse_for_sqlx("2026-07-18T13:00:00", field_type(FieldType::Date), "UTC").is_err());
+        assert!(parse_for_sqlx("2026-07-18T13:00:00", field_type(FieldType::Time(FieldPrecision::ZERO)), "UTC").is_err());
     }
 
     #[test]
     fn timezone_resolved_types_record_the_source_timezone() {
-        assert_eq!(
-            TemporalKind::UserDateTime.source_timezone("Europe/Bratislava"),
-            Some("Europe/Bratislava".to_string())
-        );
         assert_eq!(
             TemporalKind::Instant.source_timezone("Europe/Bratislava"),
             Some("Europe/Bratislava".to_string())

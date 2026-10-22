@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use super::{
     ReportingServiceImpl,
     authorization::Actor,
@@ -116,7 +117,7 @@ fn validate_view_date(
         .ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-34b08a15108a")
         })?;
-    if !column.field_type.eq_ignore_ascii_case("date") {
+    if column.field_type != FieldType::Date {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-73ccd58fcdd7",
@@ -870,7 +871,7 @@ mod tests {
             columns: vec![AnalyticsColumnMetadata {
                 physical_name: "1".into(),
                 display_name: "Issued".into(),
-                field_type: "DATE".into(),
+                field_type: FieldType::Date,
                 rounding: common::money::MoneyRounding::None,
                 currency: None,
                 option_aliases: HashMap::new(),

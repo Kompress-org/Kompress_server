@@ -1,7 +1,8 @@
 //! What the XML module does, independent of transport. Other modules (the
 //! document exchange) call these directly.
 
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::field_type::FieldType;
+use crate::table_definition::models::{ColumnDeclaration, TableDefinitionRequest};
 use common::proto::komp_ac::xml as api;
 use sqlx::{PgConnection, Postgres, Transaction};
 use tokio::sync::mpsc;
@@ -527,21 +528,16 @@ pub(crate) async fn create_planned_tables(
         let mut columns = table
             .columns
             .iter()
-            .map(|name| ColumnDefinition {
-                name: name.clone(),
-                field_type: "text".into(),
-                ..Default::default()
-            })
+            .map(|name| ColumnDeclaration::new(name.clone(), FieldType::Text))
             .collect::<Vec<_>>();
         if let (Some(parent), Some(link)) = (table.parent, &table.link_column) {
-            columns.push(ColumnDefinition {
-                name: link.clone(),
-                field_type: format!("link({})", inferred.tables[parent].name),
-                ..Default::default()
-            });
+            columns.push(ColumnDeclaration::new(
+                link.clone(),
+                FieldType::Link(inferred.tables[parent].name.clone()),
+            ));
         }
         let prepared = prepare_table_definition(
-            PostTableDefinitionRequest {
+            TableDefinitionRequest {
                 profile_name: profile.to_string(),
                 table_name: table.name.clone(),
                 columns,

@@ -1,10 +1,8 @@
+use common::field_type::{AccountingField, FieldType};
 use prost_types::{Value, value::Kind};
 use std::collections::HashMap;
 use tonic::Status;
 
-use crate::modules::accounting::schema::{
-    ACCOUNT_BALANCE_SIDE_FIELD_TYPE, ACCOUNT_GROUP_FIELD_TYPE, ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
-};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AccountBalanceSide {
@@ -40,7 +38,7 @@ pub const ACCOUNT_BALANCE_SIDES: [&str; 3] = [
 
 pub(crate) fn apply_account_balance_side_defaults(
     data: &mut HashMap<String, Value>,
-    logical_types: &HashMap<String, String>,
+    logical_types: &HashMap<String, FieldType>,
 ) {
     let deleted = data
         .get("deleted")
@@ -51,7 +49,7 @@ pub(crate) fn apply_account_balance_side_defaults(
     }
 
     for (column_name, field_type) in logical_types {
-        if !field_type.eq_ignore_ascii_case(ACCOUNT_BALANCE_SIDE_FIELD_TYPE) {
+        if *field_type != FieldType::Accounting(AccountingField::BalanceSide) {
             continue;
         }
         let missing_or_empty =
@@ -113,14 +111,14 @@ pub const STATEMENT_CLASSES: [&str; 4] = [
 /// and therefore use closed vocabularies.
 pub fn validate_account_group_values(
     data: &mut HashMap<String, Value>,
-    logical_types: &HashMap<String, String>,
+    logical_types: &HashMap<String, FieldType>,
 ) -> Result<(), Status> {
     for (column_name, field_type) in logical_types {
-        if field_type.eq_ignore_ascii_case(ACCOUNT_GROUP_FIELD_TYPE) {
+        if *field_type == FieldType::Accounting(AccountingField::AccountGroup) {
             normalize_group(column_name, data)?;
-        } else if field_type.eq_ignore_ascii_case(ACCOUNT_BALANCE_SIDE_FIELD_TYPE) {
+        } else if *field_type == FieldType::Accounting(AccountingField::BalanceSide) {
             normalize_side(column_name, data)?;
-        } else if field_type.eq_ignore_ascii_case(ACCOUNT_STATEMENT_CLASS_FIELD_TYPE) {
+        } else if *field_type == FieldType::Accounting(AccountingField::StatementClass) {
             normalize_statement_class(column_name, data)?;
         }
     }
@@ -239,7 +237,7 @@ mod tests {
             "group".to_string(),
             value("  Obe\u{017e}n\u{00fd} majetok  "),
         )]);
-        let types = HashMap::from([("group".to_string(), ACCOUNT_GROUP_FIELD_TYPE.to_string())]);
+        let types = HashMap::from([("group".to_string(), FieldType::Accounting(AccountingField::AccountGroup))]);
 
         validate_account_group_values(&mut data, &types).unwrap();
 
@@ -256,7 +254,7 @@ mod tests {
         let mut data = HashMap::from([("side".to_string(), value(" CREDIT "))]);
         let types = HashMap::from([(
             "side".to_string(),
-            ACCOUNT_BALANCE_SIDE_FIELD_TYPE.to_string(),
+            FieldType::Accounting(AccountingField::BalanceSide),
         )]);
 
         validate_account_group_values(&mut data, &types).unwrap();
@@ -272,7 +270,7 @@ mod tests {
         let mut data = HashMap::from([("side".to_string(), value("asset"))]);
         let types = HashMap::from([(
             "side".to_string(),
-            ACCOUNT_BALANCE_SIDE_FIELD_TYPE.to_string(),
+            FieldType::Accounting(AccountingField::BalanceSide),
         )]);
 
         let error = validate_account_group_values(&mut data, &types).unwrap_err();
@@ -289,15 +287,15 @@ mod tests {
         let types = HashMap::from([
             (
                 "missing".to_string(),
-                ACCOUNT_BALANCE_SIDE_FIELD_TYPE.to_string(),
+                FieldType::Accounting(AccountingField::BalanceSide),
             ),
             (
                 "empty".to_string(),
-                ACCOUNT_BALANCE_SIDE_FIELD_TYPE.to_string(),
+                FieldType::Accounting(AccountingField::BalanceSide),
             ),
             (
                 "null".to_string(),
-                ACCOUNT_BALANCE_SIDE_FIELD_TYPE.to_string(),
+                FieldType::Accounting(AccountingField::BalanceSide),
             ),
         ]);
 
@@ -316,7 +314,7 @@ mod tests {
         let mut supplied = HashMap::from([("side".to_string(), value("invalid"))]);
         let types = HashMap::from([(
             "side".to_string(),
-            ACCOUNT_BALANCE_SIDE_FIELD_TYPE.to_string(),
+            FieldType::Accounting(AccountingField::BalanceSide),
         )]);
 
         apply_account_balance_side_defaults(&mut supplied, &types);
@@ -340,7 +338,7 @@ mod tests {
         let mut data = HashMap::from([("class".to_string(), value(" v "))]);
         let types = HashMap::from([(
             "class".to_string(),
-            ACCOUNT_STATEMENT_CLASS_FIELD_TYPE.to_string(),
+            FieldType::Accounting(AccountingField::StatementClass),
         )]);
 
         validate_account_group_values(&mut data, &types).unwrap();
@@ -353,7 +351,7 @@ mod tests {
         let mut data = HashMap::from([("class".to_string(), value("X"))]);
         let types = HashMap::from([(
             "class".to_string(),
-            ACCOUNT_STATEMENT_CLASS_FIELD_TYPE.to_string(),
+            FieldType::Accounting(AccountingField::StatementClass),
         )]);
 
         let error = validate_account_group_values(&mut data, &types).unwrap_err();
@@ -369,14 +367,14 @@ mod tests {
             ("class".to_string(), value(" \t")),
         ]);
         let types = HashMap::from([
-            ("group".to_string(), ACCOUNT_GROUP_FIELD_TYPE.to_string()),
+            ("group".to_string(), FieldType::Accounting(AccountingField::AccountGroup)),
             (
                 "side".to_string(),
-                ACCOUNT_BALANCE_SIDE_FIELD_TYPE.to_string(),
+                FieldType::Accounting(AccountingField::BalanceSide),
             ),
             (
                 "class".to_string(),
-                ACCOUNT_STATEMENT_CLASS_FIELD_TYPE.to_string(),
+                FieldType::Accounting(AccountingField::StatementClass),
             ),
         ]);
 

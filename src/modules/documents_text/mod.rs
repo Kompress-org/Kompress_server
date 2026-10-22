@@ -76,7 +76,7 @@ impl Capability for TextCapability {
     }
     fn validate_public_definition(
         &self,
-        request: &common::proto::komp_ac::table_definition::PostTableDefinitionRequest,
+        request: &crate::table_definition::models::TableDefinitionRequest,
     ) -> Result<(), Status> {
         lifecycle::validate_table_name(&request.table_name)
     }

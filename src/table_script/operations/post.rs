@@ -1,6 +1,5 @@
 // src/table_script/operations/post.rs
 
-use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_script::{PostTableScriptRequest, TableScriptResponse};
 use sqlx::{Error as SqlxError, PgPool, Row};
 use steel::parser::parser::Parser as SteelParser;
@@ -108,8 +107,7 @@ pub(crate) async fn store_table_script(
         table_def.columns.clone(),
     )
     .await?;
-    let stored_columns = serde_json::from_value::<Vec<ColumnDefinition>>(physical_columns.clone())
-        .map_err(crate::error::internal)?;
+    let stored_columns = &physical_columns;
     let expressions = SteelParser::parse(&request.script).map_err(|error| {
         crate::i18n::status_args(
             tonic::Code::InvalidArgument,
@@ -129,7 +127,7 @@ pub(crate) async fn store_table_script(
     )
     .map_err(Status::invalid_argument)?;
     let target_column = stored_columns
-        .into_iter()
+        .iter()
         .find(|column| column.name == request.target_column)
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-5542691eaa4c"))?;
     if crate::table_definition::models::column_semantics(&target_column.field_type, None).read_only
@@ -140,7 +138,7 @@ pub(crate) async fn store_table_script(
             &[("v0", format!("{}", request.target_column))],
         ));
     }
-    let target_currency = (!target_column.currency.is_empty()).then_some(target_column.currency);
+    let target_currency = (!target_column.currency.is_empty()).then_some(target_column.currency.clone());
 
     let target_physical_column = request.target_column.clone();
 
@@ -266,6 +264,7 @@ pub(crate) async fn store_table_script(
             "SELECT id, script, target_column_type, description FROM table_scripts WHERE table_definitions_id = $1 AND target_column = $2",
         ).bind(table_def.id).bind(&stored_target_column).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
         if let Some((id, script, kind, description)) = existing {
+            let kind = crate::table_definition::models::parse_field_type(&kind)?;
             if script != stored_script || kind != column_type || description != request.description
             {
                 return Err(crate::i18n::status(
@@ -296,7 +295,7 @@ pub(crate) async fn store_table_script(
     .bind(request.table_definition_id)
     .bind(&table_def.table_name)
     .bind(&stored_target_column)
-    .bind(&column_type)
+    .bind(column_type.to_string())
     .bind(&stored_script)
     .bind(&request.description)
     .bind(table_def.schema_id)

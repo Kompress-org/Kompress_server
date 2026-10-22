@@ -8,9 +8,10 @@ use common::proto::komp_ac::table_definition::{
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
-use crate::table_definition::models::{link_target, map_field_type};
+use common::field_type::FieldType;
+use crate::table_definition::models::{ColumnDeclaration, TableDefinitionRequest, field_type_sql};
 
-use super::add_table_columns::{execute_add_columns, prepare_add_columns};
+use super::add_table_columns::{execute_add_columns, prepare_typed_add_columns};
 use super::post_table_definition::{execute_table_definition, prepare_table_definition};
 
 #[derive(Clone)]
@@ -19,7 +20,7 @@ struct ResolvedProjection {
     source_table_id: i64,
     source_column_id: i64,
     source_physical_name: String,
-    column: ColumnDefinition,
+    column: ColumnDeclaration,
 }
 
 #[derive(Clone)]
@@ -101,6 +102,8 @@ pub(crate) async fn post_table_definition(
         .columns
         .extract_if(.., |column| has_linked_value(column))
         .collect::<Vec<_>>();
+    let mut definition = TableDefinitionRequest::try_from(definition)?;
+    crate::capabilities::registry().validate_public_definition(&definition)?;
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
@@ -179,6 +182,15 @@ pub(crate) async fn execute_add_table_columns_with_projections(
         .columns
         .extract_if(.., |column| has_linked_value(column))
         .collect::<Vec<_>>();
+    let mut request = TableDefinitionRequest {
+        columns: request.columns.into_iter().map(ColumnDeclaration::from_request)
+            .collect::<Result<_, _>>()?,
+        profile_name: request.profile_name,
+        table_name: request.table_name,
+        indexes: request.indexes,
+        generated_aliases: request.generated_aliases,
+        ..Default::default()
+    };
     let source = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut **tx,
         &request.profile_name,
@@ -192,7 +204,7 @@ pub(crate) async fn execute_add_table_columns_with_projections(
             if request.columns.iter().any(|column| {
                 canonical_alias(&column.name) == canonical_alias(&projection.link_column)
             }) {
-                let definition = PostTableDefinitionRequest {
+                let definition = TableDefinitionRequest {
                     profile_name: request.profile_name.clone(),
                     columns: request.columns.clone(),
                     global: source.is_global,
@@ -205,7 +217,7 @@ pub(crate) async fn execute_add_table_columns_with_projections(
         request.columns.push(item.column.clone());
         resolved.push(item);
     }
-    let prepared = prepare_add_columns(request)?;
+    let prepared = prepare_typed_add_columns(request)?;
     let response = execute_add_columns(tx, prepared).await?;
     for projection in &resolved {
         for member in register_projection(tx, source.table_definition_id, projection).await? {
@@ -224,7 +236,7 @@ pub(crate) async fn execute_add_table_columns_with_projections(
 
 async fn resolve_for_new_table(
     tx: &mut Transaction<'_, Postgres>,
-    request: &common::proto::komp_ac::table_definition::PostTableDefinitionRequest,
+    request: &TableDefinitionRequest,
     projection: ProjectionDefinition,
 ) -> Result<ResolvedProjection, Status> {
     let mut projection = projection;
@@ -244,7 +256,7 @@ async fn resolve_for_new_table(
             )
         })?;
     projection.link_column = link.name.clone();
-    let target = link_target(&link.field_type).ok_or_else(|| {
+    let target = link.field_type.link_target().ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-182d7b9f95ef",
@@ -399,7 +411,8 @@ async fn resolve_source_column(
             ],
         )
     })?;
-    let field_type: String = row.try_get("field_type").map_err(row_error)?;
+    let field_type = crate::table_definition::models::read_field_type(&row, "field_type")
+        .map_err(row_error)?;
     if !is_projection_source_type(&field_type) {
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
@@ -410,7 +423,8 @@ async fn resolve_source_column(
             ],
         ));
     }
-    map_field_type(&field_type)?;
+    field_type_sql(&field_type)
+        .ok_or_else(|| crate::error::internal("Projection source has no storage type"))?;
     let rounding =
         crate::column_types::money::read_rounding(&row, "rounding").map_err(row_error)?;
     let currency: Option<String> = row.try_get("currency").map_err(row_error)?;
@@ -419,7 +433,7 @@ async fn resolve_source_column(
         source_table_id: target_table_id,
         source_column_id: row.try_get("id").map_err(row_error)?,
         source_physical_name: row.try_get("physical_name").map_err(row_error)?,
-        column: ColumnDefinition {
+        column: ColumnDeclaration {
             name: projection.name.clone(),
             field_type,
             // FROM is a value snapshot, not a currency conversion. MONEY
@@ -463,16 +477,16 @@ async fn resolve_stored_display_name(
         .find(|display_name| canonical_alias(display_name) == canonical))
 }
 
-fn is_projection_source_type(field_type: &str) -> bool {
+fn is_projection_source_type(field_type: &FieldType) -> bool {
     crate::column_types::registry::column_type_catalog()
         .iter()
         .find(|spec| spec.describes(field_type))
         .is_some_and(|spec| {
             spec.projection_atomic
-                || spec.spelling == crate::column_types::registry::TypeSpelling::Link
-                || matches!(spec.name, "phone" | "iban")
-                || crate::table_definition::models::is_generated_phone_field_type(spec.name)
-                || crate::table_definition::models::is_generated_iban_field_type(spec.name)
+                || spec.takes_table()
+                || matches!(spec.kind, FieldType::Phone | FieldType::Iban)
+                || spec.kind.is_generated_phone()
+                || spec.kind.is_generated_iban()
         })
 }
 
@@ -512,7 +526,7 @@ async fn register_projection(
         member.source_column_id = companion.try_get("id").map_err(row_error)?;
         member.source_physical_name = companion.try_get("physical_name").map_err(row_error)?;
         member.column.name = member.definition.name.clone();
-        member.column.field_type = companion.try_get("field_type").map_err(row_error)?;
+        member.column.field_type = crate::table_definition::models::read_field_type(&companion, "field_type").map_err(row_error)?;
         member.column.required = false;
         members.push(member);
     }
@@ -679,7 +693,7 @@ async fn backfill_projection(
             crate::error::internal(format!("Failed to backfill link projection: {error}"))
         })?;
     if projection.column.required {
-        let empty_text = if map_field_type(&projection.column.field_type)? == "TEXT" {
+        let empty_text = if field_type_sql(&projection.column.field_type).as_deref() == Some("TEXT") {
             format!(" OR {} = ''", quote(&output))
         } else {
             String::new()
@@ -717,6 +731,7 @@ fn row_error(error: sqlx::Error) -> Status {
 mod tests {
     use super::{is_projection_source_type, order_projections, projection_from_column};
     use common::proto::komp_ac::table_definition::{ColumnDefinition, LinkedValueDefinition};
+    use common::field_type::FieldType;
 
     #[test]
     fn linked_value_keeps_dotted_column_names_separate() {
@@ -843,13 +858,13 @@ mod tests {
             "iban_country",
         ] {
             assert!(
-                is_projection_source_type(field_type),
+                is_projection_source_type(&FieldType::parse(field_type).unwrap()),
                 "{field_type} should be projectable"
             );
         }
         for field_type in ["accounting", "accounting_transfer", "unknown_future_type"] {
             assert!(
-                !is_projection_source_type(field_type),
+                !FieldType::parse(field_type).is_ok_and(|kind| is_projection_source_type(&kind)),
                 "{field_type} should not be projectable"
             );
         }

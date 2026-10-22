@@ -15,7 +15,8 @@
 //! - The server must reject malformed configs early, rather than storing
 //!   ambiguous shapes and forcing clients to guess.
 
-use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::field_type::FieldType;
+use crate::table_definition::models::ColumnDeclaration;
 use common::proto::komp_ac::table_validation as pb;
 use common::proto::komp_ac::table_validation::{
     CharacterConstraintKind, CountMode, FieldValidation, MaskStorageMode, PatternPositionKind,
@@ -93,7 +94,7 @@ pub fn apply_field_validation_patch(
 /// Builds the validation contract intrinsic to a logical column type.
 pub fn default_field_validation(
     data_key: String,
-    field_type: &str,
+    field_type: &FieldType,
     required: bool,
 ) -> FieldValidation {
     let mut validation = empty_field_validation(data_key);
@@ -905,7 +906,7 @@ async fn load_table_column_names(
     .map_err(|e| crate::error::internal(format!("Failed to load table definition: {}", e)))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-93b52574669c"))?;
 
-    let columns: Vec<ColumnDefinition> = serde_json::from_value(table_def.columns)
+    let columns: Vec<ColumnDeclaration> = serde_json::from_value(table_def.columns)
         .map_err(|e| crate::error::internal(format!("Failed to parse table columns: {}", e)))?;
 
     Ok(columns.into_iter().map(|column| column.name).collect())
@@ -913,13 +914,14 @@ async fn load_table_column_names(
 
 #[cfg(test)]
 mod tests {
+    use common::field_type::FieldType;
     use super::{apply_field_validation_patch, default_field_validation, empty_field_validation};
 
     #[test]
     fn account_balance_side_gets_its_intrinsic_options() {
         let validation = default_field_validation(
             "side".to_string(),
-            crate::modules::accounting::schema::ACCOUNT_BALANCE_SIDE_FIELD_TYPE,
+            &FieldType::Accounting(common::field_type::AccountingField::BalanceSide),
             true,
         );
         let allowed = validation.allowed_values.unwrap();
@@ -934,7 +936,7 @@ mod tests {
     fn statement_class_gets_its_intrinsic_options() {
         let validation = default_field_validation(
             "class".to_string(),
-            crate::modules::accounting::schema::ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
+            &FieldType::Accounting(common::field_type::AccountingField::StatementClass),
             false,
         );
         let allowed = validation.allowed_values.unwrap();

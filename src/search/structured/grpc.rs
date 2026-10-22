@@ -7,7 +7,7 @@ use crate::catalog::shared::column_mapping::{
 use crate::catalog::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::column_types::column_text::{column_text, reads_natively};
 use crate::column_types::temporal::InstantText;
-use crate::table_definition::models::map_field_type;
+use crate::table_definition::models::field_type_sql;
 use common::alias::canonical_alias;
 use common::proto::komp_ac::search2::{
     ColumnFilter, FilterType, Search2Request, Search2Response, search2_response::Hit,
@@ -171,9 +171,11 @@ async fn build_search_query(
     let column_sql_types = column_mappings
         .iter()
         .map(|mapping| {
-            map_field_type(&mapping.field_type)
+            field_type_sql(&mapping.field_type)
                 .map(|sql_type| (mapping.physical_name.clone(), sql_type))
-                .map_err(|error| error.to_string())
+                .ok_or_else(|| {
+                    format!("Compound column type '{}' has no SQL type", mapping.field_type)
+                })
         })
         .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
     let option_aliases =
@@ -498,7 +500,7 @@ async fn execute_query(
                                 &row,
                                 format!("__typed_{}", index).as_str(),
                                 &mapping.physical_name,
-                                Some(mapping.field_type.as_str()),
+                                Some(&mapping.field_type),
                                 mapping.currency.as_deref(),
                                 InstantText::Canonical,
                             )?),

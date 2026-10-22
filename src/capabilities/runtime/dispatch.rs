@@ -1,12 +1,14 @@
+use common::field_type::FieldType;
 use std::collections::HashSet;
 
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tonic::Status;
 
 use super::*;
 use crate::column_types::registry::ColumnTypeSpec;
-use crate::table_definition::models::{ColumnSemantics, ExpandedColumn};
+use crate::table_definition::models::{
+    ColumnSemantics, ColumnDeclaration, ExpandedColumn, TableDefinitionRequest,
+};
 
 use crate::modules::accounting::capability::AccountingCapability;
 use crate::modules::bank_reconciliation::BankReconciliationCapability;
@@ -891,7 +893,7 @@ impl Module {
         }
     }
 
-    pub(crate) fn storage_type(&self, field_type: &str) -> Option<&'static str> {
+    pub(crate) fn storage_type(&self, field_type: &FieldType) -> Option<&'static str> {
         match self {
             Self::Accounting(module) => Capability::storage_type(module, field_type),
             Self::ExchangeRates(module) => Capability::storage_type(module, field_type),
@@ -912,7 +914,7 @@ impl Module {
         }
     }
 
-    pub(crate) fn validation_type(&self, field_type: &str) -> Option<&'static str> {
+    pub(crate) fn validation_type(&self, field_type: &FieldType) -> Option<&'static str> {
         match self {
             Self::Accounting(module) => Capability::validation_type(module, field_type),
             Self::ExchangeRates(module) => Capability::validation_type(module, field_type),
@@ -933,7 +935,7 @@ impl Module {
         }
     }
 
-    pub(crate) fn intrinsic_options(&self, field_type: &str) -> Option<IntrinsicOptions> {
+    pub(crate) fn intrinsic_options(&self, field_type: &FieldType) -> Option<IntrinsicOptions> {
         match self {
             Self::Accounting(module) => Capability::intrinsic_options(module, field_type),
             Self::ExchangeRates(module) => Capability::intrinsic_options(module, field_type),
@@ -956,49 +958,7 @@ impl Module {
         }
     }
 
-    pub(crate) fn decimal_type(&self, field_type: &str) -> bool {
-        match self {
-            Self::Accounting(module) => Capability::decimal_type(module, field_type),
-            Self::ExchangeRates(module) => Capability::decimal_type(module, field_type),
-            Self::DocumentsTypst(module) => Capability::decimal_type(module, field_type),
-            Self::DocumentsText(module) => Capability::decimal_type(module, field_type),
-            Self::FinancialReports(module) => Capability::decimal_type(module, field_type),
-            Self::PostingTemplates(module) => Capability::decimal_type(module, field_type),
-            Self::LegalArchive(module) => Capability::decimal_type(module, field_type),
-            Self::Xml(module) => Capability::decimal_type(module, field_type),
-            Self::Einvoicing(module) => Capability::decimal_type(module, field_type),
-            Self::Eshop(module) => Capability::decimal_type(module, field_type),
-            Self::BankReconciliation(module) => Capability::decimal_type(module, field_type),
-            Self::SingleEntryAccounting(module) => Capability::decimal_type(module, field_type),
-            Self::Sales(module) => Capability::decimal_type(module, field_type),
-            Self::Companies(module) => Capability::decimal_type(module, field_type),
-            Self::InventoryValuation(module) => Capability::decimal_type(module, field_type),
-            Self::Pricing(module) => Capability::decimal_type(module, field_type),
-        }
-    }
-
-    pub(crate) fn column_semantics(&self, field_type: &str) -> Option<ColumnSemantics> {
-        match self {
-            Self::Accounting(module) => Capability::column_semantics(module, field_type),
-            Self::ExchangeRates(module) => Capability::column_semantics(module, field_type),
-            Self::DocumentsTypst(module) => Capability::column_semantics(module, field_type),
-            Self::DocumentsText(module) => Capability::column_semantics(module, field_type),
-            Self::FinancialReports(module) => Capability::column_semantics(module, field_type),
-            Self::PostingTemplates(module) => Capability::column_semantics(module, field_type),
-            Self::LegalArchive(module) => Capability::column_semantics(module, field_type),
-            Self::Xml(module) => Capability::column_semantics(module, field_type),
-            Self::Einvoicing(module) => Capability::column_semantics(module, field_type),
-            Self::Eshop(module) => Capability::column_semantics(module, field_type),
-            Self::BankReconciliation(module) => Capability::column_semantics(module, field_type),
-            Self::SingleEntryAccounting(module) => Capability::column_semantics(module, field_type),
-            Self::Sales(module) => Capability::column_semantics(module, field_type),
-            Self::Companies(module) => Capability::column_semantics(module, field_type),
-            Self::InventoryValuation(module) => Capability::column_semantics(module, field_type),
-            Self::Pricing(module) => Capability::column_semantics(module, field_type),
-        }
-    }
-
-    pub(crate) fn validate_declarations(&self, columns: &[ColumnDefinition]) -> Result<(), Status> {
+    pub(crate) fn validate_declarations(&self, columns: &[ColumnDeclaration]) -> Result<(), Status> {
         match self {
             Self::Accounting(module) => Capability::validate_declarations(module, columns),
             Self::ExchangeRates(module) => Capability::validate_declarations(module, columns),
@@ -1023,7 +983,7 @@ impl Module {
 
     pub(crate) fn expand_column(
         &self,
-        column: &ColumnDefinition,
+        column: &ColumnDeclaration,
         context: &mut ExpansionContext<'_>,
     ) -> Result<Option<Vec<ExpandedColumn>>, Status> {
         match self {
@@ -1351,7 +1311,7 @@ impl Module {
         }
     }
 
-    pub(crate) fn uses_definition(&self, request: &PostTableDefinitionRequest) -> bool {
+    pub(crate) fn uses_definition(&self, request: &TableDefinitionRequest) -> bool {
         match self {
             Self::Accounting(module) => module.uses_definition(request),
             Self::ExchangeRates(module) => module.uses_definition(request),
@@ -1374,7 +1334,7 @@ impl Module {
 
     pub(crate) fn prepare_definition(
         &self,
-        request: &mut PostTableDefinitionRequest,
+        request: &mut TableDefinitionRequest,
         global: bool,
     ) -> Result<ModuleDefinition, Status> {
         match self {
@@ -1425,7 +1385,7 @@ impl Module {
 
     pub(crate) fn validate_public_definition(
         &self,
-        request: &PostTableDefinitionRequest,
+        request: &TableDefinitionRequest,
     ) -> Result<(), Status> {
         match self {
             Self::Accounting(module) => Capability::validate_public_definition(module, request),

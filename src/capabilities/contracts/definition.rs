@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use std::collections::HashSet;
 
 use crate::table_definition::models::GeneratedAliases;
@@ -31,7 +32,7 @@ pub(crate) struct DefinitionContext<'a> {
 pub(crate) struct IndexColumn<'a> {
     pub display_name: &'a str,
     pub physical_name: &'a str,
-    pub field_type: &'a str,
+    pub field_type: &'a FieldType,
 }
 
 pub(crate) struct IndexContext<'a> {
@@ -119,7 +120,7 @@ pub(crate) struct ColumnPresentationContext<'a> {
     pub table_name: &'a str,
     pub physical_name: &'a str,
     pub public_name: &'a str,
-    pub logical_type: Option<&'a str>,
+    pub logical_type: Option<&'a FieldType>,
 }
 
 pub(crate) struct SystemTablePolicy {
@@ -130,8 +131,8 @@ pub(crate) struct SystemTablePolicy {
     pub delete_error: Option<&'static str>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct ColumnRole {
     pub role: super::ModuleColumnRole,
-    pub field_type: &'static str,
+    pub field_type: FieldType,
 }

@@ -1,4 +1,5 @@
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use crate::table_definition::models::{ColumnDeclaration, TableDefinitionRequest};
+use common::field_type::{AccountingField, FieldType};
 use tonic::Code;
 
 use super::{CapabilityRegistry, registry};
@@ -52,7 +53,9 @@ fn accounting_engines_are_individually_selectable_and_mutually_exclusive() {
     let single = installed
         .selected(&["single_entry_accounting".into()])
         .unwrap();
-    assert!(single.validate_field_types(["account"]).is_err());
+    assert!(
+        single.validate_field_types([&FieldType::Accounting(AccountingField::Account)]).is_err()
+    );
     assert!(
         single
             .system_table_policy("single_entry_postings")
@@ -99,12 +102,12 @@ fn inventory_book_access_uses_the_selected_accounting_provider() {
     assert!(
         !inventory
             .column_types()
-            .any(|column| column.name == "inventory_account_ref")
+            .any(|column| column.kind == FieldType::Accounting(AccountingField::InventoryAccountRef))
     );
     assert!(
         selected
             .column_types()
-            .any(|column| column.name == "inventory_account_ref")
+            .any(|column| column.kind == FieldType::Accounting(AccountingField::InventoryAccountRef))
     );
 }
 
@@ -166,7 +169,7 @@ fn owned_blueprints_preserve_module_dispatch_after_registry_is_dropped() {
 fn duplicate_registration_is_rejected_before_hooks_execute() {
     let installed = registry();
     let duplicate = CapabilityRegistry::new(vec![installed.entries[0], installed.entries[0]]);
-    let mut request = PostTableDefinitionRequest::default();
+    let mut request = TableDefinitionRequest::default();
     assert_eq!(
         duplicate
             .prepare_definition(&mut request, false)
@@ -175,17 +178,17 @@ fn duplicate_registration_is_rejected_before_hooks_execute() {
             .code(),
         Code::FailedPrecondition
     );
-    assert_eq!(request, PostTableDefinitionRequest::default());
+    assert_eq!(request, TableDefinitionRequest::default());
 }
 
 #[test]
 fn disabled_modules_cannot_supply_definitions_operations_or_roles() {
     let empty = registry().selected(&[]).unwrap();
-    let request = PostTableDefinitionRequest {
-        columns: vec![ColumnDefinition {
+    let request = TableDefinitionRequest {
+        columns: vec![ColumnDeclaration {
             name: "account".into(),
-            field_type: "account".into(),
-            ..Default::default()
+            field_type: FieldType::Accounting(AccountingField::Account),
+            ..ColumnDeclaration::new("", FieldType::Text)
         }],
         ..Default::default()
     };
@@ -193,8 +196,10 @@ fn disabled_modules_cannot_supply_definitions_operations_or_roles() {
     assert_eq!(required, ["accounting"]);
     assert!(empty.require_modules(&required).is_err());
     assert!(empty.validate_declarations(&request.columns).is_err());
-    assert!(empty.validate_field_types(["account"]).is_err());
-    empty.validate_field_types(["text", "integer"]).unwrap();
+    assert!(
+        empty.validate_field_types([&FieldType::Accounting(AccountingField::Account)]).is_err()
+    );
+    empty.validate_field_types([&FieldType::Text, &FieldType::Int]).unwrap();
     assert!(
         empty
             .operation_owner("accounting", "close_journal")
@@ -223,24 +228,24 @@ fn field_dependencies_are_enforced_from_module_metadata() {
     let conversion = installed
         .selected(&["accounting".into(), "exchange_rates".into()])
         .unwrap();
-    accounting.validate_field_types(["account"]).unwrap();
+    accounting.validate_field_types([&FieldType::Accounting(AccountingField::Account)]).unwrap();
     for field_type in [
-        "account_currency",
-        "account_revaluation_gain",
-        "ACCOUNT_REVALUATION_MODE",
+        FieldType::Accounting(AccountingField::AccountCurrency),
+        FieldType::Accounting(AccountingField::RevaluationGain),
+        FieldType::Accounting(AccountingField::RevaluationMode),
     ] {
         assert_eq!(
             accounting
-                .validate_field_types([field_type])
+                .validate_field_types([&field_type])
                 .unwrap_err()
                 .code(),
             Code::FailedPrecondition
         );
-        conversion.validate_field_types([field_type]).unwrap();
-        let columns = [ColumnDefinition {
+        conversion.validate_field_types([&field_type]).unwrap();
+        let columns = [ColumnDeclaration {
             name: "value".into(),
-            field_type: field_type.into(),
-            ..Default::default()
+            field_type,
+            ..ColumnDeclaration::new("", FieldType::Text)
         }];
         assert_eq!(
             accounting
@@ -254,7 +259,7 @@ fn field_dependencies_are_enforced_from_module_metadata() {
 
 #[test]
 fn table_currency_default_does_not_require_the_accounting_module() {
-    let request = PostTableDefinitionRequest {
+    let request = TableDefinitionRequest {
         accounting_currency: "EUR".into(),
         ..Default::default()
     };
@@ -267,7 +272,7 @@ fn table_currency_default_does_not_require_the_accounting_module() {
         .unwrap();
     assert!(
         registry()
-            .definition_modules(&PostTableDefinitionRequest::default())
+            .definition_modules(&TableDefinitionRequest::default())
             .is_empty()
     );
 }
@@ -282,7 +287,7 @@ fn selected_catalogue_exposes_only_enabled_module_metadata() {
     assert!(
         accounting
             .column_types()
-            .any(|spec| spec.describes("account"))
+            .any(|spec| spec.describes(&FieldType::Accounting(AccountingField::Account)))
     );
     assert!(accounting.system_table_policy("ledger_accounts").is_some());
     assert!(accounting.blueprints().count() > 0);
@@ -298,7 +303,7 @@ fn column_roles_are_resolved_only_within_their_declared_module() {
             .column_role(ModuleColumnRole::new("accounting", "debit").unwrap())
             .unwrap()
             .field_type,
-        "accounting"
+        FieldType::Accounting(AccountingField::Accounting)
     );
     assert!(ModuleColumnRole::new("exchange_rates", "debit").is_err());
     assert!(ModuleColumnRole::new("accounting", "debti").is_err());
@@ -514,22 +519,22 @@ fn prepared_definitions_preserve_order_and_route_column_policies() {
     let selected = registry()
         .selected(&["exchange_rates".into(), "accounting".into()])
         .unwrap();
-    let mut request = PostTableDefinitionRequest {
+    let mut request = TableDefinitionRequest {
         table_name: "ordinary_entries".into(),
         accounting_currency: "EUR".into(),
         columns: [
-            ("rate_date", "date"),
-            ("accounting_currency", "text"),
-            ("accounting_units", "numeric"),
-            ("foreign_currency", "text"),
-            ("foreign_units", "numeric"),
-            ("note", "text"),
+            ("rate_date", FieldType::Date),
+            ("accounting_currency", FieldType::Text),
+            ("accounting_units", FieldType::Numeric),
+            ("foreign_currency", FieldType::Text),
+            ("foreign_units", FieldType::Numeric),
+            ("note", FieldType::Text),
         ]
         .into_iter()
-        .map(|(name, field_type)| ColumnDefinition {
+        .map(|(name, field_type)| ColumnDeclaration {
             name: name.into(),
-            field_type: field_type.into(),
-            ..Default::default()
+            field_type,
+            ..ColumnDeclaration::new("", FieldType::Text)
         })
         .collect(),
         ..Default::default()
@@ -562,7 +567,7 @@ fn custom_rate_definitions_are_owned_by_migrations() {
     let selected = registry()
         .selected(&["exchange_rates".into(), "accounting".into()])
         .unwrap();
-    let mut request = PostTableDefinitionRequest {
+    let mut request = TableDefinitionRequest {
         table_name: "custom_exchange_rates".into(),
         ..Default::default()
     };

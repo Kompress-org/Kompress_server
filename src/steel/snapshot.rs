@@ -1,3 +1,5 @@
+use common::field_type::FieldType;
+use crate::table_script::validation::ScriptFieldTypePolicy;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::table_script::dependencies::{AggregateOperation, DependencyKind};
 use common::money::MoneyRounding;
@@ -19,7 +21,8 @@ const PROHIBITED_REFERENCE_TYPES: &[&str] = &["BIGINT"];
 
 #[derive(sqlx::FromRow)]
 struct ScriptTargetMetadata {
-    target_column_type: String,
+    #[sqlx(try_from = "String")]
+    target_column_type: FieldType,
     currency: Option<String>,
     #[sqlx(try_from = "String")]
     rounding: MoneyRounding,
@@ -50,19 +53,10 @@ pub async fn prepare_script_context(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load script target: {}", error)))?;
-    let target_money_currency = if target.target_column_type.eq_ignore_ascii_case("money") {
+    let target_money_currency = if target.target_column_type.is_money() {
         Some(target.currency.ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-d733797fcba2")
         })?)
-    } else if crate::capabilities::registry().decimal_type(&target.target_column_type) {
-        Some(
-            row_money_currencies
-                .get(&target.physical_name)
-                .cloned()
-                .ok_or_else(|| {
-                    crate::i18n::status(tonic::Code::FailedPrecondition, "server-5057e3fd804c")
-                })?,
-        )
     } else {
         None
     };
@@ -109,6 +103,7 @@ pub async fn prepare_script_context(
         let field_type: Option<String> = dependency
             .try_get("field_type")
             .map_err(internal_row_error)?;
+        let field_type = field_type.as_deref().map(crate::table_definition::models::parse_field_type).transpose()?;
         let currency: Option<String> =
             dependency.try_get("currency").map_err(internal_row_error)?;
 
@@ -126,7 +121,7 @@ pub async fn prepare_script_context(
                     ));
                 };
                 if field_type
-                    .as_deref()
+                    .as_ref()
                     .is_some_and(is_prohibited_reference_type)
                 {
                     return Err(crate::i18n::status_args(
@@ -145,9 +140,9 @@ pub async fn prepare_script_context(
                         )
                     })?;
                     if let Some(currency) = row_money_currencies.get(&column) {
-                        script_value(value, Some("money"), Some(currency))?
+                        script_value(value, Some(&FieldType::Money), Some(currency))?
                     } else {
-                        script_value(value, field_type.as_deref(), currency.as_deref())?
+                        script_value(value, field_type.as_ref(), currency.as_deref())?
                     }
                 } else {
                     // The link this dependency travels was resolved when the
@@ -188,7 +183,7 @@ pub async fn prepare_script_context(
                     if let Some(value) =
                         value_overrides.get(&(table.clone(), row_id, column.clone()))
                     {
-                        script_value(value, field_type.as_deref(), currency.as_deref())?
+                        script_value(value, field_type.as_ref(), currency.as_deref())?
                     } else {
                         let physical_column: Option<String> = dependency
                             .try_get("physical_name")
@@ -211,8 +206,8 @@ pub async fn prepare_script_context(
                             )
                             .await?;
                         if field_type
-                            .as_deref()
-                            .is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"))
+                            .as_ref()
+                            .is_some_and(|field_type| field_type.is_money())
                         {
                             let currency = currency.as_deref().ok_or_else(|| {
                                 crate::i18n::status(
@@ -247,8 +242,8 @@ pub async fn prepare_script_context(
                                 None => ScriptValue::Plain(String::new()),
                             }
                         } else if let Some(temporal_type) = field_type
-                            .as_deref()
-                            .and_then(|field_type| TemporalType::parse(field_type).ok())
+                            .as_ref()
+                            .and_then(|field_type| TemporalType::try_from(field_type).ok())
                         {
                             let sql =
                                 dependency_column_sql(&source, &physical_column, false, true)?;
@@ -301,7 +296,7 @@ pub async fn prepare_script_context(
                                         ],
                                     )
                                 })?;
-                            script_value(&value, field_type.as_deref(), currency.as_deref())?
+                            script_value(&value, field_type.as_ref(), currency.as_deref())?
                         }
                     }
                 };
@@ -335,7 +330,7 @@ pub async fn prepare_script_context(
                     operation,
                     column.as_deref(),
                     &path,
-                    field_type.as_deref(),
+                    field_type.as_ref(),
                     currency.as_deref(),
                 )
                 .await?;
@@ -390,24 +385,17 @@ pub(crate) async fn aggregate_dependency_value(
     operation: AggregateOperation,
     column: Option<&str>,
     path: &[RelationshipHop],
-    field_type: Option<&str>,
+    field_type: Option<&FieldType>,
     currency: Option<&str>,
 ) -> Result<ScriptValue, Status> {
-    if field_type.is_some_and(|field_type| crate::capabilities::registry().decimal_type(field_type))
-    {
-        return Err(crate::i18n::status(
-            tonic::Code::FailedPrecondition,
-            "server-2294aa8bbd2b",
-        ));
-    }
     let is_money_aggregate = field_type
-        .is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"))
+        .is_some_and(|field_type| field_type.is_money())
         && matches!(
             operation,
             AggregateOperation::Sum | AggregateOperation::Min | AggregateOperation::Max
         );
     let temporal_aggregate = field_type
-        .and_then(|field_type| TemporalType::parse(field_type).ok())
+        .and_then(|field_type| TemporalType::try_from(field_type).ok())
         .filter(|_| matches!(operation, AggregateOperation::Min | AggregateOperation::Max));
     let expression = match (operation, column) {
         (AggregateOperation::CountRows | AggregateOperation::Exists, None) => "COUNT(*)::TEXT",
@@ -728,17 +716,10 @@ fn reachable_rows_sql(
 
 fn script_value(
     value: &str,
-    field_type: Option<&str>,
+    field_type: Option<&FieldType>,
     currency: Option<&str>,
 ) -> Result<ScriptValue, Status> {
-    if field_type.is_some_and(|field_type| crate::capabilities::registry().decimal_type(field_type))
-    {
-        return Err(crate::i18n::status(
-            tonic::Code::FailedPrecondition,
-            "server-c97d41445d19",
-        ));
-    }
-    if field_type.is_some_and(|field_type| field_type.eq_ignore_ascii_case("money")) {
+    if field_type.is_some_and(|field_type| field_type.is_money()) {
         let currency = currency.ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-c8717a5eb368")
         })?;
@@ -754,10 +735,7 @@ fn script_value(
             .map_err(Status::failed_precondition);
     }
 
-    if matches!(
-        field_type.map(normalize_data_type).as_deref(),
-        Some("BOOLEAN" | "BOOL")
-    ) {
+    if matches!(field_type, Some(FieldType::Boolean)) {
         match value.to_ascii_lowercase().as_str() {
             "true" | "t" | "1" | "yes" | "on" => return Ok(ScriptValue::Boolean(true)),
             "false" | "f" | "0" | "no" | "off" => return Ok(ScriptValue::Boolean(false)),
@@ -767,21 +745,8 @@ fn script_value(
     Ok(ScriptValue::Plain(value.to_string()))
 }
 
-fn is_prohibited_reference_type(field_type: &str) -> bool {
-    let normalized = normalize_data_type(field_type);
-    PROHIBITED_REFERENCE_TYPES
-        .iter()
-        .any(|prohibited| normalized.starts_with(prohibited))
-}
-
-fn normalize_data_type(field_type: &str) -> String {
-    field_type
-        .to_ascii_uppercase()
-        .split('(')
-        .next()
-        .unwrap_or(field_type)
-        .trim()
-        .to_string()
+fn is_prohibited_reference_type(field_type: &FieldType) -> bool {
+    field_type.prohibits_script_reference()
 }
 
 fn ensure_identifier(identifier: &str, kind: &str) -> Result<(), Status> {
@@ -829,7 +794,7 @@ mod tests {
         let target = sqlx::query_as::<_, ScriptTargetMetadata>(
             "SELECT '13'::text AS physical_name, 'half_up'::text AS rounding, 'EUR'::text AS currency, 'money'::text AS target_column_type",
         ).fetch_one(&pool).await.unwrap();
-        assert_eq!(target.target_column_type, "money");
+        assert_eq!(target.target_column_type, FieldType::Money);
         assert_eq!(target.currency.as_deref(), Some("EUR"));
         assert_eq!(target.physical_name, "13");
         assert_eq!(
@@ -860,7 +825,7 @@ mod tests {
 
     #[test]
     fn boolean_script_inputs_preserve_their_type() {
-        for field_type in ["boolean", "BOOL"] {
+        for field_type in [FieldType::Boolean] {
             for (raw, expected) in [
                 ("true", true),
                 ("t", true),
@@ -873,7 +838,7 @@ mod tests {
                 ("no", false),
                 ("OFF", false),
             ] {
-                let value = script_value(raw, Some(field_type), None).unwrap();
+                let value = script_value(raw, Some(&field_type), None).unwrap();
                 let context = SteelContext::new(
                     HashMap::from([(("orders".to_string(), "approved".to_string()), value)]),
                     HashMap::new(),
@@ -888,7 +853,7 @@ mod tests {
         }
         for raw in ["true", "false", "#true", "#false"] {
             assert!(matches!(
-                script_value(raw, Some("text"), None).unwrap(),
+                script_value(raw, Some(&FieldType::Text), None).unwrap(),
                 ScriptValue::Plain(value) if value == raw
             ));
         }
@@ -904,7 +869,7 @@ mod tests {
                 let context = SteelContext::new(
                     HashMap::from([(
                         ("orders".to_string(), "approved".to_string()),
-                        script_value(raw, Some("boolean"), None).unwrap(),
+                        script_value(raw, Some(&FieldType::Boolean), None).unwrap(),
                     )]),
                     HashMap::new(),
                     HashSet::new(),
@@ -969,14 +934,13 @@ mod tests {
 
     #[test]
     fn temporal_columns_are_available_to_script_snapshots() {
-        assert!(!is_prohibited_reference_type("instant(6)"));
-        assert!(!is_prohibited_reference_type("user_datetime"));
-        assert!(!is_prohibited_reference_type("raw_datetime(3)"));
-        assert!(!is_prohibited_reference_type("date"));
-        assert!(!is_prohibited_reference_type("time(6)"));
-        assert!(!is_prohibited_reference_type("duration(6)"));
-        assert!(!is_prohibited_reference_type("period"));
-        assert!(is_prohibited_reference_type("bigint"));
+        assert!(!is_prohibited_reference_type(&FieldType::Instant(common::field_type::FieldPrecision::new(6).unwrap())));
+        assert!(!is_prohibited_reference_type(&FieldType::RawDateTime(common::field_type::FieldPrecision::new(3).unwrap())));
+        assert!(!is_prohibited_reference_type(&FieldType::Date));
+        assert!(!is_prohibited_reference_type(&FieldType::Time(common::field_type::FieldPrecision::new(6).unwrap())));
+        assert!(!is_prohibited_reference_type(&FieldType::Duration(common::field_type::FieldPrecision::new(6).unwrap())));
+        assert!(!is_prohibited_reference_type(&FieldType::Period));
+        assert!(is_prohibited_reference_type(&FieldType::BigInt));
     }
 
     #[test]

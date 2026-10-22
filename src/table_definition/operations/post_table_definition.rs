@@ -9,11 +9,11 @@ use crate::table_definition::managed_table::{
     ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
 };
 use crate::table_definition::models::{
-    GeneratedAliases, expand_generated_columns_with_modules, is_ledger_backed, link_target,
-    map_field_type, validate_ledger_configuration,
+    ColumnDeclaration, GeneratedAliases, TableDefinitionRequest,
+    expand_generated_columns_with_modules, is_ledger_backed, validate_ledger_configuration,
 };
 use common::alias::{canonical_alias, canonical_table_name};
-use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
+use common::proto::komp_ac::table_definition::MoneyRounding;
 use common::proto::komp_ac::table_definition::{
     PostTableDefinitionRequest, TableDefinitionResponse,
 };
@@ -30,7 +30,7 @@ pub(crate) struct PreparedTableDefinition {
     global: bool,
     table_name: String,
     default_currency: Option<String>,
-    stored_columns: Vec<ColumnDefinition>,
+    stored_columns: Vec<ColumnDeclaration>,
     sql_columns: Vec<SqlColumnDefinition>,
     indexes: Vec<String>,
     /// Linked table name and the column naming the link, in column order.
@@ -315,7 +315,7 @@ pub(crate) fn resolve_money_currency(
 }
 
 pub(crate) fn prepare_table_definition(
-    request: PostTableDefinitionRequest,
+    request: TableDefinitionRequest,
     modules: &crate::capabilities::CapabilityRegistry,
 ) -> Result<PreparedTableDefinition, Status> {
     let global = request.global;
@@ -323,7 +323,7 @@ pub(crate) fn prepare_table_definition(
 }
 
 fn prepare_table_definition_with_scope(
-    mut request: PostTableDefinitionRequest,
+    mut request: TableDefinitionRequest,
     global: bool,
     modules: &crate::capabilities::CapabilityRegistry,
 ) -> Result<PreparedTableDefinition, Status> {
@@ -393,9 +393,9 @@ fn prepare_table_definition_with_scope(
             ));
         }
 
-        map_field_type(&col_def.field_type)?;
+        let field_type = col_def.field_type.clone();
 
-        if let Some(linked_table_name) = link_target(&col_def.field_type) {
+        if let Some(linked_table_name) = col_def.field_type.link_target() {
             if canonical_table_name(&linked_table_name) == canonical_table_name(&table_name) {
                 return Err(crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
@@ -403,10 +403,10 @@ fn prepare_table_definition_with_scope(
                     &[("v0", format!("{}", col_name))],
                 ));
             }
-            links.push((linked_table_name, col_name.clone()));
+            links.push((linked_table_name.to_string(), col_name.clone()));
         }
 
-        let is_money = col_def.field_type.eq_ignore_ascii_case("money");
+        let is_money = field_type.is_money();
         let rounding = MoneyRounding::try_from(col_def.rounding).map_err(|_| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-67bde3d7060c")
         })?;
@@ -454,16 +454,16 @@ fn prepare_table_definition_with_scope(
             invoice_template_managed: false,
             option_aliases: Vec::new(),
             physical_name,
-            field_type: col_def.field_type.clone(),
+            field_type: field_type.clone(),
             rounding,
             currency,
             required,
             quantity_ledger: col_def.quantity_ledger,
             boolean_ledger: col_def.boolean_ledger,
         });
-        stored_columns.push(ColumnDefinition {
+        stored_columns.push(ColumnDeclaration {
             name: col_name,
-            field_type: col_def.field_type,
+            field_type,
             rounding: rounding.into(),
             quantity_ledger: col_def.quantity_ledger,
             currency: col_def.currency,
@@ -561,7 +561,6 @@ pub async fn post_table_definition(
     db_pool: &DatabaseContext,
     request: PostTableDefinitionRequest,
 ) -> Result<TableDefinitionResponse, Status> {
-    crate::capabilities::registry().validate_public_definition(&request)?;
     if request
         .columns
         .iter()
@@ -569,6 +568,16 @@ pub async fn post_table_definition(
     {
         return super::link_column_projection::post_table_definition(db_pool, request).await;
     }
+    create_table_definition(db_pool, TableDefinitionRequest::try_from(request)?).await
+}
+
+/// Creates a table from a definition whose column types are already read.
+/// Server code that declares its own tables calls this directly.
+pub(crate) async fn create_table_definition(
+    db_pool: &DatabaseContext,
+    request: TableDefinitionRequest,
+) -> Result<TableDefinitionResponse, Status> {
+    crate::capabilities::registry().validate_public_definition(&request)?;
     let scope_name = if request.global {
         GLOBAL_SCHEMA_NAME
     } else {
@@ -736,7 +745,7 @@ pub(crate) async fn execute_table_definition(
     .map_err(crate::error::internal)?;
     let default_currency = default_currency.or(profile_currency);
     for (column, stored) in sql_columns.iter_mut().zip(&mut stored_columns) {
-        if column.field_type.eq_ignore_ascii_case("money") {
+        if column.field_type.is_money() {
             column.currency = Some(resolve_money_currency(
                 column.currency.as_deref(),
                 default_currency.as_deref(),
@@ -827,6 +836,8 @@ pub(crate) async fn execute_table_definition(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common::field_type::{AccountingField, FieldType};
+    use crate::table_definition::models::field_type_sql;
     use crate::capabilities::ModuleDefinition;
     use crate::modules::accounting::LEDGER_ACCOUNTS_TABLE_NAME;
     use crate::modules::accounting::schema::*;
@@ -848,7 +859,7 @@ mod tests {
     }
 
     fn prepare_table_definition(
-        request: PostTableDefinitionRequest,
+        request: TableDefinitionRequest,
     ) -> Result<PreparedTableDefinition, Status> {
         super::prepare_table_definition(request, &crate::capabilities::registry())
     }
@@ -876,14 +887,14 @@ mod tests {
         assert!(prepare_table_definition(request).is_ok());
     }
 
-    fn money_request() -> PostTableDefinitionRequest {
-        PostTableDefinitionRequest {
+    fn money_request() -> TableDefinitionRequest {
+        TableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "invoice".into(),
             row_display_columns: Vec::new(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDeclaration {
                 name: "total".into(),
-                field_type: "money".into(),
+                field_type: FieldType::Money,
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -911,10 +922,10 @@ mod tests {
 
     #[test]
     fn money_definition_uses_unconstrained_numeric_and_currency() {
-        let prepared = prepare_table_definition(PostTableDefinitionRequest {
-            columns: vec![ColumnDefinition {
+        let prepared = prepare_table_definition(TableDefinitionRequest {
+            columns: vec![ColumnDeclaration {
                 name: "total".into(),
-                field_type: "money".into(),
+                field_type: FieldType::Money,
                 rounding: MoneyRounding::HalfUp.into(),
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -928,7 +939,7 @@ mod tests {
 
         assert_eq!(prepared.sql_columns[0].currency.as_deref(), Some("EUR"));
         assert_eq!(
-            map_field_type(&prepared.sql_columns[0].field_type).unwrap(),
+            field_type_sql(&prepared.sql_columns[0].field_type).unwrap(),
             "NUMERIC"
         );
         assert_eq!(prepared.sql_columns[0].rounding, MoneyRounding::HalfUp);
@@ -937,11 +948,11 @@ mod tests {
     #[test]
     fn column_names_are_display_aliases_when_creating_a_table() {
         let display_name = "Číslo faktúry (€)";
-        let prepared = prepare_table_definition(PostTableDefinitionRequest {
-            columns: vec![ColumnDefinition {
+        let prepared = prepare_table_definition(TableDefinitionRequest {
+            columns: vec![ColumnDeclaration {
                 name: display_name.into(),
-                field_type: "text".into(),
-                ..Default::default()
+                field_type: FieldType::Text,
+                ..ColumnDeclaration::new("", FieldType::Text)
             }],
             indexes: vec![display_name.into()],
             row_display_columns: vec![display_name.into()],
@@ -966,11 +977,11 @@ mod tests {
             };
             let modules = crate::capabilities::registry().selected(&selected).unwrap();
             for account_alias in ["code", "1"] {
-                let mut request = PostTableDefinitionRequest {
-                    columns: vec![ColumnDefinition {
+                let mut request = TableDefinitionRequest {
+                    columns: vec![ColumnDeclaration {
                         name: account_alias.into(),
-                        field_type: ACCOUNT_FIELD_TYPE.into(),
-                        ..Default::default()
+                        field_type: FieldType::Accounting(AccountingField::Account),
+                        ..ColumnDeclaration::new("", FieldType::Text)
                     }],
                     row_display_columns: vec![account_alias.into()],
                     ..money_request()
@@ -985,11 +996,14 @@ mod tests {
                         prepared
                             .stored_columns
                             .iter()
-                            .map(|column| column.field_type.as_str()),
+                            .map(|column| &column.field_type),
                     )
                     .unwrap();
                 if enabled {
-                    assert_eq!(prepared.stored_columns[1].field_type, "account_currency");
+                    assert_eq!(
+                        prepared.stored_columns[1].field_type,
+                        FieldType::Accounting(AccountingField::AccountCurrency)
+                    );
                 }
                 request.generated_aliases = vec![GeneratedColumnAlias {
                     generated_name: "Account currency".into(),
@@ -1009,11 +1023,11 @@ mod tests {
     #[test]
     fn generated_account_currency_can_supply_row_labels_under_its_alias() {
         for alias in ["Denomination", "1"] {
-            let request = PostTableDefinitionRequest {
-                columns: vec![ColumnDefinition {
+            let request = TableDefinitionRequest {
+                columns: vec![ColumnDeclaration {
                     name: "code".into(),
-                    field_type: "account".into(),
-                    ..Default::default()
+                    field_type: FieldType::Accounting(AccountingField::Account),
+                    ..ColumnDeclaration::new("", FieldType::Text)
                 }],
                 generated_aliases: vec![GeneratedColumnAlias {
                     generated_name: "Account currency".into(),
@@ -1043,12 +1057,12 @@ mod tests {
 
     #[test]
     fn required_link_is_preserved_in_table_definition() {
-        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+        let prepared = prepare_table_definition(TableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "invoice".into(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDeclaration {
                 name: "customer".into(),
-                field_type: "link(customer)".into(),
+                field_type: FieldType::Link("customer".into()),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1066,12 +1080,12 @@ mod tests {
 
     #[test]
     fn account_is_a_required_bigint_reference_with_a_public_name() {
-        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+        let prepared = prepare_table_definition(TableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "chart".into(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDeclaration {
                 name: "c_uctu".into(),
-                field_type: ACCOUNT_FIELD_TYPE.into(),
+                field_type: FieldType::Accounting(AccountingField::Account),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1090,11 +1104,17 @@ mod tests {
         assert_eq!(prepared.sql_columns.len(), 2);
         assert_eq!(prepared.stored_columns.len(), 2);
         assert_eq!(prepared.stored_columns[1].name, "Account currency");
-        assert_eq!(prepared.stored_columns[1].field_type, "account_currency");
-        assert!(!prepared.stored_columns[1].required);
-        assert_eq!(prepared.sql_columns[0].field_type, ACCOUNT_FIELD_TYPE);
         assert_eq!(
-            map_field_type(&prepared.sql_columns[0].field_type).unwrap(),
+            prepared.stored_columns[1].field_type,
+            FieldType::Accounting(AccountingField::AccountCurrency)
+        );
+        assert!(!prepared.stored_columns[1].required);
+        assert_eq!(
+            prepared.sql_columns[0].field_type,
+            FieldType::Accounting(AccountingField::Account)
+        );
+        assert_eq!(
+            field_type_sql(&prepared.sql_columns[0].field_type).unwrap(),
             "BIGINT"
         );
         assert!(prepared.sql_columns[0].required);
@@ -1103,20 +1123,20 @@ mod tests {
 
     #[test]
     fn account_and_accounting_cannot_be_bootstrapped_in_one_table() {
-        let error = prepare_table_definition(PostTableDefinitionRequest {
+        let error = prepare_table_definition(TableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "chart".into(),
             columns: vec![
-                ColumnDefinition {
+                ColumnDeclaration {
                     name: "code".into(),
-                    field_type: ACCOUNT_FIELD_TYPE.into(),
-                    ..Default::default()
+                    field_type: FieldType::Accounting(AccountingField::Account),
+                    ..ColumnDeclaration::new("", FieldType::Text)
                 },
-                ColumnDefinition {
+                ColumnDeclaration {
                     name: "accounting".into(),
-                    field_type: "accounting".into(),
+                    field_type: FieldType::Accounting(AccountingField::Accounting),
                     currency: "EUR".into(),
-                    ..Default::default()
+                    ..ColumnDeclaration::new("", FieldType::Text)
                 },
             ],
             ..Default::default()
@@ -1161,44 +1181,44 @@ mod tests {
         }
     }
 
-    fn custom_rate_columns() -> Vec<ColumnDefinition> {
+    fn custom_rate_columns() -> Vec<ColumnDeclaration> {
         vec![
-            ColumnDefinition {
+            ColumnDeclaration {
                 name: "rate_date".into(),
-                field_type: "date".into(),
-                ..Default::default()
+                field_type: FieldType::Date,
+                ..ColumnDeclaration::new("", FieldType::Text)
             },
-            ColumnDefinition {
+            ColumnDeclaration {
                 name: "accounting_currency".into(),
-                field_type: "text".into(),
-                ..Default::default()
+                field_type: FieldType::Text,
+                ..ColumnDeclaration::new("", FieldType::Text)
             },
-            ColumnDefinition {
+            ColumnDeclaration {
                 name: "accounting_units".into(),
-                field_type: "numeric".into(),
-                ..Default::default()
+                field_type: FieldType::Numeric,
+                ..ColumnDeclaration::new("", FieldType::Text)
             },
-            ColumnDefinition {
+            ColumnDeclaration {
                 name: "foreign_currency".into(),
-                field_type: "text".into(),
-                ..Default::default()
+                field_type: FieldType::Text,
+                ..ColumnDeclaration::new("", FieldType::Text)
             },
-            ColumnDefinition {
+            ColumnDeclaration {
                 name: "foreign_units".into(),
-                field_type: "numeric".into(),
-                ..Default::default()
+                field_type: FieldType::Numeric,
+                ..ColumnDeclaration::new("", FieldType::Text)
             },
-            ColumnDefinition {
+            ColumnDeclaration {
                 name: "note".into(),
-                field_type: "text".into(),
-                ..Default::default()
+                field_type: FieldType::Text,
+                ..ColumnDeclaration::new("", FieldType::Text)
             },
         ]
     }
 
     #[test]
     fn administrator_defined_custom_rates_cannot_replace_module_owned_storage() {
-        let error = prepare_table_definition(PostTableDefinitionRequest {
+        let error = prepare_table_definition(TableDefinitionRequest {
             profile_name: "default".into(),
             table_name: CUSTOM_EXCHANGE_RATES_TABLE_NAME.into(),
             columns: custom_rate_columns(),
@@ -1215,13 +1235,13 @@ mod tests {
 
     #[test]
     fn custom_rates_remain_module_owned_for_wrong_shapes_and_global_scope() {
-        let malformed = prepare_table_definition(PostTableDefinitionRequest {
+        let malformed = prepare_table_definition(TableDefinitionRequest {
             profile_name: "default".into(),
             table_name: CUSTOM_EXCHANGE_RATES_TABLE_NAME.into(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDeclaration {
                 name: "currency".into(),
-                field_type: "text".into(),
-                ..Default::default()
+                field_type: FieldType::Text,
+                ..ColumnDeclaration::new("", FieldType::Text)
             }],
             ..Default::default()
         })
@@ -1233,7 +1253,7 @@ mod tests {
                 .contains("provisioned by the exchange_rates module")
         );
 
-        let global = prepare_table_definition(PostTableDefinitionRequest {
+        let global = prepare_table_definition(TableDefinitionRequest {
             profile_name: GLOBAL_SCHEMA_NAME.into(),
             table_name: CUSTOM_EXCHANGE_RATES_TABLE_NAME.into(),
             columns: custom_rate_columns(),
@@ -1251,9 +1271,9 @@ mod tests {
 
     #[test]
     fn accounting_currency_is_independent_of_the_tables_own_money_currency() {
-        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+        let prepared = prepare_table_definition(TableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDeclaration {
                 currency: "USD".into(),
                 ..money_request().columns[0].clone()
             }],
@@ -1272,14 +1292,14 @@ mod tests {
 
     #[test]
     fn money_columns_in_one_table_can_use_different_currencies() {
-        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+        let prepared = prepare_table_definition(TableDefinitionRequest {
             columns: vec![
-                ColumnDefinition {
+                ColumnDeclaration {
                     name: "receivable".into(),
                     currency: "EUR".into(),
                     ..money_request().columns[0].clone()
                 },
-                ColumnDefinition {
+                ColumnDeclaration {
                     name: "settlement".into(),
                     currency: "USD".into(),
                     ..money_request().columns[0].clone()
@@ -1295,11 +1315,11 @@ mod tests {
 
     #[test]
     fn a_table_without_money_columns_still_states_the_accounting_currency() {
-        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+        let prepared = prepare_table_definition(TableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDeclaration {
                 name: "label".into(),
-                field_type: "TEXT".into(),
+                field_type: FieldType::Text,
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1323,7 +1343,7 @@ mod tests {
     fn accounting_currency_must_be_a_known_iso_code() {
         for currency in ["eur", " EUR", "AAA", "EURO"] {
             assert!(
-                prepare_table_definition(PostTableDefinitionRequest {
+                prepare_table_definition(TableDefinitionRequest {
                     accounting_currency: currency.into(),
                     ..money_request()
                 })
@@ -1336,9 +1356,9 @@ mod tests {
     #[test]
     fn money_definition_inherits_table_currency_or_defers_to_profile() {
         for (default_currency, expected) in [("USD", Some("USD")), ("", None)] {
-            let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            let prepared = prepare_table_definition(TableDefinitionRequest {
                 accounting_currency: default_currency.into(),
-                columns: vec![ColumnDefinition {
+                columns: vec![ColumnDeclaration {
                     currency: String::new(),
                     ..money_request().columns[0].clone()
                 }],
@@ -1354,15 +1374,15 @@ mod tests {
     /// definition's view of which column is which.
     #[test]
     fn accounting_columns_are_created_under_their_aliases() {
-        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+        let prepared = prepare_table_definition(TableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "journal_rows".into(),
             // The definition row stands for the column it generates, so this
             // has to follow that column to its new name.
             row_display_columns: vec!["accounting".into()],
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDeclaration {
                 name: "accounting".into(),
-                field_type: "accounting".into(),
+                field_type: FieldType::Accounting(AccountingField::Accounting),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1415,7 +1435,7 @@ mod tests {
             .find(|column| column.display_name == "ucet")
             .expect("the account link is created under its alias");
         assert_eq!(account.physical_name, "account_id");
-        assert_eq!(account.field_type, "link(ledger_accounts)");
+        assert_eq!(account.field_type, FieldType::Link("ledger_accounts".into()));
         assert!(account.required, "a row must still name its account");
 
         // Required-ness follows the column, not the default name.
@@ -1432,12 +1452,12 @@ mod tests {
     /// created rather than silently leaving the default in place.
     #[test]
     fn an_alias_for_a_column_accounting_does_not_generate_is_refused() {
-        let error = prepare_table_definition(PostTableDefinitionRequest {
+        let error = prepare_table_definition(TableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "journal_rows".into(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDeclaration {
                 name: "accounting".into(),
-                field_type: "accounting".into(),
+                field_type: FieldType::Accounting(AccountingField::Accounting),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1463,13 +1483,13 @@ mod tests {
 
     #[test]
     fn accounting_needs_no_manual_account_link() {
-        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+        let prepared = prepare_table_definition(TableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "journal_rows".into(),
             row_display_columns: vec!["name".into()],
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDeclaration {
                 name: "accounting".into(),
-                field_type: "accounting".into(),
+                field_type: FieldType::Accounting(AccountingField::Accounting),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1495,26 +1515,26 @@ mod tests {
             .find(|column| column.display_name == ACCOUNT_API_COLUMN)
             .expect("ACCOUNTING must generate an account link");
         assert_eq!(account.physical_name, "account_id");
-        assert_eq!(account.field_type, "link(ledger_accounts)");
+        assert_eq!(account.field_type, FieldType::Link("ledger_accounts".into()));
         assert!(account.required);
         let tax_point_date = prepared
             .sql_columns
             .iter()
             .find(|column| column.display_name == ACCOUNTING_TAX_POINT_DATE_COLUMN)
             .expect("ACCOUNTING must generate a tax point date");
-        assert_eq!(tax_point_date.field_type, "date");
+        assert_eq!(tax_point_date.field_type, FieldType::Date);
         assert!(tax_point_date.required);
     }
 
     #[test]
     fn creation_only_definition_rows_cannot_be_indexed() {
         for (definition_name, currency) in [("accounting", "EUR")] {
-            let error = prepare_table_definition(PostTableDefinitionRequest {
+            let error = prepare_table_definition(TableDefinitionRequest {
                 profile_name: "default".into(),
                 table_name: "journal_rows".into(),
-                columns: vec![ColumnDefinition {
+                columns: vec![ColumnDeclaration {
                     name: definition_name.into(),
-                    field_type: definition_name.into(),
+                    field_type: FieldType::Accounting(AccountingField::Accounting),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -1536,14 +1556,14 @@ mod tests {
 
     #[test]
     fn accounting_rejects_a_manually_configured_accounts_link() {
-        let error = prepare_table_definition(PostTableDefinitionRequest {
+        let error = prepare_table_definition(TableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "journal_rows".into(),
             row_display_columns: vec!["name".into()],
             columns: vec![
-                ColumnDefinition {
+                ColumnDeclaration {
                     name: "accounting".into(),
-                    field_type: "accounting".into(),
+                    field_type: FieldType::Accounting(AccountingField::Accounting),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -1551,9 +1571,9 @@ mod tests {
                     required: false,
                     linked_value: None,
                 },
-                ColumnDefinition {
+                ColumnDeclaration {
                     name: "ucet".into(),
-                    field_type: "link(ledger_accounts)".into(),
+                    field_type: FieldType::Link("ledger_accounts".into()),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -1574,13 +1594,13 @@ mod tests {
 
     #[test]
     fn accepts_an_existing_user_column_as_the_row_display_column() {
-        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+        let prepared = prepare_table_definition(TableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "customer".into(),
             row_display_columns: vec!["name".into()],
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDeclaration {
                 name: "name".into(),
-                field_type: "text".into(),
+                field_type: FieldType::Text,
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1597,14 +1617,14 @@ mod tests {
 
     #[test]
     fn accepts_several_display_columns_in_the_order_given() {
-        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+        let prepared = prepare_table_definition(TableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "customer".into(),
             row_display_columns: vec!["name".into(), "ico".into()],
             columns: vec![
-                ColumnDefinition {
+                ColumnDeclaration {
                     name: "ico".into(),
-                    field_type: "text".into(),
+                    field_type: FieldType::Text,
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -1612,9 +1632,9 @@ mod tests {
                     required: false,
                     linked_value: None,
                 },
-                ColumnDefinition {
+                ColumnDeclaration {
                     name: "name".into(),
-                    field_type: "text".into(),
+                    field_type: FieldType::Text,
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -1633,13 +1653,13 @@ mod tests {
 
     #[test]
     fn rejects_id_among_the_display_columns() {
-        let error = prepare_table_definition(PostTableDefinitionRequest {
+        let error = prepare_table_definition(TableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "customer".into(),
             row_display_columns: vec!["id".into()],
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDeclaration {
                 name: "name".into(),
-                field_type: "text".into(),
+                field_type: FieldType::Text,
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1656,13 +1676,13 @@ mod tests {
 
     #[test]
     fn rejects_a_display_column_listed_twice() {
-        let error = prepare_table_definition(PostTableDefinitionRequest {
+        let error = prepare_table_definition(TableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "customer".into(),
             row_display_columns: vec!["name".into(), "name".into()],
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDeclaration {
                 name: "name".into(),
-                field_type: "text".into(),
+                field_type: FieldType::Text,
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1682,13 +1702,13 @@ mod tests {
     /// user column is stored under its ordinal either way.
     #[test]
     fn accepts_journal_id_as_a_stored_user_column() {
-        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+        let prepared = prepare_table_definition(TableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "invoice".into(),
             row_display_columns: Vec::new(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDeclaration {
                 name: "journal_id".into(),
-                field_type: "bigint".into(),
+                field_type: FieldType::BigInt,
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1706,7 +1726,7 @@ mod tests {
 
     #[test]
     fn reserves_the_journal_search_table_name() {
-        let error = prepare_table_definition(PostTableDefinitionRequest {
+        let error = prepare_table_definition(TableDefinitionRequest {
             profile_name: "default".into(),
             table_name: JOURNAL_TABLE_NAME.into(),
             row_display_columns: Vec::new(),
@@ -1719,13 +1739,13 @@ mod tests {
 
     #[test]
     fn rejects_a_missing_row_display_column() {
-        let error = prepare_table_definition(PostTableDefinitionRequest {
+        let error = prepare_table_definition(TableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "customer".into(),
             row_display_columns: vec!["missing".into()],
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDeclaration {
                 name: "name".into(),
-                field_type: "text".into(),
+                field_type: FieldType::Text,
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1743,10 +1763,10 @@ mod tests {
         );
     }
 
-    fn link_column(name: &str, linked_table: &str) -> ColumnDefinition {
-        ColumnDefinition {
+    fn link_column(name: &str, linked_table: &str) -> ColumnDeclaration {
+        ColumnDeclaration {
             name: name.into(),
-            field_type: format!("link({linked_table})"),
+            field_type: FieldType::Link(linked_table.to_string()),
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -1760,7 +1780,7 @@ mod tests {
     /// `adresar`. Each is a column, so naming them apart is all it takes.
     #[test]
     fn a_table_can_link_to_the_same_table_twice() {
-        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+        let prepared = prepare_table_definition(TableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "faktura".into(),
             columns: vec![
@@ -1784,7 +1804,7 @@ mod tests {
     /// is what leaves the name free to be an alias the user can rename.
     #[test]
     fn a_link_is_named_by_its_ordinal_and_aliased_by_its_name() {
-        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+        let prepared = prepare_table_definition(TableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "faktura".into(),
             columns: vec![link_column("dodavatel", "adresar")],
@@ -1794,14 +1814,14 @@ mod tests {
 
         assert_eq!(prepared.sql_columns[0].physical_name, "1");
         assert_eq!(prepared.sql_columns[0].display_name, "dodavatel");
-        assert_eq!(prepared.sql_columns[0].field_type, "link(adresar)");
+        assert_eq!(prepared.sql_columns[0].field_type, FieldType::Link("adresar".into()));
     }
 
     /// Two columns cannot share a name, and a link is a column, so this is the
     /// same rule that already governs the rest of them.
     #[test]
     fn two_links_cannot_share_one_name() {
-        let error = prepare_table_definition(PostTableDefinitionRequest {
+        let error = prepare_table_definition(TableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "faktura".into(),
             columns: vec![
@@ -1817,7 +1837,7 @@ mod tests {
 
     #[test]
     fn a_table_cannot_link_to_itself() {
-        let error = prepare_table_definition(PostTableDefinitionRequest {
+        let error = prepare_table_definition(TableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "faktura".into(),
             columns: vec![link_column("predchodca", "faktura")],
@@ -1835,7 +1855,7 @@ mod tests {
     /// mistake worth reporting rather than a duplicate index to build.
     #[test]
     fn a_link_cannot_be_indexed_by_hand() {
-        let error = prepare_table_definition(PostTableDefinitionRequest {
+        let error = prepare_table_definition(TableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "faktura".into(),
             columns: vec![link_column("dodavatel", "adresar")],

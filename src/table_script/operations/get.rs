@@ -113,7 +113,7 @@ pub async fn get_table_scripts(
         stored_scripts.push(StoredTableScript {
             id: script.id,
             target_column: naming.own_column_to_alias(&script.target_column)?,
-            target_column_type: script.target_column_type,
+            target_column_type: script.target_column_type.to_string(),
             script: naming.to_alias(&script.script)?,
             description: script.description.unwrap_or_default(),
             dependencies: response_dependencies,

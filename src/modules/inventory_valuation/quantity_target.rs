@@ -1,4 +1,5 @@
-use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::field_type::FieldType;
+use crate::table_definition::models::ColumnDeclaration;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Row, Transaction};
@@ -73,26 +74,30 @@ impl Projection {
              WHERE column_meta.id = $1 AND definition.id = $2 AND definition.deleted = FALSE",
         ).bind(identity.column_id).bind(identity.row.table_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
             .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-87ca3cf0ca3a"))?;
-        let columns: Vec<ColumnDefinition> =
-            serde_json::from_value(row.try_get("columns").map_err(crate::error::internal)?)
-                .map_err(crate::error::internal)?;
+        let columns = serde_json::from_value::<Vec<common::proto::komp_ac::table_definition::ColumnDefinition>>(
+            row.try_get("columns").map_err(crate::error::internal)?,
+        )
+        .map_err(crate::error::internal)?
+        .into_iter()
+        .map(ColumnDeclaration::from_request)
+        .collect::<Result<Vec<_>, _>>()?;
         let alias: String = row
             .try_get("display_name")
             .map_err(crate::error::internal)?;
-        let field_type: String = row.try_get("field_type").map_err(crate::error::internal)?;
+        let field_type = crate::table_definition::models::read_field_type(&row, "field_type").map_err(crate::error::internal)?;
         let column = columns
             .iter()
             .find(|column| column.name == alias)
             .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-b8759ad5dabc"))?;
-        if !column.quantity_ledger || !column.field_type.eq_ignore_ascii_case(&field_type) {
+        if !column.quantity_ledger || column.field_type != field_type {
             return Err(crate::i18n::status(
                 tonic::Code::InvalidArgument,
                 "server-45ce0eb211d8",
             ));
         }
-        let quantity_type = match field_type.to_ascii_lowercase().as_str() {
-            "int" | "bigint" => QuantityKind::Integer,
-            "numeric" => QuantityKind::Decimal,
+        let quantity_type = match field_type {
+            FieldType::Int | FieldType::BigInt => QuantityKind::Integer,
+            FieldType::Numeric => QuantityKind::Decimal,
             _ => {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,

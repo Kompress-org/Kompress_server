@@ -19,9 +19,10 @@
 //! is nearly right is refused rather than guessed at, and a name held by two
 //! rows is refused rather than resolved to the first of them.
 
+use common::field_type::FieldType;
 use crate::column_types::column_text::{column_text, reads_natively};
 use crate::column_types::temporal::InstantText;
-use common::proto::komp_ac::table_definition::ColumnDefinition;
+use crate::table_definition::models::ColumnDeclaration;
 use futures::TryStreamExt;
 use prost_types::{Value as ProtoValue, value::Kind};
 use sqlx::{PgPool, Row};
@@ -29,7 +30,6 @@ use std::collections::{HashMap, hash_map::Entry};
 use tonic::Status;
 
 use crate::catalog::shared::row_data::PhysicalRow;
-use crate::table_definition::models::link_target;
 
 use super::link_projections::quote;
 
@@ -53,7 +53,7 @@ struct LinkTarget {
 #[derive(Clone, Debug)]
 struct DisplayColumn {
     name: String,
-    field_type: String,
+    field_type: FieldType,
     currency: Option<String>,
 }
 
@@ -84,7 +84,7 @@ impl LinkDisplayCache {
 pub(crate) async fn resolve_link_display_values(
     db_pool: &PgPool,
     table_definition_id: i64,
-    stored_columns: &[ColumnDefinition],
+    stored_columns: &[ColumnDeclaration],
     data: &mut PhysicalRow<ProtoValue>,
     cache: Option<&mut LinkDisplayCache>,
 ) -> Result<(), Status> {
@@ -93,7 +93,7 @@ pub(crate) async fn resolve_link_display_values(
     // exported file --- reaches the database no differently than before.
     let labelled = stored_columns
         .iter()
-        .filter(|column| link_target(&column.field_type).is_some())
+        .filter(|column| column.field_type.link_target().is_some())
         .filter_map(|column| {
             let label = display_label(data.get(&column.name)?)?;
             Some((column.name.clone(), label))
@@ -307,7 +307,7 @@ async fn resolve_label(
                         &row,
                         &column.name,
                         &column.name,
-                        Some(column.field_type.as_str()),
+                        Some(&column.field_type),
                         column.currency.as_deref(),
                         InstantText::Canonical,
                     )
@@ -456,7 +456,7 @@ async fn display_columns(
         let row_error = |error| crate::error::internal(format!("Invalid column mapping: {error}"));
         let display: String = row.try_get("display_name").map_err(row_error)?;
         let physical: String = row.try_get("physical_name").map_err(row_error)?;
-        let field_type: String = row.try_get("field_type").map_err(row_error)?;
+        let field_type = crate::table_definition::models::read_field_type(&row, "field_type").map_err(row_error)?;
         let currency: Option<String> = row.try_get("currency").map_err(row_error)?;
         physical_by_display.insert(
             display,
@@ -526,10 +526,10 @@ mod tests {
         assert_eq!(display_label(&string("aaa ")).as_deref(), Some("aaa "));
     }
 
-    fn column(name: &str, field_type: &str, currency: Option<&str>) -> DisplayColumn {
+    fn column(name: &str, field_type: FieldType, currency: Option<&str>) -> DisplayColumn {
         DisplayColumn {
             name: name.into(),
-            field_type: field_type.into(),
+            field_type,
             currency: currency.map(Into::into),
         }
     }
@@ -555,8 +555,8 @@ mod tests {
             target_table: "money_labels".into(),
             read_source: "money_labels".into(),
             display_columns: vec![
-                column("label", "text", None),
-                column("total", "money", Some("EUR")),
+                column("label", FieldType::Text, None),
+                column("total", FieldType::Money, Some("EUR")),
             ],
         };
         assert_eq!(
@@ -607,9 +607,9 @@ mod tests {
             target_table: "temporal_labels".into(),
             read_source: "temporal_labels".into(),
             display_columns: vec![
-                column("label", "text", None),
-                column("day", "date", None),
-                column("moment", "instant(6)", None),
+                column("label", FieldType::Text, None),
+                column("day", FieldType::Date, None),
+                column("moment", FieldType::Instant(common::field_type::FieldPrecision::new(6).unwrap()), None),
             ],
         };
         let label = "Receipt 2024-02-29 2026-03-29T01:30:00.123456Z";

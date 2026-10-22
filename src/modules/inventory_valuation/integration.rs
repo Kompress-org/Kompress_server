@@ -310,16 +310,20 @@ impl InventoryResultBinding {
                 "Inventory results must be mapped to a company table in this profile",
             ));
         }
-        let valid: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM table_definition_columns result
+        let posting = sqlx::query(
+            "SELECT posting.field_type FROM table_definition_columns result
                  JOIN table_definition_links link ON link.column_id = result.id
                  JOIN table_definitions target ON target.id = link.linked_table_id
                  JOIN table_definition_columns posting ON posting.id = $4
                  WHERE result.id = $3 AND result.table_definition_id = $2 AND posting.table_definition_id = $2
-                     AND target.schema_id = $1 AND target.canonical_table_name = 'inventory_results' AND NOT target.deleted
-                     AND LOWER(posting.field_type) = 'boolean')",
-        ).bind(self.schema_id).bind(self.source_table_id).bind(self.result_column_id).bind(self.posting_column_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        if !valid {
+                     AND target.schema_id = $1 AND target.canonical_table_name = 'inventory_results' AND NOT target.deleted",
+        ).bind(self.schema_id).bind(self.source_table_id).bind(self.result_column_id).bind(self.posting_column_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+        let posting_type = posting
+            .as_ref()
+            .map(|row| crate::table_definition::models::read_field_type(row, "field_type"))
+            .transpose()
+            .map_err(crate::error::internal)?;
+        if posting_type != Some(common::field_type::FieldType::Boolean) {
             return Err(Status::invalid_argument(
                 "Select a link to inventory results and a Boolean posting column",
             ));

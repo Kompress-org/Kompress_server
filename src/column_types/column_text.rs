@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 use tonic::Status;
@@ -8,14 +9,8 @@ use super::temporal::{InstantText, TemporalType, read_temporal_text};
 
 /// Whether a row reader must select this column as its native value instead
 /// of casting it to TEXT, so `column_text` can decode it.
-pub(crate) fn reads_natively(field_type: &str) -> bool {
-    TemporalType::parse(field_type).is_ok() || is_numeric(field_type)
-}
-
-/// Money and numeric columns are both stored as NUMERIC.
-fn is_numeric(field_type: &str) -> bool {
-    crate::table_definition::models::map_field_type(field_type)
-        .is_ok_and(|kind| kind.starts_with("NUMERIC"))
+pub(crate) fn reads_natively(field_type: &FieldType) -> bool {
+    field_type.is_decimal() || field_type.is_temporal()
 }
 
 /// A column value as text, or empty for null. Every row reader turns columns
@@ -26,7 +21,7 @@ pub(crate) fn column_text(
     row: &PgRow,
     alias: &str,
     label: &str,
-    field_type: Option<&str>,
+    field_type: Option<&FieldType>,
     currency: Option<&str>,
     instants: InstantText<'_>,
 ) -> Result<String, Status> {
@@ -38,13 +33,13 @@ pub(crate) fn column_text(
             .map(Option::unwrap_or_default)
             .map_err(read_error);
     };
-    if let Ok(temporal_type) = TemporalType::parse(field_type) {
+    if let Ok(temporal_type) = TemporalType::try_from(field_type) {
         return read_temporal_text(row, alias, temporal_type, instants);
     }
     let Some(amount) = stored_decimal::read_optional(row, alias).map_err(read_error)? else {
         return Ok(String::new());
     };
-    if !field_type.eq_ignore_ascii_case("money") {
+    if !field_type.is_money() {
         return Ok(format_decimal(&amount));
     }
     let currency = currency.ok_or_else(|| {

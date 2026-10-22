@@ -1,32 +1,34 @@
+use common::field_type::{FieldType, BankReconciliationField};
 use crate::capabilities::contracts::IntrinsicOptions;
 use crate::column_types::registry::ColumnTypeSpec;
 
-pub(super) const BANK: &str = "bank_reconciliation_bank";
-pub(super) const SOURCE_KIND: &str = "bank_reconciliation_source_kind";
-pub(super) const FLOW: &str = "bank_reconciliation_flow";
-pub(super) const TABLE_REF: &str = "bank_reconciliation_table_ref";
-pub(super) const COLUMN_REF: &str = "bank_reconciliation_column_ref";
-
 pub(super) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
-    ColumnTypeSpec::generated(BANK),
-    ColumnTypeSpec::generated(SOURCE_KIND),
-    ColumnTypeSpec::generated(FLOW),
-    ColumnTypeSpec::generated(TABLE_REF),
-    ColumnTypeSpec::generated(COLUMN_REF),
+    ColumnTypeSpec::generated(FieldType::BankReconciliation(BankReconciliationField::Bank)),
+    ColumnTypeSpec::generated(FieldType::BankReconciliation(BankReconciliationField::SourceKind)),
+    ColumnTypeSpec::generated(FieldType::BankReconciliation(BankReconciliationField::Flow)),
+    ColumnTypeSpec::generated(FieldType::BankReconciliation(BankReconciliationField::TableRef)),
+    ColumnTypeSpec::generated(FieldType::BankReconciliation(BankReconciliationField::ColumnRef)),
 ];
 
-pub(super) fn storage_type(field_type: &str) -> Option<&'static str> {
-    match field_type.to_ascii_lowercase().as_str() {
-        TABLE_REF | COLUMN_REF => Some("BIGINT"),
-        BANK | SOURCE_KIND | FLOW => Some("TEXT"),
-        _ => None,
+pub(super) fn storage_type(field_type: &FieldType) -> Option<&'static str> {
+    let FieldType::BankReconciliation(kind) = field_type else {
+        return None;
+    };
+    match kind {
+        BankReconciliationField::TableRef | BankReconciliationField::ColumnRef => Some("BIGINT"),
+        BankReconciliationField::Bank
+        | BankReconciliationField::SourceKind
+        | BankReconciliationField::Flow => Some("TEXT"),
     }
 }
 
 /// Values parsed by `model::bank_code`, `model::kind_code` and `model::flow_code`.
-pub(super) fn intrinsic_options(field_type: &str) -> Option<IntrinsicOptions> {
-    let values: &'static [&'static str] = match field_type.to_ascii_lowercase().as_str() {
-        BANK => &[
+pub(super) fn intrinsic_options(field_type: &FieldType) -> Option<IntrinsicOptions> {
+    let FieldType::BankReconciliation(kind) = field_type else {
+        return None;
+    };
+    let values: &'static [&'static str] = match kind {
+        BankReconciliationField::Bank => &[
             "vub",
             "slsp",
             "tatra",
@@ -36,9 +38,9 @@ pub(super) fn intrinsic_options(field_type: &str) -> Option<IntrinsicOptions> {
             "prima",
             "other",
         ],
-        SOURCE_KIND => &["payment", "invoice", "ledger"],
-        FLOW => &["signed", "incoming", "outgoing", "debit_credit"],
-        _ => return None,
+        BankReconciliationField::SourceKind => &["payment", "invoice", "ledger"],
+        BankReconciliationField::Flow => &["signed", "incoming", "outgoing", "debit_credit"],
+        BankReconciliationField::TableRef | BankReconciliationField::ColumnRef => return None,
     };
     Some(IntrinsicOptions {
         values,

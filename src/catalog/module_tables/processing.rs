@@ -1,4 +1,5 @@
-use sqlx::{Postgres, Transaction};
+use common::field_type::FieldType;
+use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
 use super::table_spec::{ColumnSpec, StorageSpec, TableSpec};
@@ -44,12 +45,12 @@ pub(super) async fn resolve(
     Ok((spec, targets))
 }
 
-pub(super) fn field_type(spec: &TableSpec, column: &ColumnSpec) -> String {
+pub(super) fn field_type(spec: &TableSpec, column: &ColumnSpec) -> FieldType {
     spec.storage
         .links
         .iter()
         .find(|link| link.column == column.physical_name)
-        .map(|link| format!("link({})", link.target_table))
+        .map(|link| FieldType::Link(link.target_table.clone()))
         .or_else(|| {
             spec.defaults
                 .columns
@@ -57,7 +58,7 @@ pub(super) fn field_type(spec: &TableSpec, column: &ColumnSpec) -> String {
                 .find(|defaults| defaults.physical_name == column.physical_name)
                 .and_then(|defaults| defaults.logical_type.clone())
         })
-        .unwrap_or_else(|| column.column_type.field_type().into())
+        .unwrap_or_else(|| super::table_spec::storage_field_type(column.column_type))
 }
 
 pub(super) async fn validate_change(
@@ -133,7 +134,7 @@ mod configuration_tests {
             columns: vec![
                 ModuleColumnConfiguration {
                     physical_name: "title".into(),
-                    field_type: "TEXT".into(),
+                    field_type: FieldType::Text,
                     alias: "number".into(),
                     required_override: None,
                     hidden_from_forms: false,
@@ -141,7 +142,7 @@ mod configuration_tests {
                 },
                 ModuleColumnConfiguration {
                     physical_name: "number".into(),
-                    field_type: "INT".into(),
+                    field_type: FieldType::Int,
                     alias: "Renamed number".into(),
                     required_override: Some(true),
                     hidden_from_forms: false,
@@ -669,7 +670,7 @@ pub(super) async fn register(
             .ok_or_else(|| {
                 Status::invalid_argument(crate::i18n::text("server-extra-d4ed59eeba8c"))
             })?;
-        let source = sqlx::query_as::<_, (i64, String, Option<i64>)>(
+        let source = sqlx::query(
             "SELECT column_meta.id, column_meta.field_type, link.linked_table_id
              FROM table_definition_columns column_meta
              LEFT JOIN table_definition_links link ON link.column_id = column_meta.id
@@ -681,6 +682,13 @@ pub(super) async fn register(
         .await
         .map_err(crate::error::internal)?
         .ok_or_else(|| Status::invalid_argument(crate::i18n::text("server-extra-2c1166c6ce69")))?;
+        let source = (
+            source.try_get::<i64, _>("id").map_err(crate::error::internal)?,
+            crate::table_definition::models::read_field_type(&source, "field_type")
+                .map_err(crate::error::internal)?,
+            source.try_get::<Option<i64>, _>("linked_table_id")
+                .map_err(crate::error::internal)?,
+        );
         let output = spec
             .storage
             .columns
@@ -702,8 +710,8 @@ pub(super) async fn register(
             source.2
         };
         if source_target != output_target
-            || crate::table_definition::models::map_field_type(&source.1)?
-                != crate::table_definition::models::map_field_type(&field_type(spec, output))?
+            || crate::table_definition::models::field_type_sql(&source.1)
+                != crate::table_definition::models::field_type_sql(&field_type(spec, output))
         {
             return Err(Status::invalid_argument(crate::i18n::text(
                 "server-extra-e073ad2212c6",
@@ -795,7 +803,7 @@ pub(crate) struct ModuleTableConfiguration {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ModuleColumnConfiguration {
     pub physical_name: String,
-    pub field_type: String,
+    pub field_type: FieldType,
     pub alias: String,
     pub required_override: Option<bool>,
     pub hidden_from_forms: bool,
@@ -892,7 +900,7 @@ pub(crate) async fn export_configurations(
                 physical_name: row
                     .try_get("physical_name")
                     .map_err(crate::error::internal)?,
-                field_type: row.try_get("field_type").map_err(crate::error::internal)?,
+                field_type: crate::table_definition::models::read_field_type(&row, "field_type").map_err(crate::error::internal)?,
                 alias: row
                     .try_get("display_name")
                     .map_err(crate::error::internal)?,
@@ -936,14 +944,15 @@ pub(crate) async fn export_configurations(
             scripts = rows
                 .into_iter()
                 .map(|(target_column, target_column_type, script, description)| {
-                    crate::capabilities::ScriptContract {
+                    Ok(crate::capabilities::ScriptContract {
                         target_column,
-                        target_column_type,
+                        target_column_type: FieldType::parse(&target_column_type)
+                            .map_err(crate::error::internal)?,
                         script,
                         description,
-                    }
+                    })
                 })
-                .collect();
+                .collect::<Result<Vec<_>, Status>>()?;
         }
         configurations.push(ModuleTableConfiguration {
             module,
@@ -979,9 +988,17 @@ pub(crate) async fn restore_configuration(
     ).bind(schema_id).bind(&configuration.table).bind(&configuration.module)
         .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-a3ca8e714704", &[("v0", format!("{}", configuration.table))]))?;
-    let columns = sqlx::query_as::<_, (String, i64, String)>(
+    let columns = sqlx::query(
         "SELECT physical_name, id, field_type FROM table_definition_columns WHERE table_definition_id = $1",
     ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let columns = columns.into_iter().map(|row| {
+        Ok((
+            row.try_get::<String, _>("physical_name").map_err(crate::error::internal)?,
+            row.try_get::<i64, _>("id").map_err(crate::error::internal)?,
+            crate::table_definition::models::read_field_type(&row, "field_type")
+                .map_err(crate::error::internal)?,
+        ))
+    }).collect::<Result<Vec<_>, Status>>()?;
     if columns.len() != configuration.columns.len()
         || configuration.columns.iter().any(|column| {
             !columns.iter().any(|(physical, _, field_type)| {
@@ -1123,9 +1140,7 @@ pub(crate) async fn restore_configuration(
             .ok_or_else(|| {
                 Status::invalid_argument(crate::i18n::text("server-extra-09008872a05b"))
             })?;
-        if !column
-            .field_type
-            .eq_ignore_ascii_case(&script.target_column_type)
+        if column.field_type != script.target_column_type
         {
             return Err(Status::invalid_argument(crate::i18n::text(
                 "server-extra-44fc6a2ee141",

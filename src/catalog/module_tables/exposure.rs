@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use sqlx::PgConnection;
 use tonic::Status;
 
@@ -31,7 +32,7 @@ pub struct ExposedTable {
     columns: Option<Vec<String>>,
     aliases: Vec<(String, String)>,
     readable_names: Option<Vec<String>>,
-    logical_types: Vec<(String, String)>,
+    logical_types: Vec<(String, FieldType)>,
     display_columns: Vec<String>,
     row_scope: RowScope,
     row_writes: super::table_spec::RowWritePolicy,
@@ -137,11 +138,11 @@ impl ExposedTable {
     pub fn logical_type(
         mut self,
         physical: impl Into<String>,
-        field_type: impl Into<String>,
+        field_type: impl Into<FieldType>,
     ) -> Self {
         self.logical_types.push((
             physical.into(),
-            field_type.into().trim().to_ascii_lowercase(),
+            field_type.into(),
         ));
         self
     }
@@ -437,6 +438,7 @@ fn readable_name(physical: &str, capitals: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common::field_type::AccountingField;
     use crate::catalog::module_tables::storage_contract::StorageColumn;
     use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
     use std::collections::HashMap;
@@ -611,14 +613,14 @@ mod tests {
                     (
                         column.physical_name.as_str(),
                         column.column_type,
-                        column.column_type.field_type(),
+                        super::super::table_spec::storage_field_type(column.column_type),
                     )
                 })
                 .collect::<Vec<_>>(),
             vec![
-                ("balance", ColumnType::Numeric, "NUMERIC"),
-                ("period_start", ColumnType::Date, "DATE"),
-                ("account_segments", ColumnType::TextArray, "TEXT"),
+                ("balance", ColumnType::Numeric, FieldType::Numeric),
+                ("period_start", ColumnType::Date, FieldType::Date),
+                ("account_segments", ColumnType::TextArray, FieldType::Text),
             ]
         );
         assert!(spec.storage.columns[2].column_type.text_representation());
@@ -640,7 +642,9 @@ mod tests {
         for column in &spec.storage.columns {
             assert_eq!(column.column_type, ColumnType::SmallInt);
             assert_eq!(column.column_type.postgres_type(), "int2");
-            assert_eq!(column.column_type.field_type(), "INT");
+            assert_eq!(
+                super::super::table_spec::storage_field_type(column.column_type), FieldType::Int,
+            );
         }
         assert!(spec.storage.columns[0].not_null);
         assert!(!spec.storage.columns[1].not_null);
@@ -763,8 +767,8 @@ mod tests {
         let spec = ExposedTable::profile("rules")
             .alias("mode", "Renamed mode")
             .alias("policy", "mode")
-            .logical_type("mode", " ACCOUNT_REVALUATION_MODE ")
-            .logical_type("policy", "account_revaluation_policy")
+            .logical_type("mode", AccountingField::RevaluationMode)
+            .logical_type("policy", AccountingField::RevaluationPolicy)
             .resolve_columns("billing", &columns)
             .unwrap();
         assert_eq!(spec.storage.columns[0].column_type, ColumnType::Text);
@@ -773,23 +777,23 @@ mod tests {
         assert_eq!(spec.defaults.columns[1].display_name, "mode");
         assert_eq!(
             super::super::processing::field_type(&spec, &spec.storage.columns[0]),
-            "account_revaluation_mode"
+            FieldType::Accounting(AccountingField::RevaluationMode)
         );
         assert_eq!(
             super::super::processing::field_type(&spec, &spec.storage.columns[1]),
-            "account_revaluation_policy"
+            FieldType::Accounting(AccountingField::RevaluationPolicy)
         );
         let restored: TableDefaults =
             serde_json::from_value(serde_json::to_value(&spec.defaults).unwrap()).unwrap();
         assert_eq!(restored, spec.defaults);
         let renamed = ExposedTable::profile("rules")
             .alias("mode", "7")
-            .logical_type("mode", "account_revaluation_mode")
+            .logical_type("mode", AccountingField::RevaluationMode)
             .resolve_columns("billing", &columns)
             .unwrap();
         assert_eq!(
             super::super::processing::field_type(&renamed, &renamed.storage.columns[0]),
-            "account_revaluation_mode"
+            FieldType::Accounting(AccountingField::RevaluationMode)
         );
     }
 
@@ -801,26 +805,25 @@ mod tests {
             ("number", "int4", true),
         ]);
         for declaration in [
-            ExposedTable::profile("rules").logical_type("missing", "account_revaluation_mode"),
+            ExposedTable::profile("rules").logical_type("missing", AccountingField::RevaluationMode),
             ExposedTable::profile("rules")
                 .alias("mode", "Renamed mode")
-                .logical_type("Renamed mode", "account_revaluation_mode"),
+                .logical_type("Renamed mode", AccountingField::RevaluationMode),
             ExposedTable::profile("rules")
                 .alias("mode", "7")
-                .logical_type("7", "account_revaluation_mode"),
+                .logical_type("7", AccountingField::RevaluationMode),
             ExposedTable::profile("rules")
-                .logical_type("mode", "account_revaluation_mode")
-                .logical_type("mode", "account_revaluation_policy"),
-            ExposedTable::profile("rules").logical_type("mode", "not_a_registered_type"),
-            ExposedTable::profile("rules").logical_type("number", "account_revaluation_mode"),
-            ExposedTable::profile("rules").logical_type("mode", "bigint"),
+                .logical_type("mode", AccountingField::RevaluationMode)
+                .logical_type("mode", AccountingField::RevaluationPolicy),
+            ExposedTable::profile("rules").logical_type("number", AccountingField::RevaluationMode),
+            ExposedTable::profile("rules").logical_type("mode", FieldType::BigInt),
             ExposedTable::profile("rules")
                 .columns(["number"])
-                .logical_type("mode", "account_revaluation_mode"),
+                .logical_type("mode", AccountingField::RevaluationMode),
             ExposedTable::profile("rules")
                 .alias("mode", "Label")
                 .alias("number", " label ")
-                .logical_type("mode", "account_revaluation_mode"),
+                .logical_type("mode", AccountingField::RevaluationMode),
         ] {
             assert!(
                 declaration.resolve_columns("billing", &columns).is_err(),
@@ -830,7 +833,7 @@ mod tests {
         let mut spec = ExposedTable::profile("rules")
             .resolve_columns("billing", &columns)
             .unwrap();
-        spec.defaults.columns[1].logical_type = Some("account_revaluation_mode".into());
+        spec.defaults.columns[1].logical_type = Some(AccountingField::RevaluationMode.into());
         assert!(spec.validate().is_err());
     }
 
@@ -847,15 +850,15 @@ mod tests {
             ("key", "uuid", false),
         ]);
         for (column, logical) in [
-            ("mode", "phone"),
-            ("mode", "iban"),
-            ("mode", "accounting"),
-            ("account", "account"),
-            ("account", "link(accounts)"),
-            ("amount", "money"),
-            ("document", "text"),
-            ("tags", "text"),
-            ("key", "text"),
+            ("mode", FieldType::Phone),
+            ("mode", FieldType::Iban),
+            ("mode", FieldType::Accounting(AccountingField::Accounting)),
+            ("account", FieldType::Accounting(AccountingField::Account)),
+            ("account", FieldType::Link("accounts".into())),
+            ("amount", FieldType::Money),
+            ("document", FieldType::Text),
+            ("tags", FieldType::Text),
+            ("key", FieldType::Text),
         ] {
             assert!(
                 ExposedTable::profile("rules")
@@ -868,7 +871,7 @@ mod tests {
         assert!(
             ExposedTable::profile("rules")
                 .link("account", "accounts", "account_version")
-                .logical_type("account", "bigint")
+                .logical_type("account", FieldType::BigInt)
                 .resolve_columns("billing", &columns)
                 .is_err()
         );
@@ -976,7 +979,7 @@ mod tests {
         );
         assert_eq!(
             super::super::processing::field_type(&spec, &spec.storage.columns[0]),
-            "link(metadata)"
+            FieldType::Link("metadata".into())
         );
         assert!(
             table

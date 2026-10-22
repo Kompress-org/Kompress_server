@@ -1,3 +1,4 @@
+use common::field_type::{AccountingField, FieldType};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tonic::Status;
 
@@ -194,77 +195,120 @@ impl Capability for AccountingCapability {
         super::schema::COLUMN_TYPES
     }
 
-    fn storage_type(&self, field_type: &str) -> Option<&'static str> {
-        match field_type.to_ascii_lowercase().as_str() {
-            "inventory_account_ref" => return Some("BIGINT"),
-            "inventory_accounting_effect" | "inventory_recognition_trigger" => return Some("TEXT"),
-            carry_forward
-                if super::periods::balance_carry_forward::carry_forward_enum_values(
-                    carry_forward,
-                )
-                .is_some() =>
-            {
-                return Some("TEXT");
-            }
-            _ => {}
+    fn storage_type(&self, field_type: &FieldType) -> Option<&'static str> {
+        let FieldType::Accounting(kind) = field_type else { return None };
+        match kind {
+            AccountingField::Account
+            | AccountingField::TableRef
+            | AccountingField::ColumnRef
+            | AccountingField::InventoryAccountRef => Some("BIGINT"),
+            AccountingField::Accounting => None,
+            AccountingField::AccountGroup
+            | AccountingField::BalanceSide
+            | AccountingField::StatementClass
+            | AccountingField::AccountCurrency
+            | AccountingField::RevaluationMode
+            | AccountingField::RevaluationAdjustment
+            | AccountingField::RevaluationGain
+            | AccountingField::RevaluationLoss
+            | AccountingField::RevaluationPolicy
+            | AccountingField::RevaluationSource
+            | AccountingField::RevaluationPeriod
+            | AccountingField::PaymentMethod
+            | AccountingField::InventoryAccountingEffect
+            | AccountingField::InventoryRecognitionTrigger
+            | AccountingField::CarryForwardLineKind
+            | AccountingField::CarryForwardGroupBy
+            | AccountingField::CarryForwardTake
+            | AccountingField::CarryForwardWhen
+            | AccountingField::CarryForwardTargetMode
+            | AccountingField::CarryForwardAttribute
+            | AccountingField::CarryForwardOperator => Some("TEXT"),
         }
-        super::schema::storage_type(field_type)
     }
 
-    fn validation_type(&self, field_type: &str) -> Option<&'static str> {
-        field_type
-            .eq_ignore_ascii_case(super::schema::ACCOUNT_FIELD_TYPE)
-            .then_some("TEXT")
+    fn validation_type(&self, field_type: &FieldType) -> Option<&'static str> {
+        let FieldType::Accounting(kind) = field_type else { return None };
+        match kind {
+            AccountingField::Account => Some("TEXT"),
+            AccountingField::Accounting
+            | AccountingField::AccountGroup
+            | AccountingField::BalanceSide
+            | AccountingField::StatementClass
+            | AccountingField::AccountCurrency
+            | AccountingField::RevaluationMode
+            | AccountingField::RevaluationAdjustment
+            | AccountingField::RevaluationGain
+            | AccountingField::RevaluationLoss
+            | AccountingField::RevaluationPolicy
+            | AccountingField::RevaluationSource
+            | AccountingField::RevaluationPeriod
+            | AccountingField::PaymentMethod
+            | AccountingField::TableRef
+            | AccountingField::ColumnRef
+            | AccountingField::InventoryAccountRef
+            | AccountingField::InventoryAccountingEffect
+            | AccountingField::InventoryRecognitionTrigger
+            | AccountingField::CarryForwardLineKind
+            | AccountingField::CarryForwardGroupBy
+            | AccountingField::CarryForwardTake
+            | AccountingField::CarryForwardWhen
+            | AccountingField::CarryForwardTargetMode
+            | AccountingField::CarryForwardAttribute
+            | AccountingField::CarryForwardOperator => None,
+        }
     }
 
     fn intrinsic_options(
         &self,
-        field_type: &str,
+        field_type: &FieldType,
     ) -> Option<crate::capabilities::contracts::IntrinsicOptions> {
-        let inventory_values = match field_type.to_ascii_lowercase().as_str() {
-            "accounting_payment_method" => Some(super::cash_rounding::PaymentMethod::VALUES),
-            "inventory_accounting_effect" => {
-                Some(crate::modules::inventory_valuation::integration::EffectKind::VALUES)
-            }
-            "inventory_recognition_trigger" => {
-                Some(crate::modules::inventory_valuation::integration::RecognitionTrigger::VALUES)
-            }
-            carry_forward => {
-                super::periods::balance_carry_forward::carry_forward_enum_values(carry_forward)
-            }
+        let FieldType::Accounting(kind) = field_type else { return None };
+        let (values, case_insensitive) = match kind {
+            AccountingField::BalanceSide => (super::account_values::ACCOUNT_BALANCE_SIDES.as_slice(), true),
+            AccountingField::StatementClass => (super::account_values::STATEMENT_CLASSES.as_slice(), true),
+            AccountingField::PaymentMethod => (super::cash_rounding::PaymentMethod::VALUES, false),
+            AccountingField::InventoryAccountingEffect => (
+                crate::modules::inventory_valuation::integration::EffectKind::VALUES, false,
+            ),
+            AccountingField::InventoryRecognitionTrigger => (
+                crate::modules::inventory_valuation::integration::RecognitionTrigger::VALUES, false,
+            ),
+            AccountingField::CarryForwardLineKind
+            | AccountingField::CarryForwardGroupBy
+            | AccountingField::CarryForwardTake
+            | AccountingField::CarryForwardWhen
+            | AccountingField::CarryForwardTargetMode
+            | AccountingField::CarryForwardAttribute
+            | AccountingField::CarryForwardOperator => (super::periods::balance_carry_forward::carry_forward_enum_values(*kind)?, false),
+            AccountingField::Account
+            | AccountingField::Accounting
+            | AccountingField::AccountGroup
+            | AccountingField::AccountCurrency
+            | AccountingField::RevaluationMode
+            | AccountingField::RevaluationAdjustment
+            | AccountingField::RevaluationGain
+            | AccountingField::RevaluationLoss
+            | AccountingField::RevaluationPolicy
+            | AccountingField::RevaluationSource
+            | AccountingField::RevaluationPeriod
+            | AccountingField::TableRef
+            | AccountingField::ColumnRef
+            | AccountingField::InventoryAccountRef => return None,
         };
-        if let Some(values) = inventory_values {
-            return Some(crate::capabilities::contracts::IntrinsicOptions {
-                values,
-                case_insensitive: false,
-            });
-        }
-        let values = if field_type
-            .eq_ignore_ascii_case(super::schema::ACCOUNT_BALANCE_SIDE_FIELD_TYPE)
-        {
-            super::account_values::ACCOUNT_BALANCE_SIDES.as_slice()
-        } else if field_type.eq_ignore_ascii_case(super::schema::ACCOUNT_STATEMENT_CLASS_FIELD_TYPE)
-        {
-            super::account_values::STATEMENT_CLASSES.as_slice()
-        } else {
-            return None;
-        };
-        Some(crate::capabilities::contracts::IntrinsicOptions {
-            values,
-            case_insensitive: true,
-        })
+        Some(crate::capabilities::contracts::IntrinsicOptions { values, case_insensitive })
     }
 
     fn validate_declarations(
         &self,
-        columns: &[common::proto::komp_ac::table_definition::ColumnDefinition],
+        columns: &[crate::table_definition::models::ColumnDeclaration],
     ) -> Result<(), Status> {
         super::schema::validate_declarations(columns)
     }
 
     fn expand_column(
         &self,
-        column: &common::proto::komp_ac::table_definition::ColumnDefinition,
+        column: &crate::table_definition::models::ColumnDeclaration,
         context: &mut crate::capabilities::contracts::ExpansionContext<'_>,
     ) -> Result<Option<Vec<crate::table_definition::models::ExpandedColumn>>, Status> {
         super::schema::expand_column(column, context)
@@ -272,7 +316,7 @@ impl Capability for AccountingCapability {
 
     fn uses_definition(
         &self,
-        request: &common::proto::komp_ac::table_definition::PostTableDefinitionRequest,
+        request: &crate::table_definition::models::TableDefinitionRequest,
     ) -> bool {
         request.columns.iter().any(|column| {
             self.column_types()
@@ -283,7 +327,7 @@ impl Capability for AccountingCapability {
 
     fn prepare_definition(
         &self,
-        request: &mut common::proto::komp_ac::table_definition::PostTableDefinitionRequest,
+        request: &mut crate::table_definition::models::TableDefinitionRequest,
         global: bool,
     ) -> Result<Option<Self::DefinitionState>, Status> {
         super::table_definition::prepare_definition(request, global).map(Some)
@@ -299,7 +343,7 @@ impl Capability for AccountingCapability {
 
     fn column_policy(
         &self,
-        column: &common::proto::komp_ac::table_definition::ColumnDefinition,
+        column: &crate::table_definition::models::ColumnDeclaration,
         state: Option<&Self::DefinitionState>,
     ) -> Result<crate::capabilities::contracts::ColumnPolicy, Status> {
         super::table_definition::column_policy(column, state)
@@ -460,7 +504,7 @@ impl Capability for AccountingCapability {
             .columns
             .iter()
             .map(|column| (column.name.clone(), column.field_type.clone()))
-            .collect();
+            .collect::<std::collections::HashMap<_, _>>();
         if input.mutation == RowMutation::Insert {
             super::account_values::apply_account_balance_side_defaults(input.data, &logical_types);
         }

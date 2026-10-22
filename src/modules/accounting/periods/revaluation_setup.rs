@@ -1,6 +1,8 @@
-use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::field_type::AccountingField;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
+
+use crate::table_definition::models::{ColumnDeclaration, TableDefinitionRequest};
 
 pub(crate) const TABLE: &str = "currency_revaluation_rules";
 
@@ -32,20 +34,17 @@ pub(crate) async fn provision_currency(
     .map_err(crate::error::internal)?;
     if let Some(table_name) = table {
         use crate::table_definition::operations::add_table_columns::{
-            execute_add_columns, prepare_add_columns,
+            execute_add_columns, prepare_typed_add_columns,
         };
-        let prepared = prepare_add_columns(
-            common::proto::komp_ac::table_definition::AddTableColumnsRequest {
-                profile_name: profile.to_string(),
-                table_name: table_name.clone(),
-                columns: vec![ColumnDefinition {
-                    name: "Account currency".to_string(),
-                    field_type: "account_currency".to_string(),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            },
-        )?;
+        let prepared = prepare_typed_add_columns(TableDefinitionRequest {
+            profile_name: profile.to_string(),
+            table_name: table_name.clone(),
+            columns: vec![ColumnDeclaration::new(
+                "Account currency",
+                AccountingField::AccountCurrency,
+            )],
+            ..Default::default()
+        })?;
         execute_add_columns(tx, prepared).await?;
         let (account_column, currency_column) = sqlx::query_as::<_, (String, String)>(
             r#"SELECT account_column.physical_name, currency_column.physical_name

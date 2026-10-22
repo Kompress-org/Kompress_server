@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use jiff::civil::Date;
 use sqlx::{PgConnection, Row};
 use tonic::Status;
@@ -12,7 +13,7 @@ pub(super) struct SourceColumn {
     pub id: i64,
     pub physical: String,
     pub alias: String,
-    pub field_type: String,
+    pub field_type: FieldType,
     pub currency: Option<String>,
     pub target_table: Option<i64>,
     pub version_column: Option<String>,
@@ -29,10 +30,10 @@ impl SourceColumn {
         })
     }
 
-    pub(super) fn require_type(&self, expected: &[&str]) -> Result<(), Status> {
+    pub(super) fn require_type(&self, expected: &[FieldType]) -> Result<(), Status> {
         if expected
             .iter()
-            .any(|kind| self.field_type.eq_ignore_ascii_case(kind))
+            .any(|kind| self.field_type == *kind)
         {
             Ok(())
         } else {
@@ -41,7 +42,7 @@ impl SourceColumn {
                 "server-template-1baa03e84500",
                 &[
                     ("v0", format!("{}", self.alias)),
-                    ("v1", format!("{}", expected.join(" or "))),
+                    ("v1", format!("{}", expected.iter().map(ToString::to_string).collect::<Vec<_>>().join(" or "))),
                 ],
             ))
         }
@@ -73,7 +74,7 @@ pub(super) async fn columns(
             alias: row
                 .try_get("display_name")
                 .map_err(crate::error::internal)?,
-            field_type: row.try_get("field_type").map_err(crate::error::internal)?,
+            field_type: crate::table_definition::models::read_field_type(&row, "field_type").map_err(crate::error::internal)?,
             currency: row.try_get("currency").map_err(crate::error::internal)?,
                 target_table: row
                 .try_get("linked_table_id")
@@ -184,14 +185,14 @@ impl PriceSource {
         }
         source
             .quantity
-            .require_type(&["numeric", "int", "bigint"])?;
-        source.price.require_type(&["money"])?;
+            .require_type(&[FieldType::Numeric, FieldType::Int, FieldType::BigInt])?;
+        source.price.require_type(&[FieldType::Money])?;
         source.currency()?;
         for date in [&source.valid_from, &source.valid_until]
             .into_iter()
             .flatten()
         {
-            date.require_type(&["date"])?;
+            date.require_type(&[FieldType::Date])?;
         }
         let required_ids = [
             source.list.id,

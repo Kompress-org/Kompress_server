@@ -103,7 +103,7 @@ async fn configuration(
                         .map(|role| {
                             common::proto::komp_ac::table_definition::ModuleColumnRoleDescriptor {
                                 name: role.role.name().into(),
-                                field_type: role.field_type.into(),
+                                field_type: role.field_type.to_string(),
                             }
                         })
                         .collect(),
@@ -112,7 +112,7 @@ async fn configuration(
                         .iter()
                         .map(
                             |column| common::proto::komp_ac::table_definition::ModuleFieldType {
-                                name: column.name.into(),
+                                name: column.kind.name().into(),
                                 required_modules: column
                                     .required_modules
                                     .iter()
@@ -175,6 +175,9 @@ async fn validate_deactivation(
                     .provisioned_local_tables()
                     .contains(&table.as_str())
             });
+        let field_type = field_type
+            .map(|value| common::field_type::FieldType::parse(&value))
+            .transpose().map_err(crate::error::internal)?;
         let owns_column = field_type.is_some_and(|field_type| {
             module
                 .column_types()

@@ -375,6 +375,80 @@ async fn analytics_grpc_catalog_query_streaming_and_guards_work_end_to_end() {
 
 #[tokio::test]
 #[parallel(db)]
+async fn analytics_grpc_preserves_money_currency_and_rejects_mixed_union() {
+    let mut harness = AnalyticsHarness::start().await;
+    let _ = rbac::init_rbac(&harness.pool).await;
+    let table_name = unique_table_name();
+    create_money_table(&harness.pool, &harness.profile_name, &table_name).await;
+
+    let batches = harness
+        .query(format!("SELECT amount FROM \"{}\" ORDER BY amount", table_name), 10)
+        .await
+        .expect("A money column query must succeed");
+    let rows = batches.iter().flat_map(|batch| &batch.rows).collect::<Vec<_>>();
+    assert_eq!(rows.len(), 3);
+    for (row, expected) in rows.iter().zip(["0.505", "10.50", "20.75"]) {
+        match row.values[0].kind.as_ref() {
+            Some(Kind::MoneyValue(value)) => {
+                assert_eq!(value.amount, expected);
+                assert_eq!(value.currency, "EUR");
+            }
+            other => panic!("Expected an analytics money value, got {other:?}"),
+        }
+    }
+    let data_batch = batches
+        .iter()
+        .find(|batch| !batch.rows.is_empty())
+        .expect("The money query must return a data batch");
+    assert_eq!(data_batch.columns[0].currency.as_deref(), Some("EUR"));
+
+    let batches = harness
+        .query(format!("SELECT SUM(amount) FROM \"{}\"", table_name), 10)
+        .await
+        .expect("A money sum must succeed");
+    let rows = batches.iter().flat_map(|batch| &batch.rows).collect::<Vec<_>>();
+    assert_eq!(rows.len(), 1);
+    match rows[0].values[0].kind.as_ref() {
+        Some(Kind::MoneyValue(value)) => {
+            assert_eq!(value.amount, "31.755");
+            assert_eq!(value.currency, "EUR");
+        }
+        other => panic!("Expected an analytics money sum, got {other:?}"),
+    }
+
+    let batches = harness
+        .query(format!("SELECT AVG(amount) FROM \"{}\"", table_name), 10)
+        .await
+        .expect("A money average must succeed as a plain number");
+    let data_batch = batches
+        .iter()
+        .find(|batch| !batch.rows.is_empty())
+        .expect("The average must return a data batch");
+    assert!(matches!(data_batch.rows[0].values[0].kind.as_ref(), Some(Kind::StringValue(_))));
+    assert_eq!(data_batch.columns[0].currency, None);
+
+    let error = harness
+        .query(
+            format!(
+                "SELECT amount FROM \"{}\" UNION ALL SELECT invoice_total FROM \"{}\"",
+                table_name, harness.table_name
+            ),
+            10,
+        )
+        .await
+        .expect_err("A union of money and plain numbers must fail");
+    assert_eq!(error.code(), Code::InvalidArgument);
+
+    let drop_sql = format!("DROP TABLE \"{}\".\"{}\"", harness.profile_name, table_name);
+    sqlx::query(sqlx::AssertSqlSafe(drop_sql))
+        .execute(&harness.pool)
+        .await
+        .expect("Analytics money table cleanup failed");
+    harness.stop().await;
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn select_into_is_rejected_as_non_read_only_sql() {
     let mut harness = AnalyticsHarness::start().await;
     let _ = rbac::init_rbac(&harness.pool).await;
@@ -428,6 +502,37 @@ async fn create_runtime_table(pool: &DatabaseContext, profile_name: &str, table_
     )
     .await
     .expect("The analytics runtime table must be created");
+}
+
+async fn create_money_table(pool: &DatabaseContext, profile_name: &str, table_name: &str) {
+    let mut amount = column("amount", "money");
+    amount.currency = "EUR".to_string();
+    post_table_definition(
+        pool,
+        PostTableDefinitionRequest {
+            profile_name: profile_name.to_string(),
+            table_name: table_name.to_string(),
+            accounting_currency: "EUR".to_string(),
+            columns: vec![amount],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("The analytics money table must be created");
+
+    let mappings = load_display_to_physical_map(pool, profile_name, table_name).await;
+    let amount = mappings.get("amount").expect("amount must have a physical mapping");
+    let insert_sql = format!(
+        "INSERT INTO \"{}\".\"{}\" (\"{}\", deleted) VALUES ($1, false)",
+        profile_name, table_name, amount
+    );
+    for amount in [Decimal::new(105, 1), Decimal::new(2075, 2), Decimal::new(505, 3)] {
+        sqlx::query(sqlx::AssertSqlSafe(insert_sql.clone()))
+            .bind(amount)
+            .execute(pool)
+            .await
+            .expect("Analytics money row insert failed");
+    }
 }
 
 fn column(name: &str, field_type: &str) -> ColumnDefinition {

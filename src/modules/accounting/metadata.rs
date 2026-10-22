@@ -1,3 +1,4 @@
+use common::field_type::{AccountingField, FieldType};
 use sqlx::PgPool;
 use tonic::Status;
 
@@ -91,7 +92,7 @@ pub(super) fn column_presentation(context: &ColumnPresentationContext<'_>) -> Co
         || (context.table_name == super::JOURNAL_LINES_TABLE_NAME
             && context.physical_name == super::relations::JOURNAL_ACCOUNT_COLUMN)
         || context.logical_type.is_some_and(|field_type| {
-            field_type.eq_ignore_ascii_case(super::schema::ACCOUNT_FIELD_TYPE)
+            *field_type == FieldType::Accounting(AccountingField::Account)
         });
     let requires_conversion = match context.table_name {
         super::JOURNAL_LINES_TABLE_NAME => matches!(
@@ -119,17 +120,9 @@ pub(super) fn column_presentation(context: &ColumnPresentationContext<'_>) -> Co
         ),
         _ => false,
     } || context.logical_type.is_some_and(|field_type| {
-        matches!(
-            field_type.to_ascii_lowercase().as_str(),
-            "account_currency"
-                | "account_revaluation_mode"
-                | "account_revaluation_adjustment"
-                | "account_revaluation_gain"
-                | "account_revaluation_loss"
-                | "account_revaluation_policy"
-                | "account_revaluation_source"
-                | "account_revaluation_period"
-        )
+        matches!(field_type, FieldType::Accounting(
+            AccountingField::AccountCurrency | AccountingField::RevaluationMode | AccountingField::RevaluationAdjustment | AccountingField::RevaluationGain | AccountingField::RevaluationLoss | AccountingField::RevaluationPolicy | AccountingField::RevaluationSource | AccountingField::RevaluationPeriod
+        ))
     });
     ColumnPresentation {
         required_capability: requires_conversion
@@ -194,15 +187,15 @@ mod tests {
     #[test]
     fn account_columns_expose_their_string_input_instead_of_bigint_storage() {
         for (physical_name, logical_type, expected) in [
-            ("1", Some("account"), Some("TEXT")),
-            ("2", Some("bigint"), None),
+            ("1", Some(FieldType::Accounting(AccountingField::Account)), Some("TEXT")),
+            ("2", Some(FieldType::BigInt), None),
             ("account_id", None, Some("TEXT")),
         ] {
             let presentation = column_presentation(&ColumnPresentationContext {
                 table_name: "entries",
                 physical_name,
                 public_name: "Renamed Account",
-                logical_type,
+                logical_type: logical_type.as_ref(),
             });
             assert_eq!(presentation.data_type, expected);
             assert!(!presentation.read_only);

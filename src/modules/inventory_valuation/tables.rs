@@ -1,3 +1,4 @@
+use common::field_type::InventoryField;
 use crate::catalog::module_tables::exposure::ExposedTable;
 
 pub(super) const SETTINGS: &str = "inventory_settings";
@@ -69,12 +70,12 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
         ])
         .catalog_managed()
         .display_by("name")
-        .logical_type("costing_policy", "inventory_costing_policy")
-        .logical_type("temporal_precision", "inventory_temporal_precision")
-        .logical_type("provisional_closure", "inventory_provisional_closure")
+        .logical_type("costing_policy", InventoryField::CostingPolicy)
+        .logical_type("temporal_precision", InventoryField::TemporalPrecision)
+        .logical_type("provisional_closure", InventoryField::ProvisionalClosure)
         .logical_type(
             "closed_period_treatment",
-            "inventory_closed_period_treatment",
+            InventoryField::ClosedPeriodTreatment,
         );
     let mut binding_columns = vec![
         "name",
@@ -95,14 +96,14 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
         .columns(binding_columns)
         .catalog_managed()
         .display_by("name")
-        .logical_type("source_table_id", "inventory_table_ref")
-        .logical_type("header_table_id", "inventory_table_ref")
-        .logical_type("effect", "inventory_binding_effect")
-        .logical_type("posting_trigger", "inventory_posting_trigger")
-        .logical_type("amount_semantics", "inventory_amount_semantics")
-        .logical_type("ownership", "inventory_ownership");
+        .logical_type("source_table_id", InventoryField::TableRef)
+        .logical_type("header_table_id", InventoryField::TableRef)
+        .logical_type("effect", InventoryField::BindingEffect)
+        .logical_type("posting_trigger", InventoryField::PostingTrigger)
+        .logical_type("amount_semantics", InventoryField::AmountSemantics)
+        .logical_type("ownership", InventoryField::Ownership);
     for column in BINDING_COLUMNS {
-        bindings = bindings.logical_type(*column, "inventory_column_ref");
+        bindings = bindings.logical_type(*column, InventoryField::ColumnRef);
     }
     vec![
         settings,
@@ -116,9 +117,9 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
             ])
             .catalog_managed()
             .display_by("name")
-            .logical_type("source_table_id", "inventory_table_ref")
-            .logical_type("result_column_id", "inventory_column_ref")
-            .logical_type("posting_column_id", "inventory_column_ref"),
+            .logical_type("source_table_id", InventoryField::TableRef)
+            .logical_type("result_column_id", InventoryField::ColumnRef)
+            .logical_type("posting_column_id", InventoryField::ColumnRef),
         ExposedTable::shared(RESULT_USES).columns([
             "binding_id",
             "result_id",

@@ -1,5 +1,7 @@
 // src/tables_data/mod.rs
 
+use common::field_type::FieldType;
+
 pub mod changes;
 mod direct_navigation;
 pub mod grpc;
@@ -120,7 +122,7 @@ pub(crate) async fn read_source_record(
                 &row,
                 physical,
                 physical,
-                Some("money"),
+                Some(&common::field_type::FieldType::Money),
                 Some(currency.as_str()),
                 InstantText::Canonical,
             )?)
@@ -191,7 +193,9 @@ pub(crate) fn source_row_strings(
         crate::column_types::temporal::read_temporal_text(
             row,
             "created_at",
-            crate::column_types::temporal::TemporalType::parse("instant")?,
+            crate::column_types::temporal::TemporalType::try_from(&common::field_type::FieldType::Instant(
+                common::field_type::FieldPrecision::ZERO,
+            ))?,
             InstantText::Canonical,
         )?,
     );
@@ -262,13 +266,13 @@ mod exact_source_boundary_tests {
             .unwrap()
     }
 
-    fn column(physical: &str, field_type: &str, currency: Option<&str>) -> TableColumnMapping {
+    fn column(physical: &str, field_type: FieldType, currency: Option<&str>) -> TableColumnMapping {
         TableColumnMapping {
             id: 1,
             ordinal: 1,
             physical_name: physical.into(),
             display_name: "Renamed alias".into(),
-            field_type: field_type.into(),
+            field_type,
             rounding: common::money::MoneyRounding::None,
             currency: currency.map(str::to_owned),
             generated_from_physical_column: None,
@@ -283,7 +287,7 @@ mod exact_source_boundary_tests {
             '3'::TEXT AS version, TIMESTAMPTZ '2026-10-12 10:00:00+00' AS created_at,
             9007199254740993.01::NUMERIC AS "1", DATE '2026-10-12' AS "2", '7'::TEXT AS "4_version""#)
             .fetch_one(&pool).await.unwrap();
-        let columns = vec![column("1", "money", Some("EUR")), column("2", "date", None)];
+        let columns = vec![column("1", FieldType::Money, Some("EUR")), column("2", FieldType::Date, None)];
         let values = source_row_strings(&row, &columns, &["4_version".into()]).unwrap();
         assert_eq!(values.get("1").unwrap(), "9007199254740993.01");
         assert_eq!(values.get("2").unwrap(), "2026-10-12");
@@ -291,7 +295,7 @@ mod exact_source_boundary_tests {
         let invalid = sqlx::query(r#"SELECT '1'::TEXT AS id, 'false'::TEXT AS deleted, '2'::TEXT AS row_revision,
             '3'::TEXT AS version, CURRENT_TIMESTAMP AS created_at, 792281625142643375935439503.36::NUMERIC AS "1""#)
             .fetch_one(&pool).await.unwrap();
-        assert!(source_row_strings(&invalid, &[column("1", "money", Some("EUR"))], &[]).is_err());
+        assert!(source_row_strings(&invalid, &[column("1", FieldType::Money, Some("EUR"))], &[]).is_err());
         pool.close().await;
     }
 
@@ -303,11 +307,11 @@ mod exact_source_boundary_tests {
             10.500::NUMERIC AS "2", 10.505::NUMERIC AS "3", NULL::NUMERIC AS "4", 1.0::NUMERIC AS "5""#)
             .fetch_one(&pool).await.unwrap();
         let columns = vec![
-            column("1", "money", Some("EUR")),
-            column("2", "money", Some("EUR")),
-            column("3", "money", Some("EUR")),
-            column("4", "money", Some("EUR")),
-            column("5", "numeric", None),
+            column("1", FieldType::Money, Some("EUR")),
+            column("2", FieldType::Money, Some("EUR")),
+            column("3", FieldType::Money, Some("EUR")),
+            column("4", FieldType::Money, Some("EUR")),
+            column("5", FieldType::Numeric, None),
         ];
         let values = source_row_strings(&row, &columns, &[]).unwrap();
         assert_eq!(values.get("1").unwrap(), "10.50");
@@ -315,7 +319,7 @@ mod exact_source_boundary_tests {
         assert_eq!(values.get("3").unwrap(), "10.505");
         assert_eq!(values.get("4").unwrap(), "");
         assert_eq!(values.get("5").unwrap(), "1.0");
-        assert!(source_row_strings(&row, &[column("1", "money", None)], &[]).is_err());
+        assert!(source_row_strings(&row, &[column("1", FieldType::Money, None)], &[]).is_err());
         pool.close().await;
     }
 

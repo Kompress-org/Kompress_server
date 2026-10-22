@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rust_decimal::Decimal;
@@ -222,8 +223,8 @@ impl Binding {
             let target_table_id: Option<i64> = row
                 .try_get("linked_table_id")
                 .map_err(crate::error::internal)?;
-            let field_type: String = row.try_get("field_type").map_err(crate::error::internal)?;
-            let declared_link = crate::table_definition::models::link_target(&field_type).is_some();
+            let field_type = crate::table_definition::models::read_field_type(&row, "field_type").map_err(crate::error::internal)?;
+            let declared_link = field_type.link_target().is_some();
             if declared_link != target_table_id.is_some() {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
@@ -233,14 +234,14 @@ impl Binding {
             let kind = if target_table_id.is_some() {
                 ColumnKind::Link
             } else {
-                match field_type.to_ascii_lowercase().as_str() {
-                    "text" => ColumnKind::Text,
-                    "int" | "bigint" => ColumnKind::Integer,
-                    "numeric" => ColumnKind::Decimal,
-                    "money" => ColumnKind::Money,
-                    "date" => ColumnKind::Date,
-                    "instant" => ColumnKind::Instant,
-                    "boolean" => ColumnKind::Boolean,
+                match field_type {
+                    FieldType::Text => ColumnKind::Text,
+                    FieldType::Int | FieldType::BigInt => ColumnKind::Integer,
+                    FieldType::Numeric => ColumnKind::Decimal,
+                    FieldType::Money => ColumnKind::Money,
+                    FieldType::Date => ColumnKind::Date,
+                    FieldType::Instant(_) => ColumnKind::Instant,
+                    FieldType::Boolean => ColumnKind::Boolean,
                     _ => {
                         return Err(crate::i18n::status_args(
                             tonic::Code::InvalidArgument,

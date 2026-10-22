@@ -597,7 +597,7 @@ impl TableValidationService for TableValidationSvc {
                 ).bind(table_def_id).bind(&stored_data_key).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
                 crate::table_validation::config::default_field_validation(
                     stored_data_key.clone(),
-                    &field_type,
+                    &common::field_type::FieldType::parse(&field_type).map_err(crate::error::internal)?,
                     required,
                 )
             };

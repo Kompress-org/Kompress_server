@@ -1,7 +1,8 @@
+use common::field_type::FieldType;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::db::DatabaseContext;
 use crate::quantity_ledger::provision_quantity_ledger_system_table;
-use crate::table_definition::models::map_field_type;
+use crate::table_definition::models::ColumnDeclaration;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_exact_identifier, validate_table_identifier,
@@ -9,7 +10,7 @@ use crate::table_definition::operations::post_table_definition::{
 use crate::table_script::DependencyAnalyzer;
 use common::money::MoneyRounding;
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, CopyProfileRequest, CopyProfileResponse,
+    CopyProfileRequest, CopyProfileResponse,
 };
 use serde_json::Value;
 use sqlx::{Postgres, Row, Transaction};
@@ -40,7 +41,7 @@ struct ColumnMapping {
     ordinal: i32,
     physical_name: String,
     display_name: String,
-    field_type: String,
+    field_type: FieldType,
     rounding: MoneyRounding,
     currency: Option<String>,
     /// Copied as it stands: the copy keeps the physical names of the table it
@@ -162,7 +163,7 @@ async fn execute_copy_profile(
     )?;
     let mut copies_quantity_ledger = false;
     for table in &source_tables {
-        let columns = serde_json::from_value::<Vec<ColumnDefinition>>(table.columns.clone())
+        let columns = serde_json::from_value::<Vec<ColumnDeclaration>>(table.columns.clone())
             .map_err(|error| {
                 crate::error::internal(format!(
                     "Failed to inspect copied table '{}': {error}",
@@ -688,7 +689,7 @@ async fn load_column_mappings(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
 ) -> Result<Vec<ColumnMapping>, Status> {
-    let stored_columns: Vec<ColumnDefinition> =
+    let stored_columns: Vec<ColumnDeclaration> =
         sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = $1")
             .bind(table_id)
             .fetch_one(&mut **tx)
@@ -717,7 +718,7 @@ async fn load_column_mappings(
     rows.into_iter()
         .enumerate()
         .map(|(index, row)| {
-            let field_type: String = row.get("field_type");
+            let field_type = crate::table_definition::models::read_field_type(&row, "field_type").map_err(crate::error::internal)?;
             let stored = stored_columns
                 .get(index)
                 .ok_or_else(|| crate::error::internal("Stored column metadata is incomplete"))?;

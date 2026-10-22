@@ -1,5 +1,6 @@
 use tonic::Status;
 
+use common::field_type::FieldType;
 use crate::catalog::shared::column_mapping::TableColumnMapping;
 use crate::column_types::money::{money_from_decimal, parse_decimal_exact, round_money};
 
@@ -72,7 +73,7 @@ pub(super) fn values_match(
             let computed = parse_decimal_exact(computed)
                 .map_err(|_| invalid_computed(mapping, "numeric", computed))?;
 
-            if mapping.field_type.eq_ignore_ascii_case("money") {
+            if mapping.field_type.is_money() {
                 let currency = mapping.currency.as_deref().ok_or_else(|| {
                     crate::error::internal(format!(
                         "MONEY column '{}' is missing its currency",
@@ -150,13 +151,13 @@ fn invalid_computed(mapping: &TableColumnMapping, value_type: &str, value: &str)
 mod tests {
     use super::*;
 
-    fn mapping(field_type: &str) -> TableColumnMapping {
+    fn mapping(field_type: FieldType) -> TableColumnMapping {
         TableColumnMapping {
             id: 1,
             ordinal: 1,
             physical_name: "1".to_string(),
             display_name: "computed".to_string(),
-            field_type: field_type.to_string(),
+            field_type,
             rounding: common::money::MoneyRounding::None,
             currency: None,
             generated_from_physical_column: None,
@@ -196,7 +197,7 @@ mod tests {
 
     #[test]
     fn decimals_compare_by_exact_numeric_value() {
-        let mapping = mapping("numeric");
+        let mapping = mapping(FieldType::Numeric);
         assert!(
             values_match(
                 "76.50",
@@ -221,7 +222,7 @@ mod tests {
 
     #[test]
     fn decimals_reject_ambiguous_and_non_finite_spellings() {
-        let mapping = mapping("numeric");
+        let mapping = mapping(FieldType::Numeric);
         for value in ["1e2", "+1", "NaN", " 1"] {
             assert_eq!(
                 values_match(
@@ -252,7 +253,7 @@ mod tests {
 
     #[test]
     fn integer_comparison_obeys_the_sql_width() {
-        let mapping = mapping("int");
+        let mapping = mapping(FieldType::Int);
         assert!(
             values_match("01", "1", "INTEGER", &mapping, ComparedValueSource::Request,).unwrap()
         );
@@ -294,7 +295,7 @@ mod tests {
 
     #[test]
     fn money_compares_after_the_configured_currency_rounding() {
-        let mut mapping = mapping("money");
+        let mut mapping = mapping(FieldType::Money);
         mapping.currency = Some("EUR".to_string());
         mapping.rounding = common::money::MoneyRounding::HalfUp;
 
@@ -334,7 +335,7 @@ mod tests {
 
     #[test]
     fn boolean_text_and_empty_values_have_unambiguous_equality() {
-        let boolean = mapping("boolean");
+        let boolean = mapping(FieldType::Boolean);
         assert!(
             values_match(
                 "true",
@@ -368,7 +369,7 @@ mod tests {
             tonic::Code::InvalidArgument
         );
 
-        let text = mapping("text");
+        let text = mapping(FieldType::Text);
         assert!(
             values_match(
                 "invoice",
@@ -395,7 +396,7 @@ mod tests {
 
     #[test]
     fn invalid_stored_values_are_server_errors() {
-        let mapping = mapping("numeric");
+        let mapping = mapping(FieldType::Numeric);
         assert_eq!(
             values_match(
                 "not stored numeric data",

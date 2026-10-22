@@ -42,23 +42,23 @@ impl AccountingColumnRole {
 pub(super) const ROLES: &[ColumnRole] = &[
     ColumnRole {
         role: ModuleColumnRole::Accounting(AccountingColumnRole::Name),
-        field_type: super::schema::ACCOUNTING_FIELD_TYPE,
+        field_type: common::field_type::FieldType::Accounting(common::field_type::AccountingField::Accounting),
     },
     ColumnRole {
         role: ModuleColumnRole::Accounting(AccountingColumnRole::TaxPointDate),
-        field_type: super::schema::ACCOUNTING_FIELD_TYPE,
+        field_type: common::field_type::FieldType::Accounting(common::field_type::AccountingField::Accounting),
     },
     ColumnRole {
         role: ModuleColumnRole::Accounting(AccountingColumnRole::Account),
-        field_type: super::schema::ACCOUNTING_FIELD_TYPE,
+        field_type: common::field_type::FieldType::Accounting(common::field_type::AccountingField::Accounting),
     },
     ColumnRole {
         role: ModuleColumnRole::Accounting(AccountingColumnRole::Debit),
-        field_type: super::schema::ACCOUNTING_FIELD_TYPE,
+        field_type: common::field_type::FieldType::Accounting(common::field_type::AccountingField::Accounting),
     },
     ColumnRole {
         role: ModuleColumnRole::Accounting(AccountingColumnRole::Credit),
-        field_type: super::schema::ACCOUNTING_FIELD_TYPE,
+        field_type: common::field_type::FieldType::Accounting(common::field_type::AccountingField::Accounting),
     },
 ];
 

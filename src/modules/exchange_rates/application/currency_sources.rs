@@ -5,6 +5,7 @@
 //! default, marking another source as default releases the previous one, and the
 //! default cannot be removed while other sources for its currency remain.
 
+use common::field_type::{FieldType, ExchangeRatesField};
 use prost_types::{Value, value::Kind};
 use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
@@ -17,29 +18,29 @@ use crate::column_types::registry::ColumnTypeSpec;
 use super::CurrencyCode;
 
 pub(crate) const TABLE: &str = "currency_rate_sources";
-const SOURCE_TYPE: &str = "exchange_rate_source";
-const CURRENCY_TYPE: &str = "exchange_rate_currency";
 const ACTIVE_SOURCE_INDEX: &str = "currency_rate_sources_active_source";
 const ACTIVE_DEFAULT_INDEX: &str = "currency_rate_sources_active_default";
 
 pub(super) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
-    ColumnTypeSpec::generated(SOURCE_TYPE),
-    ColumnTypeSpec::generated(CURRENCY_TYPE),
+    ColumnTypeSpec::generated(FieldType::ExchangeRates(ExchangeRatesField::Source)),
+    ColumnTypeSpec::generated(FieldType::ExchangeRates(ExchangeRatesField::Currency)),
 ];
 
-pub(super) fn storage_type(field_type: &str) -> Option<&'static str> {
-    [SOURCE_TYPE, CURRENCY_TYPE]
-        .iter()
-        .any(|logical| field_type.eq_ignore_ascii_case(logical))
-        .then_some("TEXT")
+pub(super) fn storage_type(field_type: &FieldType) -> Option<&'static str> {
+    let FieldType::ExchangeRates(kind) = field_type else {
+        return None;
+    };
+    match kind {
+        ExchangeRatesField::Source | ExchangeRatesField::Currency => Some("TEXT"),
+    }
 }
 
 pub(super) fn declaration() -> ExposedTable {
     ExposedTable::shared(TABLE)
         .columns(["foreign_currency", "source_id", "is_default"])
         .catalog_managed()
-        .logical_type("foreign_currency", CURRENCY_TYPE)
-        .logical_type("source_id", SOURCE_TYPE)
+        .logical_type("foreign_currency", ExchangeRatesField::Currency)
+        .logical_type("source_id", ExchangeRatesField::Source)
         .display_columns(["foreign_currency", "source_id"])
 }
 
@@ -57,7 +58,6 @@ pub(super) fn storage_error(error: &sqlx::Error) -> Option<Status> {
             tonic::Code::AlreadyExists,
             "server-e07c5a19f4b2",
         )),
-        _ => None,
     }
 }
 
@@ -260,13 +260,11 @@ fn default_required(currency: &str) -> Status {
 fn text<'a>(row: &'a PhysicalRow<Value>, physical: &str) -> Option<&'a str> {
     match row.get(physical)?.kind.as_ref()? {
         Kind::StringValue(value) => Some(value),
-        _ => None,
     }
 }
 
 fn requested_default(row: &PhysicalRow<Value>) -> Option<bool> {
     match row.get("is_default")?.kind.as_ref()? {
         Kind::BoolValue(value) => Some(*value),
-        _ => None,
     }
 }

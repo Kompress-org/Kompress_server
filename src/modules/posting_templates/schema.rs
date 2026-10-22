@@ -1,26 +1,32 @@
+use common::field_type::{FieldType, PostingTemplateField};
 use crate::capabilities::contracts::IntrinsicOptions;
 use crate::column_types::registry::ColumnTypeSpec;
 
 pub(super) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
-    ColumnTypeSpec::generated("posting_template_table_ref"),
-    ColumnTypeSpec::generated("posting_template_column_ref"),
-    ColumnTypeSpec::generated("posting_template_input_kind"),
-    ColumnTypeSpec::generated("posting_template_side"),
+    ColumnTypeSpec::generated(FieldType::PostingTemplates(PostingTemplateField::TableRef)),
+    ColumnTypeSpec::generated(FieldType::PostingTemplates(PostingTemplateField::ColumnRef)),
+    ColumnTypeSpec::generated(FieldType::PostingTemplates(PostingTemplateField::InputKind)),
+    ColumnTypeSpec::generated(FieldType::PostingTemplates(PostingTemplateField::Side)),
 ];
 
-pub(super) fn storage_type(field_type: &str) -> Option<&'static str> {
-    match field_type.to_ascii_lowercase().as_str() {
-        "posting_template_table_ref" | "posting_template_column_ref" => Some("BIGINT"),
-        "posting_template_input_kind" | "posting_template_side" => Some("TEXT"),
-        _ => None,
+pub(super) fn storage_type(field_type: &FieldType) -> Option<&'static str> {
+    let FieldType::PostingTemplates(kind) = field_type else {
+        return None;
+    };
+    match kind {
+        PostingTemplateField::TableRef | PostingTemplateField::ColumnRef => Some("BIGINT"),
+        PostingTemplateField::InputKind | PostingTemplateField::Side => Some("TEXT"),
     }
 }
 
-pub(super) fn intrinsic_options(field_type: &str) -> Option<IntrinsicOptions> {
-    let values: &'static [&'static str] = match field_type.to_ascii_lowercase().as_str() {
-        "posting_template_input_kind" => super::model::InputKind::STORED,
-        "posting_template_side" => &["debit", "credit"],
-        _ => return None,
+pub(super) fn intrinsic_options(field_type: &FieldType) -> Option<IntrinsicOptions> {
+    let FieldType::PostingTemplates(kind) = field_type else {
+        return None;
+    };
+    let values: &'static [&'static str] = match kind {
+        PostingTemplateField::InputKind => super::model::InputKind::STORED,
+        PostingTemplateField::Side => &["debit", "credit"],
+        PostingTemplateField::TableRef | PostingTemplateField::ColumnRef => return None,
     };
     Some(IntrinsicOptions {
         values,

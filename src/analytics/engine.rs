@@ -495,7 +495,7 @@ fn alias_view(
             stored
         };
         // Money carries its currency as a field label; see `analytics::money`.
-        let public = if column.field_type.eq_ignore_ascii_case("money") {
+        let public = if column.field_type.is_money() {
             let currency = column.currency.ok_or_else(|| {
                 AnalyticsError::Internal(format!(
                     "MONEY column '{}' of '{}' is missing its currency",
@@ -718,12 +718,15 @@ mod tests {
             table_name: "invoices".into(),
             physical_schema: "profile".into(),
             source: None,
-            columns: [("1", "Issued.On", "date"), ("2", "Amount", "integer")]
+            columns: [
+                ("1", "Issued.On", common::field_type::FieldType::Date),
+                ("2", "Amount", common::field_type::FieldType::Int),
+            ]
                 .into_iter()
                 .map(|(physical, alias, kind)| AnalyticsColumnMetadata {
                     physical_name: physical.into(),
                     display_name: alias.into(),
-                    field_type: kind.into(),
+                    field_type: kind,
                     rounding: common::money::MoneyRounding::None,
                     currency: None,
                     option_aliases: HashMap::new(),
@@ -963,7 +966,7 @@ mod tests {
             columns: vec![AnalyticsColumnMetadata {
                 physical_name: "title".into(),
                 display_name: "Document label".into(),
-                field_type: "TEXT".into(),
+                field_type: common::field_type::FieldType::Text,
                 rounding: common::money::MoneyRounding::None,
                 currency: None,
                 option_aliases: HashMap::new(),
@@ -1018,7 +1021,7 @@ mod tests {
             columns: vec![AnalyticsColumnMetadata {
                 physical_name: "1".to_string(),
                 display_name: "invoice_total".to_string(),
-                field_type: "Integer".to_string(),
+                field_type: common::field_type::FieldType::Int,
                 rounding: common::money::MoneyRounding::None,
                 currency: None,
                 option_aliases: HashMap::new(),
@@ -1072,7 +1075,7 @@ mod tests {
             columns: vec![AnalyticsColumnMetadata {
                 physical_name: "1".to_string(),
                 display_name: "status".to_string(),
-                field_type: "Text".to_string(),
+                field_type: common::field_type::FieldType::Text,
                 rounding: common::money::MoneyRounding::None,
                 currency: None,
                 option_aliases: HashMap::from([("draft".to_string(), "Rozpracované".to_string())]),

@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use common::proto::komp_ac::table_definition::ColumnDefinition;
+use crate::table_definition::models::ColumnDeclaration;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
@@ -392,7 +392,7 @@ impl ModuleDefinition {
         }
     }
 
-    pub(crate) fn column_policy(&self, column: &ColumnDefinition) -> Result<ColumnPolicy, Status> {
+    pub(crate) fn column_policy(&self, column: &ColumnDeclaration) -> Result<ColumnPolicy, Status> {
         match self {
             Self::Accounting(module, state) => {
                 Capability::column_policy(module, column, state.as_ref())

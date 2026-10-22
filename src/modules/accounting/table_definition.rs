@@ -1,7 +1,7 @@
+use common::field_type::{AccountingField, FieldType};
 use std::collections::HashSet;
 
 use common::alias::canonical_table_name;
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::system_column::ACCOUNT_API_COLUMN;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
@@ -9,7 +9,7 @@ use tonic::Status;
 use crate::capabilities::contracts::{ColumnPolicy, DefinitionContext, DefinitionPhase};
 use crate::column_types::money::normalize_currency_code;
 use crate::table_definition::managed_table::ManagedColumnDefinition;
-use crate::table_definition::models::{GeneratedAliases, link_target};
+use crate::table_definition::models::{ColumnDeclaration, GeneratedAliases, TableDefinitionRequest};
 
 use super::schema::*;
 use super::{
@@ -55,7 +55,7 @@ impl AccountingColumnNames {
 }
 
 pub(crate) fn prepare_definition(
-    request: &mut PostTableDefinitionRequest,
+    request: &mut TableDefinitionRequest,
     global: bool,
 ) -> Result<AccountingDefinition, Status> {
     let aliases = GeneratedAliases::new(&request.generated_aliases)?;
@@ -76,7 +76,7 @@ pub(crate) fn prepare_definition(
     let account_columns = request
         .columns
         .iter()
-        .filter(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE))
+        .filter(|column| column.field_type == FieldType::Accounting(AccountingField::Account))
         .collect::<Vec<_>>();
     if account_columns.len() > 1 {
         return Err(crate::i18n::status(
@@ -98,7 +98,7 @@ pub(crate) fn prepare_definition(
     if request
         .columns
         .iter()
-        .filter(|column| column.field_type.eq_ignore_ascii_case("accounting"))
+        .filter(|column| column.field_type == FieldType::Accounting(AccountingField::Accounting))
         .count()
         > 1
     {
@@ -107,11 +107,11 @@ pub(crate) fn prepare_definition(
             "server-f3a5da396249",
         ));
     }
-    let definition_name = ACCOUNTING_FIELD_TYPE;
+    let definition_name = "accounting";
     if request.indexes.iter().any(|index| index == definition_name)
         && request.columns.iter().any(|column| {
             column.name == definition_name
-                && column.field_type.eq_ignore_ascii_case(definition_name)
+                && column.field_type == FieldType::Accounting(AccountingField::Accounting)
         })
     {
         return Err(crate::i18n::status_args(
@@ -166,14 +166,14 @@ pub(crate) fn definition_column_names(
 }
 
 pub(crate) fn column_policy(
-    column: &ColumnDefinition,
+    column: &ColumnDeclaration,
     state: Option<&AccountingDefinition>,
 ) -> Result<ColumnPolicy, Status> {
     let definition = state;
     let is_account = definition.is_some_and(|definition| {
         definition.accounting && column.name == definition.accounting_columns.account
     });
-    if link_target(&column.field_type)
+    if column.field_type.link_target()
         .is_some_and(|target| canonical_table_name(&target) == LEDGER_ACCOUNTS_TABLE_NAME)
         && !is_account
     {
@@ -183,7 +183,7 @@ pub(crate) fn column_policy(
         ));
     }
     Ok(ColumnPolicy {
-        required: column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE)
+        required: column.field_type == FieldType::Accounting(AccountingField::Account)
             || definition.is_some_and(|definition| {
                 definition.accounting
                     && (column.name == definition.accounting_columns.tax_point_date || is_account)

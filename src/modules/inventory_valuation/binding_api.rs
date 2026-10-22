@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use common::proto::komp_ac::{inventory_valuation as api, table_definition as td};
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
@@ -93,8 +94,11 @@ pub(super) async fn fields(
             .fetch_one(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
-    let definitions: Vec<td::ColumnDefinition> =
-        serde_json::from_value(metadata).map_err(crate::error::internal)?;
+    let definitions = serde_json::from_value::<Vec<td::ColumnDefinition>>(metadata)
+        .map_err(crate::error::internal)?
+        .into_iter()
+        .map(crate::table_definition::models::ColumnDeclaration::from_request)
+        .collect::<Result<Vec<_>, _>>()?;
     let rows = sqlx::query("SELECT column_meta.id, column_meta.display_name, column_meta.field_type, column_meta.currency, link.linked_table_id FROM table_definition_columns column_meta LEFT JOIN table_definition_links link ON link.column_id = column_meta.id WHERE column_meta.table_definition_id = $1 ORDER BY column_meta.id")
         .bind(table).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let mut fields = Vec::new();
@@ -105,18 +109,18 @@ pub(super) async fn fields(
         let linked: Option<i64> = row
             .try_get("linked_table_id")
             .map_err(crate::error::internal)?;
-        let stored: String = row.try_get("field_type").map_err(crate::error::internal)?;
+        let stored = crate::table_definition::models::read_field_type(&row, "field_type").map_err(crate::error::internal)?;
         let kind = if linked.is_some() {
             api::FieldKind::Link
         } else {
-            match stored.to_ascii_lowercase().as_str() {
-                "text" => api::FieldKind::Text,
-                "int" | "bigint" => api::FieldKind::Integer,
-                "numeric" => api::FieldKind::Decimal,
-                "money" => api::FieldKind::Money,
-                "date" => api::FieldKind::Date,
-                "instant" => api::FieldKind::Instant,
-                "boolean" => api::FieldKind::Boolean,
+            match stored {
+                FieldType::Text => api::FieldKind::Text,
+                FieldType::Int | FieldType::BigInt => api::FieldKind::Integer,
+                FieldType::Numeric => api::FieldKind::Decimal,
+                FieldType::Money => api::FieldKind::Money,
+                FieldType::Date => api::FieldKind::Date,
+                FieldType::Instant(_) => api::FieldKind::Instant,
+                FieldType::Boolean => api::FieldKind::Boolean,
                 _ => continue,
             }
         };

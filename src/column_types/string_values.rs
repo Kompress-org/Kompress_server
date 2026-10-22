@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use prost_types::{Value, value::Kind};
 use std::collections::HashMap;
 use tonic::Status;
@@ -8,8 +9,8 @@ use tonic::Status;
 /// `not_string_key`. A whitespace-only string is not empty and is checked.
 pub(crate) fn validate_string_values<T: Copy>(
     data: &mut HashMap<String, Value>,
-    logical_types: &HashMap<String, String>,
-    recognize: impl Fn(&str) -> Option<T>,
+    logical_types: &HashMap<String, FieldType>,
+    recognize: impl Fn(&FieldType) -> Option<T>,
     check: impl Fn(T, &str, &str) -> Result<(), Status>,
     not_string_key: &'static str,
 ) -> Result<(), Status> {

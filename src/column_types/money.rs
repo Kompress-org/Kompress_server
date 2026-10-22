@@ -78,7 +78,7 @@ pub(crate) fn validate_money_input(
 
     for column in columns
         .iter()
-        .filter(|column| column.field_type.eq_ignore_ascii_case("money"))
+        .filter(|column| column.field_type.is_money())
     {
         let Some(value) = data.get(&column.physical_name) else {
             continue;

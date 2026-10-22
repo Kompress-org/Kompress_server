@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use super::*;
 use jiff::civil::date;
 use sqlx::Row;
@@ -141,11 +142,11 @@ async fn setup(pool: &sqlx::PgPool) -> Uuid {
         ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
     };
     let columns = [
-        ("original_amount", "NUMERIC"),
-        ("converted_amount", "NUMERIC"),
-        ("selected_by_user_id", "TEXT"),
-        ("provider_evidence", "TEXT"),
-        ("usage", "TEXT"),
+        ("original_amount", FieldType::Numeric),
+        ("converted_amount", FieldType::Numeric),
+        ("selected_by_user_id", FieldType::Text),
+        ("provider_evidence", FieldType::Text),
+        ("usage", FieldType::Text),
     ];
     create_managed_table(
         &mut tx,
@@ -158,11 +159,7 @@ async fn setup(pool: &sqlx::PgPool) -> Uuid {
             stored_columns: columns
                 .iter()
                 .map(|(name, field_type)| {
-                    common::proto::komp_ac::table_definition::ColumnDefinition {
-                        name: (*name).into(),
-                        field_type: (*field_type).into(),
-                        ..Default::default()
-                    }
+                    crate::table_definition::models::ColumnDeclaration::new(*name, field_type.clone())
                 })
                 .collect(),
             columns: columns
@@ -172,7 +169,7 @@ async fn setup(pool: &sqlx::PgPool) -> Uuid {
                     ordinal: (index + 1) as i32,
                     display_name: (*name).into(),
                     physical_name: (*name).into(),
-                    field_type: (*field_type).into(),
+                    field_type: field_type.clone(),
                     rounding: MoneyRounding::None,
                     currency: None,
                     required: false,

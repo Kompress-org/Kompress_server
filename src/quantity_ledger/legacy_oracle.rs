@@ -2,7 +2,8 @@
 //! (commit 68d76375), frozen as a test oracle. Parity tests feed the same
 //! inputs to this and to the split ledger and require identical outcomes.
 
-use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::field_type::FieldType;
+use crate::table_definition::models::ColumnDeclaration;
 use rust_decimal::Decimal;
 use rusty_money::Round;
 use tonic::Status;
@@ -241,12 +242,12 @@ pub(super) fn post(
 }
 
 pub(super) fn quantity_metadata(
-    column: &ColumnDefinition,
+    column: &ColumnDeclaration,
     column_currency: Option<&str>,
     effect_amount: QuantityAmount,
 ) -> Result<(QuantityType, String), Status> {
-    let field_type = column.field_type.to_ascii_lowercase();
-    if matches!(field_type.as_str(), "int" | "bigint") {
+    let field_type = &column.field_type;
+    if field_type.is_integer() {
         if matches!(effect_amount, QuantityAmount::Money(_)) {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
@@ -255,7 +256,7 @@ pub(super) fn quantity_metadata(
         }
         return Ok((QuantityType::Integer, "unit".to_string()));
     }
-    if field_type == "numeric" {
+    if *field_type == FieldType::Numeric {
         if matches!(effect_amount, QuantityAmount::Money(_)) {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
@@ -264,7 +265,7 @@ pub(super) fn quantity_metadata(
         }
         return Ok((QuantityType::Decimal, "unit".to_string()));
     }
-    if field_type == "money" {
+    if field_type.is_money() {
         let currency = column_currency.ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-1fe38155b1a7")
         })?;

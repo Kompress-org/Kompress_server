@@ -1,6 +1,7 @@
+use common::field_type::{FieldPrecision, FieldType};
 use std::collections::{HashMap, HashSet};
 
-use common::proto::komp_ac::table_definition::ColumnDefinition;
+use crate::table_definition::models::ColumnDeclaration;
 use common::proto::komp_ac::table_structure::{
     GetTableImportDescriptorRequest, GetTableImportDescriptorResponse, GetTableStructureRequest,
     ImportFieldDescriptor, ImportLinkDescriptor, ImportValueKind,
@@ -45,16 +46,19 @@ pub async fn get_table_import_descriptor(
         .remove(&table_name)
         .ok_or_else(|| crate::error::internal("Import table structure is missing"))?;
 
-    let stored_columns: Vec<ColumnDefinition> =
+    let stored_columns: Vec<ColumnDeclaration> =
         serde_json::from_value(columns_json).map_err(|error| {
             crate::error::internal(format!("Import column metadata is invalid: {error}"))
         })?;
     let mappings =
-        load_table_column_mappings(db_pool, resolved.table_definition_id, &stored_columns)
+        load_table_column_mappings(db_pool, resolved.table_definition_id, &[])
             .await
             .map_err(|error| {
                 crate::error::internal(format!("Import column mapping lookup failed: {error}"))
             })?;
+    if mappings.is_empty() && !stored_columns.is_empty() {
+        return Err(crate::error::internal(sqlx::Error::RowNotFound));
+    }
     let mappings_by_name = mappings
         .iter()
         .map(|mapping| (mapping.display_name.as_str(), mapping))
@@ -112,7 +116,7 @@ pub async fn get_table_import_descriptor(
             };
             let logical_type = mapping
                 .map(|mapping| mapping.field_type.clone())
-                .unwrap_or_else(|| system_logical_type(&column.name).to_string());
+                .or_else(|| system_logical_type(&column.name));
             let writable = !column.is_primary_key
                 && !column.read_only
                 && (!system || column.name == "deleted");
@@ -128,7 +132,7 @@ pub async fn get_table_import_descriptor(
             let mut accepted_value_kinds = accepted_value_kinds(
                 writable,
                 accepts_null,
-                &logical_type,
+                logical_type.as_ref(),
                 &storage_type,
                 links.contains_key(&column.column_id),
             );
@@ -138,7 +142,7 @@ pub async fn get_table_import_descriptor(
             ImportFieldDescriptor {
                 column_id: column.column_id,
                 name: column.name,
-                logical_type,
+                logical_type: logical_type.map_or_else(|| "system".into(), |kind| kind.to_string()),
                 storage_type,
                 writable,
                 required,
@@ -231,19 +235,19 @@ async fn load_links(
     Ok(links)
 }
 
-fn system_logical_type(name: &str) -> &'static str {
+fn system_logical_type(name: &str) -> Option<FieldType> {
     match name {
-        "id" | "row_revision" => "bigint",
-        "deleted" => "boolean",
-        "created_at" => "instant",
-        _ => "system",
+        "id" | "row_revision" => Some(FieldType::BigInt),
+        "deleted" => Some(FieldType::Boolean),
+        "created_at" => Some(FieldType::Instant(FieldPrecision::ZERO)),
+        _ => None,
     }
 }
 
 fn accepted_value_kinds(
     writable: bool,
     accepts_null: bool,
-    logical_type: &str,
+    logical_type: Option<&FieldType>,
     storage_type: &str,
     link: bool,
 ) -> Vec<i32> {
@@ -262,7 +266,7 @@ fn accepted_value_kinds(
         ]);
     } else if storage_type.eq_ignore_ascii_case("TEXT") {
         kinds.push(ImportValueKind::String as i32);
-    } else if logical_type.eq_ignore_ascii_case("boolean") {
+    } else if logical_type == Some(&FieldType::Boolean) {
         kinds.push(ImportValueKind::Boolean as i32);
     } else if storage_type.eq_ignore_ascii_case("BIGINT") {
         kinds.extend([

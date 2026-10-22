@@ -1,7 +1,8 @@
+use common::field_type::FieldType;
 use std::collections::{HashMap, HashSet};
 
 use crate::table_script::dependencies::{AggregateOperation, LedgerEffectOperation};
-use common::proto::komp_ac::table_definition::ColumnDefinition;
+use crate::table_definition::models::ColumnDeclaration;
 use serde_json::Value;
 use sqlx::{PgConnection, Row};
 use steel::parser::ast::{ExprKind, List};
@@ -65,6 +66,54 @@ const MATH_PROHIBITED_TYPES: &[&str] = &[
     "TIMESTAMPTZ",
     "TIMESTAMP",
 ];
+
+pub(crate) trait ScriptFieldTypePolicy {
+    fn prohibits_script_reference(&self) -> bool;
+    fn prohibits_script_target(&self) -> bool;
+    fn prohibits_script_math(&self) -> bool;
+}
+
+impl ScriptFieldTypePolicy for FieldType {
+    fn prohibits_script_reference(&self) -> bool {
+        matches!(self, FieldType::BigInt)
+    }
+
+    fn prohibits_script_target(&self) -> bool {
+        matches!(
+            self,
+            FieldType::BigInt
+                | FieldType::Phone
+                | FieldType::PhoneExtension
+                | FieldType::PhoneType
+                | FieldType::PhoneCountry
+                | FieldType::PhoneCallingCode
+                | FieldType::Iban
+                | FieldType::IbanCountry
+                | FieldType::IbanBban
+                | FieldType::IbanBankIdentifier
+                | FieldType::IbanBranchIdentifier
+                | FieldType::CreditCard
+                | FieldType::Date
+                | FieldType::Time(_)
+                | FieldType::Instant(_)
+                | FieldType::RawDateTime(_)
+                | FieldType::Duration(_)
+                | FieldType::Period
+        )
+    }
+
+    fn prohibits_script_math(&self) -> bool {
+        self.prohibits_script_target() || matches!(self, FieldType::Text | FieldType::Boolean)
+    }
+}
+
+pub(crate) fn read_columns(value: Value) -> Result<Vec<ColumnDeclaration>, Status> {
+    serde_json::from_value::<Vec<common::proto::komp_ac::table_definition::ColumnDefinition>>(value)
+        .map_err(crate::error::internal)?
+        .into_iter()
+        .map(crate::table_definition::models::ColumnDeclaration::from_request)
+        .collect()
+}
 
 // Math operations that Steel Decimal will transform
 const MATH_OPERATIONS: &[&str] = &[
@@ -179,7 +228,7 @@ pub(crate) async fn physical_validation_columns(
     connection: &mut PgConnection,
     table_id: i64,
     columns: Value,
-) -> Result<Value, Status> {
+) -> Result<Vec<ColumnDeclaration>, Status> {
     let mappings = sqlx::query_as::<_, (String, String)>(
         "SELECT display_name, physical_name FROM table_definition_columns WHERE table_definition_id = $1",
     ).bind(table_id).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
@@ -187,12 +236,12 @@ pub(crate) async fn physical_validation_columns(
     for (alias, physical) in mappings {
         names.insert(&alias, &physical)?;
     }
-    let mut columns: Vec<ColumnDefinition> =
-        serde_json::from_value(columns).map_err(crate::error::internal)?;
+    let mut columns: Vec<ColumnDeclaration> =
+        read_columns(columns)?;
     for column in &mut columns {
         column.name = names.physical(&column.name)?.to_owned();
     }
-    serde_json::to_value(columns).map_err(crate::error::internal)
+    Ok(columns)
 }
 
 pub(crate) fn validate_no_target_column_self_reference(
@@ -268,12 +317,13 @@ pub(crate) async fn validate_math_operations_column_types(
     .map_err(|e| crate::error::internal(format!("Failed to fetch table definitions: {}", e)))?;
 
     // Build a map of table_name -> column_name -> column_type
-    let mut table_column_types: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut table_column_types: HashMap<String, HashMap<String, FieldType>> = HashMap::new();
 
     for table_def in table_definitions {
-        let columns: Vec<ColumnDefinition> = serde_json::from_value(
-            physical_validation_columns(&mut *connection, table_def.0, table_def.2).await?,
+        let columns = physical_validation_columns(
+            &mut *connection, table_def.0, table_def.2,
         )
+        .await
         .map_err(|e| {
             crate::error::internal(crate::i18n::text_args(
                 "server-detail-e8f7264dcd03",
@@ -300,13 +350,10 @@ pub(crate) async fn validate_math_operations_column_types(
             table_column_types.get(&common::alias::canonical_table_name(&table_name))
         {
             if let Some(column_type) = table_columns.get(&column_name) {
-                let normalized_type = normalize_data_type(column_type);
+                let field_type = column_type;
 
                 // Check if this type is prohibited in math operations
-                if MATH_PROHIBITED_TYPES
-                    .iter()
-                    .any(|&prohibited| normalized_type.starts_with(prohibited))
-                {
+                if field_type.prohibits_script_math() {
                     return Err(crate::i18n::status_args(
                         tonic::Code::InvalidArgument,
                         "server-template-642549a3f733",
@@ -344,8 +391,8 @@ pub(crate) async fn validate_math_operations_column_types(
 pub(crate) fn validate_target_column(
     table_name: &str,
     target: &str,
-    table_columns: &Value,
-) -> Result<String, String> {
+    table_columns: &[ColumnDeclaration],
+) -> Result<FieldType, String> {
     if SYSTEM_COLUMNS.contains(&target) {
         return Err(crate::i18n::text_args(
             "server-template-59c0b0d9cc0f",
@@ -353,14 +400,7 @@ pub(crate) fn validate_target_column(
         ));
     }
 
-    // Parse the columns JSON into a vector of strings
-    let columns: Vec<ColumnDefinition> =
-        serde_json::from_value(table_columns.clone()).map_err(|e| {
-            crate::i18n::text_args(
-                "server-detail-0c687d9eec01",
-                &[("detail0", format!("{}", e))],
-            )
-        })?;
+    let columns = table_columns;
 
     let column = columns.iter().find(|c| c.name == target).ok_or_else(|| {
         crate::i18n::text_args(
@@ -392,8 +432,7 @@ pub(crate) fn validate_target_column(
     }
 
     // Add helpful info for boolean columns
-    let normalized_type = normalize_data_type(&column_type);
-    if normalized_type == "BOOLEAN" || normalized_type == "BOOL" {
+    if column_type == FieldType::Boolean {
         tracing::info!(
             "Target column '{}' is boolean type. Values will be converted to Steel format (#true/#false)",
             target
@@ -405,28 +444,12 @@ pub(crate) fn validate_target_column(
 
 /// Check if a data type is prohibited as a Steel script target
 /// Note: BOOLEAN/BOOL is explicitly allowed and handled with special conversion
-fn is_prohibited_target_type(data_type: &str) -> bool {
-    let normalized_type = normalize_data_type(data_type);
-    PROHIBITED_TARGET_TYPES
-        .iter()
-        .any(|&prohibited| normalized_type.starts_with(prohibited))
+fn is_prohibited_target_type(data_type: &FieldType) -> bool {
+    data_type.prohibits_script_target()
 }
 
-fn is_prohibited_reference_type(data_type: &str) -> bool {
-    let normalized_type = normalize_data_type(data_type);
-    PROHIBITED_REFERENCE_TYPES
-        .iter()
-        .any(|&prohibited| normalized_type.starts_with(prohibited))
-}
-
-/// Normalize data type for comparison (handle NUMERIC variations, etc.)
-fn normalize_data_type(data_type: &str) -> String {
-    let upper = data_type.to_uppercase();
-    let normalized = upper
-        .split_once('(')
-        .map(|(prefix, _)| prefix)
-        .unwrap_or(upper.as_str());
-    normalized.trim().to_string()
+pub(crate) fn is_prohibited_reference_type(data_type: &FieldType) -> bool {
+    data_type.prohibits_script_reference()
 }
 
 /// The table a name written in a script refers to.
@@ -486,8 +509,8 @@ pub(crate) async fn validate_script_column_references(
             ))
         })?;
 
-        if let Some(mut table_def) = table_def {
-            table_def.2 =
+        if let Some(table_def) = table_def {
+            let columns =
                 physical_validation_columns(&mut *connection, table_def.0, table_def.2).await?;
             // Check each column reference for this table
             for (ref_table, ref_column) in &references {
@@ -496,7 +519,7 @@ pub(crate) async fn validate_script_column_references(
                 {
                     // Validate this specific column reference
                     if let Err(error_msg) =
-                        validate_referenced_column_type(&table_name, ref_column, &table_def.2)
+                        validate_referenced_column_type(&table_name, ref_column, &columns)
                     {
                         return Err(Status::invalid_argument(error_msg));
                     }
@@ -555,14 +578,12 @@ pub(crate) async fn validate_related_aggregates(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to load aggregate column: {}", error)))?
         .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-1a0df6ce9207", &[("v0", format!("{}", table))]))?;
-        let columns = serde_json::from_value::<Vec<ColumnDefinition>>(
-            physical_validation_columns(&mut *connection, table_id, columns).await?,
-        )
+        let columns = physical_validation_columns(&mut *connection, table_id, columns).await
         .map_err(|error| crate::error::internal(format!("Invalid column metadata: {}", error)))?;
         let field_type = columns
             .iter()
             .find(|definition| definition.name == column.as_str())
-            .map(|definition| definition.field_type.to_lowercase())
+            .map(|definition| &definition.field_type)
             .ok_or_else(|| {
                 crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
@@ -574,9 +595,7 @@ pub(crate) async fn validate_related_aggregates(
         if matches!(
             *operation,
             AggregateOperation::Sum | AggregateOperation::Min | AggregateOperation::Max
-        ) && field_type != "int"
-            && field_type != "money"
-            && field_type != "numeric"
+        ) && !matches!(field_type, FieldType::Int | FieldType::Money | FieldType::Numeric)
         {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -592,7 +611,7 @@ pub(crate) async fn validate_related_aggregates(
         if matches!(
             *operation,
             AggregateOperation::Any | AggregateOperation::All
-        ) && field_type != "boolean"
+        ) && *field_type != FieldType::Boolean
         {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -613,19 +632,9 @@ pub(crate) async fn validate_related_aggregates(
 fn validate_referenced_column_type(
     table_name: &str,
     column_name: &str,
-    table_columns: &Value,
+    table_columns: &[ColumnDeclaration],
 ) -> Result<(), String> {
-    // Parse the columns JSON into a vector of strings
-    let columns: Vec<ColumnDefinition> =
-        serde_json::from_value(table_columns.clone()).map_err(|e| {
-            crate::i18n::text_args(
-                "server-detail-e8f7264dcd03",
-                &[
-                    ("v0", format!("{}", table_name)),
-                    ("detail1", format!("{}", e)),
-                ],
-            )
-        })?;
+    let columns = table_columns;
 
     if let Some(col_def) = columns.iter().find(|c| c.name == column_name) {
         if is_prohibited_reference_type(&col_def.field_type) {
@@ -640,8 +649,7 @@ fn validate_referenced_column_type(
             ));
         }
 
-        let normalized_type = normalize_data_type(&col_def.field_type);
-        if normalized_type == "BOOLEAN" || normalized_type == "BOOL" {
+        if col_def.field_type == FieldType::Boolean {
             tracing::info!(
                 "Script references boolean column '{}' in table '{}'. Values will be converted to Steel format (#true/#false)",
                 column_name,
@@ -1016,9 +1024,10 @@ pub(crate) async fn validate_ledger_effect_targets(
         .map_err(|error| {
             crate::error::internal(format!("Failed to validate ledger effect target: {error}"))
         })?;
-        let columns: Vec<ColumnDefinition> = serde_json::from_value(
-            physical_validation_columns(&mut **tx, resolved.target_table_id, columns).await?,
+        let columns = physical_validation_columns(
+            &mut **tx, resolved.target_table_id, columns,
         )
+        .await
         .map_err(|error| {
             crate::error::internal(format!(
                 "Failed to parse ledger effect target metadata: {error}"
@@ -1041,7 +1050,7 @@ pub(crate) async fn validate_ledger_effect_targets(
         let valid_target = if boolean_effect {
             has_boolean_ledger(column)
                 && !column.quantity_ledger
-                && column.field_type.eq_ignore_ascii_case("boolean")
+                && column.field_type == FieldType::Boolean
         } else {
             column.quantity_ledger && !has_boolean_ledger(column)
         };
@@ -1075,7 +1084,7 @@ pub(crate) async fn validate_money_expression(
     schema_id: i64,
     resolver: &LinkResolver,
     expressions: &[ExprKind],
-    target_type: &str,
+    target_type: &FieldType,
     target_currency: Option<&str>,
 ) -> Result<(), Status> {
     let table_rows = sqlx::query(
@@ -1093,17 +1102,15 @@ pub(crate) async fn validate_money_expression(
         let columns: Value = row.try_get("columns").map_err(|error| {
             crate::error::internal(format!("Failed to read money column metadata: {}", error))
         })?;
-        for column in serde_json::from_value::<Vec<ColumnDefinition>>(
-            physical_validation_columns(
-                &mut *connection,
-                row.try_get("id").map_err(crate::error::internal)?,
-                columns,
-            )
-            .await?,
+        for column in physical_validation_columns(
+            &mut *connection,
+            row.try_get("id").map_err(crate::error::internal)?,
+            columns,
         )
+        .await
         .map_err(|error| crate::error::internal(format!("Invalid column metadata: {}", error)))?
         {
-            let value_type = if column.field_type.eq_ignore_ascii_case("money") {
+            let value_type = if column.field_type.is_money() {
                 ScriptValueType::Money(Some(
                     (!column.currency.is_empty())
                         .then_some(column.currency.clone())
@@ -1118,7 +1125,7 @@ pub(crate) async fn validate_money_expression(
                             )
                         })?,
                 ))
-            } else if crate::capabilities::registry().decimal_type(&column.field_type) {
+            } else if column.field_type.is_decimal() {
                 ScriptValueType::Money(None)
             } else {
                 ScriptValueType::Other
@@ -1145,7 +1152,7 @@ pub(crate) async fn validate_money_expression(
         .map_err(Status::invalid_argument)?
         .unwrap_or(ScriptValueType::Other);
 
-    if crate::capabilities::registry().decimal_type(target_type)
+    if target_type.is_decimal()
         && !crate::table_definition::models::column_semantics(target_type, None).read_only
     {
         return if matches!(result_type, ScriptValueType::Money(_)) {
@@ -1157,7 +1164,7 @@ pub(crate) async fn validate_money_expression(
             ))
         };
     }
-    if target_type.eq_ignore_ascii_case("money") {
+    if target_type.is_money() {
         let expected_currency = target_currency.ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-1b89171a7198")
         })?;
@@ -1253,25 +1260,25 @@ mod tests {
             "quantity_ledger": false
         }]);
 
+        let columns = read_columns(columns).unwrap();
         let column_type = validate_target_column("invoice", "total", &columns).unwrap();
 
-        assert_eq!(column_type, "numeric");
+        assert_eq!(column_type, FieldType::Numeric);
     }
 
     #[test]
     fn temporal_columns_can_be_referenced_but_not_targeted() {
         for field_type in [
-            "instant",
-            "instant(6)",
-            "user_datetime",
-            "raw_datetime(3)",
-            "date",
-            "time(6)",
-            "duration(6)",
-            "period",
+            FieldType::Instant(common::field_type::FieldPrecision::ZERO),
+            FieldType::Instant(common::field_type::FieldPrecision::new(6).unwrap()),
+            FieldType::RawDateTime(common::field_type::FieldPrecision::new(3).unwrap()),
+            FieldType::Date,
+            FieldType::Time(common::field_type::FieldPrecision::new(6).unwrap()),
+            FieldType::Duration(common::field_type::FieldPrecision::new(6).unwrap()),
+            FieldType::Period,
         ] {
-            assert!(!is_prohibited_reference_type(field_type));
-            assert!(is_prohibited_target_type(field_type));
+            assert!(!is_prohibited_reference_type(&field_type));
+            assert!(is_prohibited_target_type(&field_type));
         }
     }
 

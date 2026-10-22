@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use crate::db::DatabaseContext;
 use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
@@ -22,7 +23,8 @@ struct RequiredTable {
 struct RequiredColumn {
     display_name: String,
     physical_name: String,
-    field_type: String,
+    #[sqlx(try_from = "String")]
+    field_type: FieldType,
 }
 
 #[derive(FromRow)]

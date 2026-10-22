@@ -1,4 +1,4 @@
-use common::proto::komp_ac::table_definition::ColumnDefinition;
+use crate::table_definition::models::ColumnDeclaration;
 use common::proto::komp_ac::tables_data::{PostTableDataResponse, PutTableDataResponse};
 use prost_types::Value;
 use uuid::Uuid;
@@ -55,7 +55,7 @@ pub(crate) struct RowInput<'a, O> {
     pub reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch,
     pub table: TableContext<'a>,
     pub mutation: RowMutation,
-    pub columns: &'a [ColumnDefinition],
+    pub columns: &'a [ColumnDeclaration],
     pub names: &'a ColumnNames,
     pub data: &'a mut PhysicalRow<Value>,
     pub options: Option<&'a O>,

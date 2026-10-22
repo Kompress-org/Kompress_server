@@ -1,5 +1,6 @@
+use common::field_type::FieldType;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
-use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
+use common::proto::komp_ac::table_definition::{MoneyRounding};
 use common::system_column::{LEADING_SYSTEM_COLUMNS, ROW_VERSION_COLUMN, TRAILING_SYSTEM_COLUMNS};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
@@ -7,7 +8,6 @@ use tonic::Status;
 use crate::catalog::shared::object_naming::{
     column_index_name, foreign_key_index_name, foreign_key_name,
 };
-use crate::table_definition::models::map_field_type;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ManagedTableKind {
@@ -67,7 +67,7 @@ pub(crate) struct ManagedColumnDefinition {
     pub(crate) ordinal: i32,
     pub(crate) display_name: String,
     pub(crate) physical_name: String,
-    pub(crate) field_type: String,
+    pub(crate) field_type: FieldType,
     pub(crate) rounding: MoneyRounding,
     pub(crate) currency: Option<String>,
     pub(crate) required: bool,
@@ -88,7 +88,7 @@ pub(crate) struct ManagedTableDefinition {
     pub(crate) global: bool,
     pub(crate) profile_name: String,
     pub(crate) table_name: String,
-    pub(crate) stored_columns: Vec<ColumnDefinition>,
+    pub(crate) stored_columns: Vec<crate::table_definition::models::ColumnDeclaration>,
     pub(crate) columns: Vec<ManagedColumnDefinition>,
     pub(crate) indexes: Vec<String>,
     /// Linked table id and the column naming the link. The name matches the
@@ -211,7 +211,7 @@ pub(crate) async fn create_managed_table(
         definition
             .columns
             .iter()
-            .map(|column| column.field_type.as_str()),
+            .map(|column| &column.field_type),
     )?;
     let table_definition_id = crate::catalog::shared::entries::create_catalog_entry(
         tx,
@@ -273,7 +273,8 @@ pub(crate) async fn create_table_storage(
         definitions.push(format!(
             "{} {}{}",
             quote_identifier(&column.physical_name),
-            managed_sql_type(&column.field_type)?,
+            crate::table_definition::models::field_type_sql(&column.field_type)
+                .ok_or_else(|| crate::error::internal("Compound column has no storage type"))?,
             ledger
         ));
     }
@@ -447,15 +448,6 @@ async fn get_table_by_id(
     })
 }
 
-fn managed_sql_type(field_type: &str) -> Result<String, Status> {
-    if field_type.eq_ignore_ascii_case("numeric") {
-        Ok("NUMERIC".to_string())
-    } else if field_type.eq_ignore_ascii_case("smallint") {
-        Ok("SMALLINT".to_string())
-    } else {
-        map_field_type(field_type)
-    }
-}
 
 #[cfg(test)]
 mod tests {

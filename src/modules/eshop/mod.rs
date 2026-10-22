@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 mod configuration;
 #[cfg(test)]
 mod e2e_tests;
@@ -50,13 +51,13 @@ impl Capability for EshopCapability {
     fn column_types(&self) -> &'static [ColumnTypeSpec] {
         tables::COLUMN_TYPES
     }
-    fn storage_type(&self, field_type: &str) -> Option<&'static str> {
+    fn storage_type(&self, field_type: &FieldType) -> Option<&'static str> {
         tables::storage_type(field_type)
     }
-    fn validation_type(&self, field_type: &str) -> Option<&'static str> {
+    fn validation_type(&self, field_type: &FieldType) -> Option<&'static str> {
         tables::storage_type(field_type)
     }
-    fn intrinsic_options(&self, field_type: &str) -> Option<IntrinsicOptions> {
+    fn intrinsic_options(&self, field_type: &FieldType) -> Option<IntrinsicOptions> {
         tables::intrinsic_options(field_type)
     }
     fn storage_error(&self, error: &sqlx::Error, _state: Option<&()>) -> Option<Status> {

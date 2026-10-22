@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::column_types::money::{money_from_strings, money_text};
 pub(crate) use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
@@ -10,7 +11,7 @@ use sqlx::{Arguments, Postgres, Row, Transaction};
 use std::collections::HashMap;
 use tonic::Status;
 
-use crate::table_definition::models::map_field_type;
+use crate::table_definition::models::field_type_sql;
 
 #[derive(Debug)]
 pub(crate) struct ProjectionWrite {
@@ -62,7 +63,7 @@ struct ProjectionMetadata {
     output_physical_name: String,
     source_physical_name: String,
     sql_type: String,
-    field_type: String,
+    field_type: FieldType,
     currency: Option<String>,
     source_display_name: String,
     temporal_type: Option<TemporalType>,
@@ -74,7 +75,7 @@ impl ProjectionMetadata {
     /// A projected value spelled like the row's other values: money is padded
     /// to its currency (`10.5` EUR is `10.50`), everything else is unchanged.
     fn row_text(&self, value: String) -> Result<String, Status> {
-        if !self.field_type.eq_ignore_ascii_case("money") {
+        if !self.field_type.is_money() {
             return Ok(value);
         }
         let currency = self.currency.as_deref().ok_or_else(|| {
@@ -144,11 +145,11 @@ pub(crate) async fn resolve_writes(
 
 pub(crate) fn extract_accepted_versions(
     data: &mut PhysicalRow<ProtoValue>,
-    columns: &[common::proto::komp_ac::table_definition::ColumnDefinition],
+    columns: &[crate::table_definition::models::ColumnDeclaration],
 ) -> Result<HashMap<String, i64>, Status> {
     let mut accepted = HashMap::new();
     for column in columns {
-        if crate::table_definition::models::link_target(&column.field_type).is_none() {
+        if column.field_type.link_target().is_none() {
             continue;
         }
         let Some(value) = data.get_mut(&column.name) else {
@@ -567,7 +568,7 @@ async fn load_links(
         }
         let output_display: Option<String> = row.try_get("output_display").map_err(row_error)?;
         if output_display.is_some() {
-            let field_type: String = row.try_get("output_field_type").map_err(row_error)?;
+            let field_type = crate::table_definition::models::read_field_type(&row, "output_field_type").map_err(row_error)?;
             links
                 .last_mut()
                 .expect("link was just inserted")
@@ -575,8 +576,8 @@ async fn load_links(
                 .push(ProjectionMetadata {
                     output_physical_name: row.try_get("output_physical").map_err(row_error)?,
                     source_physical_name: row.try_get("source_physical").map_err(row_error)?,
-                    sql_type: map_field_type(&field_type)?,
-                    temporal_type: TemporalType::parse(&field_type).ok(),
+                    sql_type: crate::table_definition::models::field_type_sql(&field_type).ok_or_else(|| crate::error::internal("Projection has a compound field type"))?,
+                    temporal_type: TemporalType::try_from(&field_type).ok(),
                     currency: row.try_get("output_currency").map_err(row_error)?,
                     field_type,
                     source_display_name: row.try_get("source_display").map_err(row_error)?,
@@ -634,11 +635,9 @@ mod tests {
 
     #[test]
     fn explicit_link_selection_preserves_identity_and_checks_its_shape() {
-        let columns = vec![common::proto::komp_ac::table_definition::ColumnDefinition {
-            name: "1".into(),
-            field_type: "link(customers)".into(),
-            ..Default::default()
-        }];
+        let columns = vec![crate::table_definition::models::ColumnDeclaration::new(
+            "1", FieldType::Link("customers".into()),
+        )];
         let selection = |fields| value(Kind::StructValue(prost_types::Struct { fields }));
         let mut data = PhysicalRow::from_storage(HashMap::from([(
             "1".into(),
@@ -760,18 +759,18 @@ mod tests {
         .unwrap();
         let mut arguments = sqlx::postgres::PgArguments::default();
         for (name, kind) in [
-            ("day", "date"),
-            ("moment", "instant(6)"),
-            ("missing", "instant(6)"),
+            ("day", FieldType::Date),
+            ("moment", FieldType::Instant(common::field_type::FieldPrecision::new(6).unwrap())),
+            ("missing", FieldType::Instant(common::field_type::FieldPrecision::new(6).unwrap())),
         ] {
-            let temporal_type = TemporalType::parse(kind).unwrap();
+            let temporal_type = TemporalType::try_from(&kind).unwrap();
             let temporal_value = read_for_sqlx(&row, name, temporal_type).unwrap();
             let value = temporal_value.as_ref().map(|_| {
                 read_temporal_text(&row, name, temporal_type, InstantText::Canonical).unwrap()
             });
             ProjectionWrite {
                 output_physical_name: name.into(),
-                sql_type: map_field_type(kind).unwrap(),
+                sql_type: field_type_sql(&kind).unwrap(),
                 text: value.clone(),
                 value,
                 temporal_type: Some(temporal_type),

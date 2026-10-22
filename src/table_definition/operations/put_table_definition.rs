@@ -1,10 +1,12 @@
+use common::field_type::FieldType;
+use crate::table_definition::models::ColumnDeclaration;
 use crate::db::DatabaseContext;
 use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use std::collections::{HashMap, HashSet};
 
 use common::proto::komp_ac::table_definition::{
-    AddTableColumnsRequest, ColumnDefinition, EmptyTableDefinition, PutTableDefinitionRequest,
+    AddTableColumnsRequest, EmptyTableDefinition, PutTableDefinitionRequest,
     PutTableDefinitionResponse,
 };
 use sqlx::{FromRow, Postgres, Transaction};
@@ -33,7 +35,8 @@ struct StoredColumn {
     id: i64,
     physical_name: String,
     display_name: String,
-    field_type: String,
+    #[sqlx(try_from = "String")]
+    field_type: FieldType,
     generated_from_physical_column: Option<String>,
 }
 
@@ -381,8 +384,8 @@ async fn rename_table(
             .map_err(|error| crate::error::internal(format!("Index rename failed: {error}")))?;
     }
 
-    let old_link_type = format!("link({old_name})");
-    let new_link_type = format!("link({new_name})");
+    let old_link_type = FieldType::Link(old_name.to_string()).to_string();
+    let new_link_type = FieldType::Link(new_name.to_string()).to_string();
     sqlx::query(
         r#"UPDATE table_definition_columns column_meta
            SET field_type = $1
@@ -602,7 +605,7 @@ async fn remove_columns(
     .await
     .map_err(|error| crate::error::internal(format!("Link metadata lookup failed: {error}")))?;
 
-    let definitions = serde_json::from_value::<Vec<ColumnDefinition>>(table.columns.clone())
+    let definitions = serde_json::from_value::<Vec<ColumnDeclaration>>(table.columns.clone())
         .map_err(|error| crate::error::internal(format!("Failed to parse table columns: {error}")))?
         .into_iter()
         .filter(|column| !removed_names.contains(column.name.as_str()))

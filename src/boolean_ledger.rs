@@ -1,8 +1,10 @@
+use crate::table_definition::models::ColumnDeclaration;
+use common::field_type::FieldType;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use std::collections::HashMap;
 
-use common::proto::komp_ac::table_definition::{BooleanLedgerOperator, ColumnDefinition};
+use common::proto::komp_ac::table_definition::BooleanLedgerOperator;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
@@ -305,7 +307,7 @@ async fn resolve_target_metadata(
     let table_name: String = row.try_get("table_name").map_err(internal_row_error)?;
     let display_name: String = row.try_get("display_name").map_err(internal_row_error)?;
     let columns: serde_json::Value = row.try_get("columns").map_err(internal_row_error)?;
-    let columns: Vec<ColumnDefinition> = serde_json::from_value(columns).map_err(|error| {
+    let columns: Vec<ColumnDeclaration> = crate::table_script::validation::read_columns(columns).map_err(|error| {
         crate::error::internal(format!("Failed to parse Boolean ledger metadata: {error}"))
     })?;
     let column = columns
@@ -315,7 +317,7 @@ async fn resolve_target_metadata(
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-01e034aceffa")
         })?;
     if column.quantity_ledger
-        || !column.field_type.eq_ignore_ascii_case("boolean")
+        || column.field_type != FieldType::Boolean
         || !crate::table_definition::models::has_boolean_ledger(column)
     {
         return Err(crate::i18n::status_args(

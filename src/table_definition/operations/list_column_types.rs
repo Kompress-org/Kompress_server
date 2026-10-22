@@ -2,7 +2,7 @@
 use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
-        ColumnDefinition, ColumnTypeSpelling, ListColumnTypesResponse, MoneyRounding,
+        ColumnTypeSpelling, ListColumnTypesResponse,
         list_column_types_response::{ColumnType, column_type::GeneratedColumn},
     },
 };
@@ -10,8 +10,8 @@ use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
 use crate::{
-    column_types::registry::{ColumnTypeSpec, TypeSpelling, column_type_catalog},
-    table_definition::models::{GeneratedAliases, expand_generated_columns},
+    column_types::registry::{ColumnTypeSpec, column_type_catalog},
+    table_definition::models::{ColumnDeclaration, GeneratedAliases, expand_generated_columns},
 };
 
 /// Renders the column-type catalog. The vocabulary itself lives in
@@ -44,22 +44,23 @@ pub async fn list_column_types(
 
 fn column_type(spec: &ColumnTypeSpec) -> Result<ColumnType, Status> {
     let sql_type = spec.sql_type().map_err(|error| {
-        // The catalog names a type map_field_type does not know: the two have
+        // The catalog names a type field_type_sql does not know: the two have
         // drifted, which is a bug here rather than anything the caller did.
         crate::error::internal(format!(
             "Column type '{}' has no SQL mapping: {error}",
-            spec.name
+            spec.kind.name()
         ))
     })?;
 
     Ok(ColumnType {
-        name: spec.name.to_string(),
+        name: spec.kind.name().to_string(),
         sql_type,
         declarable: spec.declarable,
         compound: spec.compound,
-        spelling: match spec.spelling {
-            TypeSpelling::Bare => ColumnTypeSpelling::Bare,
-            TypeSpelling::Link => ColumnTypeSpelling::Link,
+        spelling: if spec.takes_table() {
+            ColumnTypeSpelling::Link
+        } else {
+            ColumnTypeSpelling::Bare
         }
         .into(),
         requires_currency: spec.requires_currency,
@@ -84,37 +85,28 @@ fn generated_columns(spec: &ColumnTypeSpec) -> Result<Vec<GeneratedColumn>, Stat
 
     // The currency is what the declaring client chooses, so this asks with none
     // and reports which companions would have carried it.
-    let definition_row = ColumnDefinition {
-        name: spec.name.to_string(),
-        field_type: spec.name.to_string(),
-        rounding: MoneyRounding::None.into(),
-        quantity_ledger: false,
-        boolean_ledger: 0,
-        currency: String::new(),
-        required: false,
-        linked_value: None,
-    };
+    let definition_row = ColumnDeclaration::new(spec.kind.name(), spec.kind.clone());
     // The default names, which is what this catalog reports: an alias is the
     // declaring client's choice, made per table rather than per type.
     let expanded = expand_generated_columns(vec![definition_row], &GeneratedAliases::default())
         .map_err(|error| {
             crate::error::internal(format!(
                 "Compound type '{}' does not expand: {error}",
-                spec.name
+                spec.kind.name()
             ))
         })?;
 
     Ok(expanded
         .into_iter()
         .map(|expanded| expanded.definition)
-        .filter(|column| spec.compound || column.field_type != spec.name)
+        .filter(|column| spec.compound || column.field_type != spec.kind)
         .map(|column| GeneratedColumn {
             inherits_currency: column_type_catalog()
                 .iter()
                 .find(|candidate| candidate.describes(&column.field_type))
                 .is_some_and(|candidate| candidate.requires_currency),
             name: column.name,
-            field_type: column.field_type,
+            field_type: column.field_type.to_string(),
         })
         .collect())
 }
@@ -122,6 +114,7 @@ fn generated_columns(spec: &ColumnTypeSpec) -> Result<Vec<GeneratedColumn>, Stat
 #[cfg(test)]
 mod tests {
     use super::list_column_types;
+    use common::field_type::FieldType;
     use crate::column_types::registry::column_type_catalog;
     use common::proto::komp_ac::{
         common::Empty,
@@ -274,7 +267,7 @@ mod tests {
                 assert!(
                     column_type_catalog()
                         .iter()
-                        .any(|known| known.describes(&generated.field_type)),
+                        .any(|known| known.describes(&FieldType::parse(&generated.field_type).unwrap())),
                     "`{}` generates `{}`, whose type `{}` is not catalogued",
                     entry.name,
                     generated.name,

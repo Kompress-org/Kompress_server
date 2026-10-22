@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use common::field_type::{FieldType, InventoryField};
 use common::proto::komp_ac::{table_definition as td, tables_data as data};
 use prost_types::{Value, value::Kind};
 use rust_decimal::Decimal;
@@ -142,16 +143,16 @@ fn inventory_registration_has_no_mandatory_pricing_or_accounting_dependency() {
     assert!(
         selected
             .column_types()
-            .any(|column| column.describes("inventory_binding_effect"))
+            .any(|column| column.describes(&InventoryField::BindingEffect.into()))
     );
     assert!(
         selected
-            .intrinsic_options("inventory_binding_effect")
+            .intrinsic_options(&FieldType::Inventory(InventoryField::BindingEffect))
             .unwrap()
             .values
             .contains(&"receipt")
     );
-    assert!(super::schema::options("inventory_table_ref").is_none());
+    assert!(super::schema::options(&InventoryField::TableRef.into()).is_none());
 }
 
 #[sqlx::test(migrations = false)]

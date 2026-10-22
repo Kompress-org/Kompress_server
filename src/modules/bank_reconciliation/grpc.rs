@@ -198,7 +198,7 @@ impl BankReconciliation for BankReconciliationService {
                 .map(|column| api::Column {
                     id: column.id.to_string(),
                     name: column.name,
-                    field_type: column.kind,
+                    field_type: column.kind.to_string(),
                     currency: column.currency.unwrap_or_default(),
                     linked_table_id: column.linked.map(|id| id.to_string()).unwrap_or_default(),
                 })

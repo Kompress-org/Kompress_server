@@ -3,24 +3,16 @@
 //! This module connects the column types enforced by [`crate::table_definition::models`] to the
 //! metadata returned by the `ListColumnTypes` endpoint.
 
+use common::field_type::{FieldPrecision, FieldType};
 use tonic::Status;
 
-use crate::table_definition::models::{LINK_FIELD_TYPE, LINK_SQL_TYPE, map_field_type};
-
-/// How a column type is spelled when a client declares it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TypeSpelling {
-    /// The name is the whole spelling: `text`, `gtin_13`.
-    Bare,
-    /// The name takes another table in the same profile: `link(adresar)`. The
-    /// column holds that table's id and the server creates the foreign key.
-    Link,
-}
-
 /// One entry of the client-facing column-type vocabulary.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub struct ColumnTypeSpec {
-    pub name: &'static str,
+    /// The type with its arguments left at their defaults: precision 0, and
+    /// no table for a link. A spec describes every column of its type
+    /// whatever the arguments; see [`ColumnTypeSpec::describes`].
+    pub kind: FieldType,
     pub required_modules: &'static [&'static str],
     /// False for companion types generated and managed by the server.
     pub declarable: bool,
@@ -29,7 +21,6 @@ pub struct ColumnTypeSpec {
     pub compound: bool,
     /// Safe to copy as one logical value into one projection column.
     pub projection_atomic: bool,
-    pub spelling: TypeSpelling,
     pub requires_currency: bool,
     pub creation_only: bool,
     pub allows_quantity_ledger: bool,
@@ -39,15 +30,16 @@ pub struct ColumnTypeSpec {
     pub group: &'static str,
 }
 
+// The builders assign fields one by one instead of using struct update
+// syntax, which a `const fn` cannot use on a type that owns a `String`.
 impl ColumnTypeSpec {
-    pub(crate) const fn declarable(name: &'static str) -> Self {
+    pub(crate) const fn declarable(kind: FieldType) -> Self {
         Self {
-            name,
+            kind,
             required_modules: &[],
             declarable: true,
             compound: false,
             projection_atomic: false,
-            spelling: TypeSpelling::Bare,
             requires_currency: false,
             creation_only: false,
             allows_quantity_ledger: false,
@@ -56,153 +48,139 @@ impl ColumnTypeSpec {
         }
     }
 
-    pub(crate) const fn generated(name: &'static str) -> Self {
-        Self {
-            declarable: false,
-            ..Self::declarable(name)
-        }
+    pub(crate) const fn generated(kind: FieldType) -> Self {
+        let mut spec = Self::declarable(kind);
+        spec.declarable = false;
+        spec
     }
 
-    pub(crate) const fn requiring_modules(self, required_modules: &'static [&'static str]) -> Self {
-        Self {
-            required_modules,
-            ..self
-        }
+    pub(crate) const fn compound(kind: FieldType) -> Self {
+        let mut spec = Self::declarable(kind);
+        spec.compound = true;
+        spec.creation_only = true;
+        spec
     }
 
-    pub(crate) const fn in_group(self, group: &'static str) -> Self {
-        Self { group, ..self }
+    pub(crate) const fn requiring_modules(
+        mut self,
+        required_modules: &'static [&'static str],
+    ) -> Self {
+        self.required_modules = required_modules;
+        self
     }
 
-    pub(crate) const fn quantity_ledger(self) -> Self {
-        Self {
-            allows_quantity_ledger: true,
-            ..self
-        }
+    pub(crate) const fn in_group(mut self, group: &'static str) -> Self {
+        self.group = group;
+        self
     }
 
-    pub(crate) const fn boolean_ledger(self) -> Self {
-        Self {
-            allows_boolean_ledger: true,
-            ..self
-        }
+    pub(crate) const fn quantity_ledger(mut self) -> Self {
+        self.allows_quantity_ledger = true;
+        self
     }
 
-    pub(crate) const fn projection_atomic(self) -> Self {
-        Self {
-            projection_atomic: true,
-            ..self
-        }
+    pub(crate) const fn boolean_ledger(mut self) -> Self {
+        self.allows_boolean_ledger = true;
+        self
     }
 
-    pub(crate) const fn creation_only(self) -> Self {
-        Self {
-            creation_only: true,
-            ..self
-        }
+    pub(crate) const fn projection_atomic(mut self) -> Self {
+        self.projection_atomic = true;
+        self
     }
 
-    pub(crate) const fn compound(name: &'static str) -> Self {
-        Self {
-            compound: true,
-            creation_only: true,
-            ..Self::declarable(name)
-        }
+    pub(crate) const fn creation_only(mut self) -> Self {
+        self.creation_only = true;
+        self
     }
 
-    pub(crate) const fn with_currency(self) -> Self {
-        Self {
-            requires_currency: true,
-            ..self
-        }
+    pub(crate) const fn with_currency(mut self) -> Self {
+        self.requires_currency = true;
+        self
     }
 
-    /// Returns the PostgreSQL type used by the table-definition implementation.
+    /// Whether a client spells this type with a table: `link(adresar)`.
+    pub fn takes_table(&self) -> bool {
+        matches!(self.kind, FieldType::Link(_))
+    }
+
+    /// Returns the PostgreSQL type used by the table-definition
+    /// implementation, empty for a compound type.
     pub fn sql_type(&self) -> Result<String, Status> {
         if self.compound {
             return Ok(String::new());
         }
-        match self.spelling {
-            TypeSpelling::Link => Ok(LINK_SQL_TYPE.to_string()),
-            TypeSpelling::Bare => map_field_type(self.name),
-        }
+        crate::table_definition::models::field_type_sql(&self.kind).ok_or_else(|| {
+            crate::error::internal(format!("Column type '{}' has no SQL mapping", self.kind))
+        })
     }
 
-    /// Whether this catalogue entry explains a concrete field-type spelling.
-    /// Parameterised types are catalogued by their head, while table schemas
+    /// Whether this catalogue entry explains a column of this type. Types
+    /// with arguments are catalogued by their head, while table schemas
     /// retain the arguments that make the concrete type useful.
-    pub fn describes(&self, field_type: &str) -> bool {
-        let normalized = field_type.trim().to_ascii_lowercase();
-        match self.spelling {
-            TypeSpelling::Bare => normalized == self.name,
-            TypeSpelling::Link => normalized
-                .strip_prefix(self.name)
-                .is_some_and(|arguments| arguments.starts_with('(') && arguments.ends_with(')')),
-        }
+    pub fn describes(&self, field_type: &FieldType) -> bool {
+        self.kind.same_type(field_type)
     }
 }
 
 /// Platform types; `column_type_catalog` adds registered domain types.
 pub(crate) const CORE_COLUMN_TYPES: &[ColumnTypeSpec] = &[
-    ColumnTypeSpec::declarable("text").projection_atomic(),
-    ColumnTypeSpec::declarable("boolean")
+    ColumnTypeSpec::declarable(FieldType::Text).projection_atomic(),
+    ColumnTypeSpec::declarable(FieldType::Boolean)
         .projection_atomic()
         .boolean_ledger(),
-    ColumnTypeSpec::declarable("phone"),
-    ColumnTypeSpec::declarable("iban"),
-    ColumnTypeSpec::declarable("credit_card").projection_atomic(),
-    ColumnTypeSpec::declarable("email_address").projection_atomic(),
-    ColumnTypeSpec::declarable("duration").projection_atomic(),
-    ColumnTypeSpec::declarable("period").projection_atomic(),
-    ColumnTypeSpec::declarable("numeric")
+    ColumnTypeSpec::declarable(FieldType::Phone),
+    ColumnTypeSpec::declarable(FieldType::Iban),
+    ColumnTypeSpec::declarable(FieldType::CreditCard).projection_atomic(),
+    ColumnTypeSpec::declarable(FieldType::EmailAddress).projection_atomic(),
+    ColumnTypeSpec::declarable(FieldType::Duration(FieldPrecision::ZERO)).projection_atomic(),
+    ColumnTypeSpec::declarable(FieldType::Period).projection_atomic(),
+    ColumnTypeSpec::declarable(FieldType::Numeric)
         .projection_atomic()
         .quantity_ledger(),
-    ColumnTypeSpec::declarable("int")
+    ColumnTypeSpec::declarable(FieldType::Int)
         .projection_atomic()
         .quantity_ledger(),
-    ColumnTypeSpec::declarable("bigint")
+    ColumnTypeSpec::declarable(FieldType::BigInt)
         .projection_atomic()
         .quantity_ledger(),
-    ColumnTypeSpec::declarable("money")
+    ColumnTypeSpec::declarable(FieldType::Money)
         .projection_atomic()
         .with_currency()
         .quantity_ledger(),
-    ColumnTypeSpec {
-        spelling: TypeSpelling::Link,
-        ..ColumnTypeSpec::declarable(LINK_FIELD_TYPE)
-    },
-    ColumnTypeSpec::declarable("date")
+    ColumnTypeSpec::declarable(FieldType::Link(String::new())),
+    ColumnTypeSpec::declarable(FieldType::Date)
         .projection_atomic()
         .in_group("temporal"),
-    ColumnTypeSpec::declarable("time")
+    ColumnTypeSpec::declarable(FieldType::Time(FieldPrecision::ZERO))
         .projection_atomic()
         .in_group("temporal"),
-    ColumnTypeSpec::declarable("instant")
+    ColumnTypeSpec::declarable(FieldType::Instant(FieldPrecision::ZERO))
         .projection_atomic()
         .in_group("temporal"),
-    ColumnTypeSpec::declarable("raw_datetime")
+    ColumnTypeSpec::declarable(FieldType::RawDateTime(FieldPrecision::ZERO))
         .projection_atomic()
         .in_group("temporal"),
-    ColumnTypeSpec::declarable("gtin_8")
+    ColumnTypeSpec::declarable(FieldType::Gtin8)
         .projection_atomic()
         .in_group("gtin"),
-    ColumnTypeSpec::declarable("gtin_12")
+    ColumnTypeSpec::declarable(FieldType::Gtin12)
         .projection_atomic()
         .in_group("gtin"),
-    ColumnTypeSpec::declarable("gtin_13")
+    ColumnTypeSpec::declarable(FieldType::Gtin13)
         .projection_atomic()
         .in_group("gtin"),
-    ColumnTypeSpec::declarable("gtin_14")
+    ColumnTypeSpec::declarable(FieldType::Gtin14)
         .projection_atomic()
         .in_group("gtin"),
-    ColumnTypeSpec::generated("phone_extension"),
-    ColumnTypeSpec::generated("phone_type"),
-    ColumnTypeSpec::generated("phone_country"),
-    ColumnTypeSpec::generated("phone_calling_code"),
-    ColumnTypeSpec::generated("iban_country"),
-    ColumnTypeSpec::generated("iban_bban"),
-    ColumnTypeSpec::generated("iban_bank_identifier"),
-    ColumnTypeSpec::generated("iban_branch_identifier"),
+    ColumnTypeSpec::generated(FieldType::PhoneExtension),
+    ColumnTypeSpec::generated(FieldType::PhoneType),
+    ColumnTypeSpec::generated(FieldType::PhoneCountry),
+    ColumnTypeSpec::generated(FieldType::PhoneCallingCode),
+    ColumnTypeSpec::generated(FieldType::IbanCountry),
+    ColumnTypeSpec::generated(FieldType::IbanBban),
+    ColumnTypeSpec::generated(FieldType::IbanBankIdentifier),
+    ColumnTypeSpec::generated(FieldType::IbanBranchIdentifier),
 ];
 
 pub(crate) fn column_type_catalog() -> Vec<&'static ColumnTypeSpec> {
@@ -214,94 +192,49 @@ pub(crate) fn column_type_catalog() -> Vec<&'static ColumnTypeSpec> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ColumnTypeSpec, TypeSpelling, column_type_catalog};
+    use super::column_type_catalog;
     use crate::table_definition::models::{
-        GeneratedAliases, PREDEFINED_FIELD_TYPES, expand_generated_columns,
+        ColumnDeclaration, GeneratedAliases, expand_generated_columns,
         validate_ledger_configuration,
     };
-    use common::proto::komp_ac::table_definition::{
-        BooleanLedgerOperator, ColumnDefinition, MoneyRounding,
-    };
-
-    fn column(name: &str, field_type: &str) -> ColumnDefinition {
-        ColumnDefinition {
-            name: name.to_string(),
-            field_type: field_type.to_string(),
-            rounding: MoneyRounding::None.into(),
-            quantity_ledger: false,
-            boolean_ledger: 0,
-            currency: String::new(),
-            required: false,
-            linked_value: None,
-        }
-    }
-
-    fn spelled(spec: &ColumnTypeSpec) -> String {
-        match spec.spelling {
-            TypeSpelling::Bare => spec.name.to_string(),
-            TypeSpelling::Link => format!("{}(adresar)", spec.name),
-        }
-    }
+    use common::field_type::FieldType;
+    use common::proto::komp_ac::table_definition::BooleanLedgerOperator;
 
     #[test]
     fn every_catalogued_type_has_a_sql_mapping() {
         for spec in column_type_catalog() {
-            let sql_type = spec.sql_type();
-            assert!(
-                sql_type.is_ok(),
-                "`{}` has no SQL mapping: {sql_type:?}",
-                spec.name
-            );
-            assert_eq!(
-                sql_type.unwrap().is_empty(),
-                spec.compound,
-                "`{}` has a SQL type exactly when it is not compound",
-                spec.name
-            );
+            let sql_type = spec.sql_type().unwrap();
+            assert_eq!(sql_type.is_empty(), spec.compound, "{}", spec.kind);
         }
     }
 
     #[test]
     fn declarable_is_the_negation_of_what_expansion_refuses() {
         for spec in column_type_catalog() {
-            let field_type = spelled(spec);
             let expanded = expand_generated_columns(
-                vec![column(&field_type, &field_type)],
+                vec![ColumnDeclaration::new(spec.kind.name(), spec.kind.clone())],
                 &GeneratedAliases::default(),
             );
-            assert_eq!(
-                expanded.is_ok(),
-                spec.declarable,
-                "`{}` is declarable exactly when expansion accepts it",
-                spec.name
-            );
+            assert_eq!(expanded.is_ok(), spec.declarable, "{}", spec.kind);
         }
     }
 
     #[test]
-    fn allows_quantity_ledger_agrees_with_its_validator() {
+    fn ledger_flags_agree_with_the_validator() {
         for spec in column_type_catalog() {
-            let mut candidate = column("balance", &spelled(spec));
+            let mut candidate = ColumnDeclaration::new("balance", spec.kind.clone());
             candidate.quantity_ledger = true;
             assert_eq!(
                 validate_ledger_configuration(&candidate).is_ok(),
                 spec.allows_quantity_ledger,
-                "`{}` allows a quantity ledger exactly when the validator does",
-                spec.name
+                "{}", spec.kind,
             );
-        }
-    }
-
-    #[test]
-    fn allows_boolean_ledger_agrees_with_its_validator() {
-        for spec in column_type_catalog() {
-            let mut candidate = column("enabled", &spelled(spec));
+            candidate.quantity_ledger = false;
             candidate.boolean_ledger = BooleanLedgerOperator::Any.into();
             assert_eq!(
                 validate_ledger_configuration(&candidate).is_ok(),
                 spec.allows_boolean_ledger,
-                "`{}` allows a Boolean ledger exactly when the validator does",
-                spec.name
+                "{}", spec.kind,
             );
         }
     }
@@ -310,53 +243,27 @@ mod tests {
     fn compound_types_leave_no_column_of_their_own_name() {
         for spec in column_type_catalog().iter().filter(|spec| spec.compound) {
             let expanded = expand_generated_columns(
-                vec![column(spec.name, spec.name)],
+                vec![ColumnDeclaration::new(spec.kind.name(), spec.kind.clone())],
                 &GeneratedAliases::default(),
-            )
-            .unwrap();
-            assert!(
-                !expanded
-                    .iter()
-                    .any(|column| column.definition.name == spec.name)
-            );
+            ).unwrap();
+            assert!(expanded.iter().all(|column| column.definition.name != spec.kind.name()));
             assert!(expanded.len() > 1);
         }
     }
 
     #[test]
-    fn the_catalog_covers_the_sql_map() {
-        for (name, _) in PREDEFINED_FIELD_TYPES {
-            assert!(
-                column_type_catalog().iter().any(|spec| spec.name == *name),
-                "`{name}` maps to a SQL type but is missing from the catalog"
-            );
+    fn every_field_type_is_catalogued_exactly_once() {
+        let catalog = column_type_catalog();
+        for name in FieldType::names() {
+            assert_eq!(catalog.iter().filter(|spec| spec.kind.name() == name).count(), 1, "{name}");
         }
+        assert_eq!(catalog.len(), FieldType::names().count());
     }
 
     #[test]
-    fn no_type_is_catalogued_twice() {
-        let mut names = column_type_catalog()
-            .iter()
-            .map(|spec| spec.name)
-            .collect::<Vec<_>>();
-        let total = names.len();
-        names.sort_unstable();
-        names.dedup();
-        assert_eq!(names.len(), total, "the catalog repeats a type");
-    }
-
-    #[test]
-    fn search_treats_exactly_the_numeric_types_as_decimals() {
+    fn decimal_types_agree_with_storage() {
         for spec in column_type_catalog() {
-            let Ok(sql_type) = crate::table_definition::models::map_field_type(spec.name) else {
-                continue;
-            };
-            assert_eq!(
-                common::search::is_decimal_field_type(spec.name),
-                sql_type.starts_with("NUMERIC"),
-                "search and storage disagree on whether `{}` is a decimal",
-                spec.name
-            );
+            assert_eq!(spec.kind.is_decimal(), spec.sql_type().unwrap().starts_with("NUMERIC"));
         }
     }
 }

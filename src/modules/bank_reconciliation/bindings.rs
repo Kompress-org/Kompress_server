@@ -1,3 +1,4 @@
+use common::field_type::{AccountingField, FieldType};
 use crate::column_types::money as amounts;
 use common::proto::komp_ac::bank_reconciliation as api;
 use sqlx::{PgConnection, Row};
@@ -16,7 +17,7 @@ pub(super) struct Column {
     pub id: i64,
     pub name: String,
     pub physical: String,
-    pub kind: String,
+    pub kind: FieldType,
     pub currency: Option<String>,
     pub linked: Option<i64>,
 }
@@ -30,7 +31,9 @@ pub(super) async fn columns(
                  WHERE c.table_definition_id = $1 ORDER BY c.ordinal")
         .bind(table).fetch_all(connection).await.map_err(crate::error::internal)?.iter().map(|row| Ok(Column {
             id: row.try_get("id").map_err(crate::error::internal)?, name: row.try_get("display_name").map_err(crate::error::internal)?,
-            physical: row.try_get("physical_name").map_err(crate::error::internal)?, kind: row.try_get("field_type").map_err(crate::error::internal)?,
+            physical: row.try_get("physical_name").map_err(crate::error::internal)?,
+            kind: crate::table_definition::models::read_field_type(row, "field_type")
+                .map_err(crate::error::internal)?,
             currency: row.try_get("currency").map_err(crate::error::internal)?, linked: row.try_get("linked_table_id").map_err(crate::error::internal)?,
         })).collect()
 }
@@ -52,17 +55,17 @@ fn optional(columns: &[Column], id: &str) -> Result<Option<Column>, Status> {
     }
 }
 
-fn require_type(column: &Column, allowed: &[&str]) -> Result<(), Status> {
-    if !allowed
-        .iter()
-        .any(|kind| column.kind.eq_ignore_ascii_case(kind))
-    {
+fn require_type(column: &Column, allowed: &[FieldType]) -> Result<(), Status> {
+    if !allowed.contains(&column.kind) {
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-3ee7a344956d",
             &[
                 ("v0", format!("{}", column.name)),
-                ("v1", format!("{}", allowed.join(" or "))),
+                (
+                    "v1",
+                    allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(" or "),
+                ),
             ],
         ));
     }
@@ -148,11 +151,11 @@ pub(super) async fn source(
             .cloned()
             .collect(),
     };
-    require_type(&source.amount, &["money", "numeric"])?;
-    require_type(&source.date, &["date"])?;
+    require_type(&source.amount, &[FieldType::Money, FieldType::Numeric])?;
+    require_type(&source.date, &[FieldType::Date])?;
     match (&source.credit, source.flow) {
         (Some(credit), api::Flow::DebitCredit) => {
-            require_type(credit, &["money", "numeric"])?;
+            require_type(credit, &[FieldType::Money, FieldType::Numeric])?;
             if credit.id == source.amount.id || credit.currency != source.amount.currency {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
@@ -177,7 +180,7 @@ pub(super) async fn source(
     if let Some(currency) = &source.currency {
         require_type(
             currency,
-            &["text", "varchar", "currency", "account_currency"],
+            &[FieldType::Text, FieldType::Accounting(AccountingField::AccountCurrency)],
         )?;
     }
     if source.currency.is_none()
@@ -244,10 +247,10 @@ pub(super) async fn validate_account(
     let columns = columns(connection, model::id(&binding.account_table_id)?).await?;
     let iban = column(&columns, &binding.iban_column_id)?;
     let currency = column(&columns, &binding.currency_column_id)?;
-    require_type(&iban, &["iban", "text", "varchar"])?;
+    require_type(&iban, &[FieldType::Iban, FieldType::Text])?;
     require_type(
         &currency,
-        &["text", "varchar", "currency", "account_currency"],
+        &[FieldType::Text, FieldType::Accounting(AccountingField::AccountCurrency)],
     )?;
     let row = read_record(
         connection,
@@ -534,13 +537,13 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
-    fn column(id: i64, physical: &str, kind: &str) -> Column {
+    fn column(id: i64, physical: &str, kind: FieldType) -> Column {
         Column {
             id,
             name: format!("Renamed {physical}"),
             physical: physical.into(),
-            kind: kind.into(),
-            currency: (kind == "money").then(|| "EUR".into()),
+            kind: kind.clone(),
+            currency: kind.is_money().then(|| "EUR".into()),
             linked: None,
         }
     }
@@ -555,12 +558,12 @@ mod tests {
                 relation: "ledger".into(),
                 storage: None,
             },
-            amount: column(10, "10", "money"),
-            credit: Some(column(11, "11", "money")),
-            date: column(12, "12", "date"),
-            reference: Some(column(13, "13", "text")),
+            amount: column(10, "10", FieldType::Money),
+            credit: Some(column(11, "11", FieldType::Money)),
+            date: column(12, "12", FieldType::Date),
+            reference: Some(column(13, "13", FieldType::Text)),
             counterparty: None,
-            account: Some(column(14, "14", "link")),
+            account: Some(column(14, "14", FieldType::Link("accounts".into()))),
             currency: None,
             flow: api::Flow::DebitCredit,
             account_value: "42".into(),
@@ -599,7 +602,7 @@ mod tests {
         source.account_value = "43".into();
         assert!(record(&source, &row()).is_err());
         source.account_value = "42".into();
-        source.currency = Some(column(15, "15", "text"));
+        source.currency = Some(column(15, "15", FieldType::Text));
         let mut row = row();
         row.insert("15".into(), "USD".into());
         assert!(record(&source, &row).is_err());

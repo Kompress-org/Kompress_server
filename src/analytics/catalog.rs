@@ -9,7 +9,7 @@ use std::collections::HashMap;
 pub struct AnalyticsColumnMetadata {
     pub(crate) physical_name: String,
     pub display_name: String,
-    pub field_type: String,
+    pub field_type: common::field_type::FieldType,
     pub rounding: MoneyRounding,
     pub currency: Option<&'static iso::Currency>,
     pub(crate) option_aliases: HashMap<String, String>,
@@ -47,7 +47,8 @@ struct ColumnRow {
     table_definition_id: i64,
     physical_name: String,
     display_name: String,
-    field_type: String,
+    #[sqlx(try_from = "String")]
+    field_type: common::field_type::FieldType,
     #[sqlx(try_from = "String")]
     rounding: MoneyRounding,
     currency: Option<String>,

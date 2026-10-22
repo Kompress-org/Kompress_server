@@ -8,7 +8,8 @@ use crate::table_script::dependencies::{DependencyKind, ScriptDependencyContext}
 pub struct TableScriptRecord {
     pub id: i64,
     pub target_column: String,
-    pub target_column_type: String,
+    #[sqlx(try_from = "String")]
+    pub target_column_type: common::field_type::FieldType,
     pub script: String,
     pub description: Option<String>,
 }

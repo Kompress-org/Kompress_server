@@ -11,10 +11,10 @@ use crate::{
     db::DatabaseContext,
     search::IndexCommand,
 };
-use common::proto::komp_ac::{
-    eshop::{self as api, eshop_server::Eshop},
-    table_definition::{ColumnDefinition, PostTableDefinitionRequest},
-};
+use common::proto::komp_ac::eshop::{self as api, eshop_server::Eshop};
+use common::field_type::{FieldPrecision, FieldType};
+use crate::table_definition::models::{ColumnDeclaration, TableDefinitionRequest};
+use crate::table_definition::operations::post_table_definition::create_table_definition;
 use reqwest::Method;
 use sqlx::Row;
 use tokio::sync::mpsc;
@@ -67,11 +67,11 @@ pub(super) async fn starter_tables(
             let mut currency = String::new();
             let field_type = if resource.name == MOVEMENTS && field.name == "delta" {
                 // Scripts calculate with int columns, not bigint.
-                "int".into()
+                FieldType::Int
             } else if field.name.ends_with("_cents") {
                 conversion = Conversion::Cents;
                 currency = connection.currency.iso_alpha_code.into();
-                "money".into()
+                FieldType::Money
             } else if let Some(target) = field
                 .reference
                 .as_ref()
@@ -87,51 +87,39 @@ pub(super) async fn starter_tables(
                     .await?
                     .relation;
                 conversion = Conversion::RecordLink;
-                format!("link({target_name})")
+                FieldType::Link(target_name)
             } else {
                 match field.kind {
-                    model::FieldKind::Text => "text",
-                    model::FieldKind::Integer => "bigint",
-                    model::FieldKind::Boolean => "boolean",
-                    model::FieldKind::Timestamp => "instant(6)",
+                    model::FieldKind::Text => FieldType::Text,
+                    model::FieldKind::Integer => FieldType::BigInt,
+                    model::FieldKind::Boolean => FieldType::Boolean,
+                    model::FieldKind::Timestamp => FieldType::Instant(FieldPrecision::new(6).unwrap()),
                 }
-                .into()
             };
             conversions.insert(field.name.clone(), conversion);
-            columns.push(ColumnDefinition {
-                name: format!("shop_{}", field.name),
-                field_type,
+            columns.push(ColumnDeclaration {
                 currency,
-                ..Default::default()
+                ..ColumnDeclaration::new(format!("shop_{}", field.name), field_type)
             });
         }
         // The ERP's own stock: a quantity ledger fed by the movements table's
         // script. `shop_stock` beside it is the shop's balance, for comparison.
         if resource.name == "product_variants" {
-            columns.push(ColumnDefinition {
-                name: STOCK_LEDGER.into(),
-                field_type: "int".into(),
+            columns.push(ColumnDeclaration {
                 quantity_ledger: true,
-                ..Default::default()
+                ..ColumnDeclaration::new(STOCK_LEDGER, FieldType::Int)
             });
         }
         if resource.name == MOVEMENTS {
-            columns.push(ColumnDefinition {
-                name: POSTED.into(),
-                field_type: "int".into(),
-                ..Default::default()
-            });
+            columns.push(ColumnDeclaration::new(POSTED, FieldType::Int));
         }
-        crate::table_definition::operations::post_table_definition::post_table_definition(
-            db,
-            PostTableDefinitionRequest {
-                table_name: table_name.clone(),
-                profile_name: profile.clone(),
-                columns,
-                ..Default::default()
-            },
-        )
-        .await?;
+        let definition = TableDefinitionRequest {
+            table_name: table_name.clone(),
+            profile_name: profile.clone(),
+            columns,
+            ..Default::default()
+        };
+        create_table_definition(db, definition).await?;
         let table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND deleted = FALSE")
                 .bind(connection.schema).bind(&table_name).fetch_one(db).await.map_err(crate::error::internal)?;
         let columns =
@@ -220,7 +208,9 @@ impl EshopService {
                 LEFT JOIN table_definition_links l ON l.column_id = c.id WHERE c.table_definition_id = $1 ORDER BY c.ordinal")
                 .bind(id).fetch_all(&self.db_pool).await.map_err(crate::error::internal)?.into_iter().map(|c| Ok(api::Column {
                     id: c.try_get::<i64, _>("id").map_err(crate::error::internal)?.to_string(),
-                    name: c.try_get("display_name").map_err(crate::error::internal)?, field_type: c.try_get("field_type").map_err(crate::error::internal)?,
+                    name: c.try_get("display_name").map_err(crate::error::internal)?,
+                    field_type: crate::table_definition::models::read_field_type(&c, "field_type")
+                        .map_err(crate::error::internal)?.to_string(),
                     currency: c.try_get::<Option<String>, _>("currency").map_err(crate::error::internal)?.unwrap_or_default(),
                     linked_table_id: c.try_get::<Option<i64>, _>("linked_table_id").map_err(crate::error::internal)?.map(|v| v.to_string()).unwrap_or_default(),
                 })).collect::<Result<Vec<_>, Status>>()?;

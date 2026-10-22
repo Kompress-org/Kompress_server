@@ -104,8 +104,7 @@ pub(crate) async fn execute_set_column_option_aliases(
     .await
     .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-34d7f8032b81"))?;
-    let field_type: String = column
-        .try_get("field_type")
+    let field_type = crate::table_definition::models::read_field_type(&column, "field_type")
         .map_err(|error| crate::error::internal(format!("Invalid column metadata: {error}")))?;
     let physical_name: String = column
         .try_get("physical_name")

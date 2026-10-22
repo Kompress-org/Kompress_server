@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 use gtin_validate::{gtin8, gtin12, gtin13, gtin14};
 use prost_types::Value;
 use std::collections::HashMap;
@@ -7,7 +8,7 @@ use super::string_values::{column_status, validate_string_values};
 
 pub fn validate_gtin_values(
     data: &mut HashMap<String, Value>,
-    logical_types: &HashMap<String, String>,
+    logical_types: &HashMap<String, FieldType>,
 ) -> Result<(), Status> {
     validate_string_values(
         data,
@@ -40,12 +41,12 @@ enum GtinFormat {
 }
 
 impl GtinFormat {
-    fn from_field_type(field_type: &str) -> Option<Self> {
-        match field_type.to_ascii_lowercase().as_str() {
-            "gtin_8" => Some(Self::Gtin8),
-            "gtin_12" => Some(Self::Gtin12),
-            "gtin_13" => Some(Self::Gtin13),
-            "gtin_14" => Some(Self::Gtin14),
+    fn from_field_type(field_type: &FieldType) -> Option<Self> {
+        match field_type {
+            FieldType::Gtin8 => Some(Self::Gtin8),
+            FieldType::Gtin12 => Some(Self::Gtin12),
+            FieldType::Gtin13 => Some(Self::Gtin13),
+            FieldType::Gtin14 => Some(Self::Gtin14),
             _ => None,
         }
     }
@@ -71,6 +72,7 @@ impl GtinFormat {
 
 #[cfg(test)]
 mod tests {
+    use common::field_type::FieldType;
     use super::validate_gtin_values;
     use prost_types::{Value, value::Kind};
     use std::collections::HashMap;
@@ -81,17 +83,17 @@ mod tests {
         }
     }
 
-    fn logical_types(field_type: &str) -> HashMap<String, String> {
-        HashMap::from([("product_code".to_string(), field_type.to_string())])
+    fn logical_types(field_type: FieldType) -> HashMap<String, FieldType> {
+        HashMap::from([("product_code".to_string(), field_type)])
     }
 
     #[test]
     fn accepts_each_supported_gtin_format() {
         for (field_type, gtin) in [
-            ("gtin_8", "14567810"),
-            ("gtin_12", "897854613315"),
-            ("gtin_13", "1498279802125"),
-            ("gtin_14", "14567815983469"),
+            (FieldType::Gtin8, "14567810"),
+            (FieldType::Gtin12, "897854613315"),
+            (FieldType::Gtin13, "1498279802125"),
+            (FieldType::Gtin14, "14567815983469"),
         ] {
             let mut data = HashMap::from([("product_code".to_string(), string_value(gtin))]);
 
@@ -108,21 +110,21 @@ mod tests {
     fn rejects_an_invalid_gtin() {
         let mut data = HashMap::from([("product_code".to_string(), string_value("1498279802124"))]);
 
-        assert!(validate_gtin_values(&mut data, &logical_types("gtin_13")).is_err());
+        assert!(validate_gtin_values(&mut data, &logical_types(FieldType::Gtin13)).is_err());
     }
 
     #[test]
     fn rejects_a_valid_gtin_of_the_wrong_declared_format() {
         let mut data = HashMap::from([("product_code".to_string(), string_value("14567810"))]);
 
-        assert!(validate_gtin_values(&mut data, &logical_types("gtin_13")).is_err());
+        assert!(validate_gtin_values(&mut data, &logical_types(FieldType::Gtin13)).is_err());
     }
 
     #[test]
     fn converts_an_empty_gtin_to_null() {
         let mut data = HashMap::from([("product_code".to_string(), string_value(""))]);
 
-        validate_gtin_values(&mut data, &logical_types("gtin_14")).unwrap();
+        validate_gtin_values(&mut data, &logical_types(FieldType::Gtin14)).unwrap();
 
         assert_eq!(data["product_code"].kind, Some(Kind::NullValue(0)));
     }
@@ -131,6 +133,6 @@ mod tests {
     fn a_whitespace_only_gtin_is_rejected_rather_than_nulled() {
         let mut data = HashMap::from([("product_code".to_string(), string_value("  "))]);
 
-        assert!(validate_gtin_values(&mut data, &logical_types("gtin_14")).is_err());
+        assert!(validate_gtin_values(&mut data, &logical_types(FieldType::Gtin14)).is_err());
     }
 }

@@ -1,3 +1,4 @@
+use common::field_type::FieldType;
 // src/tables_data/operations/put_table_data.rs
 
 use crate::catalog::shared::schema_qualifier::quote_identifier;
@@ -37,7 +38,7 @@ use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
 use crate::steel::execution;
-use crate::table_definition::models::{is_ledger_backed, map_field_type};
+use crate::table_definition::models::{is_ledger_backed, field_type_sql};
 use crate::table_validation::runtime::{load_runtime_validations, validate_put_input};
 use tokio::sync::mpsc;
 use tracing::{error, warn};
@@ -370,6 +371,9 @@ async fn put_table_data_attempt_with_transaction(
         &stored_columns,
         &column_mappings,
     )?;
+    let stored_columns = stored_columns.into_iter()
+        .map(crate::table_definition::models::ColumnDeclaration::from_request)
+        .collect::<Result<Vec<_>, _>>()?;
     let accepted_link_versions =
         super::link_projections::extract_accepted_versions(&mut data, &stored_columns)?;
 
@@ -388,13 +392,13 @@ async fn put_table_data_attempt_with_transaction(
     let mut logical_types = HashMap::new();
     for col_def in &stored_columns {
         let col_name = col_def.name.clone();
-        let sql_type = map_field_type(&col_def.field_type).map_err(|e| {
+        let sql_type = field_type_sql(&col_def.field_type).ok_or_else(|| {
             crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-d6c075c2ad9e",
                 &[
                     ("v0", format!("{}", col_name)),
-                    ("detail1", format!("{}", e)),
+                    ("detail1", format!("Unsupported compound field type")),
                 ],
             )
         })?;
@@ -504,7 +508,7 @@ async fn put_table_data_attempt_with_transaction(
         required_columns.insert(key.clone());
         if logical_types
             .get(key)
-            .is_some_and(|field_type| field_type.eq_ignore_ascii_case("phone_extension"))
+            .is_some_and(|field_type| *field_type == FieldType::PhoneExtension)
         {
             let phone_name = companions.parent_of(key).ok_or_else(|| {
                 crate::error::internal(format!(
@@ -631,7 +635,7 @@ async fn put_table_data_attempt_with_transaction(
             &current_row,
             col_name,
             col_name,
-            logical_types.get(col_name).map(String::as_str),
+            logical_types.get(col_name),
             column_mappings
                 .iter()
                 .find(|mapping| mapping.physical_name == *col_name)
@@ -723,7 +727,7 @@ async fn put_table_data_attempt_with_transaction(
         );
     }
     for (phone_name, field_type) in &logical_types {
-        if !field_type.eq_ignore_ascii_case("phone") {
+        if *field_type != FieldType::Phone {
             continue;
         }
         let extension_name = companions
@@ -936,7 +940,7 @@ async fn put_table_data_attempt_with_transaction(
                                 &[("v0", format!("{}", column_label))],
                             )
                         })?;
-                        add_null_for_sqlx(&mut params, TemporalType::parse(field_type)?)
+                        add_null_for_sqlx(&mut params, TemporalType::try_from(field_type)?)
                     }
                     "BIGINT" => params.add(None::<i64>),
                     "INTEGER" => params.add(None::<i32>),
@@ -1021,7 +1025,7 @@ async fn put_table_data_attempt_with_transaction(
                             &[("v0", format!("{}", column_label))],
                         )
                     })?;
-                    let temporal_type = TemporalType::parse(field_type)?;
+                    let temporal_type = TemporalType::try_from(field_type)?;
                     let normalized =
                         parse_for_sqlx(value, temporal_type, user_timezone).map_err(|error| {
                             crate::i18n::status_args(
@@ -1105,7 +1109,7 @@ async fn put_table_data_attempt_with_transaction(
                 let decimal_val = if let Some(mapping) = column_mappings
                     .iter()
                     .find(|mapping| mapping.physical_name == col)
-                    .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
+                    .filter(|mapping| mapping.field_type.is_money())
                 {
                     let currency = mapping.currency.as_deref().ok_or_else(|| {
                         crate::error::internal(format!(

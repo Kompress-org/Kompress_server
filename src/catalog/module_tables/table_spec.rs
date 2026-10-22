@@ -20,7 +20,7 @@ pub struct ColumnDefaults {
     pub display_name: String,
     pub required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub logical_type: Option<String>,
+    pub logical_type: Option<common::field_type::FieldType>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,8 +101,8 @@ impl TableSpec {
                 if declared.compound
                     || declared.creation_only
                     || declared.requires_currency
-                    || declared.spelling != crate::column_types::registry::TypeSpelling::Bare
-                    || matches!(declared.name, "phone" | "iban")
+                    || declared.takes_table()
+                    || matches!(declared.kind, common::field_type::FieldType::Phone | common::field_type::FieldType::Iban)
                     || self
                         .storage
                         .links
@@ -119,9 +119,9 @@ impl TableSpec {
                     ));
                 }
                 let expected = declared.sql_type()?;
-                let actual = crate::table_definition::models::map_field_type(
-                    storage.column_type.field_type(),
-                )?;
+                let actual = crate::table_definition::models::field_type_sql(
+                    &storage_field_type(storage.column_type),
+                ).ok_or_else(|| crate::error::internal("Storage type has no SQL mapping"))?;
                 if storage.column_type.text_representation()
                     || expected.split('(').next() != actual.split('(').next()
                 {
@@ -274,5 +274,18 @@ impl TableSpec {
             ));
         }
         Ok(())
+    }
+}
+
+pub(crate) fn storage_field_type(kind: ColumnType) -> common::field_type::FieldType {
+    use common::field_type::{FieldPrecision, FieldType};
+    match kind {
+        ColumnType::BigInt => FieldType::BigInt,
+        ColumnType::Integer | ColumnType::SmallInt => FieldType::Int,
+        ColumnType::Numeric => FieldType::Numeric,
+        ColumnType::Date => FieldType::Date,
+        ColumnType::Boolean => FieldType::Boolean,
+        ColumnType::Timestamp => FieldType::Instant(FieldPrecision::new(6).unwrap()),
+        ColumnType::Text | ColumnType::TextArray | ColumnType::Uuid | ColumnType::Json => FieldType::Text,
     }
 }

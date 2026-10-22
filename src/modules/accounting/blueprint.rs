@@ -1,9 +1,9 @@
+use common::field_type::{AccountingField, FieldType};
 use crate::capabilities::contracts::BlueprintActionKind;
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
-use super::schema::ACCOUNT_FIELD_TYPE;
 use super::{
     provision_accounts_system_table, provision_journal_system_table, register_account_catalog,
     require_account_catalog,
@@ -265,7 +265,7 @@ async fn plan(
             && table
                 .columns
                 .iter()
-                .any(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE))
+                .any(|column| column.field_type == FieldType::Accounting(AccountingField::Account))
     });
     let installed: bool =
         sqlx::query_scalar("SELECT to_regclass('profile_account_definitions') IS NOT NULL")
@@ -341,7 +341,7 @@ async fn plan(
             && table
                 .columns
                 .iter()
-                .any(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE))
+                .any(|column| column.field_type == FieldType::Accounting(AccountingField::Account))
     });
     if copies_catalog || blueprint_requires_accounts_system_table(context.tables) {
         operations.push(BlueprintStep::Execute(AccountingOperation::Provision {
@@ -352,7 +352,7 @@ async fn plan(
         if let Some(column) = table
             .columns
             .iter()
-            .find(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE))
+            .find(|column| column.field_type == FieldType::Accounting(AccountingField::Account))
         {
             operations.push(BlueprintStep::Execute(
                 AccountingOperation::RegisterCatalog {
@@ -528,8 +528,8 @@ fn blueprint_requires_accounting(tables: &[TableContract]) -> Result<bool, Statu
         let settings = decode_table(&table.settings)?;
         if settings.accounting.is_some()
             || table.columns.iter().any(|column| {
-                column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE)
-                    || column.field_type.eq_ignore_ascii_case("MONEY")
+                column.field_type == FieldType::Accounting(AccountingField::Account)
+                    || column.field_type == FieldType::Money
             })
             || table.links.iter().any(|link| {
                 is_provisioned_profile_system_table(link.target_global, &link.target_table)
@@ -743,7 +743,7 @@ mod tests {
         let mut source = table("report", true);
         source.scripts.push(ScriptContract {
             target_column: "1".into(),
-            target_column_type: "text".into(),
+            target_column_type: FieldType::Text,
             script: "(steel_get_column \"ledger_accounts\" \"id\")".into(),
             description: None,
         });
