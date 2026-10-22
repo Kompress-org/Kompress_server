@@ -261,7 +261,7 @@ async fn analytics_grpc_catalog_query_streaming_and_guards_work_end_to_end() {
         .execute(&harness.profile_name, &internal_sql, 1)
         .await
         .expect("The internal API must prepare an Arrow query stream");
-    assert_eq!(internal_query.columns()[0].0, "id");
+    assert_eq!(internal_query.columns()[0].name, "id");
     let mut internal_rows = 0;
     while let Some(batch) = internal_query
         .next_batch()

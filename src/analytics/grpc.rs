@@ -10,15 +10,17 @@ use common::proto::komp_ac::analytics::{
     AnalyticsTable, AnalyticsTableLink, AnalyticsValue, ExecuteAnalyticsQueryRequest,
     GetAnalyticsCatalogRequest, GetAnalyticsCatalogResponse,
 };
+use common::iso_money::{format_decimal, money_from_decimal, money_to_proto};
 use datafusion::arrow::array::{
-    Array, BinaryArray, BooleanArray, Float32Array, Float64Array, Int8Array, Int16Array,
-    Int32Array, Int64Array, LargeBinaryArray, LargeStringArray, StringArray, UInt8Array,
-    UInt16Array, UInt32Array, UInt64Array,
+    Array, BinaryArray, BooleanArray, Decimal128Array, Decimal256Array, Float32Array,
+    Float64Array, Int8Array, Int16Array, Int32Array, Int64Array, LargeBinaryArray,
+    LargeStringArray, StringArray, UInt8Array, UInt16Array, UInt32Array, UInt64Array,
 };
 use datafusion::arrow::datatypes::DataType;
 use datafusion::arrow::util::display::array_value_to_string;
 use prost::Message;
 use prost_types::NullValue;
+use rust_decimal::Decimal;
 use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -198,9 +200,10 @@ pub(crate) async fn stream_query(
     let columns = prepared
         .columns()
         .iter()
-        .map(|(name, data_type)| AnalyticsResultColumn {
-            name: name.clone(),
-            data_type: data_type.clone(),
+        .map(|column| AnalyticsResultColumn {
+            name: column.name.clone(),
+            data_type: column.data_type.clone(),
+            currency: column.currency.clone().unwrap_or_default(),
         })
         .collect::<Vec<_>>();
     let mut sent_columns = false;
@@ -221,8 +224,9 @@ pub(crate) async fn stream_query(
         let mut rows_bytes = 0usize;
         for row_index in 0..rows_to_send {
             let mut values = Vec::with_capacity(batch.num_columns());
-            for array in batch.columns() {
-                match analytics_value(array.as_ref(), row_index) {
+            for (array, column) in batch.columns().iter().zip(&columns) {
+                let currency = Some(column.currency.as_str()).filter(|code| !code.is_empty());
+                match analytics_value(array.as_ref(), row_index, currency) {
                     Ok(value) => values.push(value),
                     Err(status) => {
                         let _ = sender.send(Err(status)).await;
@@ -320,7 +324,13 @@ async fn send_data_batch(
         .is_ok()
 }
 
-fn analytics_value(array: &dyn Array, row: usize) -> Result<AnalyticsValue, Status> {
+/// One result cell. A decimal is money when its column has a currency, and a
+/// plain number otherwise.
+fn analytics_value(
+    array: &dyn Array,
+    row: usize,
+    currency: Option<&str>,
+) -> Result<AnalyticsValue, Status> {
     if array.is_null(row) {
         return Ok(AnalyticsValue {
             kind: Some(Kind::NullValue(NullValue::NullValue as i32)),
@@ -339,6 +349,16 @@ fn analytics_value(array: &dyn Array, row: usize) -> Result<AnalyticsValue, Stat
         DataType::UInt64 => Kind::Uint64Value(typed::<UInt64Array>(array)?.value(row)),
         DataType::Float32 => Kind::DoubleValue(typed::<Float32Array>(array)?.value(row) as f64),
         DataType::Float64 => Kind::DoubleValue(typed::<Float64Array>(array)?.value(row)),
+        DataType::Decimal128(_, scale) => {
+            decimal_kind(typed::<Decimal128Array>(array)?.value(row), *scale, currency)?
+        }
+        DataType::Decimal256(_, scale) => {
+            let value = typed::<Decimal256Array>(array)?
+                .value(row)
+                .to_i128()
+                .ok_or_else(|| crate::error::internal("Decimal result out of range"))?;
+            decimal_kind(value, *scale, currency)?
+        }
         DataType::Utf8 => checked_string(typed::<StringArray>(array)?.value(row))?,
         DataType::LargeUtf8 => checked_string(typed::<LargeStringArray>(array)?.value(row))?,
         DataType::Binary => checked_bytes(typed::<BinaryArray>(array)?.value(row))?,
@@ -348,6 +368,34 @@ fn analytics_value(array: &dyn Array, row: usize) -> Result<AnalyticsValue, Stat
         })?)?,
     };
     Ok(AnalyticsValue { kind: Some(kind) })
+}
+
+fn decimal_kind(value: i128, scale: i8, currency: Option<&str>) -> Result<Kind, Status> {
+    let amount = arrow_decimal(value, scale)?;
+    Ok(match currency {
+        Some(currency) => Kind::MoneyValue(money_to_proto(
+            &money_from_decimal(amount, currency).map_err(crate::error::internal)?,
+        )),
+        None => Kind::StringValue(format_decimal(&amount)),
+    })
+}
+
+/// An Arrow decimal without the zeros Arrow pads to its column's scale:
+/// Postgres `NUMERIC` arrives with 20 decimals, so `10.5` is
+/// `10.50000000000000000000`. Dropping them first also keeps large amounts
+/// within `Decimal`'s range.
+fn arrow_decimal(mut value: i128, scale: i8) -> Result<Decimal, Status> {
+    let out_of_range = || crate::error::internal("Decimal result out of range");
+    let mut scale = i32::from(scale);
+    while scale < 0 {
+        value = value.checked_mul(10).ok_or_else(out_of_range)?;
+        scale += 1;
+    }
+    while scale > 0 && value % 10 == 0 {
+        value /= 10;
+        scale -= 1;
+    }
+    Decimal::try_from_i128_with_scale(value, scale as u32).map_err(|_| out_of_range())
 }
 
 fn typed<T: Array + 'static>(array: &dyn Array) -> Result<&T, Status> {
@@ -388,7 +436,7 @@ mod tests {
         AnalyticsColumnMetadata, AnalyticsLinkMetadata, AnalyticsTableMetadata,
     };
     use crate::analytics::error::AnalyticsError;
-    use datafusion::arrow::array::{ArrayRef, Int64Array, StringArray};
+    use datafusion::arrow::array::{ArrayRef, Decimal128Array, Int64Array, StringArray};
     use std::collections::HashMap;
     use std::sync::Arc;
     use tonic::Code;
@@ -471,16 +519,46 @@ mod tests {
         let strings: ArrayRef = Arc::new(StringArray::from(vec![Some("invoice"), None]));
 
         assert_eq!(
-            analytics_value(integers.as_ref(), 0).unwrap().kind,
+            analytics_value(integers.as_ref(), 0, None).unwrap().kind,
             Some(Kind::Int64Value(42))
         );
         assert_eq!(
-            analytics_value(strings.as_ref(), 0).unwrap().kind,
+            analytics_value(strings.as_ref(), 0, None).unwrap().kind,
             Some(Kind::StringValue("invoice".to_string()))
         );
         assert!(matches!(
-            analytics_value(integers.as_ref(), 1).unwrap().kind,
+            analytics_value(integers.as_ref(), 1, None).unwrap().kind,
             Some(Kind::NullValue(_))
         ));
+    }
+
+    #[test]
+    fn decimals_are_money_in_their_columns_currency() {
+        // Postgres NUMERIC arrives as Decimal128(38, 20).
+        let scale = 10_i128.pow(20);
+        let amounts: ArrayRef = Arc::new(
+            Decimal128Array::from(vec![
+                105 * scale / 10,
+                10_505 * scale / 1000,
+                2_000_000_000 * scale,
+            ])
+            .with_precision_and_scale(38, 20)
+            .unwrap(),
+        );
+        let money = |row| match analytics_value(amounts.as_ref(), row, Some("EUR"))
+            .unwrap()
+            .kind
+        {
+            Some(Kind::MoneyValue(money)) => (money.amount, money.currency),
+            other => panic!("expected money, got {other:?}"),
+        };
+
+        assert_eq!(money(0), ("10.50".to_string(), "EUR".to_string()));
+        assert_eq!(money(1), ("10.505".to_string(), "EUR".to_string()));
+        assert_eq!(money(2), ("2000000000.00".to_string(), "EUR".to_string()));
+        assert_eq!(
+            analytics_value(amounts.as_ref(), 0, None).unwrap().kind,
+            Some(Kind::StringValue("10.5".to_string()))
+        );
     }
 }

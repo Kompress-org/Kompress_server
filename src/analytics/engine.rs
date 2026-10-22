@@ -52,6 +52,15 @@ pub struct AnalyticsEngine {
     concurrency: Arc<Semaphore>,
 }
 
+/// One result column: its name, its Arrow data type, and the currency of its
+/// values when they are money.
+#[derive(Clone, Debug)]
+pub struct ResultColumn {
+    pub name: String,
+    pub data_type: String,
+    pub currency: Option<String>,
+}
+
 /// A bounded, timeout-aware Arrow query result.
 ///
 /// Call [`Self::next_batch`] to consume record batches. The query yields at
@@ -59,7 +68,7 @@ pub struct AnalyticsEngine {
 /// through [`Self::truncated`], and holds a shared concurrency permit until it
 /// is exhausted or dropped.
 pub struct PreparedAnalyticsQuery {
-    columns: Vec<(String, String)>,
+    columns: Vec<ResultColumn>,
     stream: SendableRecordBatchStream,
     max_rows: usize,
     row_count: usize,
@@ -115,8 +124,8 @@ impl PreparedAnalyticsQuery {
         Ok(Some(batch))
     }
 
-    /// Names and Arrow data types produced by the query.
-    pub fn columns(&self) -> &[(String, String)] {
+    /// Names, Arrow data types and currencies produced by the query.
+    pub fn columns(&self) -> &[ResultColumn] {
         &self.columns
     }
 
@@ -245,11 +254,25 @@ impl AnalyticsEngine {
         let dataframe = dataframe
             .with_param_values(parameters)
             .map_err(map_query_error)?;
+        super::money::reject_mixed_currency_unions(dataframe.logical_plan())?;
         let columns = dataframe
             .schema()
             .fields()
             .iter()
-            .map(|field| (field.name().clone(), field.data_type().to_string()))
+            .map(|field| ResultColumn {
+                name: field.name().clone(),
+                data_type: field.data_type().to_string(),
+                // A money column cast to another type is no longer an amount.
+                currency: super::money::currency_of(field)
+                    .filter(|_| {
+                        matches!(
+                            field.data_type(),
+                            datafusion::arrow::datatypes::DataType::Decimal128(_, _)
+                                | datafusion::arrow::datatypes::DataType::Decimal256(_, _)
+                        )
+                    })
+                    .map(str::to_string),
+            })
             .collect();
         let dataframe = dataframe
             .limit(0, Some(max_rows.saturating_add(1)))
@@ -318,6 +341,7 @@ impl AnalyticsEngine {
             .with_batch_size(1_024)
             .set_str("datafusion.sql_parser.dialect", "PostgreSQL");
         let context = SessionContext::new_with_config_rt(config, Arc::clone(&self.runtime));
+        super::money::register_currency_keeping_aggregates(&context)?;
         let schema = Arc::new(MemorySchemaProvider::new());
 
         for table in tables {
@@ -377,6 +401,7 @@ async fn describe_in_context(
     let dataframe = dataframe
         .with_param_values(parameters)
         .map_err(map_query_error)?;
+    super::money::reject_mixed_currency_unions(dataframe.logical_plan())?;
     Ok(dataframe.schema().inner().clone())
 }
 
@@ -475,7 +500,22 @@ fn alias_view(
         } else {
             stored
         };
-        expressions.push(public.alias(&column.display_name));
+        // Money carries its currency as a field label; see `analytics::money`.
+        let public = if column.field_type.eq_ignore_ascii_case("money") {
+            let currency = column.currency.as_deref().ok_or_else(|| {
+                AnalyticsError::Internal(format!(
+                    "MONEY column '{}' of '{}' is missing its currency",
+                    column.display_name, table.table_name
+                ))
+            })?;
+            public.alias_with_metadata(
+                &column.display_name,
+                Some(super::money::currency_label(currency).into()),
+            )
+        } else {
+            public.alias(&column.display_name)
+        };
+        expressions.push(public);
     }
     let storage = table
         .source

@@ -7,6 +7,7 @@ pub mod catalog;
 pub mod engine;
 pub mod error;
 pub mod grpc;
+pub(crate) mod money;
 mod postgres_provider;
 pub mod runtime;
 
