@@ -45,7 +45,7 @@ pub(super) async fn resolve(
     Ok((spec, targets))
 }
 
-pub(super) fn field_type(spec: &TableSpec, column: &ColumnSpec) -> FieldType {
+pub(super) fn field_type(spec: &TableSpec, column: &ColumnSpec) -> Result<FieldType, Status> {
     spec.storage
         .links
         .iter()
@@ -58,7 +58,7 @@ pub(super) fn field_type(spec: &TableSpec, column: &ColumnSpec) -> FieldType {
                 .find(|defaults| defaults.physical_name == column.physical_name)
                 .and_then(|defaults| defaults.logical_type.clone())
         })
-        .unwrap_or_else(|| super::table_spec::storage_field_type(column.column_type))
+        .map_or_else(|| super::table_spec::storage_field_type(column.column_type), Ok)
 }
 
 pub(super) async fn validate_change(
@@ -711,7 +711,7 @@ pub(super) async fn register(
         };
         if source_target != output_target
             || crate::table_definition::models::field_type_sql(&source.1)
-                != crate::table_definition::models::field_type_sql(&field_type(spec, output))
+                != crate::table_definition::models::field_type_sql(&field_type(spec, output)?)
         {
             return Err(Status::invalid_argument(crate::i18n::text(
                 "server-extra-e073ad2212c6",
@@ -766,7 +766,7 @@ pub(super) async fn register(
         for column in &configuration.columns {
             let validation = crate::table_validation::config::default_field_validation(
                 column.storage.physical_name.clone(),
-                &field_type(spec, &column.storage),
+                &field_type(spec, &column.storage)?,
                 column.required,
             );
             let exists: bool = sqlx::query_scalar(

@@ -168,9 +168,9 @@ pub(crate) async fn store_field_validation(
                         .iter()
                         .find(|column| column.physical_name == physical)
                 })
-                .map_or_else(|| field_type.clone(), |column| {
+                .map_or_else(|| Ok(field_type.clone()), |column| {
                     crate::catalog::module_tables::table_spec::storage_field_type(column.column_type)
-                });
+                })?;
             let empty_text =
                 if crate::table_definition::models::field_type_sql(&effective_type).as_deref() == Some("TEXT") {
                     format!(" OR {quoted} = ''")

@@ -120,7 +120,7 @@ impl TableSpec {
                 }
                 let expected = declared.sql_type()?;
                 let actual = crate::table_definition::models::field_type_sql(
-                    &storage_field_type(storage.column_type),
+                    &storage_field_type(storage.column_type)?,
                 ).ok_or_else(|| crate::error::internal("Storage type has no SQL mapping"))?;
                 if storage.column_type.text_representation()
                     || expected.split('(').next() != actual.split('(').next()
@@ -277,15 +277,18 @@ impl TableSpec {
     }
 }
 
-pub(crate) fn storage_field_type(kind: ColumnType) -> common::field_type::FieldType {
+pub(crate) fn storage_field_type(kind: ColumnType) -> Result<common::field_type::FieldType, Status> {
     use common::field_type::{FieldPrecision, FieldType};
-    match kind {
+    Ok(match kind {
         ColumnType::BigInt => FieldType::BigInt,
         ColumnType::Integer | ColumnType::SmallInt => FieldType::Int,
         ColumnType::Numeric => FieldType::Numeric,
         ColumnType::Date => FieldType::Date,
         ColumnType::Boolean => FieldType::Boolean,
-        ColumnType::Timestamp => FieldType::Instant(FieldPrecision::new(6).unwrap()),
+        ColumnType::Timestamp => FieldType::Instant(
+            FieldPrecision::new(6)
+                .ok_or_else(|| crate::error::internal("Invalid timestamp precision"))?,
+        ),
         ColumnType::Text | ColumnType::TextArray | ColumnType::Uuid | ColumnType::Json => FieldType::Text,
-    }
+    })
 }

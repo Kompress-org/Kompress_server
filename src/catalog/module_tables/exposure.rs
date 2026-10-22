@@ -613,14 +613,14 @@ mod tests {
                     (
                         column.physical_name.as_str(),
                         column.column_type,
-                        super::super::table_spec::storage_field_type(column.column_type),
+                        super::super::table_spec::storage_field_type(column.column_type).ok(),
                     )
                 })
                 .collect::<Vec<_>>(),
             vec![
-                ("balance", ColumnType::Numeric, FieldType::Numeric),
-                ("period_start", ColumnType::Date, FieldType::Date),
-                ("account_segments", ColumnType::TextArray, FieldType::Text),
+                ("balance", ColumnType::Numeric, Some(FieldType::Numeric)),
+                ("period_start", ColumnType::Date, Some(FieldType::Date)),
+                ("account_segments", ColumnType::TextArray, Some(FieldType::Text)),
             ]
         );
         assert!(spec.storage.columns[2].column_type.text_representation());
@@ -643,7 +643,7 @@ mod tests {
             assert_eq!(column.column_type, ColumnType::SmallInt);
             assert_eq!(column.column_type.postgres_type(), "int2");
             assert_eq!(
-                super::super::table_spec::storage_field_type(column.column_type), FieldType::Int,
+                super::super::table_spec::storage_field_type(column.column_type).ok(), Some(FieldType::Int),
             );
         }
         assert!(spec.storage.columns[0].not_null);
@@ -776,12 +776,12 @@ mod tests {
         assert_eq!(spec.defaults.columns[0].display_name, "Renamed mode");
         assert_eq!(spec.defaults.columns[1].display_name, "mode");
         assert_eq!(
-            super::super::processing::field_type(&spec, &spec.storage.columns[0]),
-            FieldType::Accounting(AccountingField::RevaluationMode)
+            super::super::processing::field_type(&spec, &spec.storage.columns[0]).ok(),
+            Some(FieldType::Accounting(AccountingField::RevaluationMode))
         );
         assert_eq!(
-            super::super::processing::field_type(&spec, &spec.storage.columns[1]),
-            FieldType::Accounting(AccountingField::RevaluationPolicy)
+            super::super::processing::field_type(&spec, &spec.storage.columns[1]).ok(),
+            Some(FieldType::Accounting(AccountingField::RevaluationPolicy))
         );
         let restored: TableDefaults =
             serde_json::from_value(serde_json::to_value(&spec.defaults).unwrap()).unwrap();
@@ -792,8 +792,8 @@ mod tests {
             .resolve_columns("billing", &columns)
             .unwrap();
         assert_eq!(
-            super::super::processing::field_type(&renamed, &renamed.storage.columns[0]),
-            FieldType::Accounting(AccountingField::RevaluationMode)
+            super::super::processing::field_type(&renamed, &renamed.storage.columns[0]).ok(),
+            Some(FieldType::Accounting(AccountingField::RevaluationMode))
         );
     }
 
@@ -978,8 +978,8 @@ mod tests {
             ["metadata_id", "label"]
         );
         assert_eq!(
-            super::super::processing::field_type(&spec, &spec.storage.columns[0]),
-            FieldType::Link("metadata".into())
+            super::super::processing::field_type(&spec, &spec.storage.columns[0]).ok(),
+            Some(FieldType::Link("metadata".into()))
         );
         assert!(
             table

@@ -93,7 +93,10 @@ pub(super) async fn starter_tables(
                     model::FieldKind::Text => FieldType::Text,
                     model::FieldKind::Integer => FieldType::BigInt,
                     model::FieldKind::Boolean => FieldType::Boolean,
-                    model::FieldKind::Timestamp => FieldType::Instant(FieldPrecision::new(6).unwrap()),
+                    model::FieldKind::Timestamp => FieldType::Instant(
+                        FieldPrecision::new(6)
+                            .ok_or_else(|| crate::error::internal("Invalid timestamp precision"))?,
+                    ),
                 }
             };
             conversions.insert(field.name.clone(), conversion);

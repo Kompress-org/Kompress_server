@@ -176,14 +176,16 @@ async fn register_storage(
     let columns = configuration
         .columns
         .iter()
-        .map(|column| ColumnDeclaration {
-            required: column.required,
-            ..ColumnDeclaration::new(
-                column.display_name.clone(),
-                super::processing::field_type(spec, &column.storage),
-            )
+        .map(|column| {
+            Ok(ColumnDeclaration {
+                required: column.required,
+                ..ColumnDeclaration::new(
+                    column.display_name.clone(),
+                    super::processing::field_type(spec, &column.storage)?,
+                )
+            })
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, Status>>()?;
     let columns_json = serde_json::to_value(&columns).map_err(crate::error::internal)?;
     if let Some(row) = &existing {
         let deleted: bool = row.try_get("deleted").map_err(crate::error::internal)?;
@@ -291,7 +293,7 @@ async fn register_storage(
                  SET ordinal = EXCLUDED.ordinal, display_name = EXCLUDED.display_name, canonical_display_name = EXCLUDED.canonical_display_name, field_type = EXCLUDED.field_type",
             ).bind(id).bind(i32::try_from(index + 1).map_err(crate::error::internal)?)
                 .bind(&column.storage.physical_name).bind(&column.display_name)
-                .bind(common::alias::canonical_alias(&column.display_name)).bind(super::processing::field_type(spec, &column.storage).to_string())
+                .bind(common::alias::canonical_alias(&column.display_name)).bind(super::processing::field_type(spec, &column.storage)?.to_string())
                 .execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
         id
@@ -307,11 +309,11 @@ async fn register_storage(
                 .columns
                 .iter()
                 .enumerate()
-                .map(|(index, column)| ManagedColumnDefinition {
+                .map(|(index, column)| Ok(ManagedColumnDefinition {
                     ordinal: (index + 1) as i32,
                     display_name: column.display_name.clone(),
                     physical_name: column.storage.physical_name.clone(),
-                    field_type: super::processing::field_type(spec, &column.storage),
+                    field_type: super::processing::field_type(spec, &column.storage)?,
                     rounding: MoneyRounding::None,
                     currency: None,
                     required: column.required,
@@ -322,8 +324,8 @@ async fn register_storage(
                     hidden_from_forms: false,
                     invoice_template_managed: false,
                     option_aliases: Vec::new(),
-                })
-                .collect(),
+                }))
+                .collect::<Result<_, Status>>()?,
             indexes: Vec::new(),
             links: Vec::new(),
             row_display_columns: configuration.row_display_columns.clone(),
@@ -422,13 +424,18 @@ async fn validate_column_changes(
                 .map_err(crate::error::internal)?,
         ))
     }).collect::<Result<Vec<_>, Status>>()?;
+    let declared = spec
+        .storage
+        .columns
+        .iter()
+        .map(|column| Ok((&column.physical_name, super::processing::field_type(spec, column)?)))
+        .collect::<Result<Vec<_>, Status>>()?;
     let changed = columns
         .iter()
         .filter(|(_, physical, field_type)| {
-            !spec.storage.columns.iter().any(|column| {
-                column.physical_name == *physical
-                    && super::processing::field_type(spec, column) == *field_type
-            })
+            !declared
+                .iter()
+                .any(|(name, declared_type)| *name == physical && declared_type == field_type)
         })
         .map(|(id, _, _)| *id)
         .collect::<Vec<_>>();
