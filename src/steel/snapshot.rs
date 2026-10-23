@@ -9,13 +9,13 @@ use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
+use crate::catalog::shared::cell::{Cell, read_cast};
 use crate::catalog::shared::row_data::PhysicalRow;
-use crate::column_types::stored_money::read_optional_money;
-use crate::column_types::temporal::{InstantText, TemporalType, read_temporal_text};
+use crate::column_types::stored_decimal;
 use crate::table_script::dependencies::{RelationshipHop, ScriptDependencyContext};
 
 use super::builtins::functions::{ScriptValue, SteelContext};
-use super::builtins::money::{money_from_decimal, parse_decimal_exact};
+use super::builtins::money::money_from_decimal;
 
 const PROHIBITED_REFERENCE_TYPES: &[&str] = &["BIGINT"];
 
@@ -35,9 +35,7 @@ pub async fn prepare_script_context(
     schema_name: &str,
     current_table: &str,
     current_row_id: Option<i64>,
-    row_data: &PhysicalRow<String>,
-    value_overrides: &HashMap<(String, i64, String), String>,
-    row_money_currencies: &HashMap<String, String>,
+    row_data: &PhysicalRow<Cell>,
 ) -> Result<SteelContext, Status> {
     let target = sqlx::query_as::<_, ScriptTargetMetadata>(
         r#"SELECT script.target_column_type, target_column.currency,
@@ -139,11 +137,7 @@ pub async fn prepare_script_context(
                             &[("v0", format!("{}", table)), ("v1", format!("{}", column))],
                         )
                     })?;
-                    if let Some(currency) = row_money_currencies.get(&column) {
-                        script_value(value, Some(&FieldType::Money), Some(currency))?
-                    } else {
-                        script_value(value, field_type.as_ref(), currency.as_deref())?
-                    }
+                    value.script_value(field_type.as_ref())
                 } else {
                     // The link this dependency travels was resolved when the
                     // script was saved; its column is the one holding the
@@ -171,8 +165,8 @@ pub async fn prepare_script_context(
                                 ],
                             )
                         })?
-                        .parse::<i64>()
-                        .map_err(|_| {
+                        .link_id()
+                        .ok_or_else(|| {
                             crate::i18n::status_args(
                                 tonic::Code::FailedPrecondition,
                                 "server-template-7c907eacb149",
@@ -180,126 +174,60 @@ pub async fn prepare_script_context(
                             )
                         })?;
 
-                    if let Some(value) =
-                        value_overrides.get(&(table.clone(), row_id, column.clone()))
-                    {
-                        script_value(value, field_type.as_ref(), currency.as_deref())?
-                    } else {
-                        let physical_column: Option<String> = dependency
-                            .try_get("physical_name")
-                            .map_err(internal_row_error)?;
-                        let physical_column = physical_column.ok_or_else(|| {
+                    let physical_column: Option<String> = dependency
+                        .try_get("physical_name")
+                        .map_err(internal_row_error)?;
+                    let physical_column = physical_column.ok_or_else(|| {
+                        crate::i18n::status_args(
+                            tonic::Code::FailedPrecondition,
+                            "server-template-d5e270f228e9",
+                            &[("v0", format!("{}", table)), ("v1", format!("{}", column))],
+                        )
+                    })?;
+                    ensure_identifier(&dependency_schema, "schema")?;
+                    ensure_table_identifier(&table)?;
+                    ensure_identifier(&physical_column, "physical column")?;
+                    let source =
+                        crate::catalog::shared::schema_qualifier::qualify_table_name_for_data(
+                            &mut **tx,
+                            &dependency_schema,
+                            &table,
+                        )
+                        .await?;
+                    let field_type = field_type.as_ref().ok_or_else(|| {
+                        crate::error::internal(format!(
+                            "Script input '{table}.{column}' has no column type"
+                        ))
+                    })?;
+                    if field_type.is_money() && currency.is_none() {
+                        return Err(crate::i18n::status(
+                            tonic::Code::FailedPrecondition,
+                            "server-c8717a5eb368",
+                        ));
+                    }
+                    let sql = dependency_column_sql(&source, &physical_column, read_cast(field_type))?;
+                    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+                        .bind(row_id)
+                        .fetch_optional(&mut **tx)
+                        .await
+                        .map_err(|error| {
+                            crate::error::internal(format!(
+                                "Failed to load declared script input '{}.{}': {}",
+                                table, column, error
+                            ))
+                        })?
+                        .ok_or_else(|| {
                             crate::i18n::status_args(
                                 tonic::Code::FailedPrecondition,
-                                "server-template-d5e270f228e9",
-                                &[("v0", format!("{}", table)), ("v1", format!("{}", column))],
+                                "server-template-8222f13d0e36",
+                                &[
+                                    ("v0", format!("{}", table)),
+                                    ("v1", format!("{}", row_id)),
+                                ],
                             )
                         })?;
-                        ensure_identifier(&dependency_schema, "schema")?;
-                        ensure_table_identifier(&table)?;
-                        ensure_identifier(&physical_column, "physical column")?;
-                        let source =
-                            crate::catalog::shared::schema_qualifier::qualify_table_name_for_data(
-                                &mut **tx,
-                                &dependency_schema,
-                                &table,
-                            )
-                            .await?;
-                        if field_type
-                            .as_ref()
-                            .is_some_and(|field_type| field_type.is_money())
-                        {
-                            let currency = currency.as_deref().ok_or_else(|| {
-                                crate::i18n::status(
-                                    tonic::Code::FailedPrecondition,
-                                    "server-c8717a5eb368",
-                                )
-                            })?;
-                            let sql =
-                                dependency_column_sql(&source, &physical_column, false, false)?;
-                            let money_row = sqlx::query(sqlx::AssertSqlSafe(sql))
-                                .bind(row_id)
-                                .fetch_optional(&mut **tx)
-                                .await
-                                .map_err(|error| {
-                                    crate::error::internal(format!(
-                                        "Failed to load declared script input '{}.{}': {}",
-                                        table, column, error
-                                    ))
-                                })?
-                                .ok_or_else(|| {
-                                    crate::i18n::status_args(
-                                        tonic::Code::FailedPrecondition,
-                                        "server-template-8222f13d0e36",
-                                        &[
-                                            ("v0", format!("{}", table)),
-                                            ("v1", format!("{}", row_id)),
-                                        ],
-                                    )
-                                })?;
-                            match read_optional_money(&money_row, &physical_column, currency)? {
-                                Some(money) => ScriptValue::Money(money),
-                                None => ScriptValue::Empty,
-                            }
-                        } else if let Some(temporal_type) = field_type
-                            .as_ref()
-                            .and_then(|field_type| TemporalType::try_from(field_type).ok())
-                        {
-                            let sql =
-                                dependency_column_sql(&source, &physical_column, false, true)?;
-                            let row = sqlx::query(sqlx::AssertSqlSafe(sql))
-                                .bind(row_id)
-                                .fetch_optional(&mut **tx)
-                                .await
-                                .map_err(|error| {
-                                    crate::error::internal(format!(
-                                        "Failed to load declared temporal script input '{}.{}': {}",
-                                        table, column, error
-                                    ))
-                                })?
-                                .ok_or_else(|| {
-                                    crate::i18n::status_args(
-                                        tonic::Code::FailedPrecondition,
-                                        "server-template-8222f13d0e36",
-                                        &[
-                                            ("v0", format!("{}", table)),
-                                            ("v1", format!("{}", row_id)),
-                                        ],
-                                    )
-                                })?;
-                            let value = read_temporal_text(
-                                &row,
-                                "value",
-                                temporal_type,
-                                InstantText::Canonical,
-                            )?;
-                            script_value(&value, field_type.as_ref(), None)?
-                        } else {
-                            let sql =
-                                dependency_column_sql(&source, &physical_column, true, false)?;
-                            let value = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
-                                .bind(row_id)
-                                .fetch_optional(&mut **tx)
-                                .await
-                                .map_err(|error| {
-                                    crate::error::internal(format!(
-                                        "Failed to load declared script input '{}.{}': {}",
-                                        table, column, error
-                                    ))
-                                })?
-                                .ok_or_else(|| {
-                                    crate::i18n::status_args(
-                                        tonic::Code::FailedPrecondition,
-                                        "server-template-8222f13d0e36",
-                                        &[
-                                            ("v0", format!("{}", table)),
-                                            ("v1", format!("{}", row_id)),
-                                        ],
-                                    )
-                                })?;
-                            script_value(&value, field_type.as_ref(), currency.as_deref())?
-                        }
-                    }
+                    Cell::read(&row, "value", field_type, currency.as_deref())?
+                        .script_value(Some(field_type))
                 };
 
                 // The Steel runtime asks for its inputs by the text the script
@@ -353,25 +281,10 @@ pub async fn prepare_script_context(
     .with_money_rounding(target.rounding))
 }
 
-fn dependency_column_sql(
-    source: &str,
-    column: &str,
-    text_output: bool,
-    value_alias: bool,
-) -> Result<String, Status> {
+fn dependency_column_sql(source: &str, column: &str, cast: &str) -> Result<String, Status> {
     ensure_identifier(column, "physical column")?;
-    let expression = if text_output {
-        format!("COALESCE(\"{column}\"::TEXT, '')")
-    } else {
-        format!("\"{column}\"")
-    };
-    let expression = if value_alias {
-        format!("{expression} AS value")
-    } else {
-        expression
-    };
     Ok(format!(
-        "SELECT {expression} FROM {source} dependency \
+        "SELECT \"{column}\"{cast} AS value FROM {source} dependency \
          WHERE id = $1 AND deleted = FALSE"
     ))
 }
@@ -381,7 +294,7 @@ pub(crate) async fn aggregate_dependency_value(
     schema_name: &str,
     current_table: &str,
     current_row_id: Option<i64>,
-    row_data: &PhysicalRow<String>,
+    row_data: &PhysicalRow<Cell>,
     target_table: &str,
     operation: AggregateOperation,
     column: Option<&str>,
@@ -395,23 +308,16 @@ pub(crate) async fn aggregate_dependency_value(
             operation,
             AggregateOperation::Sum | AggregateOperation::Min | AggregateOperation::Max
         );
-    let temporal_aggregate = field_type
-        .and_then(|field_type| TemporalType::try_from(field_type).ok())
-        .filter(|_| matches!(operation, AggregateOperation::Min | AggregateOperation::Max));
     let expression = match (operation, column) {
-        (AggregateOperation::CountRows | AggregateOperation::Exists, None) => "COUNT(*)::TEXT",
+        (AggregateOperation::CountRows | AggregateOperation::Exists, None) => "COUNT(*)",
         (AggregateOperation::Sum, Some(_)) if is_money_aggregate => "COALESCE(SUM(value), 0)",
-        (AggregateOperation::Min, Some(_)) if is_money_aggregate => "MIN(value)",
-        (AggregateOperation::Max, Some(_)) if is_money_aggregate => "MAX(value)",
-        (AggregateOperation::Min, Some(_)) if temporal_aggregate.is_some() => "MIN(value)",
-        (AggregateOperation::Max, Some(_)) if temporal_aggregate.is_some() => "MAX(value)",
-        (AggregateOperation::Sum, Some(_)) => "SUM(value)::TEXT",
-        (AggregateOperation::Min, Some(_)) => "MIN(value)::TEXT",
-        (AggregateOperation::Max, Some(_)) => "MAX(value)::TEXT",
-        (AggregateOperation::Count, Some(_)) => "COUNT(value)::TEXT",
-        (AggregateOperation::CountDistinct, Some(_)) => "COUNT(DISTINCT value)::TEXT",
-        (AggregateOperation::Any, Some(_)) => "BOOL_OR(value)::TEXT",
-        (AggregateOperation::All, Some(_)) => "BOOL_AND(value)::TEXT",
+        (AggregateOperation::Sum, Some(_)) => "SUM(value)::NUMERIC",
+        (AggregateOperation::Min, Some(_)) => "MIN(value)",
+        (AggregateOperation::Max, Some(_)) => "MAX(value)",
+        (AggregateOperation::Count, Some(_)) => "COUNT(value)",
+        (AggregateOperation::CountDistinct, Some(_)) => "COUNT(DISTINCT value)",
+        (AggregateOperation::Any, Some(_)) => "BOOL_OR(value)",
+        (AggregateOperation::All, Some(_)) => "BOOL_AND(value)",
         (AggregateOperation::CountRows | AggregateOperation::Exists, _) => {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -478,7 +384,7 @@ pub(crate) async fn aggregate_dependency_value(
         if value.is_empty() {
             return empty_aggregate_value(operation, money_currency);
         }
-        let row_id = value.parse::<i64>().map_err(|_| {
+        let row_id = value.link_id().ok_or_else(|| {
             crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
                 "server-template-7c907eacb149",
@@ -517,58 +423,52 @@ pub(crate) async fn aggregate_dependency_value(
         &sources,
     )?;
 
+    let cast = match operation {
+        AggregateOperation::Min | AggregateOperation::Max => field_type.map_or("", read_cast),
+        _ => "",
+    };
     let sql = format!(
-        "SELECT {} AS value FROM ({}) reachable",
-        expression, reachable
+        "SELECT {}{} AS value FROM ({}) reachable",
+        expression, cast, reachable
     );
-    if let Some(currency_code) = money_currency {
-        let money_row = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(start_row_id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!("Related aggregate failed: {}", error))
-            })?;
-        return match read_optional_money(&money_row, "value", currency_code)? {
-            Some(money) => Ok(ScriptValue::Money(money)),
-            None => Ok(ScriptValue::Empty),
-        };
-    }
-    if let Some(temporal_type) = temporal_aggregate {
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(start_row_id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!("Related aggregate failed: {}", error))
-            })?;
-        let value = read_temporal_text(
-            &row,
-            "value",
-            temporal_type,
-            InstantText::Canonical,
-        )?;
-        return script_value(&value, field_type, None);
-    }
-
-    let raw_value = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(sql))
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(start_row_id)
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Related aggregate failed: {}", error)))?;
-
-    if operation == AggregateOperation::Exists {
-        return Ok(ScriptValue::Boolean(raw_value.as_deref().unwrap_or("0") != "0"));
+    let read_error =
+        |error: sqlx::Error| crate::error::internal(format!("Related aggregate failed: {}", error));
+    match operation {
+        AggregateOperation::Exists => {
+            let count: i64 = row.try_get("value").map_err(read_error)?;
+            Ok(ScriptValue::Boolean(count != 0))
+        }
+        AggregateOperation::CountRows | AggregateOperation::Count | AggregateOperation::CountDistinct => {
+            let count: i64 = row.try_get("value").map_err(read_error)?;
+            Ok(ScriptValue::Decimal(count.into()))
+        }
+        AggregateOperation::Any | AggregateOperation::All => {
+            let value: Option<bool> = row.try_get("value").map_err(read_error)?;
+            Ok(value.map_or(ScriptValue::Empty, ScriptValue::Boolean))
+        }
+        AggregateOperation::Sum if money_currency.is_none() => {
+            Ok(stored_decimal::read_optional(&row, "value")
+                .map_err(read_error)?
+                .map_or(ScriptValue::Empty, ScriptValue::Decimal))
+        }
+        AggregateOperation::Sum | AggregateOperation::Min | AggregateOperation::Max => {
+            let field_type = field_type.ok_or_else(|| {
+                crate::error::internal("Related aggregate column has no column type")
+            })?;
+            Ok(Cell::read(&row, "value", field_type, currency)?.script_value(Some(field_type)))
+        }
     }
-    common::steel::client_runtime::aggregate_script_value(
-        raw_value.as_deref().unwrap_or_default(), operation, field_type, currency,
-    ).map_err(Status::failed_precondition)
 }
 
 fn pending_current_row_aggregate_value(
     operation: AggregateOperation,
     column: Option<&str>,
-    row_data: &PhysicalRow<String>,
+    row_data: &PhysicalRow<Cell>,
     money_currency: Option<&str>,
     field_type: Option<&FieldType>,
 ) -> Result<ScriptValue, Status> {
@@ -581,19 +481,14 @@ fn pending_current_row_aggregate_value(
 
     let value = column
         .and_then(|column| row_data.get(column))
-        .filter(|value| !value.is_empty())
-        .map(String::as_str);
+        .filter(|value| !value.is_empty());
     match (operation, money_currency) {
         (AggregateOperation::Count | AggregateOperation::CountDistinct, _) => Ok(
             ScriptValue::Decimal(if value.is_some() { Decimal::ONE } else { Decimal::ZERO }),
         ),
-        (AggregateOperation::Sum, Some(currency_code)) => {
-            money_aggregate_value(value.unwrap_or("0"), currency_code)
+        (AggregateOperation::Sum, Some(currency_code)) if value.is_none() => {
+            money_zero(currency_code)
         }
-        (AggregateOperation::Min | AggregateOperation::Max, Some(currency_code)) => match value {
-            Some(value) => money_aggregate_value(value, currency_code),
-            None => Ok(ScriptValue::Empty),
-        },
         (
             AggregateOperation::Sum
             | AggregateOperation::Min
@@ -601,9 +496,7 @@ fn pending_current_row_aggregate_value(
             | AggregateOperation::Any
             | AggregateOperation::All,
             _,
-        ) => common::steel::client_runtime::aggregate_script_value(
-            value.unwrap_or_default(), operation, field_type, money_currency,
-        ).map_err(Status::failed_precondition),
+        ) => Ok(value.map_or(ScriptValue::Empty, |value| value.script_value(field_type))),
         (operation, _) => Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-81cc0cd970c1",
@@ -624,7 +517,7 @@ fn empty_aggregate_value(
             _,
         ) => Ok(ScriptValue::Decimal(Decimal::ZERO)),
         (AggregateOperation::Exists, _) => Ok(ScriptValue::Boolean(false)),
-        (AggregateOperation::Sum, Some(currency_code)) => money_aggregate_value("0", currency_code),
+        (AggregateOperation::Sum, Some(currency_code)) => money_zero(currency_code),
         (
             AggregateOperation::Sum
             | AggregateOperation::Min
@@ -636,15 +529,8 @@ fn empty_aggregate_value(
     }
 }
 
-fn money_aggregate_value(value: &str, currency_code: &str) -> Result<ScriptValue, Status> {
-    let amount = parse_decimal_exact(value).map_err(|_| {
-        crate::i18n::status_args(
-            tonic::Code::FailedPrecondition,
-            "server-template-5566ec861a4a",
-            &[("v0", format!("{}", value))],
-        )
-    })?;
-    money_from_decimal(amount, currency_code)
+fn money_zero(currency_code: &str) -> Result<ScriptValue, Status> {
+    money_from_decimal(Decimal::ZERO, currency_code)
         .map(ScriptValue::Money)
         .map_err(Status::failed_precondition)
 }
@@ -709,14 +595,6 @@ fn reachable_rows_sql(
     Ok(sql)
 }
 
-fn script_value(
-    value: &str,
-    field_type: Option<&FieldType>,
-    currency: Option<&str>,
-) -> Result<ScriptValue, Status> {
-    common::steel::client_runtime::script_value(value, field_type, currency)
-        .map_err(Status::failed_precondition)
-}
 
 fn is_prohibited_reference_type(field_type: &FieldType) -> bool {
     field_type.prohibits_script_reference()
@@ -798,35 +676,22 @@ mod tests {
 
     #[test]
     fn boolean_script_inputs_preserve_their_type() {
-        for field_type in [FieldType::Boolean] {
-            for (raw, expected) in [
-                ("true", true),
-                ("t", true),
-                ("1", true),
-                ("yes", true),
-                ("ON", true),
-                ("false", false),
-                ("f", false),
-                ("0", false),
-                ("no", false),
-                ("OFF", false),
-            ] {
-                let value = script_value(raw, Some(&field_type), None).unwrap();
-                let context = SteelContext::new(
-                    HashMap::from([(("orders".to_string(), "approved".to_string()), value)]),
-                    HashMap::new(),
-                    HashSet::new(),
-                    None,
-                );
-                assert!(matches!(
-                    context.steel_get_column("orders", "approved").unwrap(),
-                    steel::rvals::SteelVal::BoolV(actual) if actual == expected
-                ));
-            }
+        for expected in [true, false] {
+            let value = Cell::Boolean(expected).script_value(Some(&FieldType::Boolean));
+            let context = SteelContext::new(
+                HashMap::from([(("orders".to_string(), "approved".to_string()), value)]),
+                HashMap::new(),
+                HashSet::new(),
+                None,
+            );
+            assert!(matches!(
+                context.steel_get_column("orders", "approved").unwrap(),
+                steel::rvals::SteelVal::BoolV(actual) if actual == expected
+            ));
         }
         for raw in ["true", "false", "#true", "#false"] {
             assert!(matches!(
-                script_value(raw, Some(&FieldType::Text), None).unwrap(),
+                Cell::Text(raw.to_string()).script_value(Some(&FieldType::Text)),
                 ScriptValue::Text(value) if value == raw
             ));
         }
@@ -838,26 +703,26 @@ mod tests {
 
         let script = r#"(if (steel_get_column "orders" "approved") "yes" "no")"#;
         for mode in 0..2 {
-            for (raw, expected) in [("false", "no"), ("true", "yes"), ("false", "no")] {
+            for (approved, expected) in [(false, "no"), (true, "yes"), (false, "no")] {
                 let context = SteelContext::new(
                     HashMap::from([(
                         ("orders".to_string(), "approved".to_string()),
-                        script_value(raw, Some(&FieldType::Boolean), None).unwrap(),
+                        ScriptValue::Boolean(approved),
                     )]),
                     HashMap::new(),
                     HashSet::new(),
                     None,
                 );
                 let result = match mode {
-                    0 => execute_script(script.to_string(), "STRINGS", context).await,
-                    _ => {
-                        execute_script_with_reused_engine(script.to_string(), "STRINGS", context)
-                            .await
-                    }
+                    0 => execute_script(script.to_string(), context).await,
+                    _ => execute_script_with_reused_engine(script.to_string(), context).await,
                 }
                 .unwrap();
-                let (values, effects) = result.into_strings_and_ledger_effects();
-                assert_eq!(values, vec![expected.to_string()], "execution mode {mode}");
+                let (values, effects) = result.into_values_and_ledger_effects();
+                assert!(
+                    matches!(values.as_slice(), [ScriptValue::Text(value)] if value == expected),
+                    "execution mode {mode}"
+                );
                 assert!(effects.is_empty());
             }
         }
@@ -869,7 +734,7 @@ mod tests {
             let source = crate::catalog::shared::schema_qualifier::qualified_table_name(
                 "finance", table_name,
             );
-            let sql = dependency_column_sql(&source, "1", false, false)
+            let sql = dependency_column_sql(&source, "1", "")
                 .expect("supported table name must remain usable by Steel");
 
             assert!(sql.contains(&format!("\"finance\".\"{table_name}\"")));
@@ -953,8 +818,10 @@ mod tests {
 
     #[test]
     fn pending_current_row_aggregates_use_the_unsaved_row() {
-        let row_data =
-            PhysicalRow::from_storage(HashMap::from([("amount".to_string(), "12.50".to_string())]));
+        let row_data = PhysicalRow::from_storage(HashMap::from([(
+            "amount".to_string(),
+            Cell::Decimal(Decimal::new(1250, 2)),
+        )]));
 
         let ScriptValue::Decimal(sum) = pending_current_row_aggregate_value(
             AggregateOperation::Sum,

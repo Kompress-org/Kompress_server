@@ -5,33 +5,28 @@ use std::sync::{Arc, Mutex, OnceLock};
 use steel::parser::interner::InternedString;
 use steel::rvals::{FromSteelVal, SteelVal};
 use steel::steel_vm::engine::Engine;
-use steel_decimal::{PrecisionGuard, ScriptDecimal};
+use steel_decimal::{Precision, ScriptDecimal};
 use thiserror::Error;
 use tracing::{error, warn};
 
-use super::builtins::functions::{ContextGuard, ScriptLedgerEffects, SteelContext};
+use super::builtins::functions::{ContextGuard, ScriptLedgerEffects, ScriptValue, SteelContext};
 use super::builtins::money::ScriptMoney;
 use super::runtime::{RuntimeError, get_fresh_engine};
-use crate::column_types::money::money_text;
 
 #[cfg(test)]
 use super::builtins::functions::{QuantityLedgerOperation, current_context};
 
+/// What a script returned, one value per top-level expression, and the
+/// ledger effects it asked for.
 #[derive(Debug)]
-pub enum Value {
-    Strings(Vec<String>),
-    StringsWithLedgerEffects {
-        values: Vec<String>,
-        effects: ScriptLedgerEffects,
-    },
+pub struct Value {
+    pub values: Vec<ScriptValue>,
+    pub effects: ScriptLedgerEffects,
 }
 
 impl Value {
-    pub fn into_strings_and_ledger_effects(self) -> (Vec<String>, ScriptLedgerEffects) {
-        match self {
-            Self::Strings(values) => (values, ScriptLedgerEffects::default()),
-            Self::StringsWithLedgerEffects { values, effects } => (values, effects),
-        }
+    pub fn into_values_and_ledger_effects(self) -> (Vec<ScriptValue>, ScriptLedgerEffects) {
+        (self.values, self.effects)
     }
 }
 
@@ -41,8 +36,6 @@ pub enum ExecutionError {
     RuntimeError(String),
     #[error("Type conversion error: {0}")]
     TypeConversionError(String),
-    #[error("Unsupported target type: {0}")]
-    UnsupportedType(String),
 }
 
 impl From<RuntimeError> for ExecutionError {
@@ -52,12 +45,7 @@ impl From<RuntimeError> for ExecutionError {
 }
 
 
-pub async fn execute_script(
-    script: String,
-    target_type: &str,
-    context: SteelContext,
-) -> Result<Value, ExecutionError> {
-    let target_type = target_type.to_string();
+pub async fn execute_script(script: String, context: SteelContext) -> Result<Value, ExecutionError> {
     // A fresh, isolated engine with every function (decimal math, column
     // access, variables) registered. It is intentionally not cloned from a
     // cached engine because Steel clones share global state. Steel engines and
@@ -66,7 +54,7 @@ pub async fn execute_script(
     // Steel engine `Send` through their own futures.
     tokio::task::spawn_blocking(move || {
         let mut vm = get_fresh_engine()?;
-        run_script(&mut vm, script, &target_type, context)
+        run_script(&mut vm, script, context)
     })
     .await
     .map_err(|error| {
@@ -78,21 +66,20 @@ pub async fn execute_script(
 fn run_script(
     vm: &mut Engine,
     script: String,
-    target_type: &str,
     context: SteelContext,
 ) -> Result<Value, ExecutionError> {
     let target_money_currency = context.target_money_currency().map(str::to_string);
     let target_money_rounding = context.target_money_rounding();
     let context = Arc::new(context);
-    // Scripts may call `(set-precision ...)`; a worker thread must not carry it
-    // into the next request.
-    let _precision_guard = PrecisionGuard::enter();
 
     // Expose this request's context to the base-registered functions for
     // the duration of the run. The guard clears it again on drop.
     let _context_guard = ContextGuard::enter(context.clone());
 
-    vm.compile_and_run_raw_program(script.clone())
+    // A script's `(set-precision n)` stays in the engine: clear it before the
+    // run, and round the results with it after.
+    vm.call_function_by_name_with_args("clear-precision", Vec::new())
+        .and_then(|_| vm.compile_and_run_raw_program(script.clone()))
         .map_err(|error_value| {
             error!("Steel script execution failed: {}", error_value);
             error!("Script was: {}", script);
@@ -103,18 +90,21 @@ fn run_script(
             ExecutionError::RuntimeError(error_value.to_string())
         })
         .and_then(|results| {
+            let precision = Precision::of(vm).map_err(ExecutionError::RuntimeError)?;
+            let results = results
+                .into_iter()
+                .map(|result| precision.apply(result))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(ExecutionError::RuntimeError)?;
             let ledger_effects = context
                 .ledger_effects()
                 .map_err(ExecutionError::RuntimeError)?;
-            match target_type {
-                "STRINGS" => process_string_results(
-                    results,
-                    target_money_currency.as_deref(),
-                    target_money_rounding,
-                    ledger_effects,
-                ),
-                _ => Err(ExecutionError::UnsupportedType(target_type.to_string())),
-            }
+            process_results(
+                results,
+                target_money_currency.as_deref(),
+                target_money_rounding,
+                ledger_effects,
+            )
         })
 }
 
@@ -180,10 +170,8 @@ fn pool_lock<T>(
 /// and the return to the pool all happen on the blocking thread.
 pub(crate) async fn execute_script_with_reused_engine(
     script: String,
-    target_type: &str,
     context: SteelContext,
 ) -> Result<Value, ExecutionError> {
-    let target_type = target_type.to_string();
     tokio::task::spawn_blocking(move || {
         let pool = engine_pool();
         let checked_out = pool_lock(pool)?.pop();
@@ -194,7 +182,7 @@ pub(crate) async fn execute_script_with_reused_engine(
 
         // A panic inside the run unwinds past the return below, so the engine
         // is dropped rather than pooled, which is the conservative choice.
-        let result = run_script(&mut pooled.engine, script, &target_type, context);
+        let result = run_script(&mut pooled.engine, script, context);
         pooled.runs += 1;
 
         if !pooled.is_uncontaminated() {
@@ -219,16 +207,16 @@ pub(crate) async fn execute_script_with_reused_engine(
     })?
 }
 
-fn process_string_results(
+fn process_results(
     results: Vec<SteelVal>,
     target_money_currency: Option<&str>,
     target_money_rounding: common::proto::komp_ac::table_definition::MoneyRounding,
     ledger_effects: ScriptLedgerEffects,
 ) -> Result<Value, ExecutionError> {
-    let mut strings = Vec::new();
+    let mut values = Vec::new();
 
     for result in results {
-        let result_str = if let Some(expected_currency) = target_money_currency {
+        let value = if let Some(expected_currency) = target_money_currency {
             let money = ScriptMoney::from_steelval(&result).map_err(|_| {
                 ExecutionError::TypeConversionError(crate::i18n::text_args(
                     "server-detail-b571edf6858b",
@@ -244,24 +232,27 @@ fn process_string_results(
                     ],
                 )));
             }
-            money_text(&crate::column_types::money::round_money(
+            ScriptValue::Money(crate::column_types::money::round_money(
                 *money.inner(),
                 target_money_rounding,
             ))
         } else if let Ok(decimal) = ScriptDecimal::from_steelval(&result) {
-            common::decimal::format_decimal(&decimal.get())
+            ScriptValue::Decimal(decimal.get())
+        } else if let Ok(money) = ScriptMoney::from_steelval(&result) {
+            ScriptValue::Money(*money.inner())
         } else {
             match result {
-                SteelVal::Void => String::new(),
-                SteelVal::StringV(value) => value.to_string(),
+                SteelVal::Void => ScriptValue::Empty,
+                SteelVal::StringV(value) => ScriptValue::Text(value.to_string()),
                 SteelVal::NumV(value) => {
                     return Err(ExecutionError::TypeConversionError(crate::i18n::text_args(
                         "server-detail-ee0ca680c01b",
                         &[("v0", format!("{:?}", value))],
                     )));
                 }
-                SteelVal::IntV(value) => value.to_string(),
-                SteelVal::BoolV(value) => value.to_string(),
+                // steel-decimal leaves whole numbers as Steel integers.
+                SteelVal::IntV(value) => ScriptValue::Decimal(value.into()),
+                SteelVal::BoolV(value) => ScriptValue::Boolean(value),
                 _ => {
                     error!("Unexpected result type: {:?}", result);
                     return Err(ExecutionError::TypeConversionError(crate::i18n::text_args(
@@ -271,17 +262,28 @@ fn process_string_results(
                 }
             }
         };
-        strings.push(result_str);
+        values.push(value);
     }
 
-    if ledger_effects.is_empty() {
-        Ok(Value::Strings(strings))
-    } else {
-        Ok(Value::StringsWithLedgerEffects {
-            values: strings,
-            effects: ledger_effects,
+    Ok(Value {
+        values,
+        effects: ledger_effects,
+    })
+}
+
+/// Script values as text, as the tests compare them.
+#[cfg(test)]
+fn texts(values: Vec<ScriptValue>) -> Vec<String> {
+    values
+        .into_iter()
+        .map(|value| match value {
+            ScriptValue::Text(text) => text,
+            ScriptValue::Decimal(value) => common::decimal::format_decimal(&value),
+            ScriptValue::Boolean(value) => value.to_string(),
+            ScriptValue::Money(money) => crate::column_types::money::money_text(&money),
+            ScriptValue::Empty => String::new(),
         })
-    }
+        .collect()
 }
 
 #[cfg(test)]
@@ -354,18 +356,18 @@ mod tests {
     fn typed_decimal_results_write_canonical_text() {
         use steel::rvals::IntoSteelVal;
         let decimal = ScriptDecimal::new(Decimal::new(350, 2));
-        let result = process_string_results(
+        let result = process_results(
             vec![decimal.into_steelval().unwrap(), SteelVal::StringV("2".into()), SteelVal::BoolV(true)],
             None,
             common::proto::komp_ac::table_definition::MoneyRounding::None,
             ScriptLedgerEffects::default(),
         ).unwrap();
-        assert_eq!(result.into_strings_and_ledger_effects().0, vec!["3.50", "2", "true"]);
+        assert_eq!(texts(result.values), vec!["3.50", "2", "true"]);
     }
 
     #[test]
     fn native_float_results_are_rejected() {
-        let error = process_string_results(
+        let error = process_results(
             vec![SteelVal::NumV(0.1_f64 + 0.2_f64)],
             None,
             common::proto::komp_ac::table_definition::MoneyRounding::None,
@@ -387,16 +389,15 @@ mod tests {
             )
             .expect("money math should execute");
 
-        let Value::Strings(values) = process_string_results(
+        let result = process_results(
             results,
             Some("EUR"),
             common::proto::komp_ac::table_definition::MoneyRounding::None,
             ScriptLedgerEffects::default(),
         )
-        .unwrap() else {
-            panic!("expected string values without quantity effects");
-        };
-        assert_eq!(values, vec!["25.00".to_string()]);
+        .unwrap();
+        assert!(result.effects.is_empty());
+        assert_eq!(texts(result.values), vec!["25.00".to_string()]);
     }
 
     #[test]
@@ -553,11 +554,11 @@ mod tests {
 
         for expected in ["first", "second"] {
             let result =
-                execute_script_with_reused_engine(script.to_string(), "STRINGS", context(expected))
+                execute_script_with_reused_engine(script.to_string(), context(expected))
                     .await
                     .expect("reused engine should execute");
-            let (values, effects) = result.into_strings_and_ledger_effects();
-            assert_eq!(values, vec![expected.to_string()]);
+            let (values, effects) = result.into_values_and_ledger_effects();
+            assert_eq!(texts(values), vec![expected.to_string()]);
             assert!(effects.is_empty());
         }
     }
@@ -627,14 +628,13 @@ mod tests {
     async fn quantity_subtract_records_server_effect() {
         let result = execute_script(
             steel_decimal::SteelDecimal::new().transform(r#"(quantity-subtract "product" "stock" 5)"#).unwrap(),
-            "STRINGS",
             SteelContext::default(),
         )
         .await
         .unwrap();
-        let (values, effects) = result.into_strings_and_ledger_effects();
+        let (values, effects) = result.into_values_and_ledger_effects();
 
-        assert_eq!(values, vec!["5"]);
+        assert_eq!(texts(values), vec!["5"]);
         assert_eq!(effects.quantity.len(), 1);
         assert_eq!(
             effects.quantity[0].operation,
@@ -697,36 +697,27 @@ mod regression_tests {
             .map_err(|e| e.to_string())
     }
 
-    fn first_string(results: Vec<SteelVal>) -> String {
-        match results.into_iter().next() {
-            Some(SteelVal::StringV(s)) => s.to_string(),
-            Some(value) => common::decimal::format_decimal(
-                &ScriptDecimal::from_steelval(&value).unwrap().get(),
-            ),
-            other => panic!("expected a leading result, got {:?}", other),
-        }
-    }
-
     #[test]
-    fn precision_is_cleared_between_script_runs_on_the_same_thread() {
+    fn precision_set_by_one_run_does_not_reach_the_next_on_the_same_engine() {
         validate_script_is_read_only(r#"(set-precision 2)"#)
             .expect("precision control is allowed inside a single script");
+        let script = |source: &str| steel_decimal::SteelDecimal::new().transform(source).unwrap();
 
-        let mut request_a = get_fresh_engine().expect("engine A");
-        {
-            let _guard = PrecisionGuard::enter();
-            let _ = run(&mut request_a, r#"(set-precision 2)"#).expect("request A runs");
-        }
+        let mut vm = get_fresh_engine().expect("engine");
+        let first = run_script(
+            &mut vm,
+            script("(begin (set-precision 2) (decimal-div 10 3))"),
+            SteelContext::default(),
+        )
+        .expect("first run");
+        assert_eq!(texts(first.values), vec!["3.33"]);
 
-        let mut request_b = get_fresh_engine().expect("engine B");
-        let b_result = {
-            let _guard = PrecisionGuard::enter();
-            first_string(run(&mut request_b, r#"(decimal-div 10 3)"#).expect("request B runs"))
-        };
-
+        let second = run_script(&mut vm, script("(decimal-div 10 3)"), SteelContext::default())
+            .expect("second run");
         assert_ne!(
-            b_result, "3.33",
-            "request A's precision must not corrupt request B's rounding"
+            texts(second.values),
+            vec!["3.33"],
+            "the first run's precision must not round the second run"
         );
     }
 
@@ -751,10 +742,9 @@ mod regression_tests {
         runtime
             .block_on(execute_script_with_reused_engine(
                 script,
-                "STRINGS",
                 SteelContext::default(),
             ))
-            .map(|value| value.into_strings_and_ledger_effects().0)
+            .map(|value| texts(value.values))
     }
 
     #[test]
@@ -797,12 +787,11 @@ mod regression_tests {
                         steel_decimal::SteelDecimal::new().transform(
                             r#"(decimal-add (steel_get_column "test_table" "value") 1000)"#,
                         ).unwrap(),
-                        "STRINGS",
                         context,
                     )
                     .await
                     .expect("pooled run");
-                    (index, value.into_strings_and_ledger_effects().0)
+                    (index, texts(value.values))
                 })
             })
             .collect::<Vec<_>>();
@@ -820,12 +809,10 @@ mod regression_tests {
         fn assert_send<T: Send>(_: &T) {}
         assert_send(&execute_script(
             String::new(),
-            "STRINGS",
             SteelContext::default(),
         ));
         assert_send(&execute_script_with_reused_engine(
             String::new(),
-            "STRINGS",
             SteelContext::default(),
         ));
     }
@@ -837,17 +824,17 @@ mod regression_tests {
         let script = r#"(money-div (money-new "EUR" 0.03) 2.0000000000000000000000000001)"#;
         let results = vm.compile_and_run_raw_program(steel_decimal::SteelDecimal::new().transform(script).unwrap()).unwrap();
         assert_eq!(
-            process_string_results(
+            texts(process_results(
                 results,
                 Some("EUR"),
                 MoneyRounding::None,
                 ScriptLedgerEffects::default()
             )
-            .unwrap().into_strings_and_ledger_effects().0,
+            .unwrap().values),
             vec!["0.015".to_string()]
         );
         let results = vm.compile_and_run_raw_program(steel_decimal::SteelDecimal::new().transform(script).unwrap()).unwrap();
-        let rounded = process_string_results(
+        let rounded = process_results(
             results,
             Some("EUR"),
             MoneyRounding::HalfUp,
@@ -855,7 +842,7 @@ mod regression_tests {
         )
         .unwrap();
         assert_eq!(
-            rounded.into_strings_and_ledger_effects().0,
+            texts(rounded.values),
             vec!["0.02".to_string()]
         );
         let results = vm
@@ -864,7 +851,7 @@ mod regression_tests {
                     .unwrap(),
             )
             .unwrap();
-        let exact = process_string_results(
+        let exact = process_results(
             results,
             Some("EUR"),
             MoneyRounding::None,
@@ -872,7 +859,7 @@ mod regression_tests {
         )
         .unwrap();
         assert_eq!(
-            exact.into_strings_and_ledger_effects().0,
+            texts(exact.values),
             vec!["10.00".to_string()]
         );
     }

@@ -1,4 +1,5 @@
 use common::field_type::FieldType;
+use crate::catalog::shared::cell::{Cell, read_cast, request_cells};
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::steel::{ScriptValue, aggregate_dependency_value};
@@ -12,10 +13,6 @@ use common::proto::komp_ac::table_script::{
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
-
-use crate::column_types::column_text::{column_text, reads_natively};
-use crate::column_types::money::money_text;
-use crate::column_types::temporal::InstantText;
 
 struct RequestedAggregate {
     operation: AggregateOperation,
@@ -72,7 +69,7 @@ pub async fn hydrate_script_dependencies(
         .await?
         .add_input_names(&mut column_names)?;
     let row_data = PhysicalRow::from_public(
-        std::mem::take(&mut request.row_data),
+        request_cells(std::mem::take(&mut request.row_data))?,
         &column_names,
         &["id", "deleted", "row_revision", "created_at"],
     )?;
@@ -260,12 +257,19 @@ pub async fn hydrate_script_dependencies(
             aggregate.currency.as_deref(),
         )
         .await?;
+        let counts = matches!(
+            aggregate.operation,
+            AggregateOperation::CountRows | AggregateOperation::Count | AggregateOperation::CountDistinct
+        );
         let value = match value {
-            ScriptValue::Text(value) => value,
-            ScriptValue::Decimal(value) => common::decimal::format_decimal(&value),
-            ScriptValue::Empty => String::new(),
-            ScriptValue::Boolean(value) => value.to_string(),
-            ScriptValue::Money(value) => money_text(&value),
+            ScriptValue::Text(value) => Cell::Text(value),
+            ScriptValue::Decimal(value) if counts => {
+                Cell::Integer(i64::try_from(value).map_err(crate::error::internal)?)
+            }
+            ScriptValue::Decimal(value) => Cell::Decimal(value),
+            ScriptValue::Empty => Cell::Empty,
+            ScriptValue::Boolean(value) => Cell::Boolean(value),
+            ScriptValue::Money(value) => Cell::Money(value),
         };
         let column = aggregate
             .column
@@ -280,9 +284,8 @@ pub async fn hydrate_script_dependencies(
             target_table: aggregate.target_table,
             column: column.unwrap_or_default(),
             via_table: aggregate.via_table,
-            value,
+            value: Some(value.to_proto()),
             field_type: aggregate.field_type.map(|kind| kind.to_string()).unwrap_or_default(),
-            currency: aggregate.currency.unwrap_or_default(),
         });
     }
     transaction.commit().await.map_err(|error| {
@@ -297,16 +300,16 @@ pub async fn hydrate_script_dependencies(
 async fn hydrate_column_values(
     transaction: &mut Transaction<'_, Postgres>,
     request: &HydrateScriptDependenciesRequest,
-    row_data: &PhysicalRow<String>,
+    row_data: &PhysicalRow<Cell>,
     requested: Vec<RequestedColumnDependency>,
 ) -> Result<Vec<HydratedColumnValue>, Status> {
     let mut grouped = HashMap::<(String, i64), Vec<RequestedColumnDependency>>::new();
     for column in requested {
         let foreign_key = column.link_column.clone();
-        let Some(raw_row_id) = row_data.get(&foreign_key).filter(|value| !value.is_empty()) else {
+        let Some(value) = row_data.get(&foreign_key).filter(|value| !value.is_empty()) else {
             continue;
         };
-        let row_id = raw_row_id.parse::<i64>().map_err(|_| {
+        let row_id = value.link_id().ok_or_else(|| {
             crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-extra-9dadf83d7e18",
@@ -325,19 +328,12 @@ async fn hydrate_column_values(
             .iter()
             .enumerate()
             .map(|(index, column)| {
-                if reads_natively(&column.field_type) {
-                    format!(
-                        "{} AS {}",
-                        quote_identifier(&column.physical_name),
-                        quote_identifier(&format!("value_{}", index))
-                    )
-                } else {
-                    format!(
-                        "COALESCE({}::TEXT, '') AS {}",
-                        quote_identifier(&column.physical_name),
-                        quote_identifier(&format!("value_{}", index))
-                    )
-                }
+                format!(
+                    "{}{} AS {}",
+                    quote_identifier(&column.physical_name),
+                    read_cast(&column.field_type),
+                    quote_identifier(&format!("value_{}", index))
+                )
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -384,21 +380,18 @@ async fn hydrate_column_values(
                     ],
                 ));
             }
-            let value = column_text(
+            let value = Cell::read(
                 &row,
                 value_name.as_str(),
-                &column.column,
-                Some(&column.field_type),
+                &column.field_type,
                 column.currency.as_deref(),
-                InstantText::Canonical,
             )?;
             hydrated.push(HydratedColumnValue {
                 target_table: column.target_table,
                 row_id,
                 column: column.column,
-                value,
+                value: Some(value.to_proto()),
                 field_type: column.field_type.to_string(),
-                currency: column.currency.unwrap_or_default(),
             });
         }
     }
