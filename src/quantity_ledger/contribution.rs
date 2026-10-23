@@ -1,4 +1,5 @@
 use common::field_type::FieldType;
+use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use std::collections::HashMap;
@@ -126,7 +127,7 @@ pub async fn reconcile_script_effects(
     source_table_definition_id: i64,
     source_row_id: i64,
     script_id: i64,
-    row_data: &PhysicalRow<String>,
+    row_data: &PhysicalRow<Cell>,
     effects: &[QuantityLedgerEffect],
 ) -> Result<(), Status> {
     let existing_rows = sqlx::query(
@@ -333,7 +334,7 @@ async fn resolve_target(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     source_table_definition_id: i64,
-    row_data: &PhysicalRow<String>,
+    row_data: &PhysicalRow<Cell>,
     effect: &QuantityLedgerEffect,
 ) -> Result<ResolvedTarget, Status> {
     // A quantity effect arrives straight from the running script, which is the
@@ -361,8 +362,8 @@ async fn resolve_target(
                 &[("v0", format!("{}", foreign_key))],
             )
         })?
-        .parse::<i64>()
-        .map_err(|_| {
+        .link_id()
+        .ok_or_else(|| {
             crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
                 "server-template-7c907eacb149",

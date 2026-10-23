@@ -1,13 +1,13 @@
 use common::field_type::FieldType;
-use prost_types::Value;
 use std::collections::HashMap;
 use tonic::Status;
 use validator::ValidateCreditCard;
 
+use crate::catalog::shared::cell::Cell;
 use super::string_values::{column_status, validate_string_values};
 
 pub fn validate_credit_card_values(
-    data: &mut HashMap<String, Value>,
+    data: &mut HashMap<String, Cell>,
     logical_types: &HashMap<String, FieldType>,
 ) -> Result<(), Status> {
     validate_string_values(
@@ -29,13 +29,11 @@ pub fn validate_credit_card_values(
 mod tests {
     use common::field_type::FieldType;
     use super::validate_credit_card_values;
-    use prost_types::{Value, value::Kind};
+    use crate::catalog::shared::cell::Cell;
     use std::collections::HashMap;
 
-    fn string_value(value: &str) -> Value {
-        Value {
-            kind: Some(Kind::StringValue(value.to_string())),
-        }
+    fn string_value(value: &str) -> Cell {
+        Cell::Text(value.to_string())
     }
 
     #[test]
@@ -48,8 +46,8 @@ mod tests {
         validate_credit_card_values(&mut data, &logical_types).unwrap();
 
         assert_eq!(
-            data["payment_card"].kind,
-            Some(Kind::StringValue("4539571147647251".to_string()))
+            data["payment_card"],
+            Cell::Text("4539571147647251".to_string())
         );
     }
 
@@ -71,7 +69,7 @@ mod tests {
 
         validate_credit_card_values(&mut data, &logical_types).unwrap();
 
-        assert_eq!(data["payment_card"].kind, Some(Kind::NullValue(0)));
+        assert_eq!(data["payment_card"], Cell::Empty);
     }
 
     #[test]

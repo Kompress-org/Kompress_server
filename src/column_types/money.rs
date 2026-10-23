@@ -71,43 +71,54 @@ pub fn normalize_currency_code(currency_code: &str) -> Result<String, Status> {
 }
 
 pub(crate) fn validate_money_input(
-    data: &crate::catalog::shared::row_data::PhysicalRow<prost_types::Value>,
+    data: &crate::catalog::shared::row_data::PhysicalRow<crate::catalog::shared::cell::Cell>,
     columns: &[crate::catalog::shared::column_mapping::TableColumnMapping],
 ) -> Result<(), Status> {
-    use prost_types::value::Kind;
-
     for column in columns
         .iter()
         .filter(|column| column.field_type.is_money())
     {
-        let Some(value) = data.get(&column.physical_name) else {
-            continue;
-        };
-        match value.kind.as_ref() {
-            None | Some(Kind::NullValue(_)) => {}
-            Some(Kind::StringValue(value)) if value.is_empty() => {}
-            Some(Kind::StringValue(value)) => {
-                parse_decimal_exact(value).map_err(|_| {
-                    crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-3e28119d088b",
-                        &[
-                            ("v0", format!("{}", column.display_name)),
-                            ("v1", format!("{}", value)),
-                        ],
-                    )
-                })?;
-            }
-            _ => {
-                return Err(crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-template-696d4792dd1f",
-                    &[("v0", format!("{}", column.display_name))],
-                ));
-            }
+        if let Some(value) = data.get(&column.physical_name) {
+            column_money(value, column)?;
         }
     }
     Ok(())
+}
+
+/// A money column's value, rounded as the column rounds: money in the column's
+/// currency, or nothing.
+pub(crate) fn column_money(
+    value: &crate::catalog::shared::cell::Cell,
+    column: &crate::catalog::shared::column_mapping::TableColumnMapping,
+) -> Result<Option<IsoMoney>, Status> {
+    use crate::catalog::shared::cell::Cell;
+
+    let currency = column.currency.as_deref().ok_or_else(|| {
+        crate::error::internal(format!(
+            "MONEY column '{}' is missing its currency",
+            column.display_name
+        ))
+    })?;
+    match value {
+        value if value.is_empty() => Ok(None),
+        Cell::Money(money) if money.currency().iso_alpha_code == currency => {
+            Ok(Some(round_money(*money, column.rounding)))
+        }
+        Cell::Money(money) => Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-cell-money-currency",
+            &[
+                ("v0", column.display_name.clone()),
+                ("v1", currency.to_string()),
+                ("v2", money.currency().iso_alpha_code.to_string()),
+            ],
+        )),
+        _ => Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-cell-expected-money",
+            &[("v0", column.display_name.clone())],
+        )),
+    }
 }
 
 pub fn read_rounding(

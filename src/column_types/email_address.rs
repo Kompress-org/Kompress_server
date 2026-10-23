@@ -1,13 +1,13 @@
 use common::field_type::FieldType;
 use email_address::EmailAddress;
-use prost_types::Value;
 use std::collections::HashMap;
 use tonic::Status;
 
+use crate::catalog::shared::cell::Cell;
 use super::string_values::{column_status, validate_string_values};
 
 pub fn validate_email_address_values(
-    data: &mut HashMap<String, Value>,
+    data: &mut HashMap<String, Cell>,
     logical_types: &HashMap<String, FieldType>,
 ) -> Result<(), Status> {
     validate_string_values(
@@ -32,13 +32,11 @@ pub fn validate_email_address_values(
 mod tests {
     use common::field_type::FieldType;
     use super::validate_email_address_values;
-    use prost_types::{Value, value::Kind};
+    use crate::catalog::shared::cell::Cell;
     use std::collections::HashMap;
 
-    fn string_value(value: &str) -> Value {
-        Value {
-            kind: Some(Kind::StringValue(value.to_string())),
-        }
+    fn string_value(value: &str) -> Cell {
+        Cell::Text(value.to_string())
     }
 
     #[test]
@@ -53,8 +51,8 @@ mod tests {
         validate_email_address_values(&mut data, &logical_types).unwrap();
 
         assert_eq!(
-            data["contact_email"].kind,
-            Some(Kind::StringValue("user.name+tag@example.com".to_string()))
+            data["contact_email"],
+            Cell::Text("user.name+tag@example.com".to_string())
         );
     }
 
@@ -78,7 +76,7 @@ mod tests {
 
         validate_email_address_values(&mut data, &logical_types).unwrap();
 
-        assert_eq!(data["contact_email"].kind, Some(Kind::NullValue(0)));
+        assert_eq!(data["contact_email"], Cell::Empty);
     }
 
     #[test]

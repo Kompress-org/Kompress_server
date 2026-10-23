@@ -1,13 +1,13 @@
 use common::field_type::FieldType;
 use gtin_validate::{gtin8, gtin12, gtin13, gtin14};
-use prost_types::Value;
 use std::collections::HashMap;
 use tonic::Status;
 
+use crate::catalog::shared::cell::Cell;
 use super::string_values::{column_status, validate_string_values};
 
 pub fn validate_gtin_values(
-    data: &mut HashMap<String, Value>,
+    data: &mut HashMap<String, Cell>,
     logical_types: &HashMap<String, FieldType>,
 ) -> Result<(), Status> {
     validate_string_values(
@@ -74,13 +74,11 @@ impl GtinFormat {
 mod tests {
     use common::field_type::FieldType;
     use super::validate_gtin_values;
-    use prost_types::{Value, value::Kind};
+    use crate::catalog::shared::cell::Cell;
     use std::collections::HashMap;
 
-    fn string_value(value: &str) -> Value {
-        Value {
-            kind: Some(Kind::StringValue(value.to_string())),
-        }
+    fn string_value(value: &str) -> Cell {
+        Cell::Text(value.to_string())
     }
 
     fn logical_types(field_type: FieldType) -> HashMap<String, FieldType> {
@@ -99,10 +97,7 @@ mod tests {
 
             validate_gtin_values(&mut data, &logical_types(field_type)).unwrap();
 
-            assert_eq!(
-                data["product_code"].kind,
-                Some(Kind::StringValue(gtin.to_string()))
-            );
+            assert_eq!(data["product_code"], Cell::Text(gtin.to_string()));
         }
     }
 
@@ -126,7 +121,7 @@ mod tests {
 
         validate_gtin_values(&mut data, &logical_types(FieldType::Gtin14)).unwrap();
 
-        assert_eq!(data["product_code"].kind, Some(Kind::NullValue(0)));
+        assert_eq!(data["product_code"], Cell::Empty);
     }
 
     #[test]

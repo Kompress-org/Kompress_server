@@ -1,9 +1,9 @@
 use common::field_type::FieldType;
 use phonenumber::{Mode, ParseError, Type, country};
-use prost_types::{Value, value::Kind};
 use std::collections::HashMap;
 use tonic::Status;
 
+use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::CompanionColumns;
 use crate::table_definition::models::companion_role;
 
@@ -151,7 +151,7 @@ pub fn validate_phone_extension(value: &str) -> Result<(), Status> {
 /// the parent's. That is what lets a phone column, or any of its companions, be
 /// called whatever its table calls it.
 pub fn enrich_phone_values(
-    data: &mut HashMap<String, Value>,
+    data: &mut HashMap<String, Cell>,
     logical_types: &HashMap<String, FieldType>,
     companions: &CompanionColumns,
     default_country: Option<&str>,
@@ -167,12 +167,14 @@ pub fn enrich_phone_values(
                 data.remove(key);
             }
             FieldType::PhoneExtension => {
-                let value = data.get_mut(key).expect("submitted key must exist");
-                match &mut value.kind {
-                    Some(Kind::StringValue(extension)) => {
+                let Some(value) = data.get(key) else {
+                    continue;
+                };
+                match value {
+                    Cell::Text(extension) => {
                         validate_phone_extension(extension)?;
                     }
-                    Some(Kind::NullValue(_)) | None => {}
+                    Cell::Empty => {}
                     _ => {
                         return Err(crate::i18n::status_args(
                             tonic::Code::InvalidArgument,
@@ -219,8 +221,8 @@ pub fn enrich_phone_values(
             continue;
         };
 
-        match phone_value.kind {
-            Some(Kind::StringValue(value)) if !value.is_empty() => {
+        match phone_value {
+            Cell::Text(value) if !value.is_empty() => {
                 let phone = normalize_phone_number(&value, default_country).map_err(|error| {
                     crate::i18n::status_args(
                         tonic::Code::InvalidArgument,
@@ -231,23 +233,21 @@ pub fn enrich_phone_values(
                         ],
                     )
                 })?;
-                data.insert(phone_name.clone(), string_value(phone.e164));
+                data.insert(phone_name.clone(), Cell::Text(phone.e164));
                 data.insert(
                     companion(companion_role::TYPE)?,
-                    string_value(phone.number_type),
+                    Cell::Text(phone.number_type),
                 );
                 data.insert(
                     companion(companion_role::COUNTRY)?,
-                    string_value(phone.country),
+                    Cell::Text(phone.country),
                 );
                 data.insert(
                     companion(companion_role::CALLING_CODE)?,
-                    Value {
-                        kind: Some(Kind::NumberValue(f64::from(phone.calling_code))),
-                    },
+                    Cell::Integer(i64::from(phone.calling_code)),
                 );
             }
-            Some(Kind::StringValue(_)) | Some(Kind::NullValue(_)) | None => {
+            Cell::Text(_) | Cell::Empty => {
                 if data.get(&extension_name).is_some_and(nonempty_string_value) {
                     return Err(crate::i18n::status_args(
                         tonic::Code::InvalidArgument,
@@ -258,11 +258,11 @@ pub fn enrich_phone_values(
                         ],
                     ));
                 }
-                data.insert(phone_name.clone(), null_value());
-                data.insert(extension_name, null_value());
-                data.insert(companion(companion_role::TYPE)?, null_value());
-                data.insert(companion(companion_role::COUNTRY)?, null_value());
-                data.insert(companion(companion_role::CALLING_CODE)?, null_value());
+                data.insert(phone_name.clone(), Cell::Empty);
+                data.insert(extension_name, Cell::Empty);
+                data.insert(companion(companion_role::TYPE)?, Cell::Empty);
+                data.insert(companion(companion_role::COUNTRY)?, Cell::Empty);
+                data.insert(companion(companion_role::CALLING_CODE)?, Cell::Empty);
             }
             _ => {
                 return Err(crate::i18n::status_args(
@@ -277,20 +277,8 @@ pub fn enrich_phone_values(
     Ok(())
 }
 
-fn string_value(value: String) -> Value {
-    Value {
-        kind: Some(Kind::StringValue(value)),
-    }
-}
-
-fn null_value() -> Value {
-    Value {
-        kind: Some(Kind::NullValue(0)),
-    }
-}
-
-fn nonempty_string_value(value: &Value) -> bool {
-    matches!(&value.kind, Some(Kind::StringValue(value)) if !value.is_empty())
+fn nonempty_string_value(value: &Cell) -> bool {
+    matches!(value, Cell::Text(value) if !value.is_empty())
 }
 
 fn phone_parse_error(error: ParseError) -> Status {
@@ -333,8 +321,8 @@ mod tests {
         enrich_phone_values, normalize_phone_number, validate_phone_country,
         validate_phone_extension,
     };
+    use crate::catalog::shared::cell::Cell;
     use crate::catalog::shared::column_mapping::{CompanionColumns, TableColumnMapping};
-    use prost_types::{Value, value::Kind};
     use std::collections::HashMap;
 
     /// Builds the recorded companion relationships a table would carry, so the
@@ -415,18 +403,8 @@ mod tests {
     #[test]
     fn enriches_phone_companion_values() {
         let mut data = HashMap::from([
-            (
-                "mobil".to_string(),
-                Value {
-                    kind: Some(Kind::StringValue("0905 123 456".to_string())),
-                },
-            ),
-            (
-                "klapka".to_string(),
-                Value {
-                    kind: Some(Kind::StringValue("204".to_string())),
-                },
-            ),
+            ("mobil".to_string(), Cell::Text("0905 123 456".to_string())),
+            ("klapka".to_string(), Cell::Text("204".to_string())),
         ]);
         let logical_types = HashMap::from([
             ("mobil".to_string(), FieldType::Phone),
@@ -448,22 +426,10 @@ mod tests {
 
         enrich_phone_values(&mut data, &logical_types, &companions, Some("SK"), true).unwrap();
 
-        assert_eq!(
-            data["mobil"].kind,
-            Some(Kind::StringValue("+421905123456".to_string()))
-        );
-        assert_eq!(
-            data["klapka"].kind,
-            Some(Kind::StringValue("204".to_string()))
-        );
-        assert_eq!(
-            data["druh"].kind,
-            Some(Kind::StringValue("mobile".to_string()))
-        );
-        assert_eq!(
-            data["krajina"].kind,
-            Some(Kind::StringValue("SK".to_string()))
-        );
-        assert_eq!(data["predvolba"].kind, Some(Kind::NumberValue(421.0)));
+        assert_eq!(data["mobil"], Cell::Text("+421905123456".to_string()));
+        assert_eq!(data["klapka"], Cell::Text("204".to_string()));
+        assert_eq!(data["druh"], Cell::Text("mobile".to_string()));
+        assert_eq!(data["krajina"], Cell::Text("SK".to_string()));
+        assert_eq!(data["predvolba"], Cell::Integer(421));
     }
 }

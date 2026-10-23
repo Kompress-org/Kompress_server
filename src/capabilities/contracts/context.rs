@@ -1,8 +1,8 @@
 use crate::table_definition::models::ColumnDeclaration;
 use common::proto::komp_ac::tables_data::{PostTableDataResponse, PutTableDataResponse};
-use prost_types::Value;
 use uuid::Uuid;
 
+use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
 
 /// Domain adapters populate their existing public response fields here. The
@@ -43,8 +43,8 @@ pub(crate) struct RowContext<'a, O> {
     pub record_id: Option<i64>,
     pub revision: i64,
     pub actor_id: Option<Uuid>,
-    pub previous: Option<&'a PhysicalRow<String>>,
-    pub changes: Option<&'a PhysicalRow<Value>>,
+    pub previous: Option<&'a PhysicalRow<Cell>>,
+    pub changes: Option<&'a PhysicalRow<Cell>>,
     pub options: Option<&'a O>,
 }
 
@@ -57,7 +57,7 @@ pub(crate) struct RowInput<'a, O> {
     pub mutation: RowMutation,
     pub columns: &'a [ColumnDeclaration],
     pub names: &'a ColumnNames,
-    pub data: &'a mut PhysicalRow<Value>,
+    pub data: &'a mut PhysicalRow<Cell>,
     pub options: Option<&'a O>,
 }
 

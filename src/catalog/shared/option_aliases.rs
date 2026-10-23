@@ -1,10 +1,11 @@
 use common::alias::canonical_alias;
 use common::proto::komp_ac::table_definition::OptionValueAlias;
 use common::proto::komp_ac::table_validation::FieldValidation;
-use prost_types::{Value, value::Kind};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use tonic::Status;
+
+use super::cell::Cell;
 
 pub(crate) struct OptionVocabulary {
     pub values: Vec<String>,
@@ -210,7 +211,7 @@ pub(crate) fn public_aliases(
 pub(crate) async fn resolve_option_alias_inputs(
     db_pool: &PgPool,
     table_definition_id: i64,
-    data: &mut HashMap<String, Value>,
+    data: &mut HashMap<String, Cell>,
 ) -> Result<(), Status> {
     let rows = sqlx::query(
         r#"SELECT column_definition.physical_name, alias.canonical_value,
@@ -266,13 +267,13 @@ pub(crate) async fn resolve_option_alias_inputs(
         }
     }
 
-    for (column, proto_value) in data.iter_mut() {
-        let Some(Kind::StringValue(input)) = proto_value.kind.as_ref() else {
+    for (column, value) in data.iter_mut() {
+        let Cell::Text(input) = value else {
             continue;
         };
         let key = (column.clone(), canonical_alias(input));
         if let Some(canonical_value) = aliases.get(&key) {
-            proto_value.kind = Some(Kind::StringValue(canonical_value.clone()));
+            *input = canonical_value.clone();
             continue;
         }
         let canonical_input = vocabularies.get(column).and_then(|vocabulary| {

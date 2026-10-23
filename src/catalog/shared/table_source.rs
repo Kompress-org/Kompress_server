@@ -84,7 +84,7 @@ impl TableSource {
 
     pub(crate) fn validate_input(
         &self,
-        data: &super::row_data::PhysicalRow<prost_types::Value>,
+        data: &super::row_data::PhysicalRow<super::cell::Cell>,
         names: &super::row_data::ColumnNames,
     ) -> Result<(), Status> {
         use crate::catalog::module_tables::table_spec::ColumnType;
@@ -92,10 +92,7 @@ impl TableSource {
             return Ok(());
         };
         for column in &storage.columns {
-            let Some(prost_types::value::Kind::StringValue(value)) = data
-                .get(&column.physical_name)
-                .and_then(|value| value.kind.as_ref())
-            else {
+            let Some(super::cell::Cell::Text(value)) = data.get(&column.physical_name) else {
                 continue;
             };
             let valid = match column.column_type {
@@ -138,21 +135,6 @@ impl TableSource {
         }
     }
 
-    pub(crate) fn projection_parameter(
-        &self,
-        column: &str,
-        index: usize,
-        sql_type: &str,
-    ) -> String {
-        use crate::catalog::module_tables::table_spec::ColumnType;
-        match self.column_type(column) {
-            Some(ColumnType::Uuid | ColumnType::Json) => self.write_parameter(column, index),
-            _ if crate::column_types::temporal::is_temporal_sql_type(sql_type) => {
-                format!("${index}")
-            }
-            _ => format!("(${index}::TEXT)::{sql_type}"),
-        }
-    }
 
     pub fn history(&self) -> HistoryPolicy {
         self.storage

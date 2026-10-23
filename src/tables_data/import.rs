@@ -60,8 +60,10 @@ mod tests {
         let row = common::proto::komp_ac::tables_data::TableDataImportRow {
             data: std::collections::HashMap::from([(
                 "1".to_string(),
-                prost_types::Value {
-                    kind: Some(prost_types::value::Kind::StringValue("value".to_string())),
+                common::proto::komp_ac::common::CellValue {
+                    kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text(
+                        "value".to_string(),
+                    )),
                 },
             )]),
             reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,

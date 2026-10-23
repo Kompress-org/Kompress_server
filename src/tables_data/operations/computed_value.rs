@@ -1,8 +1,13 @@
+use std::mem::discriminant;
+
+use rust_decimal::Decimal;
 use tonic::Status;
 
-use common::field_type::FieldType;
+use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::TableColumnMapping;
-use crate::column_types::money::{money_from_decimal, parse_decimal_exact, round_money};
+use crate::column_types::money::column_money;
+use crate::column_types::temporal::is_temporal_sql_type;
+use crate::steel::builtins::functions::ScriptValue;
 
 /// Who supplies the values of script-computed columns on a write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,31 +20,46 @@ pub(crate) enum ComputedValues {
     Server,
 }
 
-/// A script result as the request value the insert/update code expects for
-/// the column's SQL type.
-pub(super) fn request_value(sql_type: &str, value: &str) -> Result<prost_types::Value, Status> {
-    use prost_types::value::Kind;
-    let invalid = || {
+/// A script result as the value of a column of `sql_type`.
+pub(super) fn request_value(sql_type: &str, value: ScriptValue) -> Result<Cell, Status> {
+    let invalid = |value: &ScriptValue| {
         crate::error::internal(format!(
-            "Script result '{value}' does not fit a {sql_type} column"
+            "Script result {value:?} does not fit a {sql_type} column"
         ))
     };
-    let kind = if value.is_empty() {
-        Kind::NullValue(0)
-    } else {
-        match sql_type {
-            "BOOLEAN" => Kind::BoolValue(match value {
-                "true" | "#true" => true,
-                "false" | "#false" => false,
-                _ => return Err(invalid()),
-            }),
-            "INTEGER" => Kind::NumberValue(f64::from(value.parse::<i32>().map_err(|_| invalid())?)),
-            // A string keeps every i64 exact; a NumberValue is an f64 and would not.
-            "BIGINT" => Kind::StringValue(value.parse::<i64>().map_err(|_| invalid())?.to_string()),
-            _ => Kind::StringValue(value.to_string()),
-        }
+    let integer = |value: &Decimal| {
+        value
+            .is_integer()
+            .then(|| i64::try_from(*value).ok())
+            .flatten()
     };
-    Ok(prost_types::Value { kind: Some(kind) })
+    Ok(match (sql_type, value) {
+        (_, ScriptValue::Empty) => Cell::Empty,
+        ("BOOLEAN", ScriptValue::Boolean(value)) => Cell::Boolean(value),
+        ("INTEGER", ScriptValue::Decimal(value)) => integer(&value)
+            .filter(|value| i32::try_from(*value).is_ok())
+            .map(Cell::Integer)
+            .ok_or_else(|| invalid(&ScriptValue::Decimal(value)))?,
+        ("BIGINT", ScriptValue::Decimal(value)) => integer(&value)
+            .map(Cell::Integer)
+            .ok_or_else(|| invalid(&ScriptValue::Decimal(value)))?,
+        (sql_type, ScriptValue::Decimal(value)) if sql_type.starts_with("NUMERIC") => {
+            Cell::Decimal(value)
+        }
+        (sql_type, ScriptValue::Money(money)) if sql_type.starts_with("NUMERIC") => {
+            Cell::Money(money)
+        }
+        (sql_type, ScriptValue::Text(text)) if is_temporal_sql_type(sql_type) => {
+            Cell::Temporal(text)
+        }
+        // A text column keeps a number or a boolean as the text it reads as.
+        ("TEXT", ScriptValue::Text(text)) => Cell::Text(text),
+        ("TEXT", ScriptValue::Decimal(value)) => {
+            Cell::Text(common::decimal::format_decimal(&value))
+        }
+        ("TEXT", ScriptValue::Boolean(value)) => Cell::Text(value.to_string()),
+        (_, value) => return Err(invalid(&value)),
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -48,88 +68,39 @@ pub(super) enum ComparedValueSource {
     StoredRow,
 }
 
+/// Whether a column's value equals what its script computed. `computed` comes
+/// from [`request_value`], so it fits the column; `value` may not.
 pub(super) fn values_match(
-    value: &str,
-    computed: &str,
-    sql_type: &str,
+    value: &Cell,
+    computed: &Cell,
     mapping: &TableColumnMapping,
     source: ComparedValueSource,
 ) -> Result<bool, Status> {
     if value.is_empty() || computed.is_empty() {
-        return Ok(value == computed);
+        return Ok(value.is_empty() && computed.is_empty());
     }
-
-    let sql_type = sql_type
-        .split_once('(')
-        .map(|(name, _)| name)
-        .unwrap_or(sql_type)
-        .trim()
-        .to_ascii_uppercase();
-
-    match sql_type.as_str() {
-        "NUMERIC" => {
-            let value = parse_decimal_exact(value)
-                .map_err(|_| invalid_value(source, mapping, "numeric", value))?;
-            let computed = parse_decimal_exact(computed)
-                .map_err(|_| invalid_computed(mapping, "numeric", computed))?;
-
-            if mapping.field_type.is_money() {
-                let currency = mapping.currency.as_deref().ok_or_else(|| {
-                    crate::error::internal(format!(
-                        "MONEY column '{}' is missing its currency",
-                        mapping.display_name
-                    ))
-                })?;
-                let rounding = mapping.rounding;
-                let value = money_from_decimal(value, currency).map_err(crate::error::internal)?;
-                let computed =
-                    money_from_decimal(computed, currency).map_err(crate::error::internal)?;
-                Ok(round_money(value, rounding) == round_money(computed, rounding))
-            } else {
-                Ok(value == computed)
-            }
+    if mapping.field_type.is_money() {
+        let value = column_money(value, mapping).map_err(|status| match source {
+            ComparedValueSource::Request => status,
+            ComparedValueSource::StoredRow => crate::error::internal(status.message()),
+        })?;
+        return Ok(value == column_money(computed, mapping)?);
+    }
+    match (value, computed) {
+        // A link and the integer a script computed for it are the same row id.
+        (Cell::Integer(_) | Cell::Link { .. }, Cell::Integer(_) | Cell::Link { .. }) => {
+            Ok(value.link_id() == computed.link_id())
         }
-        "INTEGER" => {
-            let value = value
-                .parse::<i32>()
-                .map_err(|_| invalid_value(source, mapping, "integer", value))?;
-            let computed = computed
-                .parse::<i32>()
-                .map_err(|_| invalid_computed(mapping, "integer", computed))?;
-            Ok(value == computed)
-        }
-        "BIGINT" => {
-            let value = value
-                .parse::<i64>()
-                .map_err(|_| invalid_value(source, mapping, "big integer", value))?;
-            let computed = computed
-                .parse::<i64>()
-                .map_err(|_| invalid_computed(mapping, "big integer", computed))?;
-            Ok(value == computed)
-        }
-        "BOOLEAN" => {
-            let value = value
-                .parse::<bool>()
-                .map_err(|_| invalid_value(source, mapping, "boolean", value))?;
-            let computed = computed
-                .parse::<bool>()
-                .map_err(|_| invalid_computed(mapping, "boolean", computed))?;
-            Ok(value == computed)
-        }
-        _ => Ok(value == computed),
+        (value, computed) if discriminant(value) == discriminant(computed) => Ok(value == computed),
+        _ => Err(invalid_value(source, mapping, value)),
     }
 }
 
-fn invalid_value(
-    source: ComparedValueSource,
-    mapping: &TableColumnMapping,
-    value_type: &str,
-    value: &str,
-) -> Status {
+fn invalid_value(source: ComparedValueSource, mapping: &TableColumnMapping, value: &Cell) -> Status {
     let message = crate::i18n::text_args(
         "server-detail-b437750f0f4e",
         &[
-            ("v0", format!("{}", value_type)),
+            ("v0", format!("{}", mapping.field_type)),
             ("v1", format!("{}", mapping.display_name)),
             ("v2", format!("{}", value)),
         ],
@@ -140,16 +111,10 @@ fn invalid_value(
     }
 }
 
-fn invalid_computed(mapping: &TableColumnMapping, value_type: &str, value: &str) -> Status {
-    crate::error::internal(format!(
-        "Script for column '{}' produced an invalid {value_type} format: {value}",
-        mapping.display_name
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common::field_type::FieldType;
 
     fn mapping(field_type: FieldType) -> TableColumnMapping {
         TableColumnMapping {
@@ -165,127 +130,62 @@ mod tests {
         }
     }
 
-    /// A computed integer must reach the SQL binder unchanged at every boundary
-    /// of its column type, including past the 2^53 limit of a NumberValue.
-    #[test]
-    fn computed_integers_reach_the_binder_unchanged() {
-        use super::super::integer_value::{bigint_column, integer_column};
+    fn decimal(value: &str) -> Decimal {
+        common::decimal::parse_decimal_exact(value).unwrap()
+    }
 
+    fn eur(value: &str) -> Cell {
+        Cell::Money(common::iso_money::money_from_strings("EUR", value).unwrap())
+    }
+
+    fn matches(value: Cell, computed: Cell, mapping: &TableColumnMapping) -> Result<bool, Status> {
+        values_match(&value, &computed, mapping, ComparedValueSource::Request)
+    }
+
+    /// A computed integer reaches the SQL binder unchanged at every boundary
+    /// of its column type.
+    #[test]
+    fn computed_integers_fit_their_column_width() {
         for expected in [i32::MIN, -1, 0, 1, i32::MAX] {
-            let value = request_value("INTEGER", &expected.to_string()).unwrap();
             assert_eq!(
-                integer_column(value.kind.as_ref().unwrap(), "c").unwrap(),
-                expected
+                request_value("INTEGER", ScriptValue::Decimal(expected.into())).unwrap(),
+                Cell::Integer(expected.into())
             );
         }
-        for expected in [
-            i64::MIN,
-            -9_007_199_254_740_993,
-            0,
-            9_007_199_254_740_993,
-            i64::MAX,
-        ] {
-            let value = request_value("BIGINT", &expected.to_string()).unwrap();
+        for expected in [i64::MIN, -9_007_199_254_740_993, 9_007_199_254_740_993, i64::MAX] {
             assert_eq!(
-                bigint_column(value.kind.as_ref().unwrap(), "c").unwrap(),
-                expected
+                request_value("BIGINT", ScriptValue::Decimal(expected.into())).unwrap(),
+                Cell::Integer(expected)
             );
         }
-        assert!(request_value("INTEGER", "2147483648").is_err());
-        assert!(request_value("BIGINT", "9223372036854775808").is_err());
+        assert!(request_value("INTEGER", ScriptValue::Decimal(decimal("2147483648"))).is_err());
+        assert!(request_value("BIGINT", ScriptValue::Decimal(decimal("9223372036854775808"))).is_err());
+        assert!(request_value("INTEGER", ScriptValue::Decimal(decimal("1.5"))).is_err());
+        assert!(request_value("BOOLEAN", ScriptValue::Text("true".into())).is_err());
     }
 
     #[test]
     fn decimals_compare_by_exact_numeric_value() {
         let mapping = mapping(FieldType::Numeric);
-        assert!(
-            values_match(
-                "76.50",
-                "76.5",
-                "NUMERIC(10, 2)",
-                &mapping,
-                ComparedValueSource::Request,
-            )
-            .unwrap()
-        );
-        assert!(
-            !values_match(
-                "76.51",
-                "76.5",
-                "NUMERIC",
-                &mapping,
-                ComparedValueSource::Request,
-            )
-            .unwrap()
-        );
+        assert!(matches(Cell::Decimal(decimal("76.50")), Cell::Decimal(decimal("76.5")), &mapping).unwrap());
+        assert!(!matches(Cell::Decimal(decimal("76.51")), Cell::Decimal(decimal("76.5")), &mapping).unwrap());
     }
 
     #[test]
-    fn decimals_reject_ambiguous_and_non_finite_spellings() {
+    fn values_of_the_wrong_kind_never_match() {
         let mapping = mapping(FieldType::Numeric);
-        for value in ["1e2", "+1", "NaN", " 1"] {
-            assert_eq!(
-                values_match(
-                    value,
-                    "1",
-                    "NUMERIC",
-                    &mapping,
-                    ComparedValueSource::Request
-                )
-                .unwrap_err()
-                .code(),
-                tonic::Code::InvalidArgument
-            );
-            assert_eq!(
-                values_match(
-                    "1",
-                    value,
-                    "NUMERIC",
-                    &mapping,
-                    ComparedValueSource::Request
-                )
-                .unwrap_err()
-                .code(),
-                tonic::Code::Internal
-            );
-        }
-    }
-
-    #[test]
-    fn integer_comparison_obeys_the_sql_width() {
-        let mapping = mapping(FieldType::Int);
-        assert!(
-            values_match("01", "1", "INTEGER", &mapping, ComparedValueSource::Request,).unwrap()
-        );
         assert_eq!(
-            values_match(
-                "2147483648",
-                "1",
-                "INTEGER",
-                &mapping,
-                ComparedValueSource::Request
-            )
-            .unwrap_err()
-            .code(),
+            matches(Cell::Text("1".into()), Cell::Decimal(Decimal::ONE), &mapping)
+                .unwrap_err()
+                .code(),
             tonic::Code::InvalidArgument
         );
-        assert!(
-            values_match(
-                "9223372036854775807",
-                "9223372036854775807",
-                "BIGINT",
-                &mapping,
-                ComparedValueSource::Request,
-            )
-            .unwrap()
-        );
         assert_eq!(
             values_match(
-                "1",
-                "2147483648",
-                "INTEGER",
+                &Cell::Text("not stored numeric data".into()),
+                &Cell::Decimal(Decimal::ONE),
                 &mapping,
-                ComparedValueSource::Request
+                ComparedValueSource::StoredRow,
             )
             .unwrap_err()
             .code(),
@@ -299,116 +199,38 @@ mod tests {
         mapping.currency = Some("EUR".to_string());
         mapping.rounding = common::money::MoneyRounding::HalfUp;
 
-        assert!(
-            values_match(
-                "12.345",
-                "12.349",
-                "NUMERIC",
-                &mapping,
-                ComparedValueSource::Request,
-            )
-            .unwrap()
-        );
-        assert!(
-            !values_match(
-                "12.344",
-                "12.345",
-                "NUMERIC",
-                &mapping,
-                ComparedValueSource::Request,
-            )
-            .unwrap()
-        );
+        assert!(matches(eur("12.345"), eur("12.349"), &mapping).unwrap());
+        assert!(!matches(eur("12.344"), eur("12.345"), &mapping).unwrap());
 
         mapping.rounding = common::money::MoneyRounding::None;
-        assert!(
-            !values_match(
-                "12.345",
-                "12.349",
-                "NUMERIC",
-                &mapping,
-                ComparedValueSource::Request,
-            )
-            .unwrap()
-        );
-    }
+        assert!(!matches(eur("12.345"), eur("12.349"), &mapping).unwrap());
 
-    #[test]
-    fn boolean_text_and_empty_values_have_unambiguous_equality() {
-        let boolean = mapping(FieldType::Boolean);
-        assert!(
-            values_match(
-                "true",
-                "true",
-                "BOOLEAN",
-                &boolean,
-                ComparedValueSource::Request,
-            )
-            .unwrap()
-        );
-        assert!(
-            !values_match(
-                "true",
-                "false",
-                "BOOLEAN",
-                &boolean,
-                ComparedValueSource::Request,
-            )
-            .unwrap()
-        );
+        let usd = Cell::Money(common::iso_money::money_from_strings("USD", "1").unwrap());
         assert_eq!(
-            values_match(
-                "yes",
-                "true",
-                "BOOLEAN",
-                &boolean,
-                ComparedValueSource::Request
-            )
-            .unwrap_err()
-            .code(),
+            matches(usd, eur("1"), &mapping).unwrap_err().code(),
             tonic::Code::InvalidArgument
         );
-
-        let text = mapping(FieldType::Text);
-        assert!(
-            values_match(
-                "invoice",
-                "invoice",
-                "TEXT",
-                &text,
-                ComparedValueSource::Request,
-            )
-            .unwrap()
-        );
-        assert!(
-            !values_match(
-                "Invoice",
-                "invoice",
-                "TEXT",
-                &text,
-                ComparedValueSource::Request,
-            )
-            .unwrap()
-        );
-        assert!(values_match("", "", "NUMERIC", &text, ComparedValueSource::Request).unwrap());
-        assert!(!values_match("", "0", "NUMERIC", &text, ComparedValueSource::Request).unwrap());
     }
 
     #[test]
-    fn invalid_stored_values_are_server_errors() {
-        let mapping = mapping(FieldType::Numeric);
-        assert_eq!(
-            values_match(
-                "not stored numeric data",
-                "1",
-                "NUMERIC",
-                &mapping,
-                ComparedValueSource::StoredRow,
-            )
-            .unwrap_err()
-            .code(),
-            tonic::Code::Internal
-        );
+    fn boolean_text_link_and_empty_values_have_unambiguous_equality() {
+        let boolean = mapping(FieldType::Boolean);
+        assert!(matches(Cell::Boolean(true), Cell::Boolean(true), &boolean).unwrap());
+        assert!(!matches(Cell::Boolean(true), Cell::Boolean(false), &boolean).unwrap());
+
+        let text = mapping(FieldType::Text);
+        assert!(matches(Cell::Text("invoice".into()), Cell::Text("invoice".into()), &text).unwrap());
+        assert!(!matches(Cell::Text("Invoice".into()), Cell::Text("invoice".into()), &text).unwrap());
+        assert!(matches(Cell::Empty, Cell::Text(String::new()), &text).unwrap());
+        assert!(!matches(Cell::Empty, Cell::Decimal(Decimal::ZERO), &text).unwrap());
+
+        let link = mapping(FieldType::Link("rows".into()));
+        let stored = Cell::Link {
+            id: 7,
+            version: Some(2),
+        };
+        assert!(matches(stored.clone(), Cell::Integer(7), &link).unwrap());
+        assert!(!matches(stored, Cell::Integer(8), &link).unwrap());
     }
 }
 
@@ -421,11 +243,11 @@ mod server_computed_tests {
         table_script::PostTableScriptRequest,
         tables_data::{GetTableDataRequest, PostTableDataRequest, PutTableDataRequest},
     };
-    use prost_types::{Value, value::Kind};
+    use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
 
-    fn number(value: f64) -> Value {
+    fn integer(value: i64) -> Value {
         Value {
-            kind: Some(Kind::NumberValue(value)),
+            kind: Some(Kind::Integer(value)),
         }
     }
 
@@ -497,7 +319,7 @@ mod server_computed_tests {
         // The app's path still requires the value.
         let missing = super::super::post_table_data(
             &pool,
-            request(HashMap::from([("quantity".into(), number(3.0))])),
+            request(HashMap::from([("quantity".into(), integer(3))])),
             &indexer,
         )
         .await;
@@ -507,7 +329,7 @@ mod server_computed_tests {
         let actor = uuid::Uuid::new_v4();
         let id = super::super::post_table_data_server_computed(
             &pool,
-            request(HashMap::from([("quantity".into(), number(3.0))])),
+            request(HashMap::from([("quantity".into(), integer(3))])),
             actor,
             uuid::Uuid::new_v4(),
             &indexer,
@@ -520,8 +342,8 @@ mod server_computed_tests {
         let wrong = super::super::post_table_data_server_computed(
             &pool,
             request(HashMap::from([
-                ("quantity".into(), number(3.0)),
-                ("double".into(), number(7.0)),
+                ("quantity".into(), integer(3)),
+                ("double".into(), integer(7)),
             ])),
             actor,
             uuid::Uuid::new_v4(),
@@ -538,7 +360,7 @@ mod server_computed_tests {
             table_name: "items".into(),
             id,
             expected_revision: revision,
-            data: HashMap::from([("quantity".into(), number(5.0))]),
+            data: HashMap::from([("quantity".into(), integer(5))]),
         };
         assert!(
             super::super::put_table_data_for_actor_timezone(

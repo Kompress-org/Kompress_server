@@ -1,13 +1,11 @@
 use common::field_type::FieldType;
+use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
-use crate::column_types::money::{money_from_strings, money_text};
 pub(crate) use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use crate::column_types::temporal::{
-    InstantText, SqlxTemporalValue, TemporalType, add_null_for_sqlx, read_for_sqlx,
-    read_temporal_text,
+    SqlxTemporalValue, TemporalType, add_null_for_sqlx, read_for_sqlx,
 };
-use prost_types::{Value as ProtoValue, value::Kind};
-use sqlx::{Arguments, Postgres, Row, Transaction};
+use sqlx::{Postgres, Row, Transaction};
 use std::collections::HashMap;
 use tonic::Status;
 
@@ -17,11 +15,8 @@ use crate::table_definition::models::field_type_sql;
 pub(crate) struct ProjectionWrite {
     pub(crate) output_physical_name: String,
     pub(crate) sql_type: String,
-    /// The source's stored spelling, which is what gets written.
-    pub(crate) value: Option<String>,
-    /// The value as the row's other values are spelled: money padded to its
-    /// currency. Validation, scripts and import checks read this.
-    pub(crate) text: Option<String>,
+    /// The source's value. Validation, scripts and import checks read this.
+    pub(crate) cell: Cell,
     temporal_type: Option<TemporalType>,
     temporal_value: Option<SqlxTemporalValue>,
 }
@@ -29,11 +24,10 @@ pub(crate) struct ProjectionWrite {
 impl ProjectionWrite {
     pub(crate) fn add_to(&self, arguments: &mut sqlx::postgres::PgArguments) -> Result<(), Status> {
         match (self.temporal_type, &self.temporal_value) {
-            (Some(_), Some(value)) => value.clone().add_to(arguments),
-            (Some(kind), None) => add_null_for_sqlx(arguments, kind),
-            (None, _) => arguments.add(self.value.clone()),
+            (Some(_), Some(value)) => value.clone().add_to(arguments).map_err(crate::error::internal),
+            (Some(kind), None) => add_null_for_sqlx(arguments, kind).map_err(crate::error::internal),
+            (None, _) => super::cell_binding::add_stored(arguments, &self.cell, &self.sql_type),
         }
-        .map_err(crate::error::internal)
     }
 }
 
@@ -42,20 +36,10 @@ pub(crate) struct LinkWrites {
     pub(crate) projections: Vec<ProjectionWrite>,
 }
 
-pub(crate) fn validation_values(projections: &[ProjectionWrite]) -> HashMap<String, ProtoValue> {
+pub(crate) fn validation_values(projections: &[ProjectionWrite]) -> HashMap<String, Cell> {
     projections
         .iter()
-        .map(|projection| {
-            (
-                projection.output_physical_name.clone(),
-                ProtoValue {
-                    kind: Some(match &projection.text {
-                        Some(value) => Kind::StringValue(value.clone()),
-                        None => Kind::NullValue(0),
-                    }),
-                },
-            )
-        })
+        .map(|projection| (projection.output_physical_name.clone(), projection.cell.clone()))
         .collect()
 }
 
@@ -71,24 +55,6 @@ struct ProjectionMetadata {
     output_version_column: Option<String>,
 }
 
-impl ProjectionMetadata {
-    /// A projected value spelled like the row's other values: money is padded
-    /// to its currency (`10.5` EUR is `10.50`), everything else is unchanged.
-    fn row_text(&self, value: String) -> Result<String, Status> {
-        if !self.field_type.is_money() {
-            return Ok(value);
-        }
-        let currency = self.currency.as_deref().ok_or_else(|| {
-            crate::error::internal(format!(
-                "MONEY column '{}' is missing its currency",
-                self.output_physical_name
-            ))
-        })?;
-        money_from_strings(currency, &value)
-            .map(|money| money_text(&money))
-            .map_err(Status::invalid_argument)
-    }
-}
 
 struct LinkMetadata {
     display_name: String,
@@ -102,7 +68,7 @@ struct LinkMetadata {
 pub(crate) async fn reject_user_writes(
     pool: &sqlx::PgPool,
     table_definition_id: i64,
-    data: &PhysicalRow<ProtoValue>,
+    data: &PhysicalRow<Cell>,
 ) -> Result<(), Status> {
     let supplied = data.keys().map(String::as_str).collect::<Vec<_>>();
     let output = sqlx::query_scalar::<_, String>(
@@ -130,8 +96,8 @@ pub(crate) async fn reject_user_writes(
 pub(crate) async fn resolve_writes(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
-    data: &PhysicalRow<ProtoValue>,
-    current_values: Option<&PhysicalRow<String>>,
+    data: &PhysicalRow<Cell>,
+    current_values: Option<&PhysicalRow<Cell>>,
 ) -> Result<LinkWrites, Status> {
     resolve_writes_with_versions(
         tx,
@@ -143,8 +109,9 @@ pub(crate) async fn resolve_writes(
     .await
 }
 
+/// Takes the version each link value was selected at, leaving the bare link.
 pub(crate) fn extract_accepted_versions(
-    data: &mut PhysicalRow<ProtoValue>,
+    data: &mut PhysicalRow<Cell>,
     columns: &[crate::table_definition::models::ColumnDeclaration],
 ) -> Result<HashMap<String, i64>, Status> {
     let mut accepted = HashMap::new();
@@ -152,34 +119,11 @@ pub(crate) fn extract_accepted_versions(
         if column.field_type.link_target().is_none() {
             continue;
         }
-        let Some(value) = data.get_mut(&column.name) else {
-            continue;
-        };
-        let Some(Kind::StructValue(selection)) = &value.kind else {
-            continue;
-        };
-        if selection.fields.len() != 2
-            || !selection.fields.contains_key("id")
-            || !selection.fields.contains_key("version")
+        if let Some(Cell::Link { version, .. }) = data.get_mut(&column.name)
+            && let Some(selected) = version.take()
         {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-5c38f2d59ff4",
-                &[("v0", format!("{}", column.name))],
-            ));
+            accepted.insert(column.name.clone(), selected);
         }
-        let id = proto_i64(&selection.fields["id"], &column.name)?
-            .filter(|id| *id > 0)
-            .ok_or_else(|| {
-                crate::i18n::status(tonic::Code::InvalidArgument, "server-7234fe50c5a9")
-            })?;
-        let version = proto_i64(&selection.fields["version"], &column.name)?
-            .filter(|version| *version > 0)
-            .ok_or_else(|| {
-                crate::i18n::status(tonic::Code::InvalidArgument, "server-2ff1a09db7ad")
-            })?;
-        accepted.insert(column.name.clone(), version);
-        value.kind = Some(Kind::StringValue(id.to_string()));
     }
     Ok(accepted)
 }
@@ -187,8 +131,8 @@ pub(crate) fn extract_accepted_versions(
 pub(crate) async fn resolve_writes_with_versions(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
-    data: &PhysicalRow<ProtoValue>,
-    current_values: Option<&PhysicalRow<String>>,
+    data: &PhysicalRow<Cell>,
+    current_values: Option<&PhysicalRow<Cell>>,
     accepted_versions: &HashMap<String, i64>,
 ) -> Result<LinkWrites, Status> {
     let links = load_links(tx, table_definition_id).await?;
@@ -221,11 +165,11 @@ pub(crate) async fn resolve_writes_with_versions(
     {
         let link = pending.remove(index);
         let value = &effective_data[&link.physical_name];
-        let target_row_id = proto_i64(value, &link.display_name)?;
+        let target_row_id = link_row_id(value, &link.display_name)?;
         let unchanged = target_row_id.is_some_and(|id| {
             current_values
                 .and_then(|values| values.get(&link.physical_name))
-                .and_then(|value| value.parse::<i64>().ok())
+                .and_then(Cell::link_id)
                 == Some(id)
         });
         if unchanged
@@ -284,11 +228,10 @@ pub(crate) async fn resolve_writes_with_versions(
                     .enumerate()
                     .flat_map(|(index, projection)| {
                         let source_expression = source_value(&projection.source_physical_name);
-                        let expression = if projection.temporal_type.is_some() {
-                            source_expression
-                        } else {
-                            format!("({source_expression})::TEXT")
-                        };
+                        let expression = format!(
+                            "({source_expression}){}",
+                            crate::catalog::shared::cell::read_cast(&projection.field_type)
+                        );
                         let mut selections = vec![format!(
                             "{expression} AS {}",
                             quote(&format!("projection_{index}"))
@@ -368,40 +311,22 @@ pub(crate) async fn resolve_writes_with_versions(
                         inherited_versions.insert(projection.output_physical_name.clone(), version);
                     }
                     let alias = format!("projection_{index}");
-                    let (value, temporal_value) = if let Some(kind) = projection.temporal_type {
-                        let native = read_for_sqlx(&row, &alias, kind)?;
-                        let text = native
-                            .as_ref()
-                            .map(|_| read_temporal_text(&row, &alias, kind, InstantText::Canonical))
-                            .transpose()?;
-                        (text, native)
-                    } else {
-                        (
-                            row.try_get::<Option<String>, _>(alias.as_str())
-                                .map_err(row_error)?,
-                            None,
-                        )
-                    };
-                    let text = value
-                        .clone()
-                        .map(|value| projection.row_text(value))
-                        .transpose()?;
-                    effective_data.insert(
-                        projection.output_physical_name.clone(),
-                        ProtoValue {
-                            kind: Some(
-                                text
-                                    .clone()
-                                    .map(Kind::StringValue)
-                                    .unwrap_or(Kind::NullValue(0)),
-                            ),
-                        },
-                    );
+                    let temporal_value = projection
+                        .temporal_type
+                        .map(|kind| read_for_sqlx(&row, &alias, kind))
+                        .transpose()?
+                        .flatten();
+                    let cell = Cell::read(
+                        &row,
+                        &alias,
+                        &projection.field_type,
+                        projection.currency.as_deref(),
+                    )?;
+                    effective_data.insert(projection.output_physical_name.clone(), cell.clone());
                     projection_writes.push(ProjectionWrite {
                         output_physical_name: projection.output_physical_name,
                         sql_type: projection.sql_type,
-                        value,
-                        text,
+                        cell,
                         temporal_type: projection.temporal_type,
                         temporal_value,
                     });
@@ -414,17 +339,11 @@ pub(crate) async fn resolve_writes_with_versions(
                         versions.insert(output_version, None);
                         inherited_versions.insert(projection.output_physical_name.clone(), None);
                     }
-                    effective_data.insert(
-                        projection.output_physical_name.clone(),
-                        ProtoValue {
-                            kind: Some(Kind::NullValue(0)),
-                        },
-                    );
+                    effective_data.insert(projection.output_physical_name.clone(), Cell::Empty);
                     ProjectionWrite {
                         output_physical_name: projection.output_physical_name,
                         sql_type: projection.sql_type,
-                        value: None,
-                        text: None,
+                        cell: Cell::Empty,
                         temporal_type: projection.temporal_type,
                         temporal_value: None,
                     }
@@ -445,12 +364,12 @@ pub(crate) async fn resolve_writes_with_versions(
 /// each exactly matches the text of the value the selected target row would
 /// project; money is compared padded, so `10.5` matches `10.50` EUR. Ordinary writes never call this function and continue to
 /// reject projection columns as read-only.
-pub(crate) struct ImportAssertions(Vec<(ProjectionMetadata, ProtoValue, String, String)>);
+pub(crate) struct ImportAssertions(Vec<(ProjectionMetadata, Cell, String, String)>);
 
 pub(crate) async fn take_import_assertions(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
-    data: &mut PhysicalRow<ProtoValue>,
+    data: &mut PhysicalRow<Cell>,
 ) -> Result<ImportAssertions, Status> {
     let links = load_links(tx, table_definition_id).await?;
     let mut asserted = Vec::new();
@@ -472,7 +391,7 @@ pub(crate) async fn take_import_assertions(
 pub(crate) async fn verify_import_assertions(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
-    data: &PhysicalRow<ProtoValue>,
+    data: &PhysicalRow<Cell>,
     assertions: ImportAssertions,
 ) -> Result<(), Status> {
     let ImportAssertions(asserted) = assertions;
@@ -483,7 +402,7 @@ pub(crate) async fn verify_import_assertions(
         .await?
         .projections
         .into_iter()
-        .map(|projection| (projection.output_physical_name, projection.text))
+        .map(|projection| (projection.output_physical_name, projection_text(&projection.cell)))
         .collect::<HashMap<_, _>>();
     for (projection, supplied, target_table, link_name) in asserted {
         let expected = expected
@@ -495,8 +414,7 @@ pub(crate) async fn verify_import_assertions(
                     &[("v0", format!("{}", link_name))],
                 )
             })?;
-        let supplied = proto_text(&supplied, &projection.output_physical_name)?
-            .map(|value| projection.row_text(value.clone()).unwrap_or(value));
+        let supplied = projection_text(&supplied);
         if &supplied != expected {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -593,32 +511,23 @@ async fn load_links(
     Ok(links)
 }
 
-fn proto_text(value: &ProtoValue, column: &str) -> Result<Option<String>, Status> {
-    match &value.kind {
-        Some(Kind::StringValue(value)) => Ok(Some(value.clone())),
-        Some(Kind::NullValue(_)) | None => Ok(None),
-        _ => Err(crate::i18n::status_args(
-            tonic::Code::InvalidArgument,
-            "server-template-1d7ab948a04d",
-            &[("v0", format!("{}", column))],
-        )),
-    }
+/// A projected value as an import compares it: money padded to its currency.
+fn projection_text(value: &Cell) -> Option<String> {
+    (!value.is_empty()).then(|| value.to_string())
 }
 
-pub(crate) fn proto_i64(value: &ProtoValue, column: &str) -> Result<Option<i64>, Status> {
-    match &value.kind {
-        Some(Kind::NullValue(_)) | None => Ok(None),
-        Some(Kind::StringValue(value)) if value.is_empty() => Ok(None),
-        Some(kind) => super::integer_value::exact_bigint(kind)
-            .map(Some)
-            .map_err(|_| {
-                crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-template-a6d843413672",
-                    &[("v0", format!("{}", column))],
-                )
-            }),
+/// The row a link value points at; `None` clears the link.
+pub(crate) fn link_row_id(value: &Cell, column: &str) -> Result<Option<i64>, Status> {
+    if value.is_empty() {
+        return Ok(None);
     }
+    value.link_id().map(Some).ok_or_else(|| {
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-a6d843413672",
+            &[("v0", format!("{}", column))],
+        )
+    })
 }
 
 fn row_error(error: sqlx::Error) -> Status {
@@ -628,110 +537,42 @@ fn row_error(error: sqlx::Error) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn value(kind: Kind) -> ProtoValue {
-        ProtoValue { kind: Some(kind) }
-    }
+    use crate::column_types::temporal::{InstantText, read_temporal_text};
 
     #[test]
-    fn explicit_link_selection_preserves_identity_and_checks_its_shape() {
+    fn an_accepted_version_is_taken_from_the_link_once() {
         let columns = vec![crate::table_definition::models::ColumnDeclaration::new(
             "1", FieldType::Link("customers".into()),
         )];
-        let selection = |fields| value(Kind::StructValue(prost_types::Struct { fields }));
         let mut data = PhysicalRow::from_storage(HashMap::from([(
             "1".into(),
-            selection(
-                [
-                    ("id".into(), value(Kind::StringValue(i64::MAX.to_string()))),
-                    ("version".into(), value(Kind::NumberValue(2.0))),
-                ]
-                .into(),
-            ),
+            Cell::Link {
+                id: i64::MAX,
+                version: Some(2),
+            },
         )]));
         let accepted = extract_accepted_versions(&mut data, &columns).unwrap();
         assert_eq!(accepted["1"], 2);
-        assert_eq!(proto_i64(&data["1"], "1").unwrap(), Some(i64::MAX));
+        assert_eq!(link_row_id(&data["1"], "1").unwrap(), Some(i64::MAX));
         assert!(
             extract_accepted_versions(&mut data, &columns)
                 .unwrap()
                 .is_empty()
         );
-
-        for fields in [
-            [("id".into(), value(Kind::NumberValue(42.0)))].into(),
-            [
-                ("id".into(), value(Kind::NullValue(0))),
-                ("version".into(), value(Kind::NumberValue(2.0))),
-            ]
-            .into(),
-            [
-                ("id".into(), value(Kind::NumberValue(42.0))),
-                ("version".into(), value(Kind::NumberValue(0.0))),
-            ]
-            .into(),
-            [
-                ("id".into(), value(Kind::NumberValue(42.0))),
-                ("version".into(), value(Kind::NumberValue(1.5))),
-            ]
-            .into(),
-            [
-                ("id".into(), value(Kind::NumberValue(42.0))),
-                ("version".into(), value(Kind::NumberValue(2.0))),
-                ("extra".into(), value(Kind::NullValue(0))),
-            ]
-            .into(),
-        ] {
-            let mut data =
-                PhysicalRow::from_storage(HashMap::from([("1".into(), selection(fields))]));
-            assert_eq!(
-                extract_accepted_versions(&mut data, &columns)
-                    .unwrap_err()
-                    .code(),
-                tonic::Code::InvalidArgument
-            );
-        }
     }
 
     #[test]
-    fn link_row_ids_reject_inexact_or_non_finite_numbers() {
+    fn only_an_empty_value_clears_a_link_and_text_is_rejected() {
+        assert_eq!(link_row_id(&Cell::Empty, "customer").unwrap(), None);
         assert_eq!(
-            proto_i64(&value(Kind::NumberValue(42.0)), "customer").unwrap(),
-            Some(42)
-        );
-        for number in [9_007_199_254_740_992.0, f64::NAN, f64::INFINITY, 1.5] {
-            assert!(
-                proto_i64(&value(Kind::NumberValue(number)), "customer").is_err(),
-                "unexpectedly accepted {number}"
-            );
-        }
-    }
-
-    #[test]
-    fn link_row_ids_accept_the_full_i64_range_as_strings() {
-        assert_eq!(
-            proto_i64(&value(Kind::StringValue(i64::MAX.to_string())), "customer",).unwrap(),
-            Some(i64::MAX)
-        );
-        assert!(
-            proto_i64(
-                &value(Kind::StringValue("9223372036854775808".to_string())),
-                "customer",
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn only_an_empty_link_clears_it_and_whitespace_is_rejected() {
-        assert_eq!(
-            proto_i64(&value(Kind::StringValue(String::new())), "customer").unwrap(),
+            link_row_id(&Cell::Text(String::new()), "customer").unwrap(),
             None
         );
-        for raw in [" ", "  ", "\t", " 42", "42 "] {
+        assert_eq!(link_row_id(&Cell::Integer(42), "customer").unwrap(), Some(42));
+        for value in [Cell::Text("42".into()), Cell::Boolean(true)] {
             assert!(
-                proto_i64(&value(Kind::StringValue(raw.to_string())), "customer").is_err(),
-                "unexpectedly accepted {raw:?}"
+                link_row_id(&value, "customer").is_err(),
+                "unexpectedly accepted {value:?}"
             );
         }
     }
@@ -765,14 +606,16 @@ mod tests {
         ] {
             let temporal_type = TemporalType::try_from(&kind).unwrap();
             let temporal_value = read_for_sqlx(&row, name, temporal_type).unwrap();
-            let value = temporal_value.as_ref().map(|_| {
-                read_temporal_text(&row, name, temporal_type, InstantText::Canonical).unwrap()
-            });
+            let cell = match &temporal_value {
+                Some(_) => Cell::Temporal(
+                    read_temporal_text(&row, name, temporal_type, InstantText::Canonical).unwrap(),
+                ),
+                None => Cell::Empty,
+            };
             ProjectionWrite {
                 output_physical_name: name.into(),
                 sql_type: field_type_sql(&kind).unwrap(),
-                text: value.clone(),
-                value,
+                cell,
                 temporal_type: Some(temporal_type),
                 temporal_value,
             }

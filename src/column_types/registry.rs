@@ -252,12 +252,15 @@ mod tests {
     }
 
     #[test]
-    fn every_field_type_is_catalogued_exactly_once() {
+    fn every_enabled_field_type_is_catalogued_exactly_once() {
         let catalog = column_type_catalog();
-        for name in FieldType::names() {
-            assert_eq!(catalog.iter().filter(|spec| spec.kind.name() == name).count(), 1, "{name}");
+        let names = FieldType::names()
+            .filter(|name| cfg!(feature = "custom_eshop") || !matches!(FieldType::parse(name), Ok(FieldType::Eshop(_))))
+            .collect::<Vec<_>>();
+        for name in &names {
+            assert_eq!(catalog.iter().filter(|spec| spec.kind.name() == *name).count(), 1, "{name}");
         }
-        assert_eq!(catalog.len(), FieldType::names().count());
+        assert_eq!(catalog.len(), names.len());
     }
 
     #[test]

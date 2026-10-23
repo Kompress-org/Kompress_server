@@ -24,11 +24,11 @@ use crate::column_types::column_text::{column_text, reads_natively};
 use crate::column_types::temporal::InstantText;
 use crate::table_definition::models::ColumnDeclaration;
 use futures::TryStreamExt;
-use prost_types::{Value as ProtoValue, value::Kind};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, hash_map::Entry};
 use tonic::Status;
 
+use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 
 use super::link_projections::quote;
@@ -85,7 +85,7 @@ pub(crate) async fn resolve_link_display_values(
     db_pool: &PgPool,
     table_definition_id: i64,
     stored_columns: &[ColumnDeclaration],
-    data: &mut PhysicalRow<ProtoValue>,
+    data: &mut PhysicalRow<Cell>,
     cache: Option<&mut LinkDisplayCache>,
 ) -> Result<(), Status> {
     // Established from the column definitions already in hand, so a request
@@ -145,8 +145,9 @@ pub(crate) async fn resolve_link_display_values(
             resolve_label(db_pool, link, &label, ids_by_label.as_deref_mut()).await?;
         data.insert(
             link.link_name.clone(),
-            ProtoValue {
-                kind: Some(Kind::StringValue(target_row_id.to_string())),
+            Cell::Link {
+                id: target_row_id,
+                version: None,
             },
         );
     }
@@ -161,7 +162,7 @@ pub(crate) async fn resolve_import_link_display_values(
     db_pool: &PgPool,
     table_definition_id: i64,
     display_columns: &[String],
-    data: &mut PhysicalRow<ProtoValue>,
+    data: &mut PhysicalRow<Cell>,
     cache: Option<&mut LinkDisplayCache>,
 ) -> Result<(), Status> {
     if display_columns.is_empty() {
@@ -199,10 +200,10 @@ pub(crate) async fn resolve_import_link_display_values(
         let Some(value) = data.get(link_name) else {
             continue;
         };
-        if matches!(&value.kind, None | Some(Kind::NullValue(_))) {
+        if matches!(value, Cell::Empty) {
             continue;
         }
-        let Some(Kind::StringValue(label)) = &value.kind else {
+        let Cell::Text(label) = value else {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-da479c300751",
@@ -227,8 +228,9 @@ pub(crate) async fn resolve_import_link_display_values(
             resolve_label(db_pool, link, label, ids_by_label.as_deref_mut()).await?;
         data.insert(
             link_name.clone(),
-            ProtoValue {
-                kind: Some(Kind::StringValue(target_row_id.to_string())),
+            Cell::Link {
+                id: target_row_id,
+                version: None,
             },
         );
     }
@@ -238,19 +240,13 @@ pub(crate) async fn resolve_import_link_display_values(
 
 /// The label a value carries, or `None` when the value is not one.
 ///
-/// An id is a number however it is spelled, so anything that reads as one is
-/// left to the rest of the write path. Everything else that carries text is a
-/// label. The consequence is worth stating plainly: a table whose display
-/// column holds digits cannot be linked to by that value, because the digits
-/// are an id first.
-fn display_label(value: &ProtoValue) -> Option<String> {
-    let Some(Kind::StringValue(text)) = &value.kind else {
-        return None;
-    };
-    if text.is_empty() || text.parse::<i64>().is_ok() {
-        return None;
+/// An id arrives as a link value, so any non-empty text is a label, digits
+/// included.
+fn display_label(value: &Cell) -> Option<String> {
+    match value {
+        Cell::Text(text) if !text.is_empty() => Some(text.clone()),
+        _ => None,
     }
-    Some(text.clone())
 }
 
 async fn resolve_label(
@@ -484,38 +480,32 @@ async fn display_columns(
 mod tests {
     use super::*;
 
-    fn string(value: &str) -> ProtoValue {
-        ProtoValue {
-            kind: Some(Kind::StringValue(value.to_string())),
-        }
+    fn string(value: &str) -> Cell {
+        Cell::Text(value.to_string())
     }
 
     #[test]
-    fn text_that_is_not_a_number_is_a_label() {
+    fn text_is_a_label() {
         assert_eq!(display_label(&string("aaa")).as_deref(), Some("aaa"));
         assert_eq!(
             display_label(&string("Acme s.r.o.")).as_deref(),
             Some("Acme s.r.o.")
         );
+        assert_eq!(display_label(&string("42")).as_deref(), Some("42"));
     }
 
     #[test]
     fn an_id_is_left_for_the_rest_of_the_write_path() {
-        assert_eq!(display_label(&string("42")), None);
-        assert_eq!(display_label(&string("-42")), None);
         assert_eq!(display_label(&string("")), None);
         assert_eq!(
-            display_label(&ProtoValue {
-                kind: Some(Kind::NumberValue(42.0))
+            display_label(&Cell::Link {
+                id: 42,
+                version: None
             }),
             None
         );
-        assert_eq!(
-            display_label(&ProtoValue {
-                kind: Some(Kind::NullValue(0))
-            }),
-            None
-        );
+        assert_eq!(display_label(&Cell::Integer(42)), None);
+        assert_eq!(display_label(&Cell::Empty), None);
     }
 
     #[test]

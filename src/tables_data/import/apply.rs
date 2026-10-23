@@ -271,7 +271,10 @@ async fn apply_rows_in_transaction(
                 row_index,
             )
         })?;
-        let data = crate::catalog::shared::row_data::PhysicalRow::from_storage(row.data.clone());
+        let data = crate::catalog::shared::row_data::PhysicalRow::from_storage(
+            crate::catalog::shared::cell::request_cells(row.data.clone())
+                .map_err(|status| import_row_failure(status, row_index))?,
+        );
         let insert = TransactionalInsert {
             profile_name: profile_name.to_string(),
             table_name: table_name.clone(),

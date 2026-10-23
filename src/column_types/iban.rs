@@ -1,9 +1,9 @@
 use common::field_type::FieldType;
 use iban::{Iban, IbanLike};
-use prost_types::{Value, value::Kind};
 use std::collections::HashMap;
 use tonic::Status;
 
+use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::CompanionColumns;
 use crate::table_definition::models::companion_role;
 
@@ -44,7 +44,7 @@ pub fn normalize_iban(value: &str) -> Result<NormalizedIban, Status> {
 /// when the columns were created -- so neither the IBAN column nor any of its
 /// companions has to keep the name it was given by default.
 pub fn enrich_iban_values(
-    data: &mut HashMap<String, Value>,
+    data: &mut HashMap<String, Cell>,
     logical_types: &HashMap<String, FieldType>,
     companions: &CompanionColumns,
 ) -> Result<(), Status> {
@@ -74,8 +74,8 @@ pub fn enrich_iban_values(
                 })
         };
 
-        match value.kind {
-            Some(Kind::StringValue(iban)) if !iban.is_empty() => {
+        match value {
+            Cell::Text(iban) if !iban.is_empty() => {
                 let normalized = normalize_iban(&iban).map_err(|error| {
                     crate::i18n::status_args(
                         tonic::Code::InvalidArgument,
@@ -86,14 +86,14 @@ pub fn enrich_iban_values(
                         ],
                     )
                 })?;
-                data.insert(column_name.clone(), string_value(normalized.electronic));
+                data.insert(column_name.clone(), Cell::Text(normalized.electronic));
                 data.insert(
                     companion(companion_role::COUNTRY)?,
-                    string_value(normalized.country),
+                    Cell::Text(normalized.country),
                 );
                 data.insert(
                     companion(companion_role::BBAN)?,
-                    string_value(normalized.bban),
+                    Cell::Text(normalized.bban),
                 );
                 data.insert(
                     companion(companion_role::BANK_IDENTIFIER)?,
@@ -104,11 +104,11 @@ pub fn enrich_iban_values(
                     optional_string_value(normalized.branch_identifier),
                 );
             }
-            Some(Kind::StringValue(_)) => {
-                data.insert(column_name.clone(), null_value());
+            Cell::Text(_) => {
+                data.insert(column_name.clone(), Cell::Empty);
                 clear_companion_values(data, companions, column_name);
             }
-            Some(Kind::NullValue(_)) | None => {
+            Cell::Empty => {
                 clear_companion_values(data, companions, column_name);
             }
             _ => {
@@ -126,7 +126,7 @@ pub fn enrich_iban_values(
 
 /// Clears every companion of `column_name`, whatever each one is called.
 fn clear_companion_values(
-    data: &mut HashMap<String, Value>,
+    data: &mut HashMap<String, Cell>,
     companions: &CompanionColumns,
     column_name: &str,
 ) {
@@ -135,32 +135,20 @@ fn clear_companion_values(
         .map(str::to_string)
         .collect::<Vec<_>>()
     {
-        data.insert(companion, null_value());
+        data.insert(companion, Cell::Empty);
     }
 }
 
-fn string_value(value: String) -> Value {
-    Value {
-        kind: Some(Kind::StringValue(value)),
-    }
-}
-
-fn optional_string_value(value: Option<String>) -> Value {
-    value.map(string_value).unwrap_or_else(null_value)
-}
-
-fn null_value() -> Value {
-    Value {
-        kind: Some(Kind::NullValue(0)),
-    }
+fn optional_string_value(value: Option<String>) -> Cell {
+    value.map_or(Cell::Empty, Cell::Text)
 }
 
 #[cfg(test)]
 mod tests {
     use common::field_type::FieldType;
     use super::{enrich_iban_values, normalize_iban};
+    use crate::catalog::shared::cell::Cell;
     use crate::catalog::shared::column_mapping::{CompanionColumns, TableColumnMapping};
-    use prost_types::{Value, value::Kind};
     use std::collections::HashMap;
 
     /// Builds the recorded companion relationships a table would carry, so the
@@ -213,18 +201,9 @@ mod tests {
         let mut data = HashMap::from([
             (
                 "ucet".to_string(),
-                Value {
-                    kind: Some(Kind::StringValue(
-                        "SK31 1200 0000 1987 4263 7541".to_string(),
-                    )),
-                },
+                Cell::Text("SK31 1200 0000 1987 4263 7541".to_string()),
             ),
-            (
-                "krajina".to_string(),
-                Value {
-                    kind: Some(Kind::StringValue("forged".to_string())),
-                },
-            ),
+            ("krajina".to_string(), Cell::Text("forged".to_string())),
         ]);
         let logical_types = HashMap::from([
             ("ucet".to_string(), FieldType::Iban),
@@ -246,23 +225,11 @@ mod tests {
 
         enrich_iban_values(&mut data, &logical_types, &companions).unwrap();
 
-        assert_eq!(
-            data["ucet"].kind,
-            Some(Kind::StringValue("SK3112000000198742637541".to_string()))
-        );
-        assert_eq!(
-            data["krajina"].kind,
-            Some(Kind::StringValue("SK".to_string()))
-        );
-        assert_eq!(
-            data["bban"].kind,
-            Some(Kind::StringValue("12000000198742637541".to_string()))
-        );
-        assert_eq!(
-            data["banka"].kind,
-            Some(Kind::StringValue("1200".to_string()))
-        );
-        assert_eq!(data["pobocka"].kind, Some(Kind::NullValue(0)));
+        assert_eq!(data["ucet"], Cell::Text("SK3112000000198742637541".to_string()));
+        assert_eq!(data["krajina"], Cell::Text("SK".to_string()));
+        assert_eq!(data["bban"], Cell::Text("12000000198742637541".to_string()));
+        assert_eq!(data["banka"], Cell::Text("1200".to_string()));
+        assert_eq!(data["pobocka"], Cell::Empty);
     }
 
     #[test]
@@ -278,21 +245,11 @@ mod tests {
             ],
         );
 
-        let mut empty = HashMap::from([(
-            "ucet".to_string(),
-            Value {
-                kind: Some(Kind::StringValue(String::new())),
-            },
-        )]);
+        let mut empty = HashMap::from([("ucet".to_string(), Cell::Text(String::new()))]);
         enrich_iban_values(&mut empty, &logical_types, &companions).unwrap();
-        assert_eq!(empty["ucet"].kind, Some(Kind::NullValue(0)));
+        assert_eq!(empty["ucet"], Cell::Empty);
 
-        let mut blank = HashMap::from([(
-            "ucet".to_string(),
-            Value {
-                kind: Some(Kind::StringValue("  ".to_string())),
-            },
-        )]);
+        let mut blank = HashMap::from([("ucet".to_string(), Cell::Text("  ".to_string()))]);
         assert!(enrich_iban_values(&mut blank, &logical_types, &companions).is_err());
     }
 }

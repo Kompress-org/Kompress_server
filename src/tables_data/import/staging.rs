@@ -214,6 +214,8 @@ pub(crate) async fn stage(
                     "server-9ebd4c8e4744",
                 ));
             }
+            // Malformed values are rejected now, under the names the file used.
+            crate::catalog::shared::cell::request_cells(row.data.clone())?;
             row.data = crate::catalog::shared::row_data::PhysicalRow::from_public(
                 row.data,
                 &column_names,

@@ -235,8 +235,8 @@ mod tests {
                 table_name: "notes".into(),
                 data: std::collections::HashMap::from([(
                     "text".into(),
-                    prost_types::Value {
-                        kind: Some(prost_types::value::Kind::StringValue(
+                    common::proto::komp_ac::common::CellValue {
+                        kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text(
                             "No accounting required".into(),
                         )),
                     },

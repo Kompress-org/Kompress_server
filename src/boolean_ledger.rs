@@ -1,5 +1,6 @@
 use crate::table_definition::models::ColumnDeclaration;
 use common::field_type::FieldType;
+use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use std::collections::HashMap;
@@ -27,7 +28,7 @@ pub(crate) async fn reconcile_script_effects(
     source_table_definition_id: i64,
     source_row_id: i64,
     script_id: i64,
-    row_data: &PhysicalRow<String>,
+    row_data: &PhysicalRow<Cell>,
     effects: &[BooleanLedgerEffect],
 ) -> Result<(), Status> {
     let existing_rows = sqlx::query(
@@ -221,7 +222,7 @@ async fn resolve_target(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     source_table_definition_id: i64,
-    row_data: &PhysicalRow<String>,
+    row_data: &PhysicalRow<Cell>,
     effect: &BooleanLedgerEffect,
 ) -> Result<BooleanTarget, Status> {
     let resolved = LinkResolver::load(tx, source_table_definition_id)
@@ -244,8 +245,8 @@ async fn resolve_target(
                 &[("v0", format!("{}", link.display_name))],
             )
         })?
-        .parse::<i64>()
-        .map_err(|_| crate::i18n::status(tonic::Code::FailedPrecondition, "server-28e8d267c235"))?;
+        .link_id()
+        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-28e8d267c235"))?;
     if row_id <= 0 {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,

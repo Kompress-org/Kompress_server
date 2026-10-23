@@ -1,10 +1,9 @@
 // src/tables_data/operations/post_table_data.rs
 
 use crate::table_definition::models::{is_ledger_backed, field_type_sql};
+use common::proto::komp_ac::common::cell_value::Kind;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{PostTableDataRequest, PostTableDataResponse};
-use prost_types::value::Kind;
-use rust_decimal::Decimal;
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgArguments;
 use sqlx::{Arguments, PgPool, Postgres, Transaction};
@@ -16,6 +15,7 @@ use uuid::Uuid;
 use crate::steel::execution;
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
 
+use crate::catalog::shared::cell::{Cell, request_cells};
 use crate::catalog::shared::column_mapping::{
     CompanionColumns, dangling_link_status, load_table_column_mappings,
 };
@@ -26,21 +26,16 @@ use crate::column_types::credit_card::validate_credit_card_values;
 use crate::column_types::email_address::validate_email_address_values;
 use crate::column_types::gtin::validate_gtin_values;
 use crate::column_types::iban::enrich_iban_values;
-use crate::column_types::money::{
-    money_from_decimal, parse_decimal_exact, round_money, validate_money_input,
-};
+use crate::column_types::money::validate_money_input;
 use crate::column_types::phone_number::enrich_phone_values;
-use crate::column_types::temporal::{
-    TemporalType, add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx,
-};
 use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
 use tokio::sync::mpsc;
 use tracing::warn;
 
+use super::cell_binding::{BoundColumn, bind_cell};
 use super::computed_value::{ComparedValueSource, ComputedValues, request_value, values_match};
-use super::integer_value::{bigint_column, integer_column};
 use super::link_display::LinkDisplayCache;
 use super::{
     TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
@@ -144,7 +139,7 @@ pub(crate) async fn post_table_data_idempotent_with_options_for_timezone(
     user_timezone: &str,
     phone_country: Option<&str>,
 ) -> Result<PostTableDataResponse, Status> {
-    let request_hash = post_request_hash(&request, capability_options.as_ref())?;
+    let request_hash = post_request_hash(&request, capability_options.as_ref());
     post_table_data_with_script_engine(
         db_pool,
         request,
@@ -174,7 +169,7 @@ pub(crate) async fn post_table_data_server_computed(
     idempotency_key: Uuid,
     indexer_tx: &mpsc::Sender<IndexCommand>,
 ) -> Result<PostTableDataResponse, Status> {
-    let request_hash = post_request_hash(&request, None)?;
+    let request_hash = post_request_hash(&request, None);
     post_table_data_with_script_engine(
         db_pool,
         request,
@@ -205,7 +200,7 @@ struct PostIdempotency {
 fn post_request_hash(
     request: &PostTableDataRequest,
     capability_options: Option<&crate::capabilities::RowOptions>,
-) -> Result<Vec<u8>, Status> {
+) -> Vec<u8> {
     fn hash_bytes(hasher: &mut Sha256, value: &[u8]) {
         hasher.update((value.len() as u64).to_be_bytes());
         hasher.update(value);
@@ -231,44 +226,59 @@ fn post_request_hash(
     for (name, value) in fields {
         hash_bytes(&mut hasher, name.as_bytes());
         match &value.kind {
-            Some(Kind::StringValue(value)) => {
-                hasher.update([0]);
-                hash_bytes(&mut hasher, value.as_bytes());
+            None => hasher.update([0]),
+            Some(Kind::Empty(_)) => hasher.update([1]),
+            Some(Kind::Text(text)) => {
+                hasher.update([2]);
+                hash_bytes(&mut hasher, text.as_bytes());
             }
-            Some(Kind::NumberValue(value)) => {
-                hasher.update([1]);
-                hasher.update(value.to_bits().to_be_bytes());
+            Some(Kind::Boolean(value)) => hasher.update([3, u8::from(*value)]),
+            Some(Kind::Integer(value)) => {
+                hasher.update([4]);
+                hasher.update(value.to_be_bytes());
             }
-            Some(Kind::BoolValue(value)) => {
-                hasher.update([2, u8::from(*value)]);
+            Some(Kind::Decimal(text)) => {
+                hasher.update([5]);
+                hash_bytes(&mut hasher, text.as_bytes());
             }
-            Some(Kind::NullValue(_)) => hasher.update([3]),
-            None => hasher.update([4]),
-            Some(Kind::StructValue(_)) | Some(Kind::ListValue(_)) => {
-                return Err(crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-template-533a8a2c5f10",
-                    &[("v0", format!("{}", name))],
-                ));
+            Some(Kind::Money(money)) => {
+                hasher.update([6]);
+                hash_bytes(&mut hasher, money.amount.as_bytes());
+                hash_bytes(&mut hasher, money.currency.as_bytes());
+            }
+            Some(Kind::Temporal(text)) => {
+                hasher.update([7]);
+                hash_bytes(&mut hasher, text.as_bytes());
+            }
+            Some(Kind::Link(link)) => {
+                hasher.update([8]);
+                hasher.update(link.id.to_be_bytes());
+                match link.version {
+                    Some(version) => {
+                        hasher.update([1]);
+                        hasher.update(version.to_be_bytes());
+                    }
+                    None => hasher.update([0]),
+                }
             }
         }
     }
 
-    Ok(hasher.finalize().to_vec())
+    hasher.finalize().to_vec()
 }
 
 pub(crate) enum IncomingRow {
     /// A client request keyed by public column names.
-    Public(HashMap<String, prost_types::Value>),
+    Public(HashMap<String, common::proto::komp_ac::common::CellValue>),
     /// A staged import row, whose link display columns are checked against
     /// the linked records.
     Import {
-        data: crate::catalog::shared::row_data::PhysicalRow<prost_types::Value>,
+        data: crate::catalog::shared::row_data::PhysicalRow<Cell>,
         display_columns: Vec<String>,
         reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch,
     },
     /// A row a server-side module built, already keyed by physical column.
-    Physical(crate::catalog::shared::row_data::PhysicalRow<prost_types::Value>),
+    Physical(crate::catalog::shared::row_data::PhysicalRow<Cell>),
 }
 
 /// One row inserted in a transaction the caller owns. The caller authorizes
@@ -442,7 +452,7 @@ async fn post_table_data_attempt(
             data
         }
         IncomingRow::Public(data) => crate::catalog::shared::row_data::PhysicalRow::from_public(
-            data,
+            request_cells(data)?,
             &column_names,
             &["deleted"],
         )?,
@@ -623,24 +633,7 @@ async fn post_table_data_attempt(
 
     let validations = load_runtime_validations(db_pool, table_def.id).await?;
 
-    let mut string_data_for_scripts =
-        crate::catalog::shared::row_data::PhysicalRow::from_storage(HashMap::new());
-    for (key, proto_value) in data.iter() {
-        let str_val = match &proto_value.kind {
-            Some(Kind::StringValue(s)) => s.to_string(),
-            Some(Kind::NumberValue(n)) => n.to_string(),
-            Some(Kind::BoolValue(b)) => b.to_string(),
-            Some(Kind::NullValue(_)) | None => String::new(),
-            Some(Kind::StructValue(_)) | Some(Kind::ListValue(_)) => {
-                return Err(crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-template-c1bc2dfe8987",
-                    &[("v0", format!("{}", key))],
-                ));
-            }
-        };
-        string_data_for_scripts.insert(key.clone(), str_val);
-    }
+    let mut script_data = data.clone();
 
     // Execute validation scripts and every resulting write in one transaction. Bulk/import
     // callers lend us their transaction; ordinary single-row posts own and commit one here.
@@ -689,10 +682,7 @@ async fn post_table_data_attempt(
     ));
     validate_post_input(&validations, &validation_column_types, &validation_data)?;
     for projection in &projection_writes {
-        string_data_for_scripts.insert(
-            projection.output_physical_name.clone(),
-            projection.text.clone().unwrap_or_default(),
-        );
+        script_data.insert(projection.output_physical_name.clone(), projection.cell.clone());
     }
     if let Some(idempotency) = &idempotency {
         let reserved = sqlx::query(
@@ -793,7 +783,7 @@ async fn post_table_data_attempt(
 
         // Script target columns are required for INSERT, unless the server
         // supplies computed values for this writer.
-        let user_value = match string_data_for_scripts.get(&target_column) {
+        let user_value = match script_data.get(&target_column) {
             Some(value) => Some(value.clone()),
             None if computed == ComputedValues::Server => None,
             None => {
@@ -813,9 +803,7 @@ async fn post_table_data_attempt(
             &storage_schema_name,
             &table_name,
             None,
-            &string_data_for_scripts,
-            &HashMap::new(),
-            &HashMap::new(),
+            &script_data,
         )
         .await?;
         let context_elapsed_ms = phase_start.elapsed().as_millis();
@@ -823,7 +811,6 @@ async fn post_table_data_attempt(
         let script_engine_started = Instant::now();
         let script_result = execution::execute_script_with_reused_engine(
             script_record.script,
-            "STRINGS",
             script_context,
         )
         .await
@@ -841,25 +828,24 @@ async fn post_table_data_attempt(
         script_engine_ms += script_engine_started.elapsed().as_millis();
         script_execution_ms += elapsed_ms;
 
-        let (mut script_output, effects) = script_result.into_strings_and_ledger_effects();
+        let (mut script_output, effects) = script_result.into_values_and_ledger_effects();
         ledger_effects_by_script.push((script_id, effects));
 
-        let expected_value = script_output
-            .pop()
-            .ok_or_else(|| crate::error::internal("Script returned no values"))?;
+        let expected_value = request_value(
+            target_sql_type,
+            script_output
+                .pop()
+                .ok_or_else(|| crate::error::internal("Script returned no values"))?,
+        )?;
 
         let Some(user_value) = user_value else {
-            data.insert(
-                target_column.clone(),
-                request_value(target_sql_type, &expected_value)?,
-            );
-            string_data_for_scripts.insert(target_column, expected_value);
+            data.insert(target_column.clone(), expected_value.clone());
+            script_data.insert(target_column, expected_value);
             continue;
         };
         if !values_match(
             &user_value,
             &expected_value,
-            target_sql_type,
             target_mapping,
             ComparedValueSource::Request,
         )? {
@@ -897,7 +883,7 @@ async fn post_table_data_attempt(
         )
         .await?;
 
-    for (col, proto_value) in data.into_inner() {
+    for (col, cell) in data.into_inner() {
         let column_label = if system_columns_set.contains(col.as_str()) {
             col.as_str()
         } else {
@@ -929,221 +915,16 @@ async fn post_table_data_attempt(
                 })?
         };
 
-        // Handle NULL values first
-        let kind = match &proto_value.kind {
-            None | Some(Kind::NullValue(_)) => {
-                match sql_type {
-                    "BOOLEAN" => params.add(None::<bool>),
-                    "TEXT" => params.add(None::<String>),
-                    sql_type if is_temporal_sql_type(sql_type) => {
-                        let field_type = logical_types.get(&col).ok_or_else(|| {
-                            crate::i18n::status_args(
-                                tonic::Code::InvalidArgument,
-                                "server-template-100b68a9a64d",
-                                &[("v0", format!("{}", column_label))],
-                            )
-                        })?;
-                        add_null_for_sqlx(&mut params, TemporalType::try_from(field_type)?)
-                    }
-                    "BIGINT" => params.add(None::<i64>),
-                    "INTEGER" => params.add(None::<i32>),
-                    s if s.starts_with("NUMERIC") => params.add(None::<Decimal>),
-                    _ => {
-                        return Err(crate::i18n::status_args(
-                            tonic::Code::InvalidArgument,
-                            "server-template-078d0afee401",
-                            &[("v0", format!("{}", sql_type))],
-                        ));
-                    }
-                }
-                .map_err(|e| {
-                    crate::error::internal(format!(
-                        "Failed to add null parameter for {}: {}",
-                        column_label, e
-                    ))
-                })?;
-
-                columns_list.push(format!("\"{}\"", sql_column_name));
-                placeholders.push(source.write_parameter(sql_column_name, param_idx));
-                param_idx += 1;
-                continue;
-            }
-            Some(k) => k,
+        let column = BoundColumn {
+            label: column_label,
+            sql_type,
+            field_type: logical_types.get(&col),
+            mapping: money_mappings.get(col.as_str()).copied(),
         };
-
-        // Handle typed values with validation
-        match sql_type {
-            "TEXT" => {
-                if let Kind::StringValue(value) = kind {
-                    params.add(value).map_err(|e| {
-                        crate::i18n::status_args(
-                            tonic::Code::InvalidArgument,
-                            "server-template-e7dc347333a7",
-                            &[
-                                ("v0", format!("{}", column_label)),
-                                ("detail1", format!("{}", e)),
-                            ],
-                        )
-                    })?;
-                } else {
-                    return Err(crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-15b62340c99d",
-                        &[("v0", format!("{}", column_label))],
-                    ));
-                }
-            }
-            "BOOLEAN" => {
-                if let Kind::BoolValue(val) = kind {
-                    params.add(val).map_err(|e| {
-                        crate::i18n::status_args(
-                            tonic::Code::InvalidArgument,
-                            "server-template-f59ff4f7d77e",
-                            &[
-                                ("v0", format!("{}", column_label)),
-                                ("detail1", format!("{}", e)),
-                            ],
-                        )
-                    })?;
-                } else {
-                    return Err(crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-82f2aa72fb14",
-                        &[("v0", format!("{}", column_label))],
-                    ));
-                }
-            }
-            sql_type if is_temporal_sql_type(sql_type) => {
-                if let Kind::StringValue(value) = kind {
-                    let field_type = logical_types.get(&col).ok_or_else(|| {
-                        crate::i18n::status_args(
-                            tonic::Code::InvalidArgument,
-                            "server-template-100b68a9a64d",
-                            &[("v0", format!("{}", column_label))],
-                        )
-                    })?;
-                    let temporal_type = TemporalType::try_from(field_type)?;
-                    let normalized =
-                        parse_for_sqlx(value, temporal_type, user_timezone).map_err(|error| {
-                            crate::i18n::status_args(
-                                tonic::Code::InvalidArgument,
-                                "server-template-7e0b1cb26022",
-                                &[
-                                    ("v0", format!("{}", column_label)),
-                                    ("v1", format!("{}", error.message())),
-                                ],
-                            )
-                        })?;
-                    raw_temporal_values.push((
-                        sql_column_name.to_string(),
-                        value.clone(),
-                        temporal_type.kind().source_timezone(user_timezone),
-                    ));
-                    normalized.add_to(&mut params).map_err(|e| {
-                        crate::i18n::status_args(
-                            tonic::Code::InvalidArgument,
-                            "server-template-e42e7f0c40a4",
-                            &[
-                                ("v0", format!("{}", column_label)),
-                                ("detail1", format!("{}", e)),
-                            ],
-                        )
-                    })?;
-                } else {
-                    return Err(crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-54dcb9b2c32c",
-                        &[("v0", format!("{}", column_label))],
-                    ));
-                }
-            }
-            "BIGINT" => {
-                let value = bigint_column(kind, column_label)?;
-                params.add(value).map_err(|e| {
-                    crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-9b840886c332",
-                        &[
-                            ("v0", format!("{}", column_label)),
-                            ("detail1", format!("{}", e)),
-                        ],
-                    )
-                })?;
-            }
-            "INTEGER" => {
-                let value = integer_column(kind, column_label)?;
-                params.add(value).map_err(|e| {
-                    crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-3a9967ba1d0b",
-                        &[
-                            ("v0", format!("{}", column_label)),
-                            ("detail1", format!("{}", e)),
-                        ],
-                    )
-                })?;
-            }
-            s if s.starts_with("NUMERIC") => {
-                // Decimal values must be provided as strings for precise parsing
-                let decimal_val = match kind {
-                    Kind::StringValue(s) => parse_decimal_exact(s).map_err(|_| {
-                        crate::i18n::status_args(
-                            tonic::Code::InvalidArgument,
-                            "server-template-3e28119d088b",
-                            &[
-                                ("v0", format!("{}", column_label)),
-                                ("v1", format!("{}", s)),
-                            ],
-                        )
-                    })?,
-                    // Reject other types to ensure precise decimal handling
-                    _ => {
-                        return Err(crate::i18n::status_args(
-                            tonic::Code::InvalidArgument,
-                            "server-template-696d4792dd1f",
-                            &[("v0", format!("{}", column_label))],
-                        ));
-                    }
-                };
-                let decimal_val = if let Some(mapping) = money_mappings
-                    .get(col.as_str())
-                    .filter(|mapping| mapping.field_type.is_money())
-                {
-                    let currency = mapping.currency.as_deref().ok_or_else(|| {
-                        crate::error::internal(format!(
-                            "MONEY column '{}' is missing its currency",
-                            column_label
-                        ))
-                    })?;
-                    let rounding = mapping.rounding;
-                    *round_money(
-                        money_from_decimal(decimal_val, currency)
-                            .map_err(crate::error::internal)?,
-                        rounding,
-                    )
-                    .amount()
-                } else {
-                    decimal_val
-                };
-
-                params.add(Some(decimal_val)).map_err(|e| {
-                    crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-6aab73b12ffc",
-                        &[
-                            ("v0", format!("{}", column_label)),
-                            ("detail1", format!("{}", e)),
-                        ],
-                    )
-                })?;
-            }
-            _ => {
-                return Err(crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-template-9bd0576e2baf",
-                    &[("v0", format!("{}", sql_type))],
-                ));
-            }
+        if let Some((raw_value, source_timezone)) =
+            bind_cell(&mut params, cell, &column, user_timezone)?
+        {
+            raw_temporal_values.push((sql_column_name.to_string(), raw_value, source_timezone));
         }
 
         columns_list.push(format!("\"{}\"", sql_column_name));
@@ -1156,11 +937,7 @@ async fn post_table_data_attempt(
         columns_list.push(super::link_projections::quote(
             &projection.output_physical_name,
         ));
-        placeholders.push(source.projection_parameter(
-            &projection.output_physical_name,
-            param_idx,
-            &projection.sql_type,
-        ));
+        placeholders.push(source.write_parameter(&projection.output_physical_name, param_idx));
         param_idx += 1;
     }
 
@@ -1258,7 +1035,7 @@ async fn post_table_data_attempt(
             table_def.id,
             inserted_id,
             script_id,
-            &string_data_for_scripts,
+            &script_data,
             &effects.quantity,
         )
         .await?;
@@ -1268,7 +1045,7 @@ async fn post_table_data_attempt(
             table_def.id,
             inserted_id,
             script_id,
-            &string_data_for_scripts,
+            &script_data,
             &effects.boolean,
         )
         .await?;
@@ -1414,8 +1191,8 @@ mod capability_tests {
 
     #[test]
     fn idempotency_includes_domain_options_and_ignores_input_map_order() {
-        let value = |text: &str| prost_types::Value {
-            kind: Some(Kind::StringValue(text.to_string())),
+        let value = |text: &str| common::proto::komp_ac::common::CellValue {
+            kind: Some(Kind::Text(text.to_string())),
         };
         let mut request = PostTableDataRequest {
             profile_name: "books".to_string(),
@@ -1434,15 +1211,20 @@ mod capability_tests {
                 options_json: "{\"policy\":\"custom\"}".into(),
             })
             .prepare();
-        let hash = post_request_hash(&request, Some(&first)).unwrap();
-        assert_ne!(hash, post_request_hash(&request, Some(&second)).unwrap());
-        assert_ne!(hash, post_request_hash(&request, None).unwrap());
+        let hash = post_request_hash(&request, Some(&first));
+        assert_ne!(hash, post_request_hash(&request, Some(&second)));
+        assert_ne!(hash, post_request_hash(&request, None));
         request.data =
             HashMap::from([("b".to_string(), value("2")), ("a".to_string(), value("1"))]);
-        assert_eq!(
-            hash,
-            post_request_hash(&request, Some(&first.clone())).unwrap()
+        assert_eq!(hash, post_request_hash(&request, Some(&first.clone())));
+        // The same digits as a number are a different request.
+        request.data.insert(
+            "a".to_string(),
+            common::proto::komp_ac::common::CellValue {
+                kind: Some(Kind::Integer(1)),
+            },
         );
+        assert_ne!(hash, post_request_hash(&request, Some(&first)));
     }
 }
 

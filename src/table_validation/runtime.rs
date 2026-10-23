@@ -11,8 +11,7 @@ use crate::table_validation::repo;
 use common::proto::komp_ac::table_validation::{
     CharacterConstraintKind, CountMode, FieldValidation, MaskStorageMode, PatternPositionKind,
 };
-use prost_types::Value;
-use prost_types::value::Kind;
+use crate::catalog::shared::cell::Cell;
 use regex::Regex;
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
@@ -62,7 +61,7 @@ pub async fn load_runtime_validations(
 pub fn validate_post_input(
     validations: &HashMap<String, FieldValidation>,
     column_types: &HashMap<String, String>,
-    request_data: &HashMap<String, Value>,
+    request_data: &HashMap<String, Cell>,
 ) -> Result<(), Status> {
     for (field_name, validation) in validations {
         let sql_type = column_types.get(field_name).ok_or_else(|| {
@@ -91,7 +90,7 @@ pub fn validate_post_input(
 pub fn validate_put_input(
     validations: &HashMap<String, FieldValidation>,
     column_types: &HashMap<String, String>,
-    request_data: &HashMap<String, Value>,
+    request_data: &HashMap<String, Cell>,
 ) -> Result<(), Status> {
     for (field_name, value) in request_data {
         let Some(validation) = validations.get(field_name) else {
@@ -114,14 +113,10 @@ pub fn validate_put_input(
 fn validate_field_value(
     field_name: &str,
     sql_type: &str,
-    value: &Value,
+    value: &Cell,
     validation: &FieldValidation,
 ) -> Result<(), Status> {
-    if let Some(kind) = &value.kind {
-        if matches!(kind, Kind::NullValue(_)) {
-            return validate_empty_value(field_name, validation);
-        }
-    } else {
+    if matches!(value, Cell::Empty) {
         return validate_empty_value(field_name, validation);
     }
 
@@ -129,7 +124,7 @@ fn validate_field_value(
         return Ok(());
     }
 
-    let Some(Kind::StringValue(stored_value)) = value.kind.as_ref() else {
+    let Cell::Text(stored_value) = value else {
         return Ok(());
     };
 
