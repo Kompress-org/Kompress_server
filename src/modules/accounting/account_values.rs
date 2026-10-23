@@ -1,7 +1,8 @@
 use common::field_type::{AccountingField, FieldType};
-use prost_types::{Value, value::Kind};
 use std::collections::HashMap;
 use tonic::Status;
+
+use crate::catalog::shared::cell::Cell;
 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,13 +38,12 @@ pub const ACCOUNT_BALANCE_SIDES: [&str; 3] = [
 ];
 
 pub(crate) fn apply_account_balance_side_defaults(
-    data: &mut HashMap<String, Value>,
+    data: &mut HashMap<String, Cell>,
     logical_types: &HashMap<String, FieldType>,
 ) {
     let deleted = data
         .get("deleted")
-        .and_then(|value| value.kind.as_ref())
-        .is_some_and(|kind| matches!(kind, Kind::BoolValue(true)));
+        .is_some_and(|value| *value == Cell::Boolean(true));
     if deleted {
         return;
     }
@@ -54,9 +54,9 @@ pub(crate) fn apply_account_balance_side_defaults(
         }
         let missing_or_empty =
             data.get(column_name)
-                .is_none_or(|value| match value.kind.as_ref() {
-                    None | Some(Kind::NullValue(_)) => true,
-                    Some(Kind::StringValue(value)) => value.trim().is_empty(),
+                .is_none_or(|value| match value {
+                    Cell::Empty => true,
+                    Cell::Text(value) => value.trim().is_empty(),
                     _ => false,
                 });
         if missing_or_empty {
@@ -110,7 +110,7 @@ pub const STATEMENT_CLASSES: [&str; 4] = [
 /// backend. Balance sides and statement classes are semantic machine values
 /// and therefore use closed vocabularies.
 pub fn validate_account_group_values(
-    data: &mut HashMap<String, Value>,
+    data: &mut HashMap<String, Cell>,
     logical_types: &HashMap<String, FieldType>,
 ) -> Result<(), Status> {
     for (column_name, field_type) in logical_types {
@@ -127,13 +127,13 @@ pub fn validate_account_group_values(
 
 fn normalize_statement_class(
     column_name: &str,
-    data: &mut HashMap<String, Value>,
+    data: &mut HashMap<String, Cell>,
 ) -> Result<(), Status> {
-    let Some(kind) = data.get(column_name).and_then(|value| value.kind.clone()) else {
+    let Some(value) = data.get(column_name).cloned() else {
         return Ok(());
     };
-    match kind {
-        Kind::StringValue(class) => {
+    match value {
+        Cell::Text(class) => {
             let normalized = class.trim().to_ascii_uppercase();
             if normalized.is_empty() {
                 data.insert(column_name.to_string(), null_value());
@@ -149,7 +149,7 @@ fn normalize_statement_class(
             data.insert(column_name.to_string(), string_value(class.as_str()));
             Ok(())
         }
-        Kind::NullValue(_) => Ok(()),
+        Cell::Empty => Ok(()),
         _ => Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-ca52d752e39a",
@@ -158,12 +158,12 @@ fn normalize_statement_class(
     }
 }
 
-fn normalize_group(column_name: &str, data: &mut HashMap<String, Value>) -> Result<(), Status> {
-    let Some(kind) = data.get(column_name).and_then(|value| value.kind.clone()) else {
+fn normalize_group(column_name: &str, data: &mut HashMap<String, Cell>) -> Result<(), Status> {
+    let Some(value) = data.get(column_name).cloned() else {
         return Ok(());
     };
-    match kind {
-        Kind::StringValue(group) => {
+    match value {
+        Cell::Text(group) => {
             let normalized = group.trim();
             if normalized.is_empty() {
                 data.insert(column_name.to_string(), null_value());
@@ -172,7 +172,7 @@ fn normalize_group(column_name: &str, data: &mut HashMap<String, Value>) -> Resu
             }
             Ok(())
         }
-        Kind::NullValue(_) => Ok(()),
+        Cell::Empty => Ok(()),
         _ => Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-c69b65ec54e5",
@@ -181,12 +181,12 @@ fn normalize_group(column_name: &str, data: &mut HashMap<String, Value>) -> Resu
     }
 }
 
-fn normalize_side(column_name: &str, data: &mut HashMap<String, Value>) -> Result<(), Status> {
-    let Some(kind) = data.get(column_name).and_then(|value| value.kind.clone()) else {
+fn normalize_side(column_name: &str, data: &mut HashMap<String, Cell>) -> Result<(), Status> {
+    let Some(value) = data.get(column_name).cloned() else {
         return Ok(());
     };
-    match kind {
-        Kind::StringValue(side) => {
+    match value {
+        Cell::Text(side) => {
             let normalized = side.trim().to_ascii_lowercase();
             if normalized.is_empty() {
                 data.insert(column_name.to_string(), null_value());
@@ -202,7 +202,7 @@ fn normalize_side(column_name: &str, data: &mut HashMap<String, Value>) -> Resul
             data.insert(column_name.to_string(), string_value(side.as_str()));
             Ok(())
         }
-        Kind::NullValue(_) => Ok(()),
+        Cell::Empty => Ok(()),
         _ => Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-588bc7b1317b",
@@ -211,23 +211,19 @@ fn normalize_side(column_name: &str, data: &mut HashMap<String, Value>) -> Resul
     }
 }
 
-fn string_value(value: &str) -> Value {
-    Value {
-        kind: Some(Kind::StringValue(value.to_string())),
-    }
+fn string_value(value: &str) -> Cell {
+    Cell::Text(value.to_string())
 }
 
-fn null_value() -> Value {
-    Value {
-        kind: Some(Kind::NullValue(0)),
-    }
+fn null_value() -> Cell {
+    Cell::Empty
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn value(value: &str) -> Value {
+    fn value(value: &str) -> Cell {
         string_value(value)
     }
 
@@ -242,10 +238,8 @@ mod tests {
         validate_account_group_values(&mut data, &types).unwrap();
 
         assert_eq!(
-            data["group"].kind,
-            Some(Kind::StringValue(
-                "Obe\u{017e}n\u{00fd} majetok".to_string()
-            ))
+            data["group"],
+            Cell::Text("Obe\u{017e}n\u{00fd} majetok".to_string())
         );
     }
 
@@ -260,8 +254,9 @@ mod tests {
         validate_account_group_values(&mut data, &types).unwrap();
 
         assert_eq!(
-            data["side"].kind,
-            Some(Kind::StringValue("credit".to_string()))
+            data["side"],
+            Cell::Text("credit".to_string()
+        )
         );
     }
 
@@ -303,8 +298,9 @@ mod tests {
 
         for column in ["missing", "empty", "null"] {
             assert_eq!(
-                data[column].kind,
-                Some(Kind::StringValue("either".to_string()))
+                data[column],
+            Cell::Text("either".to_string()
+        )
             );
         }
     }
@@ -319,15 +315,14 @@ mod tests {
 
         apply_account_balance_side_defaults(&mut supplied, &types);
         assert_eq!(
-            supplied["side"].kind,
-            Some(Kind::StringValue("invalid".to_string()))
+            supplied["side"],
+            Cell::Text("invalid".to_string()
+        )
         );
 
         let mut deleted = HashMap::from([(
             "deleted".to_string(),
-            Value {
-                kind: Some(Kind::BoolValue(true)),
-            },
+            Cell::Boolean(true),
         )]);
         apply_account_balance_side_defaults(&mut deleted, &types);
         assert!(!deleted.contains_key("side"));
@@ -343,7 +338,9 @@ mod tests {
 
         validate_account_group_values(&mut data, &types).unwrap();
 
-        assert_eq!(data["class"].kind, Some(Kind::StringValue("V".to_string())));
+        assert_eq!(data["class"],
+            Cell::Text("V".to_string()
+        ));
     }
 
     #[test]
@@ -380,8 +377,8 @@ mod tests {
 
         validate_account_group_values(&mut data, &types).unwrap();
 
-        assert_eq!(data["group"].kind, Some(Kind::NullValue(0)));
-        assert_eq!(data["side"].kind, Some(Kind::NullValue(0)));
-        assert_eq!(data["class"].kind, Some(Kind::NullValue(0)));
+        assert_eq!(data["group"], Cell::Empty);
+        assert_eq!(data["side"], Cell::Empty);
+        assert_eq!(data["class"], Cell::Empty);
     }
 }

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use common::proto::komp_ac::{accounting as book, table_definition as td, tables_data as data};
-use prost_types::{Value, value::Kind};
+use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
 use rust_decimal_macros::dec;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -16,8 +16,12 @@ use crate::column_types::money::IsoMoney;
 
 fn string(value: impl ToString) -> Value {
     Value {
-        kind: Some(Kind::StringValue(value.to_string())),
+        kind: Some(Kind::Text(value.to_string())),
     }
+}
+
+fn integer(value: i64) -> Value {
+    Value { kind: Some(Kind::Integer(value)) }
 }
 
 pub(super) async fn update(
@@ -136,11 +140,11 @@ pub(super) async fn setup(pool: &PgPool, deferred: bool) -> Fixture {
                     (
                         "enabled".into(),
                         Value {
-                            kind: Some(Kind::BoolValue(true)),
+                            kind: Some(Kind::Boolean(true)),
                         },
                     ),
-                    ("asset_account_id".into(), string(accounts[0])),
-                    ("offset_account_id".into(), string(offset)),
+                    ("asset_account_id".into(), integer(accounts[0])),
+                    ("offset_account_id".into(), integer(offset)),
                     (
                         "recognition_trigger".into(),
                         string(if deferred {
@@ -163,7 +167,7 @@ pub(super) async fn setup(pool: &PgPool, deferred: bool) -> Fixture {
         HashMap::from([(
             "accounting_enabled".into(),
             Value {
-                kind: Some(Kind::BoolValue(true)),
+                kind: Some(Kind::Boolean(true)),
             },
         )]),
     )
@@ -278,7 +282,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
         HashMap::from([(
             "accounting_enabled".into(),
             Value {
-                kind: Some(Kind::BoolValue(true)),
+                kind: Some(Kind::Boolean(true)),
             },
         )]),
     )
@@ -405,7 +409,6 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
             .find(|(alias, _)| alias == name)
             .unwrap()
             .1
-            .to_string()
     };
     save(
         &pool,
@@ -415,12 +418,12 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
             table_name: "inventory_result_bindings".into(),
             data: HashMap::from([
                 ("name".into(), string("Stock register")),
-                ("source_table_id".into(), string(table)),
+                ("source_table_id".into(), integer(table)),
                 (
                     "result_column_id".into(),
-                    string(column("Valuation result")),
+                    integer(column("Valuation result")),
                 ),
-                ("posting_column_id".into(), string(column("Post"))),
+                ("posting_column_id".into(), integer(column("Post"))),
             ]),
         },
     )
@@ -448,7 +451,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
         fields.push(single::WorkflowMapping {
             field: field as i32,
             value: Some(single::WorkflowValue {
-                column_id: column(name),
+                column_id: column(name).to_string(),
                 ..Default::default()
             }),
         });
@@ -462,7 +465,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
                     table_id: table.to_string(),
                     enabled: true,
                     operation: single::WorkflowOperation::Post as i32,
-                    posting_column_id: column("Post"),
+                    posting_column_id: column("Post").to_string(),
                     fields,
                     lines: vec![single::WorkflowLine {
                         target: single::LineTarget::RegisterItem as i32,
@@ -471,11 +474,11 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
                             ..Default::default()
                         }),
                         amount_accounting: Some(single::WorkflowValue {
-                            column_id: column("Value"),
+                            column_id: column("Value").to_string(),
                             ..Default::default()
                         }),
                         quantity: Some(single::WorkflowValue {
-                            column_id: column("Quantity"),
+                            column_id: column("Quantity").to_string(),
                             ..Default::default()
                         }),
                         ..Default::default()
@@ -510,11 +513,11 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
         profile_name: "inventory_first".into(),
         table_name: "stock_recognition".into(),
         data: HashMap::from([
-            ("Valuation result".into(), string(id)),
+            ("Valuation result".into(), integer(id)),
             (
                 "Post".into(),
                 Value {
-                    kind: Some(Kind::BoolValue(true)),
+                    kind: Some(Kind::Boolean(true)),
                 },
             ),
         ]),

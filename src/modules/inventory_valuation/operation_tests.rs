@@ -445,8 +445,8 @@ async fn failed_later_pool_rolls_back_all_events_quantities_and_activation(pool:
             table_name: "items".into(),
             data: std::collections::HashMap::from([(
                 "name".into(),
-                prost_types::Value {
-                    kind: Some(prost_types::value::Kind::StringValue(
+                common::proto::komp_ac::common::CellValue {
+                    kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text(
                         "Second stock item".into(),
                     )),
                 },

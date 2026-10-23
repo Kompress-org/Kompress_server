@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 
 use common::proto::komp_ac::tables_data::ImportReferenceMatch;
-use prost_types::{Value, value::Kind};
 use sqlx::{PgExecutor, PgPool};
 use tonic::Status;
 
+use crate::catalog::shared::cell::Cell;
 use crate::modules::accounting::JOURNAL_LINES_TABLE_NAME;
 
 #[derive(Clone, Debug)]
@@ -108,16 +108,26 @@ enum AccountInput {
 }
 
 impl AccountInput {
-    fn parse(value: Value, mode: ImportReferenceMatch, field: &str) -> Result<Self, Status> {
-        let text = match value.kind {
-            None | Some(Kind::NullValue(_)) => {
+    fn parse(value: Cell, mode: ImportReferenceMatch, field: &str) -> Result<Self, Status> {
+        let invalid_id = || {
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-6f671426ba9c",
+                &[("v0", format!("{}", field))],
+            )
+        };
+        let text = match value {
+            Cell::Empty => {
                 return Err(crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
                     "server-template-c4ecd03c684b",
                     &[("v0", format!("{}", field))],
                 ));
             }
-            Some(Kind::StringValue(text)) => text,
+            Cell::Text(text) => text,
+            Cell::Integer(id) | Cell::Link { id, .. } if mode == ImportReferenceMatch::Id => {
+                return (id > 0).then_some(Self::Id(id)).ok_or_else(invalid_id);
+            }
             _ => {
                 return Err(crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
@@ -128,18 +138,13 @@ impl AccountInput {
         };
         match mode {
             ImportReferenceMatch::Key => Ok(Self::Path(text)),
+            // Imported ids arrive as the text of the file.
             ImportReferenceMatch::Id => text
                 .parse::<i64>()
                 .ok()
                 .filter(|id| *id > 0)
                 .map(Self::Id)
-                .ok_or_else(|| {
-                    crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-6f671426ba9c",
-                        &[("v0", format!("{}", field))],
-                    )
-                }),
+                .ok_or_else(invalid_id),
         }
     }
 }
@@ -151,7 +156,7 @@ pub(crate) async fn resolve_account_input(
     binding: Option<&AccountBinding>,
     account_required: bool,
     reference_match: ImportReferenceMatch,
-    data: &mut crate::catalog::shared::row_data::PhysicalRow<Value>,
+    data: &mut crate::catalog::shared::row_data::PhysicalRow<Cell>,
 ) -> Result<(), Status> {
     if reference_match == ImportReferenceMatch::Id
         && !binding.is_some_and(AccountBinding::is_reference)
@@ -215,10 +220,7 @@ pub(crate) async fn resolve_account_input(
         }
         status
     })?;
-    let resolved = Value {
-        kind: Some(Kind::StringValue(account_id.to_string())),
-    };
-    data.insert(binding.physical_name.clone(), resolved);
+    data.insert(binding.physical_name.clone(), Cell::Integer(account_id));
     Ok(())
 }
 
@@ -313,9 +315,7 @@ mod tests {
 
     #[test]
     fn account_input_mode_distinguishes_numeric_paths_from_ids() {
-        let value = || Value {
-            kind: Some(Kind::StringValue("1015".into())),
-        };
+        let value = || Cell::Text("1015".into());
         assert_eq!(
             AccountInput::parse(value(), ImportReferenceMatch::Key, "Account").unwrap(),
             AccountInput::Path("1015".into())
@@ -324,9 +324,7 @@ mod tests {
             AccountInput::parse(value(), ImportReferenceMatch::Id, "Account").unwrap(),
             AccountInput::Id(1015)
         );
-        let path = Value {
-            kind: Some(Kind::StringValue("221/20/1".into())),
-        };
+        let path = Cell::Text("221/20/1".into());
         assert_eq!(
             AccountInput::parse(path, ImportReferenceMatch::Key, "Renamed account").unwrap(),
             AccountInput::Path("221/20/1".into())
@@ -336,9 +334,7 @@ mod tests {
     #[test]
     fn account_id_input_requires_a_positive_exact_i64() {
         for invalid in ["", "0", "-1", "1.5", "221/20/1", "9223372036854775808"] {
-            let value = Value {
-                kind: Some(Kind::StringValue(invalid.into())),
-            };
+            let value = Cell::Text(invalid.into());
             assert_eq!(
                 AccountInput::parse(value, ImportReferenceMatch::Id, "Account")
                     .unwrap_err()
@@ -346,23 +342,15 @@ mod tests {
                 tonic::Code::InvalidArgument
             );
         }
-        for kind in [
-            Kind::NumberValue(1015.0),
-            Kind::NullValue(0),
-            Kind::BoolValue(true),
-        ] {
-            assert!(
-                AccountInput::parse(
-                    Value { kind: Some(kind) },
-                    ImportReferenceMatch::Id,
-                    "Account"
-                )
-                .is_err()
-            );
+        for value in [Cell::Integer(0), Cell::Empty, Cell::Boolean(true)] {
+            assert!(AccountInput::parse(value, ImportReferenceMatch::Id, "Account").is_err());
         }
-        let value = Value {
-            kind: Some(Kind::StringValue(i64::MAX.to_string())),
-        };
+        assert_eq!(
+            AccountInput::parse(Cell::Integer(1015), ImportReferenceMatch::Id, "Account").unwrap(),
+            AccountInput::Id(1015)
+        );
+        assert!(AccountInput::parse(Cell::Integer(1015), ImportReferenceMatch::Key, "Account").is_err());
+        let value = Cell::Text(i64::MAX.to_string());
         assert_eq!(
             AccountInput::parse(value, ImportReferenceMatch::Id, "Account").unwrap(),
             AccountInput::Id(i64::MAX)

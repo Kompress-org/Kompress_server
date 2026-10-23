@@ -1,17 +1,17 @@
 use std::collections::{HashMap, HashSet};
 
 use common::proto::komp_ac::pricing as api;
-use common::proto::komp_ac::table_definition::ColumnDefinition;
-use prost_types::value::Kind;
 use sqlx::{PgConnection, Row};
 use tonic::Status;
 
 use crate::auth::rbac::{self, action};
+use crate::catalog::shared::cell::{Cell, request_cells};
 use crate::catalog::shared::column_mapping::load_table_column_mappings;
 use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
 use crate::catalog::shared::{read_plan_cache, table_resolution, table_source};
 use crate::column_types::money::{money_from_strings, money_to_proto};
 use crate::db::DatabaseContext;
+use crate::table_definition::models::ColumnDeclaration;
 use crate::tables_data::operations::link_projections;
 
 use super::assignments::AssignmentSource;
@@ -255,14 +255,10 @@ pub(super) async fn preview(
         .await
         .map_err(crate::error::internal)?;
     let names = ColumnNames::from_mappings(&mappings)?;
-    let mut data = PhysicalRow::from_public(input.data, &names, &[])?;
+    let mut data = PhysicalRow::from_public(request_cells(input.data)?, &names, &[])?;
     let columns: Vec<_> = mappings
         .iter()
-        .map(|column| ColumnDefinition {
-            name: column.physical_name.clone(),
-            field_type: column.field_type.to_string(),
-            ..Default::default()
-        })
+        .map(|column| ColumnDeclaration::new(&column.physical_name, column.field_type.clone()))
         .collect();
     let current = match input.record_id {
         Some(id) => {
@@ -309,36 +305,30 @@ pub(super) async fn preview(
     }
     data.retain(|physical, _| relevant.contains(physical));
     let accepted_versions = link_projections::extract_accepted_versions(&mut data, &columns)?;
+    // Pricing reads its rows as text; a stored link is the row id it holds.
+    let current_links = current.as_ref().map(|row| {
+        PhysicalRow::from_storage(
+            mappings
+                .iter()
+                .filter(|column| column.field_type.link_target().is_some())
+                .filter_map(|column| {
+                    let id = row.get(&column.physical_name)?.parse::<i64>().ok()?;
+                    Some((column.physical_name.clone(), Cell::Link { id, version: None }))
+                })
+                .collect(),
+        )
+    });
     let links = link_projections::resolve_writes_with_versions(
         &mut tx,
         table_id,
         &data,
-        current.as_ref(),
+        current_links.as_ref(),
         &accepted_versions,
     )
     .await?;
     let mut row = current.unwrap_or_else(|| PhysicalRow::from_storage(HashMap::new()));
     for (physical, value) in data.iter() {
-        let value = match &value.kind {
-            None | Some(Kind::NullValue(_)) => String::new(),
-            Some(Kind::StringValue(value)) => value.clone(),
-            Some(Kind::NumberValue(value))
-                if mappings.iter().any(|column| {
-                    column.physical_name == *physical
-                        && column.field_type.is_integer()
-                }) =>
-            {
-                value.to_string()
-            }
-            _ => {
-                return Err(crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-template-8569ce0a70b4",
-                    &[("v0", format!("{}", names.alias(physical)?))],
-                ));
-            }
-        };
-        row.insert(physical.clone(), value);
+        row.insert(physical.clone(), value.to_string());
     }
     for (physical, version) in links.versions {
         row.insert(
@@ -351,7 +341,7 @@ pub(super) async fn preview(
     for projection in links.projections {
         row.insert(
             projection.output_physical_name,
-            projection.value.unwrap_or_default(),
+            projection.cell.to_string(),
         );
     }
     let mut conversions = HashMap::new();

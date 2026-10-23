@@ -3,12 +3,13 @@ use std::sync::{Arc, Mutex};
 
 use common::proto::komp_ac::bank_reconciliation as api;
 use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, PutTableDataRequest};
+use common::proto::komp_ac::common::CellValue;
 use prost::Message;
-use prost_types::{Value, value::Kind};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::load_table_column_mappings;
 use crate::catalog::shared::row_data::ColumnNames;
 use crate::column_types::money as amounts;
@@ -108,13 +109,14 @@ pub(super) async fn binding(
         }
     }
     // `previous` only holds the columns this write changed.
+    let account = [
+        ("account_table_id", model::id(&binding.account_table_id)?),
+        ("account_row_id", model::id(&binding.account_row_id)?),
+    ];
     let replaced = context.previous.is_some_and(|previous| {
-        [
-            ("account_table_id", &binding.account_table_id),
-            ("account_row_id", &binding.account_row_id),
-        ]
-        .into_iter()
-        .any(|(column, value)| previous.get(column).is_some_and(|old| old != value))
+        account
+            .into_iter()
+            .any(|(column, value)| previous.get(column).is_some_and(|old| old.link_id() != Some(value)))
     }) || (binding.iban.as_str(), binding.currency.as_str())
         != (recorded.0.as_str(), recorded.1.as_str());
     if context.mutation == RowMutation::Update
@@ -181,7 +183,7 @@ pub(super) async fn source(
     if let Some(previous) = context
         .previous
         .and_then(|previous| previous.get("binding_id"))
-        .and_then(|value| value.parse::<i64>().ok())
+        .and_then(Cell::link_id)
         .filter(|previous| *previous != owner)
     {
         owners.push(previous);
@@ -245,26 +247,28 @@ async fn guard_matched_source(
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    let optional = |value: Option<i64>| value.map(|value| value.to_string()).unwrap_or_default();
+    let optional = |value: Option<i64>| value.map_or(Cell::Empty, Cell::Integer);
     let current = [
-        ("binding_id", binding.to_string()),
-        ("table_id", table.to_string()),
-        ("kind", kind),
-        ("amount_column_id", amount.to_string()),
+        ("binding_id", Cell::Integer(binding)),
+        ("table_id", Cell::Integer(table)),
+        ("kind", Cell::Text(kind)),
+        ("amount_column_id", Cell::Integer(amount)),
         ("credit_column_id", optional(credit)),
         ("currency_column_id", optional(currency)),
-        ("flow", flow),
+        ("flow", Cell::Text(flow)),
     ];
     let previous = |column: &str| context.previous.and_then(|previous| previous.get(column));
     let changed = context.mutation == RowMutation::Delete
         || current
             .iter()
-            .any(|(column, value)| previous(column).is_some_and(|old| old != value));
+            .any(|(column, value)| previous(column).is_some_and(|old| !old.same_value(value)));
     if !changed {
         return Ok(());
     }
     let id_before = |column: &str, current: i64| match previous(column) {
-        Some(old) => old.parse::<i64>().map_err(crate::error::internal),
+        Some(old) => old.link_id().ok_or_else(|| {
+            crate::error::internal(format!("Bank source {column} is not a row id"))
+        }),
         None => Ok(current),
     };
     let matched: bool = sqlx::query_scalar(
@@ -422,17 +426,20 @@ fn validate_batch_sources(binding: &api::Binding) -> Result<(), Status> {
     Ok(())
 }
 
-/// An optional column of the bank editor: empty means none, stored as NULL.
-fn optional(value: &str) -> Option<String> {
-    (!value.is_empty()).then(|| value.to_string())
+/// An optional column id of the bank editor: empty means none, stored as NULL.
+fn optional(value: &str) -> Result<Cell, Status> {
+    if value.is_empty() {
+        return Ok(Cell::Empty);
+    }
+    model::id(value).map(Cell::Integer)
 }
 
 async fn public_record<const N: usize>(
     pool: &PgPool,
     profile: &str,
     table: &str,
-    fields: [(&str, Option<String>); N],
-) -> Result<HashMap<String, Value>, Status> {
+    fields: [(&str, Cell); N],
+) -> Result<HashMap<String, CellValue>, Status> {
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         pool, profile, table,
     ).await?;
@@ -456,34 +463,34 @@ async fn public_record<const N: usize>(
 }
 
 fn public_record_data<const N: usize>(
-    fields: [(&str, Option<String>); N],
+    fields: [(&str, Cell); N],
     names: &ColumnNames,
     aliases: &crate::catalog::shared::option_aliases::OutputAliases,
-) -> Result<HashMap<String, Value>, Status> {
+) -> Result<HashMap<String, CellValue>, Status> {
     let mut data = HashMap::new();
-    let mut empty = Vec::new();
     for (physical, value) in fields {
         let name = names.alias(physical)?.to_string();
-        match value {
-            Some(value) => {
-                data.insert(name, value);
-            }
-            None => empty.push(name),
-        }
+        // Option columns are written under the names the table shows.
+        let value = match value {
+            Cell::Text(text) => Cell::Text(
+                aliases
+                    .get(&name)
+                    .and_then(|values| values.get(&text))
+                    .cloned()
+                    .unwrap_or(text),
+            ),
+            value => value,
+        };
+        data.insert(name, value.to_proto());
     }
-    crate::catalog::shared::option_aliases::expose_output_aliases(&mut data, aliases);
-    Ok(data
-        .into_iter()
-        .map(|(key, value)| (key, Value { kind: Some(Kind::StringValue(value)) }))
-        .chain(empty.into_iter().map(|key| (key, Value { kind: Some(Kind::NullValue(0)) })))
-        .collect())
+    Ok(data)
 }
 
 async fn binding_record(
     pool: &PgPool,
     profile: &str,
     binding: &api::Binding,
-) -> Result<HashMap<String, Value>, Status> {
+) -> Result<HashMap<String, CellValue>, Status> {
     let bank = match api::Bank::try_from(binding.bank) {
         Ok(api::Bank::Vub) => "vub",
         Ok(api::Bank::Slsp) => "slsp",
@@ -501,15 +508,15 @@ async fn binding_record(
     // account is recorded.
     let opening = amounts::read_money_proto(binding.ledger_opening_balance.as_ref())?;
     public_record(pool, profile, tables::BINDINGS, [
-        ("name", Some(binding.name.clone())),
-        ("bank", Some(bank.to_string())),
-        ("account_table_id", Some(binding.account_table_id.clone())),
-        ("account_row_id", Some(binding.account_row_id.clone())),
-        ("iban_column_id", Some(binding.iban_column_id.clone())),
-        ("currency_column_id", Some(binding.currency_column_id.clone())),
-        ("account_link_column_id", optional(&binding.account_link_column_id)),
-        ("ledger_start_date", Some(model::date(&binding.ledger_start_date)?.to_string())),
-        ("ledger_opening_balance", Some(opening.amount().to_string())),
+        ("name", Cell::Text(binding.name.clone())),
+        ("bank", Cell::Text(bank.to_string())),
+        ("account_table_id", Cell::Integer(model::id(&binding.account_table_id)?)),
+        ("account_row_id", Cell::Integer(model::id(&binding.account_row_id)?)),
+        ("iban_column_id", Cell::Integer(model::id(&binding.iban_column_id)?)),
+        ("currency_column_id", Cell::Integer(model::id(&binding.currency_column_id)?)),
+        ("account_link_column_id", optional(&binding.account_link_column_id)?),
+        ("ledger_start_date", Cell::Temporal(model::date(&binding.ledger_start_date)?.to_string())),
+        ("ledger_opening_balance", Cell::Decimal(*opening.amount())),
     ]).await
 }
 
@@ -518,7 +525,7 @@ async fn source_record(
     profile: &str,
     binding_id: i64,
     source: &api::SourceBinding,
-) -> Result<HashMap<String, Value>, Status> {
+) -> Result<HashMap<String, CellValue>, Status> {
     let kind = match model::kind(source.kind)? {
         api::SourceKind::Payment => "payment",
         api::SourceKind::Invoice => "invoice",
@@ -533,17 +540,17 @@ async fn source_record(
         api::Flow::Unspecified => unreachable!(),
     };
     public_record(pool, profile, tables::SOURCES, [
-        ("binding_id", Some(binding_id.to_string())),
-        ("kind", Some(kind.to_string())),
-        ("table_id", Some(source.table_id.clone())),
-        ("amount_column_id", Some(source.amount_column_id.clone())),
-        ("credit_column_id", optional(&source.credit_column_id)),
-        ("date_column_id", Some(source.date_column_id.clone())),
-        ("reference_column_id", optional(&source.reference_column_id)),
-        ("counterparty_column_id", optional(&source.counterparty_column_id)),
-        ("account_column_id", optional(&source.account_column_id)),
-        ("currency_column_id", optional(&source.currency_column_id)),
-        ("flow", Some(flow.to_string())),
+        ("binding_id", Cell::Link { id: binding_id, version: None }),
+        ("kind", Cell::Text(kind.to_string())),
+        ("table_id", Cell::Integer(model::id(&source.table_id)?)),
+        ("amount_column_id", Cell::Integer(model::id(&source.amount_column_id)?)),
+        ("credit_column_id", optional(&source.credit_column_id)?),
+        ("date_column_id", Cell::Integer(model::id(&source.date_column_id)?)),
+        ("reference_column_id", optional(&source.reference_column_id)?),
+        ("counterparty_column_id", optional(&source.counterparty_column_id)?),
+        ("account_column_id", optional(&source.account_column_id)?),
+        ("currency_column_id", optional(&source.currency_column_id)?),
+        ("flow", Cell::Text(flow.to_string())),
     ]).await
 }
 
@@ -744,21 +751,21 @@ mod tests {
             ("other".into(), "My bank".into()),
         ]))]);
         let data = public_record_data(
-            [("name", Some("Business account".into())), ("bank", Some("other".into()))],
+            [("name", Cell::Text("Business account".into())), ("bank", Cell::Text("other".into()))],
             &names,
             &aliases,
         ).unwrap();
-        assert_eq!(data["bank"].kind, Some(Kind::StringValue("Business account".into())));
-        assert_eq!(data["Bank choice"].kind, Some(Kind::StringValue("My bank".into())));
+        assert_eq!(data["bank"], Cell::Text("Business account".into()).to_proto());
+        assert_eq!(data["Bank choice"], Cell::Text("My bank".into()).to_proto());
         let physical = crate::catalog::shared::row_data::PhysicalRow::from_public(
             data, &names, &[],
         ).unwrap();
-        assert_eq!(physical["name"].kind, Some(Kind::StringValue("Business account".into())));
-        assert!(public_record_data([("unknown", Some("value".into()))], &names, &aliases).is_err());
+        assert_eq!(physical["name"], Cell::Text("Business account".into()).to_proto());
+        assert!(public_record_data([("unknown", Cell::Text("value".into()))], &names, &aliases).is_err());
         names.insert("Link", "account_link_column_id").unwrap();
-        let empty = public_record_data([("account_link_column_id", optional(""))], &names, &aliases)
+        let empty = public_record_data([("account_link_column_id", optional("").unwrap())], &names, &aliases)
             .unwrap();
-        assert_eq!(empty["Link"].kind, Some(Kind::NullValue(0)));
+        assert_eq!(empty["Link"], Cell::Empty.to_proto());
         assert!(names.insert("BANK", "another_column").is_err());
     }
 }

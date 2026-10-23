@@ -30,6 +30,7 @@ use super::{
     zero_money,
 };
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
+use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::column_types::money::{
     IsoMoney, format_decimal, money_from_decimal, money_share, money_to_proto, quantity_share,
@@ -2230,10 +2231,10 @@ async fn guard_change(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Res
     ensure_target_is_mutable(&year)
 }
 
-fn blank(value: Option<&prost_types::Value>) -> bool {
-    match value.and_then(|value| value.kind.as_ref()) {
-        None | Some(prost_types::value::Kind::NullValue(_)) => true,
-        Some(prost_types::value::Kind::StringValue(text)) => text.trim().is_empty(),
+fn blank(value: Option<&Cell>) -> bool {
+    match value {
+        None | Some(Cell::Empty) => true,
+        Some(Cell::Text(text)) => text.trim().is_empty(),
         _ => false,
     }
 }
@@ -2245,7 +2246,7 @@ pub(crate) async fn row_input(
     table_name: &str,
     schema_id: i64,
     mutation: RowMutation,
-    data: &mut PhysicalRow<prost_types::Value>,
+    data: &mut PhysicalRow<Cell>,
 ) -> Result<(), Status> {
     if table_name == TRANSFERS
         && mutation == RowMutation::Insert
@@ -2259,12 +2260,7 @@ pub(crate) async fn row_input(
         .await
         .map_err(read_error)?;
         if let Some(Some(previous)) = previous {
-            data.insert(
-                "source_period_id".into(),
-                prost_types::Value {
-                    kind: Some(prost_types::value::Kind::StringValue(previous.to_string())),
-                },
-            );
+            data.insert("source_period_id".into(), Cell::Integer(previous));
         }
     }
     Ok(())

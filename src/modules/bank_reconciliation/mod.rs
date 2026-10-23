@@ -19,7 +19,7 @@ use crate::capabilities::contracts::{
     ModuleContext, RowContext, RowMutation, RowPhase,
 };
 use crate::catalog::module_tables::exposure::ExposedTable;
-use crate::column_types::money::parse_decimal_exact;
+use crate::catalog::shared::cell::Cell;
 use crate::column_types::registry::ColumnTypeSpec;
 use common::proto::komp_ac::bank_reconciliation as api;
 use sqlx::{Postgres, Transaction};
@@ -75,30 +75,13 @@ async fn guard_matched_record(
             let prior = context
                 .previous
                 .and_then(|previous| previous.get(&column.physical));
-            if changes_value(prior, value) {
+            // Amounts compare as numbers, so `12.50` written over `12.5` is no change.
+            if !prior.unwrap_or(&Cell::Empty).same_value(value) {
                 return Err(locked());
             }
         }
     }
     Ok(())
-}
-
-/// Whether a write changes a stored value; amounts compare as numbers, so
-/// `12.50` written over `12.5` is no change.
-fn changes_value(previous: Option<&String>, value: &prost_types::Value) -> bool {
-    use prost_types::value::Kind;
-    let previous = previous.map(String::as_str).unwrap_or_default();
-    let next = match &value.kind {
-        None | Some(Kind::NullValue(_)) => String::new(),
-        Some(Kind::StringValue(value)) => value.clone(),
-        Some(Kind::NumberValue(value)) => value.to_string(),
-        _ => return true,
-    };
-    previous != next
-        && !matches!(
-            (parse_decimal_exact(previous), parse_decimal_exact(&next)),
-            (Ok(before), Ok(after)) if before == after
-        )
 }
 
 #[derive(Clone, Copy)]
@@ -319,7 +302,7 @@ impl Capability for BankReconciliationCapability {
                     let prior = context
                         .previous
                         .and_then(|previous| previous.get(&column.physical));
-                    let unchanged = matches!(&value.kind, Some(prost_types::value::Kind::StringValue(value)) if prior == Some(value));
+                    let unchanged = prior.is_some_and(|prior| prior.same_value(value));
                     if !unchanged {
                         return Err(crate::i18n::status(
                             tonic::Code::FailedPrecondition,

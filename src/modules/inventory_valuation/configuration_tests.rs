@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use common::field_type::{FieldType, InventoryField};
 use common::proto::komp_ac::{table_definition as td, tables_data as data};
-use prost_types::{Value, value::Kind};
+use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use sqlx::PgPool;
@@ -209,7 +209,7 @@ pub(super) async fn setup(pool: &PgPool) -> (crate::db::DatabaseContext, Uuid) {
 
 fn string(value: &str) -> Value {
     Value {
-        kind: Some(Kind::StringValue(value.into())),
+        kind: Some(Kind::Text(value.into())),
     }
 }
 
@@ -219,7 +219,7 @@ pub(super) fn settings_request(profile: &str, currency: &str) -> data::PostTable
         ("currency".into(), string(currency)),
         ("costing_policy".into(), string("fifo")),
         ("temporal_precision".into(), string("date")),
-        ("cutover_date".into(), string("2026-01-01")),
+        ("cutover_date".into(), Value { kind: Some(Kind::Temporal("2026-01-01".into())) }),
         ("provisional_closure".into(), string("block")),
         ("closed_period_treatment".into(), string("require_choice")),
     ]);
@@ -227,7 +227,7 @@ pub(super) fn settings_request(profile: &str, currency: &str) -> data::PostTable
         values.insert(
             name.into(),
             Value {
-                kind: Some(Kind::BoolValue(false)),
+                kind: Some(Kind::Boolean(false)),
             },
         );
     }
@@ -396,7 +396,7 @@ async fn enabling_inventory_does_not_require_settings_for_unrelated_document_wri
             data: HashMap::from([(
                 "text".into(),
                 Value {
-                    kind: Some(Kind::StringValue("Unrelated document".into())),
+                    kind: Some(Kind::Text("Unrelated document".into())),
                 },
             )]),
         },

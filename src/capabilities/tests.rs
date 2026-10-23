@@ -583,7 +583,7 @@ fn custom_rate_definitions_are_owned_by_migrations() {
 #[test]
 fn narrowing_row_options_preserves_physical_data_and_mutations() {
     use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
-    use prost_types::{Value, value::Kind};
+    use crate::catalog::shared::cell::Cell;
     use std::collections::HashMap;
 
     let mut names = ColumnNames::default();
@@ -591,9 +591,7 @@ fn narrowing_row_options_preserves_physical_data_and_mutations() {
     let mut data = PhysicalRow::from_public(
         HashMap::from([(
             "Renamed amount".into(),
-            Value {
-                kind: Some(Kind::NumberValue(12.0)),
-            },
+            Cell::Integer(12),
         )]),
         &names,
         &[],
@@ -623,7 +621,7 @@ fn narrowing_row_options_preserves_physical_data_and_mutations() {
         assert_eq!(narrowed.table.table_definition_id, 2);
         assert_eq!(narrowed.mutation, super::RowMutation::Update);
         assert!(!narrowed.data.contains_key("Renamed amount"));
-        narrowed.data.get_mut("column_7").unwrap().kind = Some(Kind::NumberValue(24.0));
+        *narrowed.data.get_mut("column_7").unwrap() = Cell::Integer(24);
     }
-    assert_eq!(input.data["column_7"].kind, Some(Kind::NumberValue(24.0)));
+    assert_eq!(input.data["column_7"], Cell::Integer(24));
 }

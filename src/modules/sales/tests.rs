@@ -2,7 +2,8 @@ use super::{SalesCapability, model, rules};
 use crate::capabilities::contracts::Capability;
 use common::field_type::{FieldType, SalesField};
 use common::proto::komp_ac::sales::{DocumentKind as Kind, SaleState as State};
-use prost_types::{Value, value};
+use crate::catalog::shared::cell::Cell;
+use common::proto::komp_ac::common::{CellValue as Value, cell_value as value};
 
 #[test]
 fn agreement_states_are_terminal_and_workflows_do_not_mix() {
@@ -46,22 +47,15 @@ fn display_labels_and_invalid_numeric_values_are_not_domain_states() {
 
 #[test]
 fn line_ids_preserve_integer_precision_and_reject_empty_links() {
-    let value = |kind| Value { kind: Some(kind) };
     assert_eq!(
-        rules::parent_id(&value(value::Kind::StringValue("9007199254740993".into()))).unwrap(),
+        rules::parent_id(&Cell::Link { id: 9_007_199_254_740_993, version: None }).unwrap(),
         9_007_199_254_740_993
     );
-    for number in [
-        0.0,
-        -1.0,
-        1.5,
-        f64::NAN,
-        f64::INFINITY,
-        9_007_199_254_740_992.0,
-    ] {
-        assert!(rules::parent_id(&value(value::Kind::NumberValue(number))).is_err());
+    for id in [0, -1] {
+        assert!(rules::parent_id(&Cell::Integer(id)).is_err());
     }
-    assert!(rules::parent_id(&value(value::Kind::NullValue(0))).is_err());
+    assert!(rules::parent_id(&Cell::Text("1".into())).is_err());
+    assert!(rules::parent_id(&Cell::Empty).is_err());
 }
 
 #[test]
@@ -194,8 +188,10 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         .await
         .unwrap();
     let text = |value: &str| Value {
-        kind: Some(value::Kind::StringValue(value.into())),
+        kind: Some(value::Kind::Text(value.into())),
     };
+    let integer = |value| Cell::Integer(value).to_proto();
+    let money = |value| Cell::parse(value, &FieldType::Money, Some("EUR"), "Amount").unwrap().to_proto();
     let (sender, _receiver) = tokio::sync::mpsc::channel(64);
     let post = |table: &str, data: HashMap<String, Value>| PostTableDataRequest {
         profile_name: "sales_rules".into(),
@@ -206,11 +202,11 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     let binding_row = |total: i64| {
         HashMap::from([
             ("Name".to_string(), text("Offers")),
-            ("Document table".into(), text(&document.to_string())),
+            ("Document table".into(), integer(*document)),
             ("Workflow".into(), text("quote")),
-            ("State column".into(), text(&state.to_string())),
-            ("Customer column".into(), text(&customer_column.to_string())),
-            ("Total column".into(), text(&total.to_string())),
+            ("State column".into(), integer(*state)),
+            ("Customer column".into(), integer(*customer_column)),
+            ("Total column".into(), integer(total)),
         ])
     };
     assert!(
@@ -249,9 +245,9 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
             HashMap::from([
                 (
                     "Sales workflow".to_string(),
-                    text(&binding.inserted_id.to_string()),
+                    integer(binding.inserted_id),
                 ),
-                ("Document link".into(), text(&parent.to_string())),
+                ("Document link".into(), integer(*parent)),
             ]),
         ),
         &sender,
@@ -351,11 +347,11 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     )
     .await
     .unwrap();
-    let mut invalid_inserts = vec![HashMap::from([("Amount".into(), text("100"))])];
+    let mut invalid_inserts = vec![HashMap::from([("Amount".into(), money("100"))])];
     if calculated {
         invalid_inserts.push(HashMap::from([
-            ("Buyer".into(), text(&customer.inserted_id.to_string())),
-            ("Amount".into(), text("101")),
+            ("Buyer".into(), integer(customer.inserted_id)),
+            ("Amount".into(), money("101")),
         ]));
     }
     for data in invalid_inserts {
@@ -380,10 +376,10 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
             table_name: "quotes".into(),
             data: HashMap::from([
                 ("Price agreed".into(), text("100")),
-                ("Buyer".into(), text(&customer.inserted_id.to_string())),
+                ("Buyer".into(), integer(customer.inserted_id)),
                 (
                     "Amount".into(),
-                    text(if calculated { "100" } else { "101" }),
+                    money(if calculated { "100" } else { "101" }),
                 ),
             ]),
         },
@@ -394,11 +390,11 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     let mut invalid_updates = vec![HashMap::from([(
         "Buyer".into(),
         Value {
-            kind: Some(value::Kind::NullValue(0)),
+            kind: Some(value::Kind::Empty(common::proto::komp_ac::common::Empty {})),
         },
     )])];
     if calculated {
-        invalid_updates.push(HashMap::from([("Amount".into(), text("101"))]));
+        invalid_updates.push(HashMap::from([("Amount".into(), money("101"))]));
     }
     for data in invalid_updates {
         assert!(
@@ -423,7 +419,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
             profile_name: "sales_rules".into(),
             table_name: "items".into(),
             data: HashMap::from([
-                ("Document".into(), text(&inserted.inserted_id.to_string())),
+                ("Document".into(), integer(inserted.inserted_id)),
                 ("Description".into(), text("Agreed item")),
             ]),
         },

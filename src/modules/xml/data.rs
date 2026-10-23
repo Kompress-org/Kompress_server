@@ -4,7 +4,6 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 
 use common::proto::komp_ac::table_definition::ColumnDefinition;
-use prost_types::{Value, value::Kind};
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 use tokio::sync::mpsc;
 use tonic::Status;
@@ -12,6 +11,7 @@ use uuid::Uuid;
 
 use super::template::Template;
 use super::write::Record;
+use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
@@ -36,19 +36,26 @@ struct TableReader {
     columns: Vec<(String, TableColumnMapping)>,
 }
 
-impl TableReader {
-    async fn load(connection: &mut PgConnection, table_id: i64) -> Result<Self, Status> {
-        let stored: serde_json::Value =
-            sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = $1")
-                .bind(table_id)
-                .fetch_one(&mut *connection)
-                .await
-                .map_err(crate::error::internal)?;
-        let stored: Vec<ColumnDefinition> =
-            serde_json::from_value(stored).map_err(crate::error::internal)?;
-        let mappings = load_table_column_mappings(&mut *connection, table_id, &stored)
+async fn column_mappings(
+    connection: &mut PgConnection,
+    table_id: i64,
+) -> Result<Vec<TableColumnMapping>, Status> {
+    let stored: serde_json::Value =
+        sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = $1")
+            .bind(table_id)
+            .fetch_one(&mut *connection)
             .await
             .map_err(crate::error::internal)?;
+    let stored: Vec<ColumnDefinition> =
+        serde_json::from_value(stored).map_err(crate::error::internal)?;
+    load_table_column_mappings(&mut *connection, table_id, &stored)
+        .await
+        .map_err(crate::error::internal)
+}
+
+impl TableReader {
+    async fn load(connection: &mut PgConnection, table_id: i64) -> Result<Self, Status> {
+        let mappings = column_mappings(&mut *connection, table_id).await?;
         let source = crate::catalog::shared::table_source::load(&mut *connection, table_id).await?;
         let mut expressions = vec!["id".to_string()];
         let mut columns = Vec::with_capacity(mappings.len());
@@ -265,6 +272,8 @@ struct Inserter<'a> {
     template: &'a Template,
     cache: LinkDisplayCache,
     ids: BTreeMap<usize, Vec<i64>>,
+    /// Columns of each scope's table by physical name, loaded once.
+    columns: HashMap<i64, HashMap<String, TableColumnMapping>>,
 }
 
 impl Inserter<'_> {
@@ -275,17 +284,36 @@ impl Inserter<'_> {
         record: &Record,
         parent: Option<i64>,
     ) -> Result<i64, Status> {
-        let text = |value: String| Value {
-            kind: Some(Kind::StringValue(value)),
+        let scope_def = &self.template.scopes[scope];
+        let columns = match self.columns.entry(scope_def.table_id) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(
+                column_mappings(&mut **tx, scope_def.table_id)
+                    .await?
+                    .into_iter()
+                    .map(|mapping| (mapping.physical_name.clone(), mapping))
+                    .collect(),
+            ),
         };
+        // The file holds text; each value is read as its column's type.
         let mut data = record
             .values
             .iter()
-            .map(|(column, value)| (column.clone(), text(value.clone())))
-            .collect::<HashMap<_, _>>();
-        let scope_def = &self.template.scopes[scope];
+            .map(|(column, value)| {
+                let mapping = columns.get(column).ok_or_else(|| {
+                    crate::error::internal(format!("XML template column '{column}' is not in its table"))
+                })?;
+                let cell = Cell::parse(
+                    value,
+                    &mapping.field_type,
+                    mapping.currency.as_deref(),
+                    &mapping.display_name,
+                )?;
+                Ok((column.clone(), cell))
+            })
+            .collect::<Result<HashMap<_, _>, Status>>()?;
         if let (Some(link), Some(parent)) = (&scope_def.link, parent) {
-            data.insert(link.clone(), text(parent.to_string()));
+            data.insert(link.clone(), Cell::Link { id: parent, version: None });
         }
         let response = insert_row_in_transaction(
             self.db,
@@ -336,6 +364,7 @@ pub(crate) async fn insert_record(
         template,
         cache: LinkDisplayCache::new(),
         ids: BTreeMap::new(),
+        columns: HashMap::new(),
     };
     let record_id = inserter.insert(tx, 0, record, None).await?;
     Ok(Inserted {

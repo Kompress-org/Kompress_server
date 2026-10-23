@@ -24,7 +24,7 @@ use common::proto::komp_ac::{
     table_script::PostTableScriptRequest,
     tables_data::{PostTableDataRequest, PutTableDataRequest},
 };
-use prost_types::{Value, value::Kind};
+use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
 use reqwest::Method;
 use rust_decimal::Decimal;
 use serde_json::json;
@@ -238,7 +238,7 @@ async fn erp_edit(
         table,
         id,
         column,
-        Kind::StringValue(value.into()),
+        Kind::Text(value.into()),
     )
     .await;
 }
@@ -762,20 +762,20 @@ async fn exchange(pool: sqlx::PgPool) {
                 (
                     "Variant".to_string(),
                     Value {
-                        kind: Some(Kind::StringValue(variant_row.to_string())),
+                        kind: Some(Kind::Integer(variant_row)),
                     },
                 ),
                 (
                     "Quantity".to_string(),
                     Value {
-                        kind: Some(Kind::NumberValue(10.0)),
+                        kind: Some(Kind::Integer(10)),
                     },
                 ),
                 // The desktop app computes the script column; the server checks it.
                 (
                     "Posted".to_string(),
                     Value {
-                        kind: Some(Kind::NumberValue(10.0)),
+                        kind: Some(Kind::Integer(10)),
                     },
                 ),
             ]),
@@ -811,7 +811,7 @@ async fn exchange(pool: sqlx::PgPool) {
         "movements",
         receipt,
         "Quantity",
-        Kind::NumberValue(12.0),
+        Kind::Integer(12),
     )
     .await;
     assert_eq!(flush(&db, &indexer).await.unwrap().attention, 1);
@@ -997,19 +997,19 @@ async fn starter(pool: sqlx::PgPool) {
                 (
                     "shop_variant_id".to_string(),
                     Value {
-                        kind: Some(Kind::StringValue(variant_row.to_string())),
+                        kind: Some(Kind::Integer(variant_row)),
                     },
                 ),
                 (
                     "shop_delta".to_string(),
                     Value {
-                        kind: Some(Kind::NumberValue(4.0)),
+                        kind: Some(Kind::Integer(4)),
                     },
                 ),
                 (
                     "posted".to_string(),
                     Value {
-                        kind: Some(Kind::NumberValue(4.0)),
+                        kind: Some(Kind::Integer(4)),
                     },
                 ),
             ]),

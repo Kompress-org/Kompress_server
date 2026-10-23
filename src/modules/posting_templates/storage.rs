@@ -60,7 +60,8 @@ pub(super) async fn target_table(
         )
     })?;
     let columns = sqlx::query(
-        "SELECT column_meta.id, column_meta.physical_name, column_meta.display_name, link.linked_table_id
+        "SELECT column_meta.id, column_meta.physical_name, column_meta.display_name, link.linked_table_id,
+                column_meta.field_type, column_meta.currency
          FROM table_definition_columns column_meta
          LEFT JOIN table_definition_links link ON link.column_id = column_meta.id
          WHERE column_meta.table_definition_id = $1 ORDER BY column_meta.ordinal",
@@ -76,6 +77,9 @@ pub(super) async fn target_table(
             physical: row.try_get("physical_name").map_err(crate::error::internal)?,
             public_name: row.try_get("display_name").map_err(crate::error::internal)?,
             linked_table: row.try_get("linked_table_id").map_err(crate::error::internal)?,
+            field_type: crate::table_definition::models::read_field_type(row, "field_type")
+                .map_err(crate::error::internal)?,
+            currency: row.try_get("currency").map_err(crate::error::internal)?,
         })
     })
     .collect::<Result<Vec<_>, Status>>()?;

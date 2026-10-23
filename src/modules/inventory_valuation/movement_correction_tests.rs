@@ -69,8 +69,8 @@ async fn a_wrong_item_receipt_moves_between_pools_in_one_correction(pool: PgPool
             table_name: "items".into(),
             data: std::collections::HashMap::from([(
                 "name".into(),
-                prost_types::Value {
-                    kind: Some(prost_types::value::Kind::StringValue(
+                common::proto::komp_ac::common::CellValue {
+                    kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text(
                         "Correct stock item".into(),
                     )),
                 },

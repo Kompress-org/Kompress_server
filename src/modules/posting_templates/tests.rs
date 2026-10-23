@@ -18,6 +18,8 @@ fn column(id: i64, physical: &str, name: &str) -> TargetColumn {
         physical: physical.into(),
         public_name: name.into(),
         linked_table: None,
+        field_type: common::field_type::FieldType::Text,
+        currency: None,
     }
 }
 
@@ -43,6 +45,8 @@ fn target() -> TargetTable {
                 physical: "11".into(),
                 public_name: "Firma".into(),
                 linked_table: Some(9),
+                field_type: common::field_type::FieldType::Link("firmy".into()),
+                currency: None,
             },
         ],
     }

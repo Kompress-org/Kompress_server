@@ -617,7 +617,6 @@ pub(crate) mod database {
     };
     use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequest};
     use common::proto::komp_ac::xml as api;
-    use prost_types::{Value, value::Kind};
     use std::collections::HashMap;
     use tokio::sync::mpsc;
 
@@ -690,6 +689,10 @@ pub(crate) mod database {
     }
 
     pub(crate) async fn insert(db: &DatabaseContext, table: &str, values: &[(&str, &str)]) -> i64 {
+        let table_id = crate::catalog::shared::table_resolution::resolve_visible_table(db, PROFILE, table)
+            .await.unwrap().table_definition_id;
+        let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(db, table_id, &[])
+            .await.unwrap();
         let (indexer, _receiver) = mpsc::channel(64);
         crate::tables_data::post_table_data(
             db,
@@ -701,8 +704,9 @@ pub(crate) mod database {
                     .map(|(name, value)| {
                         (
                             name.to_string(),
-                            Value {
-                                kind: Some(Kind::StringValue(value.to_string())),
+                            {
+                                let column = columns.iter().find(|column| column.display_name == *name).unwrap();
+                                crate::catalog::shared::cell::Cell::parse(value, &column.field_type, column.currency.as_deref(), name).unwrap().to_proto()
                             },
                         )
                     })

@@ -11,7 +11,7 @@ use steel::parser::parser::Parser;
 use steel::parser::tokens::TokenType;
 use tonic::{Code, Status};
 
-use crate::column_types::money::{IsoMoney, money_from_decimal, parse_decimal_exact};
+use crate::column_types::money::IsoMoney;
 use crate::script_support::source_edit::{SourceEdit, apply_edits};
 use crate::steel::{ScriptValue, SteelContext};
 
@@ -82,26 +82,27 @@ impl AmountScript {
             Some(currency.to_string()),
         )
         .with_money_rounding(MoneyRounding::HalfUp);
-        let (values, effects) = crate::steel::execution::execute_script_with_reused_engine(
+        let (mut values, effects) = crate::steel::execution::execute_script_with_reused_engine(
             self.executable.clone(),
-            "STRINGS",
             context,
         )
         .await
         .map_err(|error| script_error(&error.to_string()))?
-        .into_strings_and_ledger_effects();
+        .into_values_and_ledger_effects();
         if !effects.is_empty() {
             return Err(crate::i18n::status(
                 Code::InvalidArgument,
                 "server-972100101be0",
             ));
         }
-        let amount = values
-            .last()
-            .ok_or_else(|| crate::i18n::status(Code::InvalidArgument, "server-ec65697ba18e"))?;
-        parse_decimal_exact(amount)
-            .and_then(|amount| money_from_decimal(amount, currency))
-            .map_err(|error| script_error(&error))
+        // The context's currency makes every result money in that currency.
+        match values.pop() {
+            Some(ScriptValue::Money(amount)) => Ok(amount),
+            Some(other) => Err(crate::error::internal(format!(
+                "Line amount script returned {other:?} instead of money"
+            ))),
+            None => Err(crate::i18n::status(Code::InvalidArgument, "server-ec65697ba18e")),
+        }
     }
 }
 

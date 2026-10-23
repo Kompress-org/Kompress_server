@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use common::field_type::FieldType;
 use common::proto::komp_ac::posting_templates as api;
 use tonic::{Code, Status};
 
@@ -108,6 +109,8 @@ pub(super) struct TargetColumn {
     pub physical: String,
     pub public_name: String,
     pub linked_table: Option<i64>,
+    pub field_type: FieldType,
+    pub currency: Option<String>,
 }
 
 /// The accounting table the template writes to, with the columns that its

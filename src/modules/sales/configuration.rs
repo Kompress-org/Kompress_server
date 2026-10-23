@@ -77,7 +77,7 @@ pub(super) async fn row(
         context
             .previous
             .and_then(|row| row.get(field))
-            .is_some_and(|previous| previous != current)
+            .is_some_and(|previous| previous.to_string() != current)
     };
     let workflow_changed = context.table.table_name == tables::BINDINGS
         && (context.mutation == RowMutation::Insert

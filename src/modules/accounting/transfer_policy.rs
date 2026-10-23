@@ -82,12 +82,10 @@ pub(crate) fn class(value: Option<&str>) -> Result<Option<StatementClass>, Statu
 }
 
 pub(crate) fn fill_defaults(
-    data: &mut crate::catalog::shared::row_data::PhysicalRow<prost_types::Value>,
+    data: &mut crate::catalog::shared::row_data::PhysicalRow<crate::catalog::shared::cell::Cell>,
 ) -> Result<(), Status> {
     data.entry("unrestricted_transfers".into())
-        .or_insert(prost_types::Value {
-            kind: Some(prost_types::value::Kind::BoolValue(false)),
-        });
+        .or_insert(crate::catalog::shared::cell::Cell::Boolean(false));
     Ok(())
 }
 

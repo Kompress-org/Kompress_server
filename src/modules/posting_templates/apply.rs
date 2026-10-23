@@ -2,15 +2,15 @@ use std::collections::HashMap;
 
 use common::proto::komp_ac::posting_templates as api;
 use prost::Message;
-use prost_types::{Value, value::Kind};
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 use tokio::sync::mpsc;
 use tonic::{Code, Status};
 use uuid::Uuid;
 
+use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
-use crate::column_types::money::{money_text, money_to_proto};
+use crate::column_types::money::money_to_proto;
 use crate::db::DatabaseContext;
 use crate::modules::accounting::posting::AccountSide;
 use crate::search::{BulkIndexCommandData, IndexCommand, notify_indexer};
@@ -321,10 +321,7 @@ fn physical_row(
     template: &Template,
     filled: &Filled,
     row: &super::evaluate::GeneratedRow,
-) -> PhysicalRow<Value> {
-    let text = |value: String| Value {
-        kind: Some(Kind::StringValue(value)),
-    };
+) -> PhysicalRow<Cell> {
     let target = &template.target;
     let amount_column = match row.line.side() {
         AccountSide::Debit => &target.debit_column,
@@ -333,18 +330,18 @@ fn physical_row(
     let mut data = HashMap::from([
         (
             target.document_column.clone(),
-            text(filled.document.clone()),
+            Cell::Text(filled.document.clone()),
         ),
-        (target.date_column.clone(), text(filled.date.to_string())),
+        (target.date_column.clone(), Cell::Temporal(filled.date.to_string())),
         // Accounting's value binding resolves the account path to its ledger account.
         (
             target.account_column.clone(),
-            text(row.line.account().as_external()),
+            Cell::Text(row.line.account().as_external()),
         ),
-        (amount_column.clone(), text(money_text(&row.line.money()))),
+        (amount_column.clone(), Cell::Money(row.line.money())),
     ]);
     for (column, value) in &row.values {
-        data.insert(column.physical.clone(), text(value.clone()));
+        data.insert(column.physical.clone(), value.clone());
     }
     PhysicalRow::from_storage(data)
 }
@@ -366,7 +363,7 @@ fn preview_proto(template: &Template, generated: &Generated) -> api::PostingTemp
                 values: row
                     .values
                     .iter()
-                    .map(|(column, value)| (column.public_name.clone(), value.clone()))
+                    .map(|(column, value)| (column.public_name.clone(), value.to_string()))
                     .collect(),
             })
             .collect(),

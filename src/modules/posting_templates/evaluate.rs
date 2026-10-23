@@ -6,6 +6,7 @@ use jiff::civil::Date;
 use rust_decimal::Decimal;
 use tonic::{Code, Status};
 
+use crate::catalog::shared::cell::Cell;
 use crate::column_types::money::{
     IsoMoney, format_decimal, money_from_decimal, money_text, parse_decimal_exact,
 };
@@ -173,8 +174,8 @@ fn missing(key: &InputKey) -> Status {
 pub(super) struct GeneratedRow {
     pub line_id: i64,
     pub line: PostingLine,
-    /// Columns other than the accounting binding, with their stored text.
-    pub values: Vec<(TargetColumn, String)>,
+    /// Columns other than the accounting binding, with their values.
+    pub values: Vec<(TargetColumn, Cell)>,
 }
 
 #[derive(Clone, Debug)]
@@ -264,7 +265,7 @@ pub(super) async fn generate(template: &Template, filled: &Filled) -> Result<Gen
         rows.push(GeneratedRow {
             line_id: line.id,
             line: posting_line,
-            values: row_values(template, filled, line.id),
+            values: row_values(template, filled, line.id)?,
         });
     }
 
@@ -317,16 +318,33 @@ pub(super) async fn check_scripts(template: &Template) -> Result<(), Status> {
     Ok(())
 }
 
-fn row_values(template: &Template, filled: &Filled, line_id: i64) -> Vec<(TargetColumn, String)> {
+/// Inputs and fixed values are written as text; each is read as the value its
+/// column holds.
+fn row_values(
+    template: &Template,
+    filled: &Filled,
+    line_id: i64,
+) -> Result<Vec<(TargetColumn, Cell)>, Status> {
     let inputs = template.inputs.iter().filter_map(|input| {
         let column = input.target_column.as_ref()?;
         let value = filled.inputs.get(&input.key)?;
-        Some((column.clone(), value.column_text()))
+        Some((column, value.column_text()))
     });
     let constants = template
         .values
         .iter()
         .filter(|value| value.line.is_none_or(|line| line == line_id))
-        .map(|value| (value.column.clone(), value.value.clone()));
-    inputs.chain(constants).collect()
+        .map(|value| (&value.column, value.value.clone()));
+    inputs
+        .chain(constants)
+        .map(|(column, text)| {
+            let value = Cell::parse(
+                &text,
+                &column.field_type,
+                column.currency.as_deref(),
+                &column.public_name,
+            )?;
+            Ok((column.clone(), value))
+        })
+        .collect()
 }

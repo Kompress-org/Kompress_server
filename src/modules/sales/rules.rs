@@ -1,13 +1,13 @@
 use super::{model, storage};
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
+use crate::catalog::shared::cell::Cell;
 use common::proto::komp_ac::sales::SaleState;
-use prost_types::{Value, value::Kind};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-fn text(value: &Value) -> Result<&str, Status> {
-    match value.kind.as_ref() {
-        Some(Kind::StringValue(value)) => Ok(value),
+fn text(value: &Cell) -> Result<&str, Status> {
+    match value {
+        Cell::Text(value) => Ok(value),
         _ => Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-ec4da3fcc6d9",
@@ -15,27 +15,10 @@ fn text(value: &Value) -> Result<&str, Status> {
     }
 }
 
-pub(super) fn parent_id(value: &Value) -> Result<i64, Status> {
-    match value.kind.as_ref() {
-        Some(Kind::StringValue(value)) => model::id(value),
-        Some(Kind::StructValue(value)) => value
-            .fields
-            .get("id")
-            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-56b7ecd80236"))
-            .and_then(parent_id),
-        Some(Kind::NumberValue(value))
-            if value.is_finite()
-                && value.fract() == 0.0
-                && *value > 0.0
-                && *value <= 9_007_199_254_740_991.0 =>
-        {
-            Ok(*value as i64)
-        }
-        _ => Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-6fdafa400b0c",
-        )),
-    }
+pub(super) fn parent_id(value: &Cell) -> Result<i64, Status> {
+    value.link_id().filter(|id| *id > 0).ok_or_else(|| {
+        crate::i18n::status(tonic::Code::InvalidArgument, "server-6fdafa400b0c")
+    })
 }
 
 pub(super) async fn guard(

@@ -4,8 +4,8 @@
 
 use super::{mapping, model::Manifest, storage, tables};
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
+use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
-use prost_types::{Value, value::Kind};
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
@@ -57,7 +57,7 @@ pub(super) async fn row<O>(
         let previous = context
             .previous
             .and_then(|row| row.get("binding_id"))
-            .and_then(|value| value.parse::<i64>().ok());
+            .and_then(Cell::link_id);
         if let Some(previous) = previous.filter(|previous| *previous != binding_id) {
             changed.push(previous);
         }
@@ -141,19 +141,16 @@ async fn before_change<O>(
     Ok(())
 }
 
-fn text_differs(changes: &PhysicalRow<Value>, column: &str, stored: &str) -> bool {
-    changes.get(column).is_some_and(|value| {
-        !matches!(&value.kind, Some(Kind::StringValue(value)) if value == stored)
-    })
+fn text_differs(changes: &PhysicalRow<Cell>, column: &str, stored: &str) -> bool {
+    changes
+        .get(column)
+        .is_some_and(|value| !matches!(value, Cell::Text(value) if value == stored))
 }
 
-fn id_differs(changes: &PhysicalRow<Value>, column: &str, stored: i64) -> bool {
-    changes.get(column).is_some_and(|value| {
-        crate::tables_data::operations::link_projections::proto_i64(value, column)
-            .ok()
-            .flatten()
-            != Some(stored)
-    })
+fn id_differs(changes: &PhysicalRow<Cell>, column: &str, stored: i64) -> bool {
+    changes
+        .get(column)
+        .is_some_and(|value| value.link_id() != Some(stored))
 }
 
 async fn field_binding(

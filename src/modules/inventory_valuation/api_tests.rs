@@ -1,7 +1,7 @@
 use common::proto::komp_ac::{
     inventory_valuation as wire, table_definition as td, tables_data as data,
 };
-use prost_types::{Value, value::Kind};
+use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
 use rust_decimal_macros::dec;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -83,7 +83,7 @@ pub(super) async fn setup(pool: &PgPool) -> (OperationContext<'static>, wire::Cr
             data: HashMap::from([(
                 "Label".into(),
                 Value {
-                    kind: Some(Kind::StringValue("Stock item".into())),
+                    kind: Some(Kind::Text("Stock item".into())),
                 },
             )]),
         },

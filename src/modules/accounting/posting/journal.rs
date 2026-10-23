@@ -1928,8 +1928,8 @@ mod tests {
                     table_name: "accounts".into(),
                     data: std::collections::HashMap::from([(
                         "code".into(),
-                        prost_types::Value {
-                            kind: Some(prost_types::value::Kind::StringValue(code.into())),
+                        common::proto::komp_ac::common::CellValue {
+                            kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text(code.into())),
                         },
                     )]),
                 },

@@ -13,6 +13,7 @@ use crate::capabilities::contracts::{
     ModuleContext, RowContext, RowInput, RowMutation, RowPhase,
 };
 use crate::catalog::module_tables::exposure::ExposedTable;
+use crate::catalog::shared::cell::Cell;
 use crate::column_types::registry::ColumnTypeSpec;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
@@ -86,21 +87,9 @@ impl Capability for SalesCapability {
             "SELECT c.physical_name FROM sales_bindings b JOIN table_definition_columns c ON c.id = b.state_column_id WHERE b.table_id = $1 AND NOT b.deleted")
             .bind(input.table.table_definition_id).fetch_optional(pool).await.map_err(crate::error::internal)?;
         if let Some(state) = state {
-            let empty = input
-                .data
-                .get(&state)
-                .is_none_or(|value| match value.kind.as_ref() {
-                    None | Some(prost_types::value::Kind::NullValue(_)) => true,
-                    Some(prost_types::value::Kind::StringValue(value)) => value.is_empty(),
-                    _ => false,
-                });
+            let empty = input.data.get(&state).is_none_or(Cell::is_empty);
             if empty {
-                input.data.insert(
-                    state,
-                    prost_types::Value {
-                        kind: Some(prost_types::value::Kind::StringValue("draft".into())),
-                    },
-                );
+                input.data.insert(state, Cell::Text("draft".into()));
             }
         }
         Ok(())

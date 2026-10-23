@@ -41,7 +41,9 @@ pub(super) async fn row<O>(
             .map_err(crate::error::internal)?;
         templates.insert(current);
         if let Some(previous) = context.previous.and_then(|row| row.get("template_id")) {
-            templates.insert(previous.parse::<i64>().map_err(crate::error::internal)?);
+            templates.insert(previous.link_id().ok_or_else(|| {
+                crate::error::internal("Posting template line has no template id")
+            })?);
         }
     }
     for template_id in templates {

@@ -1,5 +1,5 @@
+use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
-use prost_types::{Value, value::Kind};
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
@@ -128,7 +128,7 @@ pub(crate) async fn resolve_account_definition_input(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     table_definition_id: i64,
-    data: &mut crate::catalog::shared::row_data::PhysicalRow<Value>,
+    data: &mut crate::catalog::shared::row_data::PhysicalRow<Cell>,
 ) -> Result<Option<String>, Status> {
     let metadata = sqlx::query(
         r#"SELECT column_definition.physical_name, profile.accounting_currency
@@ -165,8 +165,15 @@ pub(crate) async fn resolve_account_definition_input(
             &[("v0", format!("{}", physical_name))],
         )
     })?;
-    let path = match &value.kind {
-        Some(Kind::StringValue(value)) => AccountPath::parse(value).map_err(|error| {
+    let not_text = |key| {
+        Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            key,
+            &[("v0", format!("{}", physical_name))],
+        ))
+    };
+    let path = match value {
+        Cell::Text(value) => AccountPath::parse(value).map_err(|error| {
             crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-8a49c5713ef9",
@@ -176,48 +183,12 @@ pub(crate) async fn resolve_account_definition_input(
                 ],
             )
         })?,
-        None => {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-e9aac734f96f",
-                &[("v0", format!("{}", physical_name))],
-            ));
+        Cell::Empty => return not_text("server-template-5368eaae9f47"),
+        Cell::Integer(_) | Cell::Decimal(_) | Cell::Money(_) => {
+            return not_text("server-template-2b5837fe08a5");
         }
-        Some(Kind::NullValue(_)) => {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-5368eaae9f47",
-                &[("v0", format!("{}", physical_name))],
-            ));
-        }
-        Some(Kind::NumberValue(_)) => {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-2b5837fe08a5",
-                &[("v0", format!("{}", physical_name))],
-            ));
-        }
-        Some(Kind::BoolValue(_)) => {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-2fc1ad2cc16c",
-                &[("v0", format!("{}", physical_name))],
-            ));
-        }
-        Some(Kind::StructValue(_)) => {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-32ebb6ae5058",
-                &[("v0", format!("{}", physical_name))],
-            ));
-        }
-        Some(Kind::ListValue(_)) => {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-b19be6e3079b",
-                &[("v0", format!("{}", physical_name))],
-            ));
-        }
+        Cell::Boolean(_) => return not_text("server-template-2fc1ad2cc16c"),
+        Cell::Temporal(_) | Cell::Link { .. } => return not_text("server-template-b19be6e3079b"),
     };
     let accounting =
         crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(
@@ -239,12 +210,7 @@ pub(crate) async fn resolve_account_definition_input(
     .await?;
     let account_id = super::ensure_account_path(tx, &accounting, &path, &currency).await?;
     let external_path = path.as_external();
-    data.insert(
-        physical_name,
-        Value {
-            kind: Some(Kind::StringValue(account_id.to_string())),
-        },
-    );
+    data.insert(physical_name, Cell::Integer(account_id));
     Ok(Some(external_path))
 }
 

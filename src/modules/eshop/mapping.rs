@@ -1,4 +1,3 @@
-use common::field_type::FieldType;
 use super::{
     model::{self, Binding, Conversion, FieldBinding, Fields, Resource},
     storage, tables,
@@ -7,12 +6,13 @@ use crate::catalog::shared::{
     column_mapping::{TableColumnMapping, load_table_column_mappings},
     table_source,
 };
-use crate::column_types::money::{IsoMoney, money, money_text};
+use crate::catalog::shared::cell::Cell;
+use crate::column_types::money::{IsoMoney, money};
 use crate::db::DatabaseContext;
 use common::proto::komp_ac::tables_data::{
     GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
 };
-use prost_types::{Value, value::Kind};
+use common::proto::komp_ac::common::CellValue;
 use sqlx::PgConnection;
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
@@ -118,7 +118,7 @@ impl Mapping {
                 .fields
                 .iter()
                 .find(|f| f.name == binding.field)
-                .unwrap();
+                .ok_or_else(|| crate::error::internal("Shop mapping field is missing"))?;
             let raw = row
                 .data
                 .get(&column.display_name)
@@ -133,9 +133,13 @@ impl Mapping {
                         _ => raw.clone(),
                     },
                     Conversion::Cents => to_cents(raw, self.currency)?,
-                    Conversion::RecordLink => sqlx::query_scalar::<_, String>("SELECT shop_key FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND row_id = $3")
-                        .bind(self.schema).bind(field.reference.as_ref().unwrap()).bind(model::number(raw)?).fetch_optional(db).await.map_err(crate::error::internal)?
-                        .ok_or_else(|| Status::failed_precondition(format!("Publish the linked {} record first", field.reference.as_ref().unwrap())))?,
+                    Conversion::RecordLink => {
+                        let reference = field.reference.as_ref()
+                            .ok_or_else(|| crate::error::internal("Shop link field has no reference"))?;
+                        sqlx::query_scalar::<_, String>("SELECT shop_key FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND row_id = $3")
+                        .bind(self.schema).bind(reference).bind(model::number(raw)?).fetch_optional(db).await.map_err(crate::error::internal)?
+                        .ok_or_else(|| Status::failed_precondition(format!("Publish the linked {} record first", reference)))?
+                    },
                 })
             };
             data.insert(binding.field.clone(), value);
@@ -177,7 +181,7 @@ impl Mapping {
         &self,
         db: &DatabaseContext,
         data: &Fields,
-    ) -> Result<HashMap<String, Value>, Status> {
+    ) -> Result<HashMap<String, CellValue>, Status> {
         let mut result = HashMap::new();
         for binding in &self.binding.fields {
             let Some(value) = data.get(&binding.field) else {
@@ -189,35 +193,30 @@ impl Mapping {
                 .fields
                 .iter()
                 .find(|f| f.name == binding.field)
-                .unwrap();
-            let kind = match value {
-                None => Kind::NullValue(0),
-                Some(value) => {
-                    let value = match binding.conversion {
-                        // Instant columns take a zone-free time read in the write's
-                        // time zone, which is UTC for shop data.
-                        Conversion::Direct if field.kind == model::FieldKind::Timestamp => value.parse::<jiff::Timestamp>()
-                            .map_err(|_| Status::data_loss("Invalid shop timestamp"))?.to_zoned(jiff::tz::TimeZone::UTC).datetime().to_string(),
-                        Conversion::Direct => value.clone(),
-                        Conversion::Cents => from_cents(value, self.currency)?,
-                        Conversion::RecordLink => sqlx::query_scalar::<_, i64>("SELECT row_id FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND shop_key = $3 AND row_id IS NOT NULL")
-                            .bind(self.schema).bind(field.reference.as_ref().unwrap()).bind(value).fetch_optional(db).await.map_err(crate::error::internal)?
-                            .ok_or_else(|| Status::failed_precondition(format!("Receive linked {} record {} first", field.reference.as_ref().unwrap(), value)))?.to_string(),
-                    };
-                    match column.field_type {
-                        FieldType::Boolean => Kind::BoolValue(
-                            value
-                                .parse()
-                                .map_err(|_| Status::invalid_argument("Invalid shop boolean"))?,
-                        ),
-                        FieldType::PhoneCallingCode | FieldType::Int => Kind::NumberValue(value.parse::<i32>().map_err(|_| {
-                            Status::out_of_range("Shop integer exceeds ERP column range")
-                        })? as f64),
-                        _ => Kind::StringValue(value),
-                    }
-                }
+                .ok_or_else(|| crate::error::internal("Shop mapping field is missing"))?;
+            let cell = match value {
+                None => Cell::Empty,
+                Some(value) => match binding.conversion {
+                    // Instant columns take a zone-free time read in the write's
+                    // time zone, which is UTC for shop data.
+                    Conversion::Direct if field.kind == model::FieldKind::Timestamp => Cell::Temporal(value.parse::<jiff::Timestamp>()
+                        .map_err(|_| Status::data_loss("Invalid shop timestamp"))?.to_zoned(jiff::tz::TimeZone::UTC).datetime().to_string()),
+                    // Other shop values are text, read as the column's type.
+                    Conversion::Direct => Cell::parse(value, &column.field_type, column.currency.as_deref(), &column.display_name)?,
+                    Conversion::Cents => Cell::Money(from_cents(value, self.currency)?),
+                    Conversion::RecordLink => {
+                        let reference = field.reference.as_ref()
+                            .ok_or_else(|| crate::error::internal("Shop link field has no reference"))?;
+                        Cell::Link {
+                            id: sqlx::query_scalar::<_, i64>("SELECT row_id FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND shop_key = $3 AND row_id IS NOT NULL")
+                                .bind(self.schema).bind(reference).bind(value).fetch_optional(db).await.map_err(crate::error::internal)?
+                                .ok_or_else(|| Status::failed_precondition(format!("Receive linked {} record {} first", reference, value)))?,
+                            version: None,
+                        }
+                    },
+                },
             };
-            result.insert(column.display_name.clone(), Value { kind: Some(kind) });
+            result.insert(column.display_name.clone(), cell.to_proto());
         }
         Ok(result)
     }
@@ -468,12 +467,11 @@ pub(super) async fn put_confirming(
 }
 
 /// A shop amount in the minor units of the shop currency.
-fn from_cents(value: &str, currency: &'static rusty_money::iso::Currency) -> Result<String, Status> {
+fn from_cents(value: &str, currency: &'static rusty_money::iso::Currency) -> Result<IsoMoney, Status> {
     let cents = value
         .parse::<i64>()
         .map_err(|_| Status::data_loss("Invalid shop money"))?;
-    let money = IsoMoney::try_from_minor(cents, currency).map_err(crate::error::money)?;
-    Ok(money_text(&money))
+    IsoMoney::try_from_minor(cents, currency).map_err(crate::error::money)
 }
 
 fn to_cents(value: &str, currency: &'static rusty_money::iso::Currency) -> Result<String, Status> {
@@ -509,8 +507,8 @@ mod tests {
         assert!(super::to_cents("1.001", eur).is_err());
         assert!(super::to_cents("-1", eur).is_err());
         assert_eq!(super::to_cents("1234", rusty_money::iso::JPY).unwrap(), "1234");
-        assert_eq!(super::from_cents("1234", eur).unwrap(), "12.34");
-        assert_eq!(super::from_cents("1234", rusty_money::iso::JPY).unwrap(), "1234");
+        assert_eq!(crate::column_types::money::money_text(&super::from_cents("1234", eur).unwrap()), "12.34");
+        assert_eq!(crate::column_types::money::money_text(&super::from_cents("1234", rusty_money::iso::JPY).unwrap()), "1234");
         assert!(super::from_cents("12.34", eur).is_err());
     }
 

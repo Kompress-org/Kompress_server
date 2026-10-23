@@ -2,6 +2,7 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
+use crate::catalog::shared::cell::Cell;
 
 use super::assignments::AssignmentSource;
 use super::binding::Binding;
@@ -58,7 +59,7 @@ pub(super) async fn row<O>(
                 .changes
                 .and_then(|row| row.get(&source.list.physical))
             {
-                if let Some(id) = crate::tables_data::operations::link_projections::proto_i64(
+                if let Some(id) = crate::tables_data::operations::link_projections::link_row_id(
                     value,
                     &source.list.alias,
                 )? {
@@ -156,7 +157,7 @@ pub(super) async fn row<O>(
             let previous = context
                 .previous
                 .and_then(|row| row.get("publication"))
-                .map(|value| Publication::parse(value))
+                .map(|value| Publication::parse(&value.to_string()))
                 .transpose()?;
             if should_publish(context.mutation, previous, publication) {
                 let actor = context.actor_id.ok_or_else(|| {
@@ -312,17 +313,10 @@ async fn before<O>(
     Ok(())
 }
 
-fn differs(previous: Option<&String>, value: &prost_types::Value) -> bool {
-    use prost_types::value::Kind;
-    match &value.kind {
-        None | Some(Kind::NullValue(_)) => previous.is_some_and(|value| !value.is_empty()),
-        Some(Kind::StringValue(value)) => previous != Some(value),
-        Some(Kind::BoolValue(value)) => {
-            previous.map(String::as_str) != Some(if *value { "true" } else { "false" })
-        }
-        Some(Kind::NumberValue(value)) => previous != Some(&value.to_string()),
-        _ => true,
-    }
+/// Pricing reads its stored rows as canonical text, which is how a value
+/// prints.
+fn differs(previous: Option<&String>, value: &Cell) -> bool {
+    previous.map(String::as_str).unwrap_or_default() != value.to_string()
 }
 
 fn record_id<O>(context: &RowContext<'_, O>) -> Result<i64, Status> {

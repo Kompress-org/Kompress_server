@@ -851,8 +851,8 @@ async fn account_currency_is_provisioned_only_when_both_modules_are_enabled(pool
             table_name: "accounts".into(),
             data: HashMap::from([(
                 "code".into(),
-                prost_types::Value {
-                    kind: Some(prost_types::value::Kind::StringValue("311".into())),
+                common::proto::komp_ac::common::CellValue {
+                    kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text("311".into())),
                 },
             )]),
         },
@@ -917,8 +917,8 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
         PostTableDataRequest, PutTableDataRequest,
     };
     use std::collections::HashMap;
-    let text = |value: &str| prost_types::Value {
-        kind: Some(prost_types::value::Kind::StringValue(value.into())),
+    let text = |value: &str| common::proto::komp_ac::common::CellValue {
+        kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text(value.into())),
     };
     setup(&pool).await;
     sqlx::query("INSERT INTO schemas (name, accounting_currency) VALUES ('books', 'EUR')")
@@ -999,7 +999,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
         PostTableDataRequest {
             profile_name: "books".into(),
             table_name: "links".into(),
-            data: HashMap::from([("entry".into(), text(&inserted.inserted_id.to_string()))]),
+            data: HashMap::from([("entry".into(), crate::catalog::shared::cell::Cell::Integer(inserted.inserted_id).to_proto())]),
         },
         &indexer,
     )

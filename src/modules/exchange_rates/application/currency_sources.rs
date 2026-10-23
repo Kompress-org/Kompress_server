@@ -6,12 +6,12 @@
 //! default cannot be removed while other sources for its currency remain.
 
 use common::field_type::{FieldType, ExchangeRatesField};
-use prost_types::{Value, value::Kind};
 use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 
 use crate::capabilities::contracts::{RowContext, RowInput, RowMutation, RowPhase};
 use crate::catalog::module_tables::exposure::ExposedTable;
+use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::column_types::registry::ColumnTypeSpec;
 
@@ -58,6 +58,7 @@ pub(super) fn storage_error(error: &sqlx::Error) -> Option<Status> {
             tonic::Code::AlreadyExists,
             "server-e07c5a19f4b2",
         )),
+        _ => None,
     }
 }
 
@@ -109,12 +110,9 @@ pub(super) async fn prepare_write<O>(
     // An insert that left the flag out is not the default when one exists.
     let omitted = matches!(input.mutation, RowMutation::Insert) && requested.is_none();
     if !has_default || omitted {
-        input.data.insert(
-            "is_default".to_string(),
-            Value {
-                kind: Some(Kind::BoolValue(!has_default)),
-            },
-        );
+        input
+            .data
+            .insert("is_default".to_string(), Cell::Boolean(!has_default));
     }
     Ok(())
 }
@@ -257,14 +255,16 @@ fn default_required(currency: &str) -> Status {
     )
 }
 
-fn text<'a>(row: &'a PhysicalRow<Value>, physical: &str) -> Option<&'a str> {
-    match row.get(physical)?.kind.as_ref()? {
-        Kind::StringValue(value) => Some(value),
+fn text<'a>(row: &'a PhysicalRow<Cell>, physical: &str) -> Option<&'a str> {
+    match row.get(physical)? {
+        Cell::Text(value) => Some(value),
+        _ => None,
     }
 }
 
-fn requested_default(row: &PhysicalRow<Value>) -> Option<bool> {
-    match row.get("is_default")?.kind.as_ref()? {
-        Kind::BoolValue(value) => Some(*value),
+fn requested_default(row: &PhysicalRow<Cell>) -> Option<bool> {
+    match row.get("is_default")? {
+        Cell::Boolean(value) => Some(*value),
+        _ => None,
     }
 }

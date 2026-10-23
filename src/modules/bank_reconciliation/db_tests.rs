@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use common::proto::komp_ac::bank_reconciliation::bank_reconciliation_server::BankReconciliation;
 use common::proto::komp_ac::{table_definition as td, tables_data as data};
 use prost::Message;
-use prost_types::{Value, value::Kind};
+use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
 use sqlx::PgPool;
 use tonic::Request;
 use uuid::Uuid;
@@ -15,7 +15,16 @@ const PROFILE: &str = "bank_first";
 
 fn text(value: &str) -> Value {
     Value {
-        kind: Some(Kind::StringValue(value.into())),
+        kind: Some(Kind::Text(value.into())),
+    }
+}
+
+fn invoice_value(name: &str, value: &str) -> Value {
+    use crate::catalog::shared::cell::Cell;
+    match name {
+        "amount" => Cell::parse(value, &common::field_type::FieldType::Money, Some("EUR"), name).unwrap().to_proto(),
+        "issued" => Cell::Temporal(value.into()).to_proto(),
+        _ => text(value),
     }
 }
 
@@ -209,7 +218,7 @@ impl Bank {
                 table_name: table.into(),
                 data: values
                     .iter()
-                    .map(|(name, value)| (name.to_string(), text(value)))
+                    .map(|(name, value)| (name.to_string(), invoice_value(name, value)))
                     .collect(),
             },
             &self.indexer,
@@ -248,7 +257,7 @@ impl Bank {
                 profile_name: PROFILE.into(),
                 table_name: "invoices".into(),
                 id: invoice,
-                data: HashMap::from([(name.into(), text(value))]),
+                data: HashMap::from([(name.into(), invoice_value(name, value))]),
                 expected_revision: self.revision(invoice).await,
             },
             &self.indexer,
@@ -388,7 +397,7 @@ async fn harmless_edits_keep_a_match_and_money_edits_or_deletes_are_refused(pool
             data: HashMap::from([(
                 "deleted".into(),
                 Value {
-                    kind: Some(Kind::BoolValue(true)),
+                    kind: Some(Kind::Boolean(true)),
                 },
             )]),
             expected_revision: bank.revision(invoice).await,
@@ -434,8 +443,8 @@ async fn an_edit_never_commits_over_a_confirmation_it_did_not_see(pool: PgPool) 
         .execute(&mut *edit)
         .await
         .unwrap();
-        let previous = PhysicalRow::from_storage(HashMap::from([(amount.clone(), "100".to_string())]));
-        let changes = PhysicalRow::from_storage(HashMap::from([(amount.clone(), text("150"))]));
+        let previous = PhysicalRow::from_storage(HashMap::from([(amount.clone(), crate::catalog::shared::cell::Cell::Money(common::iso_money::money_from_decimal(rust_decimal::Decimal::from(100), "EUR").unwrap()))]));
+        let changes = PhysicalRow::from_storage(HashMap::from([(amount.clone(), crate::catalog::shared::cell::Cell::Money(common::iso_money::money_from_decimal(rust_decimal::Decimal::from(150), "EUR").unwrap()))]));
         let context = RowContext {
             table: crate::capabilities::TableContext {
                 schema_id: bank.schema,

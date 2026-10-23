@@ -2,8 +2,8 @@ pub mod grpc;
 
 use crate::capabilities::contracts::{Capability, RowInput};
 use crate::catalog::module_tables::exposure::ExposedTable;
+use crate::catalog::shared::cell::Cell;
 use common::proto::komp_ac::companies::CompanyDirectory;
-use prost_types::value::Kind;
 use sqlx::PgPool;
 use tonic::Status;
 
@@ -119,11 +119,11 @@ impl Capability for CompaniesCapability {
                 continue;
             }
             if matches!(name.as_str(), "registration_number" | "address")
-                && matches!(&value.kind, None | Some(Kind::NullValue(_)))
+                && matches!(value, Cell::Empty)
             {
                 continue;
             }
-            let Some(Kind::StringValue(value)) = &value.kind else {
+            let Cell::Text(value) = value else {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
                     "server-123ecfbe63e4",

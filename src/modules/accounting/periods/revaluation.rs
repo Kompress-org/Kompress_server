@@ -6,13 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use common::proto::komp_ac::table_definition::MoneyRounding;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
-use prost_types::{Value, value::Kind};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
+use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::column_types::money::{
     IsoMoney, format_decimal, money_from_decimal, money_text,
@@ -120,7 +120,7 @@ pub(crate) async fn config_columns(
     .map_err(db)?;
     let mut columns = std::collections::HashMap::new();
     for row in rows {
-        let kind = crate::table_definition::models::read_field_type(&row, "field_type")?;
+        let kind = crate::table_definition::models::read_field_type(&row, "field_type").map_err(db)?;
         let physical: String = row.try_get("physical_name").map_err(db)?;
         if columns.insert(kind.clone(), physical).is_some() {
             return Err(crate::i18n::status_args(
@@ -136,18 +136,17 @@ pub(crate) async fn config_columns(
 pub(crate) async fn input_currency(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
-    data: &mut PhysicalRow<Value>,
+    data: &mut PhysicalRow<Cell>,
     fallback: &str,
 ) -> Result<String, Status> {
     let columns = config_columns(tx, table_id).await?;
     let currency = match columns
         .get(&FieldType::Accounting(AccountingField::AccountCurrency))
         .and_then(|column| data.get(column))
-        .and_then(|value| value.kind.as_ref())
     {
-        None | Some(Kind::NullValue(_)) => fallback.to_string(),
-        Some(Kind::StringValue(value)) if value.is_empty() => fallback.to_string(),
-        Some(Kind::StringValue(value)) => value.clone(),
+        None | Some(Cell::Empty) => fallback.to_string(),
+        Some(Cell::Text(value)) if value.is_empty() => fallback.to_string(),
+        Some(Cell::Text(value)) => value.clone(),
         _ => {
             return Err(crate::i18n::status(
                 tonic::Code::InvalidArgument,
@@ -157,12 +156,7 @@ pub(crate) async fn input_currency(
     };
     let currency = crate::column_types::money::normalize_currency_code(&currency)?;
     if let Some(column) = columns.get(&FieldType::Accounting(AccountingField::AccountCurrency)) {
-        data.insert(
-            column.clone(),
-            Value {
-                kind: Some(Kind::StringValue(currency.clone())),
-            },
-        );
+        data.insert(column.clone(), Cell::Text(currency.clone()));
     }
     Ok(currency)
 }
@@ -171,15 +165,12 @@ pub(crate) async fn guard_config_creation(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     table_id: i64,
-    data: &PhysicalRow<Value>,
+    data: &PhysicalRow<Cell>,
 ) -> Result<(), Status> {
     let columns = config_columns(tx, table_id).await?;
     let configured = columns.iter().any(|(kind, column)| {
         *kind != FieldType::Accounting(AccountingField::AccountCurrency)
-            && data
-                .get(column)
-                .and_then(|value| value.kind.as_ref())
-                .is_some_and(|value| matches!(value, Kind::StringValue(value) if !value.is_empty()))
+            && data.get(column).is_some_and(|value| !value.is_empty())
     });
     if configured {
         super::lifecycle::ensure_profile_unapproved(tx, schema_id, "reconfigured").await?;
@@ -290,38 +281,30 @@ pub(crate) async fn guard_rule_delete(
 pub(crate) async fn guard_config_edit(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
-    previous: &PhysicalRow<String>,
-    next: &PhysicalRow<Value>,
+    previous: &PhysicalRow<Cell>,
+    next: &PhysicalRow<Cell>,
 ) -> Result<(), Status> {
+    let changed = |column: &str| {
+        next.get(column)
+            .is_some_and(|value| !value.same_value(previous.get(column).unwrap_or(&Cell::Empty)))
+    };
     if let Some(schema_id) = rules_table_schema(tx, table_id).await? {
         guard_rules_mutation(tx, schema_id).await?;
-        let previous_account = previous
-            .get("account")
-            .map(String::as_str)
-            .unwrap_or_default();
-        if next
-            .get("account")
-            .is_some_and(|value| config_link(value).as_deref() != Some(previous_account))
-        {
+        if changed("account") {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
                 "server-c31213e87e4f",
             ));
         }
-        let old = previous
-            .get("adjustment_account")
-            .map(String::as_str)
-            .unwrap_or_default();
-        let changes_mapping = next
-            .get("adjustment_account")
-            .is_some_and(|value| config_link(value).as_deref() != Some(old))
+        let old = previous.get("adjustment_account").unwrap_or(&Cell::Empty);
+        let changes_mapping = changed("adjustment_account")
             || next
                 .get("mode")
                 .is_some_and(|value| config_text(Some(value)) != Some("automatic"));
         if !old.is_empty() && changes_mapping {
             let id = old
-                .parse::<i64>()
-                .map_err(|_| crate::error::internal("Invalid stored adjustment account link"))?;
+                .link_id()
+                .ok_or_else(|| crate::error::internal("Invalid stored adjustment account link"))?;
             let profile = sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE id = $1")
                 .bind(schema_id)
                 .fetch_one(&mut **tx)
@@ -338,12 +321,7 @@ pub(crate) async fn guard_config_edit(
         return Ok(());
     }
     let columns = config_columns(tx, table_id).await?;
-    let config_changed = columns.values().any(|column| {
-        next.get(column).is_some_and(|value| {
-            Some(previous.get(column).map(String::as_str).unwrap_or_default())
-                != config_text(Some(value))
-        })
-    });
+    let config_changed = columns.values().any(|column| changed(column));
     if !config_changed {
         return Ok(());
     }
@@ -371,7 +349,7 @@ pub(crate) async fn guard_config_edit(
         ));
     }
     if let Some(column) = columns.get(&FieldType::Accounting(AccountingField::RevaluationAdjustment)) {
-        let old = previous.get(column).map(String::as_str).unwrap_or_default();
+        let old = config_text(previous.get(column)).unwrap_or_default();
         let new = next
             .get(column)
             .map(|value| config_text(Some(value)).unwrap_or_default())
@@ -457,21 +435,10 @@ async fn ensure_adjustment_empty(
     Ok(())
 }
 
-fn config_link(value: &Value) -> Option<String> {
-    match value.kind.as_ref() {
-        None | Some(Kind::NullValue(_)) => Some(String::new()),
-        Some(Kind::StringValue(value)) => Some(value.clone()),
-        Some(Kind::NumberValue(value)) if value.is_finite() && value.fract() == 0.0 => {
-            Some(format!("{value:.0}"))
-        }
-        _ => None,
-    }
-}
-
-fn config_text(value: Option<&Value>) -> Option<&str> {
-    match value.and_then(|value| value.kind.as_ref()) {
-        None | Some(Kind::NullValue(_)) => Some(""),
-        Some(Kind::StringValue(value)) => Some(value),
+fn config_text(value: Option<&Cell>) -> Option<&str> {
+    match value {
+        None | Some(Cell::Empty) => Some(""),
+        Some(Cell::Text(value)) => Some(value),
         _ => None,
     }
 }
@@ -1360,37 +1327,6 @@ mod tests {
         }
         assert!(validate_mode("not_applicable", "  ").is_err());
         assert!(validate_mode("not_applicable", "Accountant's documented classification").is_ok());
-    }
-
-    #[test]
-    fn account_links_compare_both_api_integer_encodings() {
-        assert_eq!(
-            config_link(&Value {
-                kind: Some(Kind::StringValue("123".into()))
-            })
-            .as_deref(),
-            Some("123")
-        );
-        assert_eq!(
-            config_link(&Value {
-                kind: Some(Kind::NumberValue(123.0))
-            })
-            .as_deref(),
-            Some("123")
-        );
-        assert_eq!(
-            config_link(&Value {
-                kind: Some(Kind::NullValue(0))
-            })
-            .as_deref(),
-            Some("")
-        );
-        assert!(
-            config_link(&Value {
-                kind: Some(Kind::NumberValue(1.5))
-            })
-            .is_none()
-        );
     }
 
     #[test]

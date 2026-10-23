@@ -1,10 +1,9 @@
+use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
-use prost_types::{Value, value::Kind};
 use rust_decimal::Decimal;
 use tonic::Status;
 
 use super::CurrencyCode;
-use crate::column_types::money::parse_decimal_exact;
 
 pub const ACTIVE_RATE_INDEX: &str = "custom_exchange_rates_active_quote";
 
@@ -15,82 +14,92 @@ pub(crate) fn duplicate_custom_rate_status(error: &sqlx::Error) -> Option<Status
 }
 
 pub(crate) fn validate_custom_rate_post_input(
-    data: &PhysicalRow<Value>,
+    data: &PhysicalRow<Cell>,
     names: &ColumnNames,
 ) -> Result<(), Status> {
-    validate_date(required_string(data, names, "rate_date")?)?;
+    validate_date(required(data, names, "rate_date")?)?;
     validate_currency(
-        required_string(data, names, "accounting_currency")?,
+        required(data, names, "accounting_currency")?,
+        names,
         "accounting_currency",
     )?;
     validate_units(
-        required_string(data, names, "accounting_units")?,
+        required(data, names, "accounting_units")?,
+        names,
         "accounting_units",
     )?;
     validate_currency(
-        required_string(data, names, "foreign_currency")?,
+        required(data, names, "foreign_currency")?,
+        names,
         "foreign_currency",
     )?;
     validate_units(
-        required_string(data, names, "foreign_units")?,
+        required(data, names, "foreign_units")?,
+        names,
         "foreign_units",
     )
 }
 
 pub(crate) fn validate_custom_rate_put_input(
-    data: &PhysicalRow<Value>,
+    data: &PhysicalRow<Cell>,
     names: &ColumnNames,
 ) -> Result<(), Status> {
     for (field, validator) in [
         (
             "accounting_currency",
-            validate_currency as fn(&str, &str) -> Result<(), Status>,
+            validate_currency as fn(&Cell, &ColumnNames, &str) -> Result<(), Status>,
         ),
         ("foreign_currency", validate_currency),
+        ("accounting_units", validate_units),
+        ("foreign_units", validate_units),
     ] {
         if data.contains_key(field) {
-            validator(required_string(data, names, field)?, field)?;
-        }
-    }
-    for field in ["accounting_units", "foreign_units"] {
-        if data.contains_key(field) {
-            validate_units(required_string(data, names, field)?, field)?;
+            validator(required(data, names, field)?, names, field)?;
         }
     }
     if data.contains_key("rate_date") {
-        validate_date(required_string(data, names, "rate_date")?)?;
+        validate_date(required(data, names, "rate_date")?)?;
     }
     Ok(())
 }
 
-fn required_string<'a>(
-    data: &'a PhysicalRow<Value>,
+fn required<'a>(
+    data: &'a PhysicalRow<Cell>,
     names: &ColumnNames,
     field: &str,
-) -> Result<&'a str, Status> {
-    let label = names.alias(field)?;
-    match data.get(field).and_then(|value| value.kind.as_ref()) {
-        Some(Kind::StringValue(value)) if !value.is_empty() => Ok(value),
-        Some(Kind::StringValue(_)) | Some(Kind::NullValue(_)) | None => {
-            Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-63eac22b0b25",
-                &[("v0", format!("{}", label))],
-            ))
-        }
+) -> Result<&'a Cell, Status> {
+    match data.get(field) {
+        Some(value) if !value.is_empty() => Ok(value),
         _ => Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
-            "server-template-ab5c49885795",
-            &[("v0", format!("{}", label))],
+            "server-template-63eac22b0b25",
+            &[("v0", names.alias(field)?.to_string())],
         )),
     }
 }
-fn validate_date(value: &str) -> Result<(), Status> {
+fn wrong_kind(names: &ColumnNames, field: &str) -> Status {
+    match names.alias(field) {
+        Ok(label) => crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-ab5c49885795",
+            &[("v0", label.to_string())],
+        ),
+        Err(status) => status,
+    }
+}
+fn validate_date(value: &Cell) -> Result<(), Status> {
+    let invalid = || crate::i18n::status(tonic::Code::InvalidArgument, "server-9d0407511b22");
+    let Cell::Temporal(value) = value else {
+        return Err(invalid());
+    };
     crate::column_types::temporal::parse_civil_date(value, "Date")
         .map(|_| ())
-        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-9d0407511b22"))
+        .map_err(|_| invalid())
 }
-fn validate_currency(value: &str, field: &str) -> Result<(), Status> {
+fn validate_currency(value: &Cell, names: &ColumnNames, field: &str) -> Result<(), Status> {
+    let Cell::Text(value) = value else {
+        return Err(wrong_kind(names, field));
+    };
     CurrencyCode::from_user_input(value)
         .map(|_| ())
         .map_err(|_| {
@@ -101,15 +110,11 @@ fn validate_currency(value: &str, field: &str) -> Result<(), Status> {
             )
         })
 }
-fn validate_units(value: &str, field: &str) -> Result<(), Status> {
-    let units = parse_decimal_exact(value).map_err(|_| {
-        crate::i18n::status_args(
-            tonic::Code::InvalidArgument,
-            "server-template-2480a4b947c9",
-            &[("v0", format!("{}", field))],
-        )
-    })?;
-    if units <= Decimal::ZERO {
+fn validate_units(value: &Cell, names: &ColumnNames, field: &str) -> Result<(), Status> {
+    let Cell::Decimal(units) = value else {
+        return Err(wrong_kind(names, field));
+    };
+    if *units <= Decimal::ZERO {
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-d36a558f04da",
@@ -138,17 +143,19 @@ mod tests {
         names
     }
 
-    fn row(names: &ColumnNames, values: &[(&str, &str)]) -> PhysicalRow<Value> {
+    fn row(names: &ColumnNames, values: &[(&str, &str)]) -> PhysicalRow<Cell> {
         PhysicalRow::from_public(
             values
                 .iter()
                 .map(|(key, value)| {
-                    (
-                        key.to_string(),
-                        Value {
-                            kind: Some(Kind::StringValue(value.to_string())),
-                        },
-                    )
+                    let cell = match names.physical(key).unwrap() {
+                        "rate_date" => Cell::Temporal(value.to_string()),
+                        "accounting_units" | "foreign_units" => {
+                            Cell::Decimal(value.parse().unwrap())
+                        }
+                        _ => Cell::Text(value.to_string()),
+                    };
+                    (key.to_string(), cell)
                 })
                 .collect(),
             names,
@@ -206,15 +213,8 @@ mod tests {
         for values in [vec![("unknown", "1")], vec![("7", "1"), (" 7 ", "2")]] {
             let public = values
                 .into_iter()
-                .map(|(key, value)| {
-                    (
-                        key.into(),
-                        Value {
-                            kind: Some(Kind::StringValue(value.into())),
-                        },
-                    )
-                })
-                .collect();
+                .map(|(key, value)| (key.into(), Cell::Text(value.into())))
+                .collect::<HashMap<String, Cell>>();
             assert!(PhysicalRow::from_public(public, &names, &[]).is_err());
         }
     }

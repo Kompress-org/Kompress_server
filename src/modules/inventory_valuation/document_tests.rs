@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use common::proto::komp_ac::{
     inventory_valuation as wire, table_definition as td, tables_data as data,
 };
-use prost_types::{Value, value::Kind};
+use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
 use sqlx::PgPool;
 use tonic::Status;
 use uuid::Uuid;
@@ -12,13 +12,29 @@ use super::configuration_tests::save;
 
 fn text(value: impl ToString) -> Value {
     Value {
-        kind: Some(Kind::StringValue(value.to_string())),
+        kind: Some(Kind::Text(value.to_string())),
     }
+}
+
+fn integer(value: i64) -> Value {
+    Value { kind: Some(Kind::Integer(value)) }
+}
+
+fn decimal(value: &str) -> Value {
+    Value { kind: Some(Kind::Decimal(value.into())) }
+}
+
+fn money(value: &str) -> Value {
+    crate::catalog::shared::cell::Cell::parse(value, &common::field_type::FieldType::Money, Some("EUR"), "accepted_cost").unwrap().to_proto()
+}
+
+fn temporal(value: &str) -> Value {
+    Value { kind: Some(Kind::Temporal(value.into())) }
 }
 
 fn flag(value: bool) -> Value {
     Value {
-        kind: Some(Kind::BoolValue(value)),
+        kind: Some(Kind::Boolean(value)),
     }
 }
 
@@ -165,7 +181,7 @@ async fn opening_documents_value_existing_erp_stock_without_writing_quantities(p
         actor.actor_id,
         "opening_stock",
         source,
-        HashMap::from([("accepted_cost".into(), text("200"))]),
+        HashMap::from([("accepted_cost".into(), money("200"))]),
     )
     .await
     .unwrap();
@@ -191,7 +207,7 @@ async fn opening_documents_value_existing_erp_stock_without_writing_quantities(p
         actor.actor_id,
         "opening_stock_headers",
         opening,
-        HashMap::from([("business_date".into(), text("2026-01-02"))]),
+        HashMap::from([("business_date".into(), temporal("2026-01-02"))]),
     )
     .await
     .unwrap();
@@ -261,7 +277,7 @@ async fn opening_documents_value_existing_erp_stock_without_writing_quantities(p
         actor.actor_id,
         "opening_stock_headers",
         opening,
-        HashMap::from([("business_date".into(), text("2025-12-15"))]),
+        HashMap::from([("business_date".into(), temporal("2025-12-15"))]),
     )
     .await
     .unwrap();
@@ -376,8 +392,8 @@ async fn erp_saves_survive_invalid_inventory_and_refresh_retains_warnings(pool: 
             "receipts",
             source,
             HashMap::from([
-                ("quantity".into(), text("10")),
-                ("accepted_cost".into(), text("50"))
+                ("quantity".into(), decimal("10")),
+                ("accepted_cost".into(), money("50"))
             ])
         )
         .await
@@ -429,8 +445,8 @@ async fn erp_saves_survive_invalid_inventory_and_refresh_retains_warnings(pool: 
         "receipts",
         source,
         HashMap::from([
-            ("quantity".into(), text("100")),
-            ("accepted_cost".into(), text("500")),
+            ("quantity".into(), decimal("100")),
+            ("accepted_cost".into(), money("500")),
         ]),
     )
     .await
@@ -663,16 +679,16 @@ async fn setup_binding_with_ledgers(
     let source = table(pool, name, columns).await;
     let mut fields = HashMap::from([
         ("name".into(), text(name)),
-        ("source_table_id".into(), text(source)),
-        ("header_table_id".into(), text(header)),
+        ("source_table_id".into(), integer(source)),
+        ("header_table_id".into(), integer(header)),
         ("effect".into(), text(effect)),
         ("posting_trigger".into(), text("boolean_transition")),
         ("amount_semantics".into(), text("line_total")),
         ("ownership".into(), text("profile_owned")),
         ("base_unit".into(), text("kg")),
         ("input_unit".into(), text("kg")),
-        ("unit_numerator".into(), text("1")),
-        ("unit_denominator".into(), text("1")),
+        ("unit_numerator".into(), decimal("1")),
+        ("unit_denominator".into(), decimal("1")),
         ("enabled".into(), flag(true)),
     ]);
     for (role, table, column) in [
@@ -683,24 +699,24 @@ async fn setup_binding_with_ledgers(
         ("date_column_id", header, "business_date"),
         ("posting_column_id", header, "posted"),
     ] {
-        fields.insert(role.into(), text(mapping(pool, table, column).await));
+        fields.insert(role.into(), integer(mapping(pool, table, column).await));
     }
     if located && effect != "arrival" {
         fields.insert(
             "location_column_id".into(),
-            text(mapping(pool, source, "stock_location").await),
+            integer(mapping(pool, source, "stock_location").await),
         );
     }
     if located && matches!(effect, "transfer" | "dispatch") {
         fields.insert(
             "destination_column_id".into(),
-            text(mapping(pool, source, "destination").await),
+            integer(mapping(pool, source, "destination").await),
         );
     }
     if effect == "arrival" {
         fields.insert(
             "original_column_id".into(),
-            text(mapping(pool, source, "original").await),
+            integer(mapping(pool, source, "original").await),
         );
     }
     let saved = save(
@@ -732,7 +748,7 @@ async fn header(pool: &PgPool, actor: Uuid, name: &str, day: &str) -> i64 {
             profile_name: "inventory_first".into(),
             table_name: format!("{name}_headers"),
             data: HashMap::from([
-                ("business_date".into(), text(day)),
+                ("business_date".into(), temporal(day)),
                 ("posted".into(), flag(false)),
                 ("note".into(), text("draft")),
             ]),
@@ -753,13 +769,13 @@ async fn line(
     cost: &str,
 ) -> Result<i64, Status> {
     let mut fields = HashMap::from([
-        ("document".into(), text(document)),
-        ("item".into(), text(item)),
-        ("quantity".into(), text(quantity)),
+        ("document".into(), integer(document)),
+        ("item".into(), integer(item.parse().unwrap())),
+        ("quantity".into(), decimal(quantity)),
         ("note".into(), text("line")),
     ]);
     if !cost.is_empty() {
-        fields.insert("accepted_cost".into(), text(cost));
+        fields.insert("accepted_cost".into(), money(cost));
     }
     let request = data::PostTableDataRequest {
         profile_name: "inventory_first".into(),
