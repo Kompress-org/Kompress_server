@@ -1,0 +1,359 @@
+//! One row value as the server handles it: typed from the request, through
+//! modules, validations and scripts, to the database parameter.
+
+use std::collections::HashMap;
+use std::fmt;
+
+use common::field_type::FieldType;
+use common::iso_money::IsoMoney;
+use common::proto::komp_ac::common::{CellKind, CellValue, Empty, LinkValue, cell_value::Kind};
+use common::steel::ScriptValue;
+use rust_decimal::Decimal;
+use sqlx::postgres::PgRow;
+use sqlx::{Column, Row, TypeInfo};
+use tonic::Status;
+
+use crate::column_types::temporal::{InstantText, TemporalType, read_temporal_text};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cell {
+    Empty,
+    Text(String),
+    Boolean(bool),
+    Integer(i64),
+    Decimal(Decimal),
+    /// Always in its column's currency once the request is checked.
+    Money(IsoMoney),
+    /// Jiff's standard text. It is parsed for its column only when bound,
+    /// because an instant is read in the writer's time zone.
+    Temporal(String),
+    Link { id: i64, version: Option<i64> },
+}
+
+impl Cell {
+    /// Reads one request value. `column` names it in errors. Only the value
+    /// itself is checked here; whether it fits its column is checked when it
+    /// is bound.
+    pub fn from_request(value: CellValue, column: &str) -> Result<Self, Status> {
+        let error = |key, detail: Option<String>| {
+            let mut args = vec![("v0", column.to_string())];
+            args.extend(detail.map(|detail| ("v1", detail)));
+            crate::i18n::status_args(tonic::Code::InvalidArgument, key, &args)
+        };
+        Ok(match value.kind {
+            None => return Err(error("server-cell-kind-missing", None)),
+            Some(Kind::Empty(_)) => Self::Empty,
+            Some(Kind::Text(text)) => Self::Text(text),
+            Some(Kind::Boolean(value)) => Self::Boolean(value),
+            Some(Kind::Integer(value)) => Self::Integer(value),
+            Some(Kind::Decimal(text)) => Self::Decimal(
+                common::decimal::parse_decimal_exact(&text)
+                    .map_err(|_| error("server-template-3e28119d088b", Some(text)))?,
+            ),
+            Some(Kind::Money(money)) => Self::Money(
+                common::iso_money::money_from_proto(&money)
+                    .map_err(|detail| error("server-cell-invalid-money", Some(detail)))?,
+            ),
+            Some(Kind::Temporal(text)) => Self::Temporal(text),
+            Some(Kind::Link(link)) => {
+                if link.id <= 0 || link.version.is_some_and(|version| version <= 0) {
+                    return Err(error("server-cell-invalid-link", None));
+                }
+                Self::Link {
+                    id: link.id,
+                    version: link.version,
+                }
+            }
+        })
+    }
+
+    /// Reads text written for a column, such as a template's fixed value, as
+    /// the value its column holds. `column` names it in errors.
+    pub fn parse(
+        raw: &str,
+        field_type: &FieldType,
+        currency: Option<&str>,
+        column: &str,
+    ) -> Result<Self, Status> {
+        let kind = cell_kind(field_type).ok_or_else(|| {
+            crate::error::internal(format!("Column '{column}' has no storage"))
+        })?;
+        let value = common::cell_input::convert_input_value(
+            raw,
+            kind,
+            field_type,
+            currency.unwrap_or_default(),
+        )
+        .map_err(|detail| {
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-cell-invalid-text",
+                &[("v0", column.to_string()), ("v1", detail)],
+            )
+        })?;
+        Self::from_request(value, column)
+    }
+
+    pub fn to_proto(&self) -> CellValue {
+        let kind = match self {
+            Self::Empty => Kind::Empty(Empty {}),
+            Self::Text(text) => Kind::Text(text.clone()),
+            Self::Boolean(value) => Kind::Boolean(*value),
+            Self::Integer(value) => Kind::Integer(*value),
+            Self::Decimal(value) => Kind::Decimal(common::decimal::format_decimal(value)),
+            Self::Money(money) => Kind::Money(common::iso_money::money_to_proto(money)),
+            Self::Temporal(text) => Kind::Temporal(text.clone()),
+            Self::Link { id, version } => Kind::Link(LinkValue {
+                id: *id,
+                version: *version,
+            }),
+        };
+        CellValue { kind: Some(kind) }
+    }
+
+    /// No value: empty, or empty text.
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Empty => true,
+            Self::Text(text) => text.is_empty(),
+            _ => false,
+        }
+    }
+
+    /// Whether two values of one column are the same value: empty text is no
+    /// value, a link is its row id, and numbers compare as numbers, so `12.50`
+    /// is `12.5`.
+    pub fn same_value(&self, other: &Self) -> bool {
+        match (self, other) {
+            _ if self.is_empty() || other.is_empty() => self.is_empty() && other.is_empty(),
+            (Self::Integer(_) | Self::Link { .. }, Self::Integer(_) | Self::Link { .. }) => {
+                self.link_id() == other.link_id()
+            }
+            _ => self == other,
+        }
+    }
+
+    /// The row id a link column holds.
+    pub fn link_id(&self) -> Option<i64> {
+        match self {
+            Self::Link { id, .. } | Self::Integer(id) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// What a script reads for this value. Numbers in number columns are
+    /// decimals; every other value that is not a boolean or money, such as a
+    /// date, a link or a module reference, is text, as it always was.
+    pub fn script_value(&self, field_type: Option<&FieldType>) -> ScriptValue {
+        match self {
+            _ if self.is_empty() => ScriptValue::Empty,
+            Self::Boolean(value) => ScriptValue::Boolean(*value),
+            Self::Decimal(value) => ScriptValue::Decimal(*value),
+            Self::Money(money) => ScriptValue::Money(*money),
+            Self::Integer(value) if field_type.is_some_and(FieldType::is_numeric) => {
+                ScriptValue::Decimal(Decimal::from(*value))
+            }
+            other => ScriptValue::Text(other.to_string()),
+        }
+    }
+
+    /// Reads a stored column as the value its storage holds. Null is `Empty`.
+    /// A text column must be selected with [`read_cast`].
+    pub fn read(
+        row: &PgRow,
+        column: &str,
+        field_type: &FieldType,
+        currency: Option<&str>,
+    ) -> Result<Self, Status> {
+        let read_error = |error| {
+            crate::error::internal(format!("Failed to read column '{column}': {error}"))
+        };
+        if field_type.is_temporal() {
+            let text = read_temporal_text(
+                row,
+                column,
+                TemporalType::try_from(field_type)?,
+                InstantText::Canonical,
+            )?;
+            return Ok(if text.is_empty() {
+                Self::Empty
+            } else {
+                Self::Temporal(text)
+            });
+        }
+        if field_type.is_money() {
+            let currency = currency.ok_or_else(|| {
+                crate::error::internal(format!("MONEY column '{column}' is missing its currency"))
+            })?;
+            return Ok(
+                crate::column_types::stored_money::read_optional_money(row, column, currency)?
+                    .map_or(Self::Empty, Self::Money),
+            );
+        }
+        let sql_type = crate::table_definition::models::field_type_sql(field_type)
+            .ok_or_else(|| crate::error::internal(format!("Column '{column}' has no storage")))?;
+        let value = match sql_type.as_str() {
+            "BOOLEAN" => row
+                .try_get::<Option<bool>, _>(column)
+                .map(|value| value.map(Self::Boolean)),
+            // A module may store a small integer.
+            "INTEGER" if row.try_column(column).is_ok_and(|c| c.type_info().name() == "INT2") => row
+                .try_get::<Option<i16>, _>(column)
+                .map(|value| value.map(|value| Self::Integer(i64::from(value)))),
+            "INTEGER" => row
+                .try_get::<Option<i32>, _>(column)
+                .map(|value| value.map(|value| Self::Integer(i64::from(value)))),
+            "BIGINT" if field_type.link_target().is_some() => row
+                .try_get::<Option<i64>, _>(column)
+                .map(|value| value.map(|id| Self::Link { id, version: None })),
+            "BIGINT" => row
+                .try_get::<Option<i64>, _>(column)
+                .map(|value| value.map(Self::Integer)),
+            "NUMERIC" => crate::column_types::stored_decimal::read_optional(row, column)
+                .map(|value| value.map(Self::Decimal)),
+            _ => row
+                .try_get::<Option<String>, _>(column)
+                .map(|value| value.map(Self::Text)),
+        };
+        Ok(value.map_err(read_error)?.unwrap_or(Self::Empty))
+    }
+}
+
+/// The kind of value a column takes in a row write. `None` for a compound
+/// type, which has no column of its own.
+pub fn cell_kind(field_type: &FieldType) -> Option<CellKind> {
+    if field_type.is_temporal() {
+        return Some(CellKind::Temporal);
+    }
+    if field_type.is_money() {
+        return Some(CellKind::Money);
+    }
+    if field_type.link_target().is_some() {
+        return Some(CellKind::Link);
+    }
+    Some(
+        match crate::table_definition::models::field_type_sql(field_type)?.as_str() {
+            "BOOLEAN" => CellKind::Boolean,
+            "INTEGER" | "BIGINT" => CellKind::Integer,
+            "NUMERIC" => CellKind::Decimal,
+            _ => CellKind::Text,
+        },
+    )
+}
+
+/// What a select appends to a column it reads with [`Cell::read`]. Text
+/// columns are cast, because a module may store one as a uuid, json or array.
+pub fn read_cast(field_type: &FieldType) -> &'static str {
+    match crate::table_definition::models::field_type_sql(field_type).as_deref() {
+        Some("TEXT") => "::TEXT",
+        _ => "",
+    }
+}
+
+/// Text as the row readers always wrote it: money padded to its currency's
+/// decimals, a link as its row id, and nothing for no value.
+impl fmt::Display for Cell {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => Ok(()),
+            Self::Text(text) | Self::Temporal(text) => formatter.write_str(text),
+            Self::Boolean(value) => value.fmt(formatter),
+            Self::Integer(value) | Self::Link { id: value, .. } => value.fmt(formatter),
+            Self::Decimal(value) => formatter.write_str(&common::decimal::format_decimal(value)),
+            Self::Money(money) => formatter.write_str(&common::iso_money::money_text(money)),
+        }
+    }
+}
+
+/// Reads a request row keyed by public column names, which also name the
+/// columns in errors.
+pub fn request_cells(data: HashMap<String, CellValue>) -> Result<HashMap<String, Cell>, Status> {
+    data.into_iter()
+        .map(|(name, value)| {
+            let cell = Cell::from_request(value, &name)?;
+            Ok((name, cell))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(kind: Kind) -> Result<Cell, Status> {
+        Cell::from_request(CellValue { kind: Some(kind) }, "amount")
+    }
+
+    #[test]
+    fn same_value_compares_values_not_their_spelling() {
+        assert!(Cell::Decimal(Decimal::new(1250, 2)).same_value(&Cell::Decimal(Decimal::new(125, 1))));
+        assert!(Cell::Text(String::new()).same_value(&Cell::Empty));
+        assert!(Cell::Integer(7).same_value(&Cell::Link { id: 7, version: Some(2) }));
+        assert!(!Cell::Integer(7).same_value(&Cell::Integer(8)));
+        assert!(!Cell::Text("7".into()).same_value(&Cell::Integer(7)));
+        assert!(!Cell::Empty.same_value(&Cell::Integer(0)));
+    }
+
+    #[test]
+    fn request_values_keep_their_type() {
+        assert_eq!(
+            request(Kind::Decimal("12.50".into())).unwrap(),
+            Cell::Decimal(Decimal::new(1250, 2))
+        );
+        let Cell::Money(money) = request(Kind::Money(common::proto::komp_ac::common::Money {
+            amount: "10.5".into(),
+            currency: "EUR".into(),
+        }))
+        .unwrap() else {
+            panic!("money expected");
+        };
+        assert_eq!(common::iso_money::money_text(&money), "10.50");
+        assert_eq!(
+            request(Kind::Link(LinkValue {
+                id: 7,
+                version: Some(2)
+            }))
+            .unwrap(),
+            Cell::Link {
+                id: 7,
+                version: Some(2)
+            }
+        );
+    }
+
+    #[test]
+    fn malformed_request_values_are_rejected() {
+        assert!(Cell::from_request(CellValue { kind: None }, "amount").is_err());
+        assert!(request(Kind::Decimal("1e2".into())).is_err());
+        assert!(
+            request(Kind::Money(common::proto::komp_ac::common::Money {
+                amount: "1".into(),
+                currency: "eur".into(),
+            }))
+            .is_err()
+        );
+        for (id, version) in [(0, None), (1, Some(0))] {
+            assert!(request(Kind::Link(LinkValue { id, version })).is_err());
+        }
+    }
+
+    #[test]
+    fn scripts_read_numbers_only_from_number_columns() {
+        assert!(matches!(
+            Cell::Integer(3).script_value(Some(&FieldType::Int)),
+            ScriptValue::Decimal(value) if value == Decimal::from(3)
+        ));
+        assert!(matches!(
+            Cell::Integer(3).script_value(Some(&FieldType::Link("rows".into()))),
+            ScriptValue::Text(text) if text == "3"
+        ));
+        assert!(matches!(
+            Cell::Link { id: 3, version: None }.script_value(None),
+            ScriptValue::Text(text) if text == "3"
+        ));
+        assert!(matches!(
+            Cell::Text(String::new()).script_value(None),
+            ScriptValue::Empty
+        ));
+    }
+}
