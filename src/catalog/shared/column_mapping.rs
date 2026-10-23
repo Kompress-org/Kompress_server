@@ -301,6 +301,7 @@ pub fn dangling_link_status(
 #[cfg(test)]
 mod tests {
     use super::{CompanionColumns, TableColumnMapping, remap_row_json_to_display_names};
+    use common::field_type::FieldType;
 
     fn mapping(physical_name: &str, display_name: &str) -> TableColumnMapping {
         TableColumnMapping {

@@ -862,7 +862,7 @@ mod tests {
         ] {
             assert!(
                 ExposedTable::profile("rules")
-                    .logical_type(column, logical)
+                    .logical_type(column, logical.clone())
                     .resolve_columns("billing", &columns)
                     .is_err(),
                 "{column}: {logical}"

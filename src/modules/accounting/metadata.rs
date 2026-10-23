@@ -323,11 +323,12 @@ mod tests {
             ("notes", "original_amount", "original_amount", "TEXT", false),
             ("notes", "7", "Account currency", "TEXT", false),
         ] {
+            let logical_type = FieldType::parse(logical_type).unwrap();
             let context = ColumnPresentationContext {
                 table_name,
                 physical_name,
                 public_name,
-                logical_type: Some(logical_type),
+                logical_type: Some(&logical_type),
             };
             assert_eq!(
                 accounting.column_visible(&context).unwrap(),

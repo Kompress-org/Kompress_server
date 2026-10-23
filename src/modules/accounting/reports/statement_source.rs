@@ -149,7 +149,7 @@ pub(crate) async fn load_reporting_input_on(
     .await
     .map_err(crate::error::internal)?;
     let columns = columns.iter().map(|row| {
-        Ok((crate::table_definition::models::read_field_type(row, "field_type")?,
+        Ok((crate::table_definition::models::read_field_type(row, "field_type").map_err(crate::error::internal)?,
             row.try_get::<String, _>("physical_name").map_err(crate::error::internal)?))
     }).collect::<Result<Vec<_>, Status>>()?;
     let class_column = optional_column(&columns, AccountingField::StatementClass.into())?;
@@ -598,9 +598,10 @@ mod tests {
 
     #[test]
     fn metadata_uses_physical_columns_and_rejects_ambiguity() {
-        let columns = vec![("account_statement_class".into(), "renamed\"physical".into())];
+        let class = || FieldType::from(AccountingField::StatementClass);
+        let columns = vec![(class(), "renamed\"physical".into())];
         assert_eq!(
-            optional_column(&columns, "account_statement_class").unwrap(),
+            optional_column(&columns, class()).unwrap(),
             "source.\"renamed\"\"physical\""
         );
         assert_eq!(
@@ -608,9 +609,9 @@ mod tests {
             "NULL::text"
         );
         let mut duplicate = columns.clone();
-        duplicate.push(("account_statement_class".into(), "other".into()));
+        duplicate.push((class(), "other".into()));
         assert_eq!(
-            optional_column(&duplicate, "account_statement_class")
+            optional_column(&duplicate, class())
                 .unwrap_err()
                 .code(),
             tonic::Code::FailedPrecondition

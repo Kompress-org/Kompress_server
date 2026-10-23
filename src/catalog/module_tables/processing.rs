@@ -596,7 +596,7 @@ pub(super) async fn reconcile_required_validations(
             .map_err(crate::error::internal)?,
             None => crate::table_validation::config::default_field_validation(
                 physical.clone(),
-                &field_type(declared, &column.storage),
+                &field_type(declared, &column.storage)?,
                 column.required,
             ),
         };
