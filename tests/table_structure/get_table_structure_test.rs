@@ -3,13 +3,14 @@ use crate::common::{
 };
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::table_structure::{
-    GetTableImportDescriptorRequest, GetTableStructureRequest, ImportValueKind,
+    GetTableImportDescriptorRequest, GetTableStructureRequest,
 };
 use server::db::DatabaseContext;
 use server::modules::accounting::GENERAL_LEDGER_TABLE_NAME;
 use server::table_definition::post_table_definition;
 use server::table_structure::{get_table_import_descriptor, get_table_structure};
 use tonic::Code;
+use common::proto::komp_ac::common::CellKind;
 
 fn unique_profile_name(prefix: &str) -> String {
     format!("{}_{}", prefix, jiff::Timestamp::now().as_nanosecond())
@@ -136,7 +137,7 @@ async fn import_descriptor_is_the_complete_public_write_contract() {
     let id = field("id");
     assert!(id.system);
     assert!(!id.writable);
-    assert!(id.accepted_value_kinds.is_empty());
+    assert!(id.accepted_kinds.is_empty());
 
     let deleted = field("deleted");
     assert!(deleted.system);
@@ -144,8 +145,8 @@ async fn import_descriptor_is_the_complete_public_write_contract() {
     assert!(deleted.may_omit);
     assert!(!deleted.accepts_null);
     assert_eq!(
-        deleted.accepted_value_kinds,
-        vec![ImportValueKind::Boolean as i32]
+        deleted.accepted_kinds,
+        vec![CellKind::Boolean as i32]
     );
 
     let number = field("number");
@@ -156,8 +157,8 @@ async fn import_descriptor_is_the_complete_public_write_contract() {
     assert!(!number.may_omit);
     assert!(!number.accepts_null);
     assert_eq!(
-        number.accepted_value_kinds,
-        vec![ImportValueKind::String as i32]
+        number.accepted_kinds,
+        vec![CellKind::Text as i32]
     );
 
     let confirmed = field("confirmed");
@@ -167,10 +168,9 @@ async fn import_descriptor_is_the_complete_public_write_contract() {
     assert!(confirmed.may_omit);
     assert!(confirmed.accepts_null);
     assert_eq!(
-        confirmed.accepted_value_kinds,
+        confirmed.accepted_kinds,
         vec![
-            ImportValueKind::Null as i32,
-            ImportValueKind::Boolean as i32,
+            CellKind::Boolean as i32,
         ]
     );
 
@@ -178,12 +178,11 @@ async fn import_descriptor_is_the_complete_public_write_contract() {
     assert!(customer.writable);
     assert!(customer.may_omit);
     assert_eq!(
-        customer.accepted_value_kinds,
+        customer.accepted_kinds,
         vec![
-            ImportValueKind::Null as i32,
-            ImportValueKind::Number as i32,
-            ImportValueKind::IntegerString as i32,
-            ImportValueKind::LinkDisplay as i32,
+            CellKind::Link as i32,
+            CellKind::Integer as i32,
+            CellKind::Text as i32,
         ]
     );
     let link = customer

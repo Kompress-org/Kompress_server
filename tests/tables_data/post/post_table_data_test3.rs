@@ -6,23 +6,23 @@
 
 // Helper to create different Value types
 fn create_string_value(s: &str) -> Value {
-    Value { kind: Some(Kind::StringValue(s.to_string())) }
+    Value { kind: Some(Kind::Text(s.to_string())) }
 }
 
 fn create_number_value(n: f64) -> Value {
-    Value { kind: Some(Kind::NumberValue(n)) }
+    Value { kind: Some(Kind::Decimal((n).to_string())) }
 }
 
 fn create_bigint_value(value: i64) -> Value {
-    create_string_value(&value.to_string())
+    Value { kind: Some(Kind::Integer(value)) }
 }
 
 fn create_bool_value(b: bool) -> Value {
-    Value { kind: Some(Kind::BoolValue(b)) }
+    Value { kind: Some(Kind::Boolean(b)) }
 }
 
 fn create_null_value() -> Value {
-    Value { kind: Some(Kind::NullValue(0)) }
+    Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }
 }
 
 // ========================================================================
@@ -197,10 +197,10 @@ async fn test_correct_data_types_success(#[future] data_type_test_context: DataT
     let mut data = HashMap::new();
     data.insert("my_text".into(), create_string_value("Test String"));
     data.insert("my_bool".into(), create_bool_value(true));
-    data.insert("my_timestamp".into(), create_string_value("2024-01-15T10:30:00"));
-    data.insert("my_bigint".into(), create_number_value(42.0));
-    data.insert("my_money".into(), create_string_value("123.45")); // Use string for decimal
-    data.insert("my_decimal".into(), create_string_value("999.99")); // Use string for decimal
+    data.insert("my_timestamp".into(), crate::common::temporal_cell("2024-01-15T10:30:00"));
+    data.insert("my_bigint".into(), crate::common::integer_cell(42));
+    data.insert("my_money".into(), crate::common::decimal_cell("123.45")); // Use string for decimal
+    data.insert("my_decimal".into(), crate::common::decimal_cell("999.99")); // Use string for decimal
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
@@ -264,7 +264,7 @@ async fn test_type_mismatch_string_for_boolean(#[future] data_type_test_context:
 
     if let Err(err) = result {
         assert_eq!(err.code(), tonic::Code::InvalidArgument);
-        assert!(err.message().contains("Expected boolean for column 'my_bool'"));
+        assert!(err.message().contains("Column 'my_bool' requires true or false."));
     }
 }
 
@@ -316,7 +316,7 @@ async fn test_type_mismatch_number_for_boolean(#[future] data_type_test_context:
 
     if let Err(err) = result {
         assert_eq!(err.code(), tonic::Code::InvalidArgument);
-        assert!(err.message().contains("Expected boolean for column 'my_bool'"));
+        assert!(err.message().contains("Column 'my_bool' requires true or false."));
     }
 }
 
@@ -329,7 +329,7 @@ async fn test_decimal_requires_string_not_number(#[future] data_type_test_contex
 
     let mut data = HashMap::new();
     data.insert("my_text".into(), create_string_value("Required field"));
-    data.insert("my_money".into(), create_number_value(123.45)); // Number instead of string for decimal
+    data.insert("my_money".into(), crate::common::integer_cell(123)); // Integer instead of decimal
 
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -342,7 +342,7 @@ async fn test_decimal_requires_string_not_number(#[future] data_type_test_contex
 
     if let Err(err) = result {
         assert_eq!(err.code(), tonic::Code::InvalidArgument);
-        assert!(err.message().contains("Expected a string representation for decimal column 'my_money'"));
+        assert!(err.message().contains("Column 'my_money' requires a number."));
     }
 }
 
@@ -355,7 +355,7 @@ async fn test_invalid_timestamp_format(#[future] data_type_test_context: DataTyp
 
     let mut data = HashMap::new();
     data.insert("my_text".into(), create_string_value("Required field"));
-    data.insert("my_timestamp".into(), create_string_value("not-a-date"));
+    data.insert("my_timestamp".into(), crate::common::temporal_cell("not-a-date"));
 
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -416,7 +416,7 @@ async fn test_valid_timestamp_formats(#[future] data_type_test_context: DataType
     for (i, timestamp) in valid_timestamps.into_iter().enumerate() {
         let mut data = HashMap::new();
         data.insert("my_text".into(), create_string_value(&format!("Test {}", i)));
-        data.insert("my_timestamp".into(), create_string_value(timestamp));
+        data.insert("my_timestamp".into(), crate::common::temporal_cell(timestamp));
 
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
@@ -542,7 +542,7 @@ async fn test_insert_with_valid_foreign_key(#[future] foreign_key_test_context: 
     // Now insert a product with the valid category_id
     let mut product_data = HashMap::new();
     product_data.insert("name".into(), create_string_value("Laptop"));
-    product_data.insert("price".into(), create_string_value("999.99")); // Use string for decimal
+    product_data.insert("price".into(), crate::common::decimal_cell("999.99")); // Use string for decimal
     product_data.insert(context.category_table.to_string(), create_number_value(category_id as f64));
 
     let product_request = PostTableDataRequest {
@@ -565,7 +565,7 @@ async fn test_insert_with_nonexistent_foreign_key(#[future] foreign_key_test_con
     // Try to insert product with non-existent category_id
     let mut product_data = HashMap::new();
     product_data.insert("name".into(), create_string_value("Laptop"));
-    product_data.insert("price".into(), create_string_value("999.99"));
+    product_data.insert("price".into(), crate::common::decimal_cell("999.99"));
     product_data.insert(context.category_table.to_string(), create_number_value(99999.0)); // Non-existent ID
 
     let product_request = PostTableDataRequest {
@@ -600,7 +600,7 @@ async fn test_insert_with_omitted_foreign_key_is_allowed(#[future] foreign_key_t
     // expressed as a validation rule rather than baked into the schema.
     let mut product_data = HashMap::new();
     product_data.insert("name".into(), create_string_value("Laptop"));
-    product_data.insert("price".into(), create_string_value("999.99"));
+    product_data.insert("price".into(), crate::common::decimal_cell("999.99"));
     // The link is left out entirely.
 
     let product_request = PostTableDataRequest {
@@ -634,7 +634,7 @@ async fn test_insert_with_null_optional_foreign_key(#[future] foreign_key_test_c
 
     let mut product_data = HashMap::new();
     product_data.insert("name".into(), create_string_value("Laptop"));
-    product_data.insert("price".into(), create_string_value("999.99"));
+    product_data.insert("price".into(), crate::common::decimal_cell("999.99"));
     product_data.insert(context.category_table.to_string(), create_number_value(category_response.inserted_id as f64));
 
     let product_request = PostTableDataRequest {
@@ -647,7 +647,7 @@ async fn test_insert_with_null_optional_foreign_key(#[future] foreign_key_test_c
 
     // Now insert order with required product_id but without optional category_id
     let mut order_data = HashMap::new();
-    order_data.insert("quantity".into(), create_number_value(2.0));
+    order_data.insert("quantity".into(), crate::common::integer_cell(2));
     order_data.insert("notes".into(), create_string_value("Test order"));
     order_data.insert(context.product_table.to_string(), create_number_value(product_response.inserted_id as f64));
     // Intentionally omit optional category_id
@@ -684,7 +684,7 @@ async fn test_multiple_foreign_keys_scenario(#[future] foreign_key_test_context:
     // Create product
     let mut product_data = HashMap::new();
     product_data.insert("name".into(), create_string_value("Programming Book"));
-    product_data.insert("price".into(), create_string_value("49.99"));
+    product_data.insert("price".into(), crate::common::decimal_cell("49.99"));
     product_data.insert(context.category_table.to_string(), create_number_value(category_response.inserted_id as f64));
 
     let product_request = PostTableDataRequest {
@@ -697,7 +697,7 @@ async fn test_multiple_foreign_keys_scenario(#[future] foreign_key_test_context:
 
     // Create order with both foreign keys
     let mut order_data = HashMap::new();
-    order_data.insert("quantity".into(), create_number_value(3.0));
+    order_data.insert("quantity".into(), crate::common::integer_cell(3));
     order_data.insert("notes".into(), create_string_value("Bulk order"));
     order_data.insert(context.product_table.to_string(), create_number_value(product_response.inserted_id as f64));
     order_data.insert(context.category_table.to_string(), create_number_value(category_response.inserted_id as f64));
@@ -772,7 +772,7 @@ async fn test_extremely_large_decimal_numbers(#[future] data_type_test_context: 
     for (i, decimal_str) in large_decimals.into_iter().enumerate() {
         let mut data = HashMap::new();
         data.insert("my_text".into(), create_string_value(&format!("Large decimal test {}", i)));
-        data.insert("my_money".into(), create_string_value(decimal_str));
+        data.insert("my_money".into(), crate::common::decimal_cell(decimal_str));
 
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
@@ -843,7 +843,7 @@ async fn test_decimal_precision_handling(#[future] data_type_test_context: DataT
     for (i, decimal_val) in decimal_values.into_iter().enumerate() {
         let mut data = HashMap::new();
         data.insert("my_text".into(), create_string_value(&format!("Decimal test {}", i)));
-        data.insert("my_decimal".into(), create_string_value(decimal_val));
+        data.insert("my_decimal".into(), crate::common::decimal_cell(decimal_val));
 
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
@@ -874,7 +874,7 @@ async fn test_invalid_decimal_string_formats(#[future] data_type_test_context: D
     for (i, invalid_decimal) in invalid_decimals.into_iter().enumerate() {
         let mut data = HashMap::new();
         data.insert("my_text".into(), create_string_value(&format!("Invalid decimal test {}", i)));
-        data.insert("my_decimal".into(), create_string_value(invalid_decimal));
+        data.insert("my_decimal".into(), crate::common::decimal_cell(invalid_decimal));
 
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
@@ -906,7 +906,7 @@ async fn test_mixed_null_and_valid_data(#[future] data_type_test_context: DataTy
     data.insert("my_text".into(), create_string_value("Mixed data test"));
     data.insert("my_bool".into(), create_bool_value(true));
     data.insert("my_timestamp".into(), create_null_value());
-    data.insert("my_bigint".into(), create_number_value(42.0));
+    data.insert("my_bigint".into(), crate::common::integer_cell(42));
     data.insert("my_money".into(), create_null_value());
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),

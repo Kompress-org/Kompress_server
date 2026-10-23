@@ -9,19 +9,19 @@ use rust_decimal::Decimal;
 use std::str::FromStr;
 
 fn create_string_value(s: &str) -> Value {
-    Value { kind: Some(Kind::StringValue(s.to_string())) }
+    Value { kind: Some(Kind::Text(s.to_string())) }
 }
 
 fn create_number_value(n: f64) -> Value {
-    Value { kind: Some(Kind::NumberValue(n)) }
+    Value { kind: Some(Kind::Decimal((n).to_string())) }
 }
 
 fn create_bool_value(b: bool) -> Value {
-    Value { kind: Some(Kind::BoolValue(b)) }
+    Value { kind: Some(Kind::Boolean(b)) }
 }
 
 fn create_null_value() -> Value {
-    Value { kind: Some(Kind::NullValue(0)) }
+    Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }
 }
 
 // Helper to create a table with various data types for comprehensive testing
@@ -136,10 +136,10 @@ async fn create_initial_data_type_row(context: &DataTypeTestContext) -> CreatedT
     let mut initial_data = HashMap::new();
     initial_data.insert("my_text".to_string(), string_to_proto_value("Initial Text"));
     initial_data.insert("my_bool".to_string(), bool_to_proto_value(false));
-    initial_data.insert("my_timestamp".to_string(), string_to_proto_value("2024-01-01T12:00:00"));
-    initial_data.insert("my_bigint".to_string(), Value { kind: Some(Kind::NumberValue(100.0)) });
-    initial_data.insert("my_money".to_string(), string_to_proto_value("100.0000"));
-    initial_data.insert("my_decimal".to_string(), string_to_proto_value("50.00"));
+    initial_data.insert("my_timestamp".to_string(), crate::common::temporal_cell("2024-01-01T12:00:00"));
+    initial_data.insert("my_bigint".to_string(), Value { kind: Some(Kind::Integer(100)) });
+    initial_data.insert("my_money".to_string(), crate::common::decimal_cell("100.0000"));
+    initial_data.insert("my_decimal".to_string(), crate::common::decimal_cell("50.00"));
 
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -163,8 +163,8 @@ async fn create_initial_data_type_record(context: &DataTypeTestContext) -> i64 {
 async fn create_initial_financial_row(context: &FinancialTestContext) -> CreatedTestRow {
     let mut initial_data = HashMap::new();
     initial_data.insert("product_name".to_string(), string_to_proto_value("Initial Product"));
-    initial_data.insert("price".to_string(), string_to_proto_value("100.0000"));
-    initial_data.insert("rate".to_string(), string_to_proto_value("1.00000"));
+    initial_data.insert("price".to_string(), crate::common::decimal_cell("100.0000"));
+    initial_data.insert("rate".to_string(), crate::common::decimal_cell("1.00000"));
 
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -350,10 +350,10 @@ async fn test_update_correct_data_types_success(
     let mut data = HashMap::new();
     data.insert("my_text".into(), create_string_value("Updated String"));
     data.insert("my_bool".into(), create_bool_value(true));
-    data.insert("my_timestamp".into(), create_string_value("2024-06-15T15:30:00"));
-    data.insert("my_bigint".into(), create_number_value(142.0));
-    data.insert("my_money".into(), create_string_value("223.45"));
-    data.insert("my_decimal".into(), create_string_value("899.99"));
+    data.insert("my_timestamp".into(), crate::common::temporal_cell("2024-06-15T15:30:00"));
+    data.insert("my_bigint".into(), crate::common::integer_cell(142));
+    data.insert("my_money".into(), crate::common::decimal_cell("223.45"));
+    data.insert("my_decimal".into(), crate::common::decimal_cell("899.99"));
 
     let request = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -426,7 +426,7 @@ async fn test_update_type_mismatch_string_for_boolean(
 
     if let Err(err) = result {
         assert_eq!(err.code(), tonic::Code::InvalidArgument);
-        assert!(err.message().contains("Expected boolean for column 'my_bool'"));
+        assert!(err.message().contains("Column 'my_bool' requires true or false."));
     }
 }
 
@@ -441,7 +441,7 @@ async fn test_update_invalid_timestamp_format(
 
     let mut data = HashMap::new();
     data.insert("my_text".into(), create_string_value("Updated field"));
-    data.insert("my_timestamp".into(), create_string_value("not-a-date"));
+    data.insert("my_timestamp".into(), crate::common::temporal_cell("not-a-date"));
 
     let request = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -505,8 +505,8 @@ async fn test_update_valid_decimal_string(
 
     let mut data = HashMap::new();
     data.insert("product_name".into(), create_string_value("Updated Laptop"));
-    data.insert("price".into(), create_string_value("1599.99"));
-    data.insert("rate".into(), create_string_value("-0.54321"));
+    data.insert("price".into(), crate::common::decimal_cell("1599.99"));
+    data.insert("rate".into(), crate::common::decimal_cell("-0.54321"));
 
     let request = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -559,7 +559,7 @@ async fn test_update_decimal_from_number_fails(
 
     let mut data = HashMap::new();
     data.insert("product_name".into(), create_string_value("Updated Mouse"));
-    data.insert("price".into(), create_number_value(85.50)); // Number instead of string
+    data.insert("price".into(), crate::common::integer_cell(85)); // Integer instead of decimal
 
     let request = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -574,7 +574,7 @@ async fn test_update_decimal_from_number_fails(
 
     let status = result.unwrap_err();
     assert_eq!(status.code(), tonic::Code::InvalidArgument);
-    assert!(status.message().contains("Expected a string representation for decimal column 'price'"));
+    assert!(status.message().contains("Column 'price' requires a number."));
 }
 
 #[rstest]
@@ -588,7 +588,7 @@ async fn test_update_invalid_decimal_string_fails(
 
     let mut data = HashMap::new();
     data.insert("product_name".into(), create_string_value("Bad Data Update"));
-    data.insert("price".into(), create_string_value("not-a-number"));
+    data.insert("price".into(), crate::common::decimal_cell("not-a-number"));
 
     let request = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -901,7 +901,7 @@ async fn test_update_valid_timestamp_formats(
 
         let mut data = HashMap::new();
         data.insert("my_text".into(), create_string_value(&format!("Timestamp test {}", i)));
-        data.insert("my_timestamp".into(), create_string_value(timestamp));
+        data.insert("my_timestamp".into(), crate::common::temporal_cell(timestamp));
 
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
@@ -1234,7 +1234,7 @@ async fn test_update_mixed_null_transitions_comprehensive(#[future] test_context
             "Step 1: Mix of values, nulls, and empty strings",
             HashMap::from([
                 ("ulica".to_string(), string_to_proto_value("Updated Street")),
-                ("telefon".to_string(), Value { kind: Some(Kind::NullValue(0)) }), // Explicit NULL
+                ("telefon".to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }), // Explicit NULL
                 ("mesto".to_string(), string_to_proto_value("   ")), // Empty string -> NULL
                 ("kz".to_string(), string_to_proto_value("NEW123")), // New value
             ])
@@ -1244,7 +1244,7 @@ async fn test_update_mixed_null_transitions_comprehensive(#[future] test_context
             HashMap::from([
                 ("telefon".to_string(), string_to_proto_value("999-8888")), // NULL -> value
                 ("mesto".to_string(), string_to_proto_value("New City")), // NULL -> value
-                ("ulica".to_string(), Value { kind: Some(Kind::NullValue(0)) }), // value -> NULL
+                ("ulica".to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }), // value -> NULL
             ])
         ),
         (
@@ -1253,7 +1253,7 @@ async fn test_update_mixed_null_transitions_comprehensive(#[future] test_context
                 ("ulica".to_string(), string_to_proto_value("")), // NULL -> empty string -> NULL
                 ("telefon".to_string(), string_to_proto_value("\t\n ")), // value -> whitespace -> NULL
                 ("mesto".to_string(), string_to_proto_value("Final City")), // value -> value
-                ("kz".to_string(), Value { kind: Some(Kind::NullValue(0)) }), // value -> NULL
+                ("kz".to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }), // value -> NULL
             ])
         ),
     ];
@@ -1295,12 +1295,12 @@ async fn test_update_mixed_null_transitions_comprehensive(#[future] test_context
             let db_value: Option<String> = row.get(field_name.as_str());
 
             match expected_value.kind.as_ref().unwrap() {
-                Kind::StringValue(s) => {
+                Kind::Text(s) => {
                     // String input is stored verbatim now (no trim, no empty -> NULL).
                     assert_eq!(db_value.as_deref(), Some(s.as_str()),
                         "Field {} should be stored verbatim in {}", field_name, step_description);
                 },
-                Kind::NullValue(_) => {
+                Kind::Empty(_) => {
                     assert!(db_value.is_none(),
                         "Field {} should be NULL after explicit null in {}", field_name, step_description);
                 },

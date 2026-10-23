@@ -177,9 +177,9 @@ async fn attach_exposed(db: &DatabaseContext, profile: &str, table: &ExposedTabl
     id
 }
 
-fn text(value: &str) -> prost_types::Value {
-    prost_types::Value {
-        kind: Some(prost_types::value::Kind::StringValue(value.into())),
+fn text(value: &str) -> common::proto::komp_ac::common::CellValue {
+    common::proto::komp_ac::common::CellValue {
+        kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text(value.into())),
     }
 }
 
@@ -869,7 +869,7 @@ async fn registration_column_nullability_reconciles_validation_without_losing_cu
             .display_by("value")
     };
     let table_id = attach_exposed(&db, "first", &exposure("Initial value")).await;
-    let mut validation = default_field_validation("value".into(), "TEXT", false);
+    let mut validation = default_field_validation("value".into(), &common::field_type::FieldType::Text, false);
     validation.allowed_values = Some(AllowedValues {
         values: vec!["allowed".into()],
         allow_empty: true,
@@ -3264,11 +3264,11 @@ async fn module_configuration_preserves_aliases_while_other_defaults_follow_upda
     );
 }
 
-fn managed_row(result: &str, reference: i64) -> HashMap<String, prost_types::Value> {
+fn managed_row(result: &str, reference: i64) -> HashMap<String, common::proto::komp_ac::common::CellValue> {
     HashMap::from([
         ("computed".into(), text("Input")),
         ("Result".into(), text(result)),
-        ("Reference".into(), text(&reference.to_string())),
+        ("Reference".into(), server::catalog::shared::cell::Cell::Integer(reference).to_proto()),
     ])
 }
 
@@ -4032,8 +4032,8 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
                 ("Payload".into(), text(r#"{"updated":true}"#)),
                 (
                     "Token".into(),
-                    prost_types::Value {
-                        kind: Some(prost_types::value::Kind::NullValue(0)),
+                    common::proto::komp_ac::common::CellValue {
+                        kind: Some(common::proto::komp_ac::common::cell_value::Kind::Empty(common::proto::komp_ac::common::Empty {})),
                     },
                 ),
             ]),
@@ -4219,7 +4219,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
         data: HashMap::from([
             ("Renamed input".into(), text("Imported")),
             ("Result".into(), text("first")),
-            ("Reference".into(), text(&reference.to_string())),
+            ("Reference".into(), server::catalog::shared::cell::Cell::Integer(reference).to_proto()),
         ]),
         reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
         link_display_columns: Vec::new(),
@@ -4412,7 +4412,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
             table_name: "entry_references".into(),
             data: HashMap::from([(
                 "Reference".into(),
-                text(&targets[0].inserted_id.to_string()),
+                server::catalog::shared::cell::Cell::Integer(targets[0].inserted_id).to_proto(),
             )]),
         },
         &indexer,
@@ -5010,7 +5010,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
                     table_name: "entries".into(),
                     data: HashMap::from([
                         ("name".into(), text("SAME")),
-                        ("tax_point_date".into(), text("2026-08-12")),
+                        ("tax_point_date".into(), server::catalog::shared::cell::Cell::Temporal("2026-08-12".into()).to_proto()),
                         ("account".into(), text(account)),
                         (side.into(), text(amount)),
                     ]),

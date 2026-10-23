@@ -80,7 +80,7 @@ async fn test_update_required_foreign_key_to_null_fails(
         .insert("name".to_string(), string_to_proto_value("Test Product"));
     product_data.insert(
         context.category_table.to_string(),
-        Value { kind: Some(Kind::NumberValue(category_id as f64)) },
+        Value { kind: Some(Kind::Integer(category_id)) },
     );
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -97,7 +97,7 @@ async fn test_update_required_foreign_key_to_null_fails(
     let mut update_data = HashMap::new();
     update_data.insert(
         context.category_table.to_string(),
-        Value { kind: Some(Kind::NullValue(0)) },
+        Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) },
     );
 
     let update_request = PutTableDataRequest {
@@ -206,7 +206,7 @@ async fn test_update_type_mismatch_number_for_boolean(
         assert_eq!(err.code(), tonic::Code::InvalidArgument);
         assert!(err
             .message()
-            .contains("Expected boolean for column 'my_bool'"));
+            .contains("Column 'my_bool' requires true or false."));
     }
 }
 

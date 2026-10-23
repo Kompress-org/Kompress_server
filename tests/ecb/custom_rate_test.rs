@@ -12,7 +12,7 @@ use common::proto::komp_ac::tables_data::{
 };
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
-use prost_types::{Value, value::Kind};
+use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::currency_conversion::{
@@ -796,9 +796,17 @@ async fn migration_backed_custom_rate_columns_drive_profile_scoped_lookup() {
     assert_eq!(conversion.determination_method(), "saved_custom");
 }
 
+fn decimal_value(value: impl Into<String>) -> Value {
+    Value { kind: Some(Kind::Decimal(value.into())) }
+}
+
+fn temporal_value(value: impl Into<String>) -> Value {
+    Value { kind: Some(Kind::Temporal(value.into())) }
+}
+
 fn string_value(value: impl Into<String>) -> Value {
     Value {
-        kind: Some(Kind::StringValue(value.into())),
+        kind: Some(Kind::Text(value.into())),
     }
 }
 
@@ -892,13 +900,13 @@ async fn post_custom_rate(
     note: &str,
 ) -> Result<PostTableDataResponse, Status> {
     let mut data = HashMap::from([
-        ("rate_date".to_string(), string_value(rate_date.to_string())),
+        ("rate_date".to_string(), temporal_value(rate_date.to_string())),
         ("accounting_currency".to_string(), string_value("EUR")),
-        ("accounting_units".to_string(), string_value("1")),
+        ("accounting_units".to_string(), decimal_value("1")),
         ("foreign_currency".to_string(), string_value(currency)),
         (
             "foreign_units".to_string(),
-            string_value(units_per_eur.to_string()),
+            decimal_value(units_per_eur.to_string()),
         ),
     ]);
     if !note.is_empty() {
@@ -948,7 +956,7 @@ async fn update_custom_rate(
             data: HashMap::from([
                 (
                     "foreign_units".to_string(),
-                    string_value(units_per_eur.to_string()),
+                    decimal_value(units_per_eur.to_string()),
                 ),
                 ("note".to_string(), string_value(note)),
             ]),
@@ -1472,7 +1480,7 @@ async fn updating_a_rate_into_an_active_duplicate_is_refused() {
             id: monday.inserted_id,
             data: HashMap::from([(
                 "rate_date".to_string(),
-                string_value(date(FRIDAY).to_string()),
+                temporal_value(date(FRIDAY).to_string()),
             )]),
             expected_revision: monday.row_revision,
         },

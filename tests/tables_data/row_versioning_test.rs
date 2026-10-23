@@ -9,8 +9,10 @@ use common::proto::komp_ac::tables_data::{
     GetTableDataRequest, GetTableDataVersionRequest, PostTableDataRequest, PutTableDataRequest,
     RowNavigationMode, TableUpdateImpactRequest,
 };
-use prost_types::{Value, value::Kind};
+use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+#[cfg(feature = "tantivy")]
 use search::SearcherService;
+#[cfg(feature = "tantivy")]
 use server::search::fulltext::grpc::AuthorizedSearchService;
 use server::search::synchronize_search_index;
 use server::table_definition::post_table_definition;
@@ -37,6 +39,7 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
 }
 
 #[tokio::test]
+#[cfg(feature = "tantivy")]
 async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames() {
     let pool = setup_isolated_db().await;
     let profile = test_profile_name(&pool).await;
@@ -265,6 +268,7 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
 }
 
 #[tokio::test]
+#[cfg(feature = "tantivy")]
 async fn current_rows_and_archives_index_the_same_search_terms() {
     use sqlx::Row;
 
@@ -546,6 +550,7 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
 
 /// Fuzzy search on one column, or free text over the table when no column is
 /// given.
+#[cfg(feature = "tantivy")]
 async fn fuzzy_versioned_search(
     service: &SearcherService,
     profile_name: &str,
@@ -582,6 +587,7 @@ async fn fuzzy_versioned_search(
 
 /// Counts documents holding `value` under `physical_name` in the exact-search
 /// field, read straight from the profile's Tantivy index.
+#[cfg(feature = "tantivy")]
 fn exact_term_documents(profile_name: &str, physical_name: &str, value: &str) -> u64 {
     let path =
         common::search::search_index_path(&common::search::search_index_root(), profile_name);
@@ -602,6 +608,7 @@ fn exact_term_documents(profile_name: &str, physical_name: &str, value: &str) ->
 }
 
 #[tokio::test]
+#[cfg(feature = "tantivy")]
 async fn tantivy_paginates_after_rejecting_stale_revisions() {
     let pool = setup_isolated_db().await;
     let profile = test_profile_name(&pool).await;
@@ -680,6 +687,7 @@ async fn tantivy_paginates_after_rejecting_stale_revisions() {
 }
 
 #[tokio::test]
+#[cfg(feature = "tantivy")]
 async fn tantivy_constraints_cover_accounting_and_link_columns() {
     let pool = setup_isolated_db().await;
     let profile = test_profile_name(&pool).await;
@@ -911,22 +919,23 @@ fn money_column(name: &str) -> ColumnDefinition {
 
 fn text(value: &str) -> Value {
     Value {
-        kind: Some(Kind::StringValue(value.to_string())),
+        kind: Some(Kind::Text(value.to_string())),
     }
 }
 
 fn boolean(value: bool) -> Value {
     Value {
-        kind: Some(Kind::BoolValue(value)),
+        kind: Some(Kind::Boolean(value)),
     }
 }
 
 fn number(value: i64) -> Value {
     Value {
-        kind: Some(Kind::NumberValue(value as f64)),
+        kind: Some(Kind::Integer(value)),
     }
 }
 
+#[cfg(feature = "tantivy")]
 async fn exact_versioned_search(
     service: &SearcherService,
     profile_name: &str,

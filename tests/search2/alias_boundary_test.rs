@@ -7,6 +7,7 @@ use common::proto::komp_ac::search2::{
 };
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use rust_decimal::Decimal;
+#[cfg(feature = "tantivy")]
 use server::search::fulltext::grpc::AuthorizedSearchService;
 use server::search::structured::grpc::Search2Service;
 use server::search::{SearchIndexOperation, enqueue_search_index_job, synchronize_search_index};
@@ -201,6 +202,7 @@ async fn search2_casts_public_link_filters_to_the_physical_bigint_type() {
 
 #[tokio::test]
 #[parallel(db)]
+#[cfg(feature = "tantivy")]
 async fn registered_search_api_orders_by_alias_and_rejects_a_real_column_name() {
     let pool = setup_isolated_db().await;
     let _ = server::auth::rbac::init_rbac(&pool).await;
@@ -277,6 +279,7 @@ async fn registered_search_api_orders_by_alias_and_rejects_a_real_column_name() 
 
 #[tokio::test]
 #[parallel(db)]
+#[cfg(feature = "tantivy")]
 async fn search_omits_row_and_link_version_columns() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name();
@@ -600,6 +603,7 @@ async fn structured_search_never_resolves_an_identically_named_table_in_another_
 
 #[tokio::test]
 #[serial_test::serial]
+#[cfg(feature = "tantivy")]
 async fn duplicate_outbox_delivery_and_indexer_restart_leave_one_search_document() {
     let pool = setup_isolated_db().await;
     let _ = server::auth::rbac::init_rbac(&pool).await;
@@ -705,6 +709,7 @@ async fn duplicate_outbox_delivery_and_indexer_restart_leave_one_search_document
 
 #[tokio::test]
 #[parallel(db)]
+#[cfg(feature = "tantivy")]
 async fn filtered_navigation_returns_live_record_and_filtered_bounds() {
     use common::proto::komp_ac::search::{ColumnConstraint, MatchMode};
     use common::proto::komp_ac::tables_data::RowNavigationMode;
@@ -902,10 +907,11 @@ async fn filtered_navigation_returns_live_record_and_filtered_bounds() {
 
 #[tokio::test]
 #[parallel(db)]
+#[cfg(feature = "tantivy")]
 async fn account_full_path_search_uses_catalog_column_and_current_alias() {
     use common::proto::komp_ac::search::{ColumnConstraint, MatchMode};
     use common::proto::komp_ac::tables_data::PostTableDataRequest;
-    use prost_types::{Value, value::Kind};
+    use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
 
     let pool = setup_isolated_db().await;
     let _ = server::auth::rbac::init_rbac(&pool).await;
@@ -940,7 +946,7 @@ async fn account_full_path_search_uses_catalog_column_and_current_alias() {
                 data: HashMap::from([(
                     "account".into(),
                     Value {
-                        kind: Some(Kind::StringValue(path.into())),
+                        kind: Some(Kind::Text(path.into())),
                     },
                 )]),
             },

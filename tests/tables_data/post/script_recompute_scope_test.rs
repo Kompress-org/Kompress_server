@@ -5,8 +5,8 @@ use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use common::proto::komp_ac::tables_data::{
     ArchiveTableDataRequest, GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
 };
-use prost_types::Value;
-use prost_types::value::Kind;
+use common::proto::komp_ac::common::CellValue as Value;
+use common::proto::komp_ac::common::cell_value::Kind;
 use server::db::DatabaseContext;
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
@@ -18,9 +18,9 @@ use server::tables_data::put_table_data;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 
-fn number_value(value: f64) -> Value {
+fn number_value(value: i64) -> Value {
     Value {
-        kind: Some(Kind::NumberValue(value)),
+        kind: Some(Kind::Integer(value)),
     }
 }
 
@@ -154,7 +154,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
         PostTableDataRequest {
             profile_name: profile.to_string(),
             table_name: "item".to_string(),
-            data: HashMap::from([("price".to_string(), number_value(10.0))]),
+            data: HashMap::from([("price".to_string(), number_value(10))]),
         },
         &indexer_tx,
     )
@@ -167,9 +167,9 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
             profile_name: profile.to_string(),
             table_name: "invoice_line".to_string(),
             data: HashMap::from([
-                ("quantity".to_string(), number_value(2.0)),
-                ("total".to_string(), number_value(20.0)),
-                ("item".to_string(), number_value(item.inserted_id as f64)),
+                ("quantity".to_string(), number_value(2)),
+                ("total".to_string(), number_value(20)),
+                ("item".to_string(), number_value(item.inserted_id)),
             ]),
         },
         &indexer_tx,
@@ -196,7 +196,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
             profile_name: profile.to_string(),
             table_name: "item".to_string(),
             id: item.inserted_id,
-            data: HashMap::from([("price".to_string(), number_value(12.0))]),
+            data: HashMap::from([("price".to_string(), number_value(12))]),
             expected_revision: archived.row_revision,
         },
         &indexer_tx,
@@ -212,8 +212,8 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
             table_name: "invoice_line".to_string(),
             id: line.inserted_id,
             data: HashMap::from([
-                ("quantity".to_string(), number_value(3.0)),
-                ("total".to_string(), number_value(36.0)),
+                ("quantity".to_string(), number_value(3)),
+                ("total".to_string(), number_value(36)),
             ]),
             expected_revision: line.row_revision,
         },

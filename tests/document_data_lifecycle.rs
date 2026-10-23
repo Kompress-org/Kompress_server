@@ -1199,12 +1199,12 @@ mod single_entry_scenarios {
                     ], ..Default::default()
             }).await;
             let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
-            let text = |value: &str| prost_types::Value { kind: Some(prost_types::value::Kind::StringValue(value.into())) };
+            let text = |value: &str| common::proto::komp_ac::common::CellValue { kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text(value.into())) };
             let receipt = |number: &str, amount: &str| PostTableDataRequest {
                 profile_name: fixture.profile.clone(), table_name: "company_receipts".into(),
                 data: std::collections::HashMap::from([
                     ("Receipt number".into(), text(number)), ("Gross amount".into(), text(amount)),
-                    ("Post".into(), prost_types::Value { kind: Some(prost_types::value::Kind::BoolValue(true)) }),
+                    ("Post".into(), common::proto::komp_ac::common::CellValue { kind: Some(common::proto::komp_ac::common::cell_value::Kind::Boolean(true)) }),
                 ]),
             };
             let request_key = Uuid::new_v4();
@@ -1636,8 +1636,8 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
             table_name: "sales_invoice".into(),
             data: std::collections::HashMap::from([(
                 "number".into(),
-                prost_types::Value {
-                    kind: Some(prost_types::value::Kind::StringValue("INV-001".into())),
+                common::proto::komp_ac::common::CellValue {
+                    kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text("INV-001".into())),
                 },
             )]),
         },
@@ -2155,8 +2155,8 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
                         table_name: "archive_references".into(),
                         data: std::collections::HashMap::from([(
                             "Final document".into(),
-                            prost_types::Value {
-                                kind: Some(prost_types::value::Kind::StringValue(
+                            common::proto::komp_ac::common::CellValue {
+                                kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text(
                                     run_id.to_string()
                                 )),
                             }
@@ -2518,8 +2518,8 @@ async fn insert_source_row(
                 .map(|(name, value)| {
                     (
                         (*name).into(),
-                        prost_types::Value {
-                            kind: Some(prost_types::value::Kind::StringValue((*value).into())),
+                        common::proto::komp_ac::common::CellValue {
+                            kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text((*value).into())),
                         },
                     )
                 })

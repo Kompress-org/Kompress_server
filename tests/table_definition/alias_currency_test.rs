@@ -19,7 +19,7 @@ use common::proto::komp_ac::tables_data::{
     GetTableDataRequest, PostTableDataRequest, PostTableDataResponse, PutTableDataRequest,
     StageTableDataImportRequest, TableDataImportRow,
 };
-use prost_types::{Value, value::Kind};
+use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
 use rust_decimal::Decimal;
 use server::db::DatabaseContext;
 use server::search::IndexCommand;
@@ -78,7 +78,7 @@ fn money_column(name: &str, currency: &str, rounding: MoneyRounding) -> ColumnDe
 
 fn text(value: &str) -> Value {
     Value {
-        kind: Some(Kind::StringValue(value.into())),
+        kind: Some(Kind::Text(value.into())),
     }
 }
 
@@ -1266,7 +1266,7 @@ async fn malformed_money_is_rejected_before_scripts_in_post_and_put() {
         text("NaN"),
         text("1e2"),
         Value {
-            kind: Some(Kind::NumberValue(12.5)),
+            kind: Some(Kind::Decimal((12.5).to_string())),
         },
     ] {
         for column_index in [1, 2] {

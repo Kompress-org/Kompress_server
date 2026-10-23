@@ -3,7 +3,7 @@ use common::proto::komp_ac::table_definition::{
     ColumnDefinition, DeleteProfileRequest, DeleteTableRequest, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::tables_data::PostTableDataRequest;
-use prost_types::{Value, value::Kind};
+use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
 use server::db::DatabaseContext;
 use server::search::IndexCommand;
 use server::table_definition::{delete_profile, delete_table, post_table_definition};
@@ -104,7 +104,7 @@ async fn deleting_a_nonempty_account_catalogue_is_rejected_without_unregistering
             data: HashMap::from([(
                 "account".to_string(),
                 Value {
-                    kind: Some(Kind::StringValue("100".to_string())),
+                    kind: Some(Kind::Text("100".to_string())),
                 },
             )]),
         },
@@ -296,7 +296,7 @@ async fn profile_deletion_names_user_tables_that_contain_data_and_changes_nothin
             data: HashMap::from([(
                 "name".to_string(),
                 Value {
-                    kind: Some(Kind::StringValue("keep me".to_string())),
+                    kind: Some(Kind::Text("keep me".to_string())),
                 },
             )]),
         },

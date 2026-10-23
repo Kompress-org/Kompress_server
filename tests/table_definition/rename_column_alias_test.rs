@@ -730,8 +730,8 @@ async fn populated_table_data_uses_only_the_current_alias_at_the_api_boundary() 
     use common::proto::komp_ac::tables_data::{
         GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
     };
-    use prost_types::Value;
-    use prost_types::value::Kind;
+    use common::proto::komp_ac::common::CellValue as Value;
+    use common::proto::komp_ac::common::cell_value::Kind;
     use server::search::IndexCommand;
     use server::tables_data::get_table_data;
     use server::tables_data::post_table_data;
@@ -753,7 +753,7 @@ async fn populated_table_data_uses_only_the_current_alias_at_the_api_boundary() 
     let (indexer_tx, mut indexer_rx) = mpsc::channel::<IndexCommand>(8);
     tokio::spawn(async move { while indexer_rx.recv().await.is_some() {} });
     let value = |text: &str| Value {
-        kind: Some(Kind::StringValue(text.to_string())),
+        kind: Some(Kind::Text(text.to_string())),
     };
 
     let inserted = post_table_data(
@@ -1104,8 +1104,8 @@ async fn a_column_alias_may_end_in_id() {
 #[parallel(db)]
 async fn a_link_is_returned_once_and_never_by_its_ordinal() {
     use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequest};
-    use prost_types::Value;
-    use prost_types::value::Kind;
+    use common::proto::komp_ac::common::CellValue as Value;
+    use common::proto::komp_ac::common::cell_value::Kind;
     use server::search::IndexCommand;
     use server::tables_data::get_table_data;
     use server::tables_data::post_table_data;
@@ -1162,7 +1162,7 @@ async fn a_link_is_returned_once_and_never_by_its_ordinal() {
     data.insert(
         "cislo".to_string(),
         Value {
-            kind: Some(Kind::StringValue("2026/001".to_string())),
+            kind: Some(Kind::Text("2026/001".to_string())),
         },
     );
     let inserted = post_table_data(

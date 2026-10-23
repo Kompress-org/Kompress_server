@@ -532,7 +532,7 @@ pub async fn configure_accounting_dates_fixture(
 /// profile already uses as its default.
 pub async fn configure_rate_sources_fixture(pool: &DatabaseContext, profile_name: &str) {
     use common::proto::komp_ac::tables_data::PostTableDataRequest;
-    use prost_types::{Value, value::Kind};
+    use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
 
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
     for currency in ["CZK", "USD"] {
@@ -551,7 +551,7 @@ pub async fn configure_rate_sources_fixture(pool: &DatabaseContext, profile_name
             continue;
         }
         let text = |value: &str| Value {
-            kind: Some(Kind::StringValue(value.into())),
+            kind: Some(Kind::Text(value.into())),
         };
         server::tables_data::post_table_data(
             pool,
@@ -564,7 +564,7 @@ pub async fn configure_rate_sources_fixture(pool: &DatabaseContext, profile_name
                     (
                         "is_default".into(),
                         Value {
-                            kind: Some(Kind::BoolValue(true)),
+                            kind: Some(Kind::Boolean(true)),
                         },
                     ),
                 ]),
@@ -680,7 +680,7 @@ pub async fn create_account_fixture(
     request: AccountFixture,
 ) -> Result<common::proto::komp_ac::accounting::Account, tonic::Status> {
     use common::proto::komp_ac::tables_data::PostTableDataRequest;
-    use prost_types::{Value, value::Kind};
+    use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
     use server::search::IndexCommand;
 
     let profile_currency = sqlx::query_scalar::<_, Option<String>>(
@@ -701,14 +701,14 @@ pub async fn create_account_fixture(
     let mut data = HashMap::from([(
         "account".to_string(),
         Value {
-            kind: Some(Kind::StringValue(request.account.clone())),
+            kind: Some(Kind::Text(request.account.clone())),
         },
     )]);
     if denomination_currency != profile_currency {
         data.insert(
             "Account currency".to_string(),
             Value {
-                kind: Some(Kind::StringValue(denomination_currency.clone())),
+                kind: Some(Kind::Text(denomination_currency.clone())),
             },
         );
     }
@@ -773,7 +773,7 @@ pub async fn close_balance_only_fixture(
 ) -> Result<common::proto::komp_ac::accounting::AccountingPeriod, tonic::Status> {
     use common::proto::komp_ac::table_definition::{AddTableColumnsRequest, ColumnDefinition};
     use common::proto::komp_ac::tables_data::PostTableDataRequest;
-    use prost_types::{Value, value::Kind};
+    use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
     let metadata: Option<(String, i64, String, String, String)> = sqlx::query_as(
         "SELECT profile.name, definition.id, definition.table_name, column_definition.physical_name, column_definition.display_name
          FROM accounting_periods period JOIN schemas profile ON profile.id = period.schema_id
@@ -820,7 +820,7 @@ pub async fn close_balance_only_fixture(
             .fetch_one(pool).await.map_err(server::error::internal)?;
         if !configured {
             let text = |value: &str| Value {
-                kind: Some(Kind::StringValue(value.into())),
+                kind: Some(Kind::Text(value.into())),
             };
             let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
             server::tables_data::post_table_data(
@@ -843,7 +843,7 @@ pub async fn close_balance_only_fixture(
                 PostTableDataRequest {
                     profile_name: profile,
                     table_name: "profit_loss_transfer_rules".into(),
-                    data: HashMap::from([("result_account".into(), text(&result.to_string()))]),
+                    data: HashMap::from([("result_account".into(), server::catalog::shared::cell::Cell::Integer(result).to_proto())]),
                 },
                 &indexer,
             )
@@ -859,4 +859,22 @@ pub fn money(amount: &str, currency: &str) -> Option<::common::proto::komp_ac::c
         amount: amount.to_string(),
         currency: currency.to_string(),
     })
+}
+
+pub fn decimal_cell(value: impl ToString) -> ::common::proto::komp_ac::common::CellValue {
+    ::common::proto::komp_ac::common::CellValue {
+        kind: Some(::common::proto::komp_ac::common::cell_value::Kind::Decimal(value.to_string())),
+    }
+}
+
+pub fn temporal_cell(value: impl ToString) -> ::common::proto::komp_ac::common::CellValue {
+    ::common::proto::komp_ac::common::CellValue {
+        kind: Some(::common::proto::komp_ac::common::cell_value::Kind::Temporal(value.to_string())),
+    }
+}
+
+pub fn integer_cell(value: i64) -> ::common::proto::komp_ac::common::CellValue {
+    ::common::proto::komp_ac::common::CellValue {
+        kind: Some(::common::proto::komp_ac::common::cell_value::Kind::Integer(value)),
+    }
 }

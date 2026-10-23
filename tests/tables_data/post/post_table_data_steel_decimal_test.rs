@@ -6,14 +6,14 @@ use common::proto::komp_ac::{
     table_script::PostTableScriptRequest,
     tables_data::PostTableDataRequest,
 };
-use prost_types::Value as ProtoValue;
-use prost_types::value::Kind;
+use common::proto::komp_ac::common::CellValue as ProtoValue;
+use common::proto::komp_ac::common::cell_value::Kind;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 
 use server::search::IndexCommand;
 use server::steel::builtins::functions::{ScriptValue, SteelContext};
-use server::steel::execution::{self, Value};
+use server::steel::execution;
 use server::table_definition::post_table_definition;
 use server::table_script::post_table_script;
 use server::tables_data::post_table_data;
@@ -38,24 +38,21 @@ async fn discover_steel_decimal_output(
         .collect();
     let context = SteelContext::new(column_values, HashMap::new(), present_variables, None);
 
-    let script_result = execution::execute_script(steel_decimal::SteelDecimal::new().transform(script)?, "STRINGS", context)
+    let script_result = execution::execute_script(steel_decimal::SteelDecimal::new().transform(script)?, context)
         .await
         .map_err(|e| format!("Script execution failed: {}", e))?;
 
-    let Value::Strings(mut script_output) = script_result else {
-        return Err("Script must return string values".to_string());
+    let steel_value = match script_result.values.into_iter().last() {
+        Some(ScriptValue::Decimal(value)) => value,
+        other => return Err(format!("Script must return a decimal, got {other:?}")),
     };
-
-    let steel_value = script_output
-        .pop()
-        .ok_or_else(|| "Script returned no values".to_string())?;
 
     // See how PostgreSQL formats this value when cast to the target column type
     let stored_value = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
         "SELECT ($1::{})::TEXT",
         column_type
     )))
-    .bind(&steel_value)
+    .bind(steel_value)
     .fetch_one(pool)
     .await
     .map_err(|e| format!("Failed to cast value: {}", e))?;
@@ -182,19 +179,19 @@ async fn test_basic_arithmetic_validation_success(pool: sqlx::PgPool) {
     data.insert(
         "price".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("25.50".to_string())),
+            kind: Some(Kind::Text("25.50".to_string())),
         },
     );
     data.insert(
         "quantity".to_string(),
         ProtoValue {
-            kind: Some(Kind::NumberValue(3.0)), // INTEGER column expects NumberValue
+            kind: Some(Kind::Integer(3)), // INTEGER column takes an integer
         },
     );
     data.insert(
         "total".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("76.5".to_string())), // Steel decimal normalizes to "76.5"
+            kind: Some(Kind::Text("76.5".to_string())), // Steel decimal normalizes to "76.5"
         },
     );
 
@@ -234,19 +231,19 @@ async fn test_basic_arithmetic_validation_failure(pool: sqlx::PgPool) {
     data.insert(
         "price".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("25.50".to_string())),
+            kind: Some(Kind::Text("25.50".to_string())),
         },
     );
     data.insert(
         "quantity".to_string(),
         ProtoValue {
-            kind: Some(Kind::NumberValue(3.0)),
+            kind: Some(Kind::Decimal((3.0).to_string())),
         },
     );
     data.insert(
         "total".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("70.00".to_string())), // Wrong! Should be 76.50
+            kind: Some(Kind::Text("70.00".to_string())), // Wrong! Should be 76.50
         },
     );
 
@@ -301,19 +298,19 @@ async fn test_division_with_precision(pool: sqlx::PgPool) {
     data.insert(
         "price".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("33.33".to_string())),
+            kind: Some(Kind::Text("33.33".to_string())),
         },
     );
     data.insert(
         "total".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("100.00".to_string())),
+            kind: Some(Kind::Text("100.00".to_string())),
         },
     );
     data.insert(
         "percentage".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue(
+            kind: Some(Kind::Text(
                 "300.03000300030003000300030003".to_string(),
             )), // Full precision result from steel_decimal
         },
@@ -352,19 +349,19 @@ async fn test_complex_formula_validation(pool: sqlx::PgPool) {
     data.insert(
         "price".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("100.00".to_string())),
+            kind: Some(Kind::Text("100.00".to_string())),
         },
     );
     data.insert(
         "quantity".to_string(),
         ProtoValue {
-            kind: Some(Kind::NumberValue(2.0)), // INTEGER column expects NumberValue
+            kind: Some(Kind::Integer(2)), // INTEGER column takes an integer
         },
     );
     data.insert(
         "total".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("216".to_string())), // Steel decimal normalizes to "216"
+            kind: Some(Kind::Text("216".to_string())), // Steel decimal normalizes to "216"
         },
     );
 
@@ -401,19 +398,19 @@ async fn test_steel_decimal_function_calls_directly(pool: sqlx::PgPool) {
     data.insert(
         "price".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("10.50".to_string())),
+            kind: Some(Kind::Text("10.50".to_string())),
         },
     );
     data.insert(
         "quantity".to_string(),
         ProtoValue {
-            kind: Some(Kind::NumberValue(2.0)), // INTEGER column expects NumberValue
+            kind: Some(Kind::Integer(2)), // INTEGER column takes an integer
         },
     );
     data.insert(
         "total".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("26".to_string())), // Steel decimal normalizes to "26"
+            kind: Some(Kind::Text("26".to_string())), // Steel decimal normalizes to "26"
         },
     );
 
@@ -450,13 +447,13 @@ async fn test_scientific_notation_is_rejected(pool: sqlx::PgPool) {
     data.insert(
         "price".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("25.50".to_string())),
+            kind: Some(Kind::Text("25.50".to_string())),
         },
     );
     data.insert(
         "total".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("125.5".to_string())), // Steel decimal normalizes to "125.5"
+            kind: Some(Kind::Text("125.5".to_string())), // Steel decimal normalizes to "125.5"
         },
     );
 
@@ -567,19 +564,19 @@ async fn test_advanced_math_functions(pool: sqlx::PgPool) {
     data.insert(
         "input".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("16".to_string())), // Steel decimal format
+            kind: Some(Kind::Text("16".to_string())), // Steel decimal format
         },
     );
     data.insert(
         "square_root".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("4".to_string())), // Steel decimal normalizes: sqrt(16) = "4"
+            kind: Some(Kind::Text("4".to_string())), // Steel decimal normalizes: sqrt(16) = "4"
         },
     );
     data.insert(
         "power_result".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("256".to_string())), // Steel decimal normalizes: 16^2 = "256"
+            kind: Some(Kind::Text("256".to_string())), // Steel decimal normalizes: 16^2 = "256"
         },
     );
 
@@ -710,31 +707,31 @@ async fn test_financial_calculations(pool: sqlx::PgPool) {
     data.insert(
         "principal".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("1000".to_string())),
+            kind: Some(Kind::Text("1000".to_string())),
         },
     );
     data.insert(
         "rate".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("0.05".to_string())),
+            kind: Some(Kind::Text("0.05".to_string())),
         },
     );
     data.insert(
         "time".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("2".to_string())),
+            kind: Some(Kind::Text("2".to_string())),
         },
     );
     data.insert(
         "compound_result".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("1102.5".to_string())), // Steel decimal normalizes to "1102.5"
+            kind: Some(Kind::Text("1102.5".to_string())), // Steel decimal normalizes to "1102.5"
         },
     );
     data.insert(
         "percentage_result".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("50".to_string())), // Steel decimal normalizes to "50"
+            kind: Some(Kind::Text("50".to_string())), // Steel decimal normalizes to "50"
         },
     );
 
@@ -770,7 +767,7 @@ async fn test_precision_handling(pool: sqlx::PgPool) {
     data.insert(
         "total".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue(
+            kind: Some(Kind::Text(
                 "0.3333333333333333333333333333".to_string(),
             )),
         },
@@ -817,25 +814,25 @@ async fn test_multiple_script_validations(pool: sqlx::PgPool) {
     data.insert(
         "price".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("50.00".to_string())),
+            kind: Some(Kind::Text("50.00".to_string())),
         },
     );
     data.insert(
         "quantity".to_string(),
         ProtoValue {
-            kind: Some(Kind::NumberValue(4.0)), // INTEGER column expects NumberValue
+            kind: Some(Kind::Integer(4)), // INTEGER column takes an integer
         },
     );
     data.insert(
         "total".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("200".to_string())), // Steel decimal normalizes to "200"
+            kind: Some(Kind::Text("200".to_string())), // Steel decimal normalizes to "200"
         },
     );
     data.insert(
         "percentage".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("4".to_string())), // Steel decimal normalizes to "4"
+            kind: Some(Kind::Text("4".to_string())), // Steel decimal normalizes to "4"
         },
     );
 
@@ -871,13 +868,13 @@ async fn test_steel_script_error_handling(pool: sqlx::PgPool) {
     data.insert(
         "price".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("100.00".to_string())),
+            kind: Some(Kind::Text("100.00".to_string())),
         },
     );
     data.insert(
         "total".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("999.99".to_string())),
+            kind: Some(Kind::Text("999.99".to_string())),
         },
     );
 
@@ -915,13 +912,13 @@ async fn test_decimal_overflow_protection(pool: sqlx::PgPool) {
     data.insert(
         "price".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("999.99".to_string())),
+            kind: Some(Kind::Text("999.99".to_string())),
         },
     );
     data.insert(
         "total".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("1.0".to_string())),
+            kind: Some(Kind::Text("1.0".to_string())),
         },
     );
 

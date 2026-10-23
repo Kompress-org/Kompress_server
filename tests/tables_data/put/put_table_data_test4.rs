@@ -235,22 +235,22 @@ async fn create_initial_comprehensive_integer_row(
 
     match table_name {
         table if table.contains("mixed") => {
-            initial_data.insert("small_int".to_string(), Value { kind: Some(Kind::NumberValue(100.0)) });
-            initial_data.insert("big_int".to_string(), Value { kind: Some(Kind::NumberValue(1000000000000.0)) });
-            initial_data.insert("another_int".to_string(), Value { kind: Some(Kind::NumberValue(200.0)) });
-            initial_data.insert("another_bigint".to_string(), Value { kind: Some(Kind::NumberValue(2000000000000.0)) });
-            initial_data.insert("nullable_int".to_string(), Value { kind: Some(Kind::NumberValue(300.0)) });
-            initial_data.insert("nullable_bigint".to_string(), Value { kind: Some(Kind::NumberValue(3000000000000.0)) });
+            initial_data.insert("small_int".to_string(), Value { kind: Some(Kind::Integer(100)) });
+            initial_data.insert("big_int".to_string(), Value { kind: Some(Kind::Integer(1000000000000)) });
+            initial_data.insert("another_int".to_string(), Value { kind: Some(Kind::Integer(200)) });
+            initial_data.insert("another_bigint".to_string(), Value { kind: Some(Kind::Integer(2000000000000)) });
+            initial_data.insert("nullable_int".to_string(), Value { kind: Some(Kind::Integer(300)) });
+            initial_data.insert("nullable_bigint".to_string(), Value { kind: Some(Kind::Integer(3000000000000)) });
         },
         table if table.contains("bigint") => {
-            initial_data.insert("value1".to_string(), Value { kind: Some(Kind::NumberValue(1000000000000.0)) });
-            initial_data.insert("value2".to_string(), Value { kind: Some(Kind::NumberValue(2000000000000.0)) });
+            initial_data.insert("value1".to_string(), Value { kind: Some(Kind::Integer(1000000000000)) });
+            initial_data.insert("value2".to_string(), Value { kind: Some(Kind::Integer(2000000000000)) });
             initial_data.insert("extreme_value".to_string(), bigint_to_proto_value(9223372036854774784));
         },
         table if table.contains("integer") => {
-            initial_data.insert("value1".to_string(), Value { kind: Some(Kind::NumberValue(100.0)) });
-            initial_data.insert("value2".to_string(), Value { kind: Some(Kind::NumberValue(200.0)) });
-            initial_data.insert("boundary_test".to_string(), Value { kind: Some(Kind::NumberValue(300.0)) });
+            initial_data.insert("value1".to_string(), Value { kind: Some(Kind::Integer(100)) });
+            initial_data.insert("value2".to_string(), Value { kind: Some(Kind::Integer(200)) });
+            initial_data.insert("boundary_test".to_string(), Value { kind: Some(Kind::Integer(300)) });
         },
         _ => {}
     }
@@ -279,11 +279,11 @@ async fn create_initial_comprehensive_integer_record(
 async fn create_initial_advanced_decimal_row(context: &AdvancedDecimalTestContext) -> CreatedTestRow {
     let mut initial_data = HashMap::new();
     initial_data.insert("product_name".to_string(), string_to_proto_value("Initial Product"));
-    initial_data.insert("price".to_string(), string_to_proto_value("100.0000"));
-    initial_data.insert("rate".to_string(), string_to_proto_value("1.00000"));
-    initial_data.insert("discount".to_string(), string_to_proto_value("0.100"));
-    initial_data.insert("ultra_precise".to_string(), string_to_proto_value("123.4567890123"));
-    initial_data.insert("percentage".to_string(), string_to_proto_value("0.9999"));
+    initial_data.insert("price".to_string(), crate::common::decimal_cell("100.0000"));
+    initial_data.insert("rate".to_string(), crate::common::decimal_cell("1.00000"));
+    initial_data.insert("discount".to_string(), crate::common::decimal_cell("0.100"));
+    initial_data.insert("ultra_precise".to_string(), crate::common::decimal_cell("123.4567890123"));
+    initial_data.insert("percentage".to_string(), crate::common::decimal_cell("0.9999"));
 
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -306,13 +306,13 @@ async fn create_initial_advanced_decimal_record(context: &AdvancedDecimalTestCon
 async fn create_initial_performance_record(context: &PerformanceTestContext) -> i64 {
     let mut initial_data = HashMap::new();
     initial_data.insert("test_name".to_string(), string_to_proto_value("Initial Performance Test"));
-    initial_data.insert("int_val1".to_string(), Value { kind: Some(Kind::NumberValue(1.0)) });
-    initial_data.insert("int_val2".to_string(), Value { kind: Some(Kind::NumberValue(2.0)) });
-    initial_data.insert("bigint_val1".to_string(), Value { kind: Some(Kind::NumberValue(1000000000000.0)) });
-    initial_data.insert("bigint_val2".to_string(), Value { kind: Some(Kind::NumberValue(2000000000000.0)) });
-    initial_data.insert("decimal_val".to_string(), string_to_proto_value("123.45"));
-    initial_data.insert("bool_val".to_string(), Value { kind: Some(Kind::BoolValue(false)) });
-    initial_data.insert("timestamp_val".to_string(), string_to_proto_value("2024-01-01T00:00:00"));
+    initial_data.insert("int_val1".to_string(), Value { kind: Some(Kind::Integer(1)) });
+    initial_data.insert("int_val2".to_string(), Value { kind: Some(Kind::Integer(2)) });
+    initial_data.insert("bigint_val1".to_string(), Value { kind: Some(Kind::Integer(1000000000000)) });
+    initial_data.insert("bigint_val2".to_string(), Value { kind: Some(Kind::Integer(2000000000000)) });
+    initial_data.insert("decimal_val".to_string(), crate::common::decimal_cell("123.45"));
+    initial_data.insert("bool_val".to_string(), Value { kind: Some(Kind::Boolean(false)) });
+    initial_data.insert("timestamp_val".to_string(), crate::common::temporal_cell("2024-01-01T00:00:00"));
 
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -432,7 +432,7 @@ async fn test_update_bigint_overflow_rejection_comprehensive(
     for (value, description) in overflow_values {
         let mut update_data = HashMap::new();
         update_data.insert("name".to_string(), string_to_proto_value(&format!("i64 Overflow update test: {}", description)));
-        update_data.insert("extreme_value".to_string(), Value { kind: Some(Kind::NumberValue(value)) });
+        update_data.insert("extreme_value".to_string(), Value { kind: Some(Kind::Decimal((value).to_string())) });
 
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
@@ -486,7 +486,7 @@ async fn test_update_wrong_type_for_mixed_integer_columns(
     for (column_name, value, description) in wrong_type_tests {
         let mut update_data = HashMap::new();
         update_data.insert("name".to_string(), string_to_proto_value(&format!("Wrong type test: {}", description)));
-        update_data.insert(column_name.to_string(), Value { kind: Some(Kind::NumberValue(value)) });
+        update_data.insert(column_name.to_string(), Value { kind: Some(Kind::Decimal((value).to_string())) });
 
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
@@ -516,7 +516,7 @@ async fn test_update_wrong_type_for_mixed_integer_columns(
     for (column_name, value, description) in fractional_tests {
         let mut update_data = HashMap::new();
         update_data.insert("name".to_string(), string_to_proto_value(&format!("Fractional test: {}", description)));
-        update_data.insert(column_name.to_string(), Value { kind: Some(Kind::NumberValue(value)) });
+        update_data.insert(column_name.to_string(), Value { kind: Some(Kind::Decimal((value).to_string())) });
 
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
@@ -559,17 +559,17 @@ async fn test_update_concurrent_mixed_integer_updates(
         tokio::spawn(async move {
             let mut update_data = HashMap::new();
             update_data.insert("name".to_string(), string_to_proto_value(&format!("Concurrent update test {}", i)));
-            update_data.insert("small_int".to_string(), Value { kind: Some(Kind::NumberValue((i * 1000) as f64)) });
-            update_data.insert("big_int".to_string(), Value { kind: Some(Kind::NumberValue((i as i64 * 1000000000000) as f64)) });
+            update_data.insert("small_int".to_string(), Value { kind: Some(Kind::Integer(i64::try_from(i * 1000).unwrap())) });
+            update_data.insert("big_int".to_string(), Value { kind: Some(Kind::Integer(i as i64 * 1000000000000)) });
             // Fix: Cast i to i32 first, then multiply by negative number
-            update_data.insert("another_int".to_string(), Value { kind: Some(Kind::NumberValue(((i as i32) * -100) as f64)) });
+            update_data.insert("another_int".to_string(), Value { kind: Some(Kind::Integer(i64::try_from(i).unwrap() * -100)) });
             update_data.insert("another_bigint".to_string(), bigint_to_proto_value(i as i64 * -1000000000000));
             // Alternate between null and values for nullable columns
             if i % 2 == 0 {
-                update_data.insert("nullable_int".to_string(), Value { kind: Some(Kind::NumberValue((i * 42) as f64)) });
-                update_data.insert("nullable_bigint".to_string(), Value { kind: Some(Kind::NullValue(0)) });
+                update_data.insert("nullable_int".to_string(), Value { kind: Some(Kind::Integer(i64::try_from(i * 42).unwrap())) });
+                update_data.insert("nullable_bigint".to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) });
             } else {
-                update_data.insert("nullable_int".to_string(), Value { kind: Some(Kind::NullValue(0)) });
+                update_data.insert("nullable_int".to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) });
                 update_data.insert("nullable_bigint".to_string(), bigint_to_proto_value(i as i64 * 9999999999));
             }
             let request = PutTableDataRequest {
@@ -702,15 +702,15 @@ async fn test_update_rapid_integer_updates_stress(
             _ => i as i64 * 1000000000000_i64,
         };
 
-        update_data.insert("int_val1".to_string(), Value { kind: Some(Kind::NumberValue(small_val)) });
-        update_data.insert("int_val2".to_string(), Value { kind: Some(Kind::NumberValue(small_val)) });
+        update_data.insert("int_val1".to_string(), Value { kind: Some(Kind::Integer(small_val as i64)) });
+        update_data.insert("int_val2".to_string(), Value { kind: Some(Kind::Integer(small_val as i64)) });
         update_data.insert("bigint_val1".to_string(), bigint_to_proto_value(big_val));
         update_data.insert("bigint_val2".to_string(), bigint_to_proto_value(big_val));
         
         // Add some decimal and other type updates for comprehensive stress test
-        update_data.insert("decimal_val".to_string(), string_to_proto_value(&format!("{}.{:02}", i * 10, i % 100)));
-        update_data.insert("bool_val".to_string(), Value { kind: Some(Kind::BoolValue(i % 2 == 0)) });
-        update_data.insert("timestamp_val".to_string(), string_to_proto_value(&format!("2024-01-{:02}T{:02}:00:00", (i % 28) + 1, i % 24)));
+        update_data.insert("decimal_val".to_string(), crate::common::decimal_cell(&format!("{}.{:02}", i * 10, i % 100)));
+        update_data.insert("bool_val".to_string(), Value { kind: Some(Kind::Boolean(i % 2 == 0)) });
+        update_data.insert("timestamp_val".to_string(), crate::common::temporal_cell(&format!("2024-01-{:02}T{:02}:00:00", (i % 28) + 1, i % 24)));
 
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
@@ -781,12 +781,12 @@ async fn test_update_concurrent_stress_mixed_data_types(
                 _ => i as i64 * 987654321012345_i64,
             };
 
-            update_data.insert("int_val1".to_string(), Value { kind: Some(Kind::NumberValue(complex_int)) });
-            update_data.insert("int_val2".to_string(), Value { kind: Some(Kind::NumberValue(complex_int)) });
+            update_data.insert("int_val1".to_string(), Value { kind: Some(Kind::Integer(complex_int as i64)) });
+            update_data.insert("int_val2".to_string(), Value { kind: Some(Kind::Integer(complex_int as i64)) });
             update_data.insert("bigint_val1".to_string(), bigint_to_proto_value(complex_bigint));
             update_data.insert("bigint_val2".to_string(), bigint_to_proto_value(complex_bigint));
-            update_data.insert("decimal_val".to_string(), string_to_proto_value(&format!("{}.{:02}", i * 33, (i * 7) % 100)));
-            update_data.insert("bool_val".to_string(), Value { kind: Some(Kind::BoolValue((i * 3) % 2 == 0)) });
+            update_data.insert("decimal_val".to_string(), crate::common::decimal_cell(&format!("{}.{:02}", i * 33, (i * 7) % 100)));
+            update_data.insert("bool_val".to_string(), Value { kind: Some(Kind::Boolean((i * 3) % 2 == 0)) });
 
             let request = PutTableDataRequest {
                 profile_name: context.profile_name.clone(),
@@ -843,34 +843,34 @@ async fn test_update_complex_mixed_data_type_combinations(
         (
             "All boundary values",
             HashMap::from([
-                ("small_int".to_string(), Value { kind: Some(Kind::NumberValue(2147483647.0)) }),
+                ("small_int".to_string(), Value { kind: Some(Kind::Integer(2147483647)) }),
                 ("big_int".to_string(), bigint_to_proto_value(9223372036854774784)),
-                ("another_int".to_string(), Value { kind: Some(Kind::NumberValue(-2147483648.0)) }),
+                ("another_int".to_string(), Value { kind: Some(Kind::Integer(-2147483648)) }),
                 ("another_bigint".to_string(), bigint_to_proto_value(-9223372036854774784)),
-                ("nullable_int".to_string(), Value { kind: Some(Kind::NullValue(0)) }),
-                ("nullable_bigint".to_string(), Value { kind: Some(Kind::NullValue(0)) }),
+                ("nullable_int".to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }),
+                ("nullable_bigint".to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }),
             ])
         ),
         (
             "Mixed nulls and values",
             HashMap::from([
-                ("small_int".to_string(), Value { kind: Some(Kind::NumberValue(42.0)) }),
-                ("big_int".to_string(), Value { kind: Some(Kind::NullValue(0)) }),
-                ("another_int".to_string(), Value { kind: Some(Kind::NullValue(0)) }),
-                ("another_bigint".to_string(), Value { kind: Some(Kind::NumberValue(1000000000000.0)) }),
-                ("nullable_int".to_string(), Value { kind: Some(Kind::NumberValue(123.0)) }),
-                ("nullable_bigint".to_string(), Value { kind: Some(Kind::NullValue(0)) }),
+                ("small_int".to_string(), Value { kind: Some(Kind::Integer(42)) }),
+                ("big_int".to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }),
+                ("another_int".to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }),
+                ("another_bigint".to_string(), Value { kind: Some(Kind::Integer(1000000000000)) }),
+                ("nullable_int".to_string(), Value { kind: Some(Kind::Integer(123)) }),
+                ("nullable_bigint".to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }),
             ])
         ),
         (
             "Zero and near-zero values",
             HashMap::from([
-                ("small_int".to_string(), Value { kind: Some(Kind::NumberValue(0.0)) }),
-                ("big_int".to_string(), Value { kind: Some(Kind::NumberValue(1.0)) }),
-                ("another_int".to_string(), Value { kind: Some(Kind::NumberValue(-1.0)) }),
-                ("another_bigint".to_string(), Value { kind: Some(Kind::NumberValue(0.0)) }),
-                ("nullable_int".to_string(), Value { kind: Some(Kind::NumberValue(1.0)) }),
-                ("nullable_bigint".to_string(), Value { kind: Some(Kind::NumberValue(-1.0)) }),
+                ("small_int".to_string(), Value { kind: Some(Kind::Integer(0)) }),
+                ("big_int".to_string(), Value { kind: Some(Kind::Integer(1)) }),
+                ("another_int".to_string(), Value { kind: Some(Kind::Integer(-1)) }),
+                ("another_bigint".to_string(), Value { kind: Some(Kind::Integer(0)) }),
+                ("nullable_int".to_string(), Value { kind: Some(Kind::Integer(1)) }),
+                ("nullable_bigint".to_string(), Value { kind: Some(Kind::Integer(-1)) }),
             ])
         ),
     ];
@@ -927,7 +927,7 @@ async fn test_update_complex_mixed_data_type_combinations(
             if field_name == "name" { continue; } // Skip text field
 
             match expected_value.kind.as_ref().unwrap() {
-                Kind::NumberValue(num) => {
+                Kind::Integer(num) => {
                     match field_name.as_str() {
                         "small_int" | "another_int" | "nullable_int" => {
                             let stored: Option<i32> = row.get(field_name.as_str());
@@ -944,7 +944,7 @@ async fn test_update_complex_mixed_data_type_combinations(
                         _ => {}
                     }
                 },
-                Kind::StringValue(value) => {
+                Kind::Text(value) => {
                     match field_name.as_str() {
                         "big_int" | "another_bigint" | "nullable_bigint" => {
                             let stored: Option<i64> = row.get(field_name.as_str());
@@ -954,7 +954,7 @@ async fn test_update_complex_mixed_data_type_combinations(
                         _ => panic!("Unexpected string value for integer field {}", field_name),
                     }
                 },
-                Kind::NullValue(_) => {
+                Kind::Empty(_) => {
                     match field_name.as_str() {
                         "small_int" | "another_int" | "nullable_int" => {
                             let stored: Option<i32> = row.get(field_name.as_str());

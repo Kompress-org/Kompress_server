@@ -6,21 +6,21 @@ use rust_decimal_macros::dec;
 // Helper to create a protobuf Value from a string
 fn proto_string(s: &str) -> Value {
     Value {
-        kind: Some(Kind::StringValue(s.to_string())),
+        kind: Some(Kind::Text(s.to_string())),
     }
 }
 
 // Helper to create a protobuf Value from a number
-fn proto_number(n: f64) -> Value {
+fn proto_number(n: i64) -> Value {
     Value {
-        kind: Some(Kind::NumberValue(n)),
+        kind: Some(Kind::Integer(n)),
     }
 }
 
 // Helper to create a protobuf Null Value
 fn proto_null() -> Value {
     Value {
-        kind: Some(Kind::NullValue(0)),
+        kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
     }
 }
 
@@ -93,8 +93,8 @@ async fn test_insert_valid_decimal_string(#[future] decimal_test_context: TestCo
     let context = decimal_test_context.await;
     let mut data = HashMap::new();
     data.insert("product_name".into(), proto_string("Laptop"));
-    data.insert("price".into(), proto_string("1499.99"));
-    data.insert("rate".into(), proto_string("-0.12345"));
+    data.insert("price".into(), crate::common::decimal_cell("1499.99"));
+    data.insert("rate".into(), crate::common::decimal_cell("-0.12345"));
 
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -132,8 +132,8 @@ async fn test_insert_decimal_from_number_fails(#[future] decimal_test_context: T
     let context = decimal_test_context.await;
     let mut data = HashMap::new();
     data.insert("product_name".into(), proto_string("Mouse"));
-    // THIS IS THE INVALID PART: using a number for a decimal field.
-    data.insert("price".into(), proto_number(75.50));
+    // An integer kind does not satisfy a decimal column.
+    data.insert("price".into(), proto_number(75));
 
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -150,7 +150,7 @@ async fn test_insert_decimal_from_number_fails(#[future] decimal_test_context: T
     assert_eq!(status.code(), tonic::Code::InvalidArgument);
     assert!(status
         .message()
-        .contains("Expected a string representation for decimal column 'price'"));
+        .contains("Column 'price' requires a number."));
 }
 
 #[rstest]
@@ -201,7 +201,7 @@ async fn test_invalid_decimal_string_fails(#[future] decimal_test_context: TestC
     let context = decimal_test_context.await;
     let mut data = HashMap::new();
     data.insert("product_name".into(), proto_string("Bad Data"));
-    data.insert("price".into(), proto_string("not-a-number"));
+    data.insert("price".into(), crate::common::decimal_cell("not-a-number"));
 
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),

@@ -19,8 +19,8 @@ use common::proto::komp_ac::tables_data::{
 use common::search::JOURNAL_TABLE_NAME;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
-use prost_types::Value;
-use prost_types::value::Kind;
+use common::proto::komp_ac::common::CellValue as Value;
+use common::proto::komp_ac::common::cell_value::Kind;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::db::DatabaseContext;
@@ -84,9 +84,19 @@ async fn define_accounts(
     }
 }
 
+fn money_value(value: &str) -> Value {
+    server::catalog::shared::cell::Cell::Money(
+        common::iso_money::money_from_decimal(common::decimal::parse_decimal_exact(value).unwrap(), "EUR").unwrap(),
+    ).to_proto()
+}
+
+fn temporal_value(value: &str) -> Value {
+    Value { kind: Some(Kind::Temporal(value.into())) }
+}
+
 fn text_value(value: &str) -> Value {
     Value {
-        kind: Some(Kind::StringValue(value.to_string())),
+        kind: Some(Kind::Text(value.to_string())),
     }
 }
 
@@ -478,9 +488,9 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
             table_name: "account_boundary_rows".to_string(),
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("UNKNOWN-ACCOUNT")),
-                ("tax_point_date".to_string(), text_value("2026-01-01")),
+                ("tax_point_date".to_string(), temporal_value("2026-01-01")),
                 ("account".to_string(), text_value("311/30/01")),
-                ("debit".to_string(), text_value("1")),
+                ("debit".to_string(), money_value("1")),
             ]),
         },
         &indexer_tx,
@@ -521,8 +531,8 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
             table_name: "account_boundary_rows".to_string(),
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("MISSING-ACCOUNT")),
-                ("tax_point_date".to_string(), text_value("2026-01-01")),
-                ("debit".to_string(), text_value("1")),
+                ("tax_point_date".to_string(), temporal_value("2026-01-01")),
+                ("debit".to_string(), money_value("1")),
             ]),
         },
         &indexer_tx,
@@ -538,14 +548,14 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
             table_name: "account_boundary_rows".to_string(),
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("NULL-ACCOUNT")),
-                ("tax_point_date".to_string(), text_value("2026-01-01")),
+                ("tax_point_date".to_string(), temporal_value("2026-01-01")),
                 (
                     "account".to_string(),
                     Value {
-                        kind: Some(Kind::NullValue(0)),
+                        kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
                     },
                 ),
-                ("debit".to_string(), text_value("1")),
+                ("debit".to_string(), money_value("1")),
             ]),
         },
         &indexer_tx,
@@ -561,9 +571,9 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
             table_name: "account_boundary_rows".to_string(),
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("ACC-BOUND")),
-                ("tax_point_date".to_string(), text_value("2026-01-01")),
+                ("tax_point_date".to_string(), temporal_value("2026-01-01")),
                 ("account".to_string(), text_value("311/10")),
-                ("debit".to_string(), text_value("10")),
+                ("debit".to_string(), money_value("10")),
             ]),
         },
         &indexer_tx,
@@ -593,7 +603,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
             data: std::collections::HashMap::from([(
                 "account".to_string(),
                 Value {
-                    kind: Some(Kind::NullValue(0)),
+                    kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
                 },
             )]),
             expected_revision: inserted.row_revision,
@@ -697,9 +707,9 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
             table_name: "czk_bank_rows".to_string(),
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("CZKREC")),
-                ("tax_point_date".to_string(), text_value("2026-07-06")),
+                ("tax_point_date".to_string(), temporal_value("2026-07-06")),
                 ("account".to_string(), text_value(&account.account)),
-                ("debit".to_string(), text_value("2500")),
+                ("debit".to_string(), money_value("2500")),
             ]),
         },
         server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
@@ -769,9 +779,9 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
             table_name: "czk_bank_rows".to_string(),
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("CZKREC2")),
-                ("tax_point_date".to_string(), text_value("2026-07-06")),
+                ("tax_point_date".to_string(), temporal_value("2026-07-06")),
                 ("account".to_string(), text_value(&account.account)),
-                ("debit".to_string(), text_value("2500")),
+                ("debit".to_string(), money_value("2500")),
             ]),
         },
         server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
@@ -889,9 +899,9 @@ async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
             table_name: "manual_rate_rows".to_string(),
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("MANUALFX")),
-                ("tax_point_date".to_string(), text_value("2026-08-13")),
+                ("tax_point_date".to_string(), temporal_value("2026-08-13")),
                 ("account".to_string(), text_value(&account.account)),
-                ("debit".to_string(), text_value("2500")),
+                ("debit".to_string(), money_value("2500")),
             ]),
         },
         server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
@@ -984,9 +994,9 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
             table_name: "closed_source_rows".to_string(),
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("CLOSEDROW")),
-                ("tax_point_date".to_string(), text_value("2026-08-13")),
+                ("tax_point_date".to_string(), temporal_value("2026-08-13")),
                 ("account".to_string(), text_value("311")),
-                ("debit".to_string(), text_value("10")),
+                ("debit".to_string(), money_value("10")),
             ]),
         },
         &indexer_tx,
@@ -1000,9 +1010,9 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
             table_name: "closed_source_rows".to_string(),
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("CLOSEDROW")),
-                ("tax_point_date".to_string(), text_value("2026-08-13")),
+                ("tax_point_date".to_string(), temporal_value("2026-08-13")),
                 ("account".to_string(), text_value("604")),
-                ("credit".to_string(), text_value("10")),
+                ("credit".to_string(), money_value("10")),
             ]),
         },
         &indexer_tx,
@@ -1040,7 +1050,7 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
             profile_name: profile_name.clone(),
             table_name: "closed_source_rows".to_string(),
             id: debit.inserted_id,
-            data: std::collections::HashMap::from([("debit".to_string(), text_value("11"))]),
+            data: std::collections::HashMap::from([("debit".to_string(), money_value("11"))]),
             expected_revision: debit.row_revision,
         },
         &indexer_tx,
@@ -1206,9 +1216,9 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
             table_name: "journal_rows".into(),
             data: std::collections::HashMap::from([
                 ("name".into(), text_value("OPENING")),
-                ("tax_point_date".into(), text_value("2026-01-01")),
+                ("tax_point_date".into(), temporal_value("2026-01-01")),
                 ("account".into(), text_value("311")),
-                ("debit".into(), text_value("10")),
+                ("debit".into(), money_value("10")),
             ]),
         },
         &indexer_tx,
@@ -1261,7 +1271,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("MISSING-DATE")),
                 ("account".to_string(), text_value("311")),
-                ("debit".to_string(), text_value("120.00")),
+                ("debit".to_string(), money_value("120.00")),
             ]),
         },
         &indexer_tx,
@@ -1277,9 +1287,9 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
             table_name: "journal_rows".to_string(),
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("INVALID-DATE")),
-                ("tax_point_date".to_string(), text_value("2026-02-30")),
+                ("tax_point_date".to_string(), temporal_value("2026-02-30")),
                 ("account".to_string(), text_value("311")),
-                ("debit".to_string(), text_value("120.00")),
+                ("debit".to_string(), money_value("120.00")),
             ]),
         },
         &indexer_tx,
@@ -1296,7 +1306,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
                 table_name: "journal_rows".to_string(),
                 data: std::collections::HashMap::from([
                     ("name".to_string(), text_value("INV2026001")),
-                    ("tax_point_date".to_string(), text_value("2026-01-15")),
+                    ("tax_point_date".to_string(), temporal_value("2026-01-15")),
                     ("account".to_string(), text_value(account)),
                     (side.to_string(), text_value("120.00")),
                 ]),
@@ -1347,9 +1357,9 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
             table_name: "journal_rows".to_string(),
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("INV2026001")),
-                ("tax_point_date".to_string(), text_value("2026-01-15")),
+                ("tax_point_date".to_string(), temporal_value("2026-01-15")),
                 ("account".to_string(), text_value("604")),
-                ("credit".to_string(), text_value("1.00")),
+                ("credit".to_string(), money_value("1.00")),
             ]),
         },
         &indexer_tx,
@@ -3217,7 +3227,7 @@ async fn source_dates_resolve_to_journal_period_without_requiring_identical_date
                 table_name: "period_rows".into(),
                 data: std::collections::HashMap::from([
                     ("name".into(), text_value("7107")),
-                    ("tax_point_date".into(), text_value(date)),
+                    ("tax_point_date".into(), temporal_value(date)),
                     ("account".into(), text_value(account)),
                     (side.into(), text_value("10")),
                 ]),
@@ -3251,9 +3261,9 @@ async fn source_dates_resolve_to_journal_period_without_requiring_identical_date
                 table_name: "period_rows".into(),
                 data: std::collections::HashMap::from([
                     ("name".into(), text_value("7107")),
-                    ("tax_point_date".into(), text_value(date)),
+                    ("tax_point_date".into(), temporal_value(date)),
                     ("account".into(), text_value("311")),
-                    ("debit".into(), text_value("10")),
+                    ("debit".into(), money_value("10")),
                 ]),
             },
             &indexer_tx,

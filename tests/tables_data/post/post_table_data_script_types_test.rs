@@ -6,8 +6,8 @@ use common::proto::komp_ac::table_definition::{
 };
 use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use common::proto::komp_ac::tables_data::PostTableDataRequest;
-use prost_types::Value;
-use prost_types::value::Kind;
+use common::proto::komp_ac::common::CellValue as Value;
+use common::proto::komp_ac::common::cell_value::Kind;
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
 use server::table_script::post_table_script;
@@ -138,13 +138,13 @@ fn post_request(computed: &str) -> PostTableDataRequest {
             (
                 "source".to_string(),
                 Value {
-                    kind: Some(Kind::StringValue("invoice ready".to_string())),
+                    kind: Some(Kind::Text("invoice ready".to_string())),
                 },
             ),
             (
                 "computed".to_string(),
                 Value {
-                    kind: Some(Kind::StringValue(computed.to_string())),
+                    kind: Some(Kind::Text(computed.to_string())),
                 },
             ),
         ]),
@@ -158,7 +158,7 @@ fn money_post_request(computed: &str) -> PostTableDataRequest {
         data: HashMap::from([(
             "computed".to_string(),
             Value {
-                kind: Some(Kind::StringValue(computed.to_string())),
+                kind: Some(Kind::Text(computed.to_string())),
             },
         )]),
     }

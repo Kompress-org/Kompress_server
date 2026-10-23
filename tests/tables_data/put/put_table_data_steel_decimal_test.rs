@@ -6,8 +6,8 @@ use common::proto::komp_ac::{
     table_script::PostTableScriptRequest,
     tables_data::{PostTableDataRequest, PutTableDataRequest},
 };
-use prost_types::Value as ProtoValue;
-use prost_types::value::Kind;
+use common::proto::komp_ac::common::CellValue as ProtoValue;
+use common::proto::komp_ac::common::cell_value::Kind;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 
@@ -128,25 +128,25 @@ async fn create_initial_record(
             data.insert(
                 "price".to_string(),
                 ProtoValue {
-                    kind: Some(Kind::StringValue("10.00".to_string())),
+                    kind: Some(Kind::Text("10.00".to_string())),
                 },
             );
             data.insert(
                 "quantity".to_string(),
                 ProtoValue {
-                    kind: Some(Kind::NumberValue(1.0)),
+                    kind: Some(Kind::Decimal((1.0).to_string())),
                 },
             );
             data.insert(
                 "total".to_string(),
                 ProtoValue {
-                    kind: Some(Kind::StringValue("10.80".to_string())),
+                    kind: Some(Kind::Text("10.80".to_string())),
                 },
             ); // Fixed!
             data.insert(
                 "percentage".to_string(),
                 ProtoValue {
-                    kind: Some(Kind::StringValue("100.00".to_string())),
+                    kind: Some(Kind::Text("100.00".to_string())),
                 },
             );
         }
@@ -156,25 +156,25 @@ async fn create_initial_record(
             data.insert(
                 "price".to_string(),
                 ProtoValue {
-                    kind: Some(Kind::StringValue("10.00".to_string())),
+                    kind: Some(Kind::Text("10.00".to_string())),
                 },
             );
             data.insert(
                 "quantity".to_string(),
                 ProtoValue {
-                    kind: Some(Kind::NumberValue(1.0)),
+                    kind: Some(Kind::Decimal((1.0).to_string())),
                 },
             );
             data.insert(
                 "total".to_string(),
                 ProtoValue {
-                    kind: Some(Kind::StringValue("10.00".to_string())),
+                    kind: Some(Kind::Text("10.00".to_string())),
                 },
             );
             data.insert(
                 "percentage".to_string(),
                 ProtoValue {
-                    kind: Some(Kind::StringValue("1".to_string())),
+                    kind: Some(Kind::Text("1".to_string())),
                 },
             ); // Fixed!
         }
@@ -186,19 +186,19 @@ async fn create_initial_record(
             data.insert(
                 "price".to_string(),
                 ProtoValue {
-                    kind: Some(Kind::StringValue("10.00".to_string())),
+                    kind: Some(Kind::Text("10.00".to_string())),
                 },
             );
             data.insert(
                 "quantity".to_string(),
                 ProtoValue {
-                    kind: Some(Kind::NumberValue(1.0)),
+                    kind: Some(Kind::Decimal((1.0).to_string())),
                 },
             );
             data.insert(
                 "percentage".to_string(),
                 ProtoValue {
-                    kind: Some(Kind::StringValue("100.00".to_string())),
+                    kind: Some(Kind::Text("100.00".to_string())),
                 },
             );
         }
@@ -207,25 +207,25 @@ async fn create_initial_record(
             data.insert(
                 "price".to_string(),
                 ProtoValue {
-                    kind: Some(Kind::StringValue("10.00".to_string())),
+                    kind: Some(Kind::Text("10.00".to_string())),
                 },
             );
             data.insert(
                 "quantity".to_string(),
                 ProtoValue {
-                    kind: Some(Kind::NumberValue(1.0)),
+                    kind: Some(Kind::Decimal((1.0).to_string())),
                 },
             );
             data.insert(
                 "total".to_string(),
                 ProtoValue {
-                    kind: Some(Kind::StringValue("10.00".to_string())),
+                    kind: Some(Kind::Text("10.00".to_string())),
                 },
             ); // 10*1 = 10
             data.insert(
                 "percentage".to_string(),
                 ProtoValue {
-                    kind: Some(Kind::StringValue("100.00".to_string())),
+                    kind: Some(Kind::Text("100.00".to_string())),
                 },
             );
         }
@@ -270,19 +270,19 @@ async fn test_put_basic_arithmetic_validation_success(pool: sqlx::PgPool) {
     update_data.insert(
         "price".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("25.50".to_string())),
+            kind: Some(Kind::Text("25.50".to_string())),
         },
     );
     update_data.insert(
         "quantity".to_string(),
         ProtoValue {
-            kind: Some(Kind::NumberValue(3.0)),
+            kind: Some(Kind::Decimal((3.0).to_string())),
         },
     );
     update_data.insert(
         "total".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("76.50".to_string())),
+            kind: Some(Kind::Text("76.50".to_string())),
         },
     );
 
@@ -324,19 +324,19 @@ async fn test_put_basic_arithmetic_validation_failure(pool: sqlx::PgPool) {
     update_data.insert(
         "price".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("25.50".to_string())),
+            kind: Some(Kind::Text("25.50".to_string())),
         },
     );
     update_data.insert(
         "quantity".to_string(),
         ProtoValue {
-            kind: Some(Kind::NumberValue(3.0)),
+            kind: Some(Kind::Decimal((3.0).to_string())),
         },
     );
     update_data.insert(
         "total".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("70.00".to_string())),
+            kind: Some(Kind::Text("70.00".to_string())),
         },
     );
 
@@ -386,19 +386,19 @@ async fn test_put_complex_formula_validation(pool: sqlx::PgPool) {
     update_data.insert(
         "price".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("100.00".to_string())),
+            kind: Some(Kind::Text("100.00".to_string())),
         },
     );
     update_data.insert(
         "quantity".to_string(),
         ProtoValue {
-            kind: Some(Kind::NumberValue(2.0)),
+            kind: Some(Kind::Decimal((2.0).to_string())),
         },
     );
     update_data.insert(
         "total".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("216.00".to_string())),
+            kind: Some(Kind::Text("216.00".to_string())),
         },
     );
 
@@ -437,19 +437,19 @@ async fn test_put_division_with_precision(pool: sqlx::PgPool) {
     update_data.insert(
         "price".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("3.00".to_string())),
+            kind: Some(Kind::Text("3.00".to_string())),
         },
     );
     update_data.insert(
         "total".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("10.00".to_string())),
+            kind: Some(Kind::Text("10.00".to_string())),
         },
     );
     update_data.insert(
         "percentage".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue(
+            kind: Some(Kind::Text(
                 "3.3333333333333333333333333333".to_string(),
             )), // Updated to Steel's actual precision (28 decimal places)
         },
@@ -555,19 +555,19 @@ async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
     initial_data.insert(
         "input".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("4.0000".to_string())),
+            kind: Some(Kind::Text("4.0000".to_string())),
         },
     );
     initial_data.insert(
         "square_root".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("2.0".to_string())),
+            kind: Some(Kind::Text("2.0".to_string())),
         },
     );
     initial_data.insert(
         "power_result".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("16.0000".to_string())),
+            kind: Some(Kind::Text("16.0000".to_string())),
         },
     );
     let initial_request = PostTableDataRequest {
@@ -584,19 +584,19 @@ async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
     update_data.insert(
         "input".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("16.0000".to_string())),
+            kind: Some(Kind::Text("16.0000".to_string())),
         },
     );
     update_data.insert(
         "square_root".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("4.0".to_string())),
+            kind: Some(Kind::Text("4.0".to_string())),
         },
     );
     update_data.insert(
         "power_result".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("256.0000".to_string())),
+            kind: Some(Kind::Text("256.0000".to_string())),
         },
     );
 
@@ -721,31 +721,31 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
     initial_data.insert(
         "principal".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("500.00".to_string())),
+            kind: Some(Kind::Text("500.00".to_string())),
         },
     );
     initial_data.insert(
         "rate".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("0.0300".to_string())),
+            kind: Some(Kind::Text("0.0300".to_string())),
         },
     );
     initial_data.insert(
         "time".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("1.0".to_string())),
+            kind: Some(Kind::Text("1.0".to_string())),
         },
     );
     initial_data.insert(
         "compound_result".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("515.0000".to_string())),
+            kind: Some(Kind::Text("515.0000".to_string())),
         },
     );
     initial_data.insert(
         "percentage_result".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("15.00".to_string())),
+            kind: Some(Kind::Text("15.00".to_string())),
         },
     );
     let initial_request = PostTableDataRequest {
@@ -762,31 +762,31 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
     update_data.insert(
         "principal".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("1000.00".to_string())),
+            kind: Some(Kind::Text("1000.00".to_string())),
         },
     );
     update_data.insert(
         "rate".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("0.0500".to_string())),
+            kind: Some(Kind::Text("0.0500".to_string())),
         },
     );
     update_data.insert(
         "time".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("2.0".to_string())),
+            kind: Some(Kind::Text("2.0".to_string())),
         },
     );
     update_data.insert(
         "compound_result".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("1102.5000".to_string())),
+            kind: Some(Kind::Text("1102.5000".to_string())),
         },
     );
     update_data.insert(
         "percentage_result".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("50.00".to_string())),
+            kind: Some(Kind::Text("50.00".to_string())),
         },
     );
 
@@ -826,7 +826,7 @@ async fn test_put_partial_update_with_validation(pool: sqlx::PgPool) {
     update_data.insert(
         "quantity".to_string(),
         ProtoValue {
-            kind: Some(Kind::NumberValue(5.0)),
+            kind: Some(Kind::Decimal((5.0).to_string())),
         },
     );
 
@@ -852,13 +852,13 @@ async fn test_put_partial_update_with_validation(pool: sqlx::PgPool) {
     failing_update_data.insert(
         "quantity".to_string(),
         ProtoValue {
-            kind: Some(Kind::NumberValue(3.0)),
+            kind: Some(Kind::Decimal((3.0).to_string())),
         },
     );
     failing_update_data.insert(
         "total".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("99.99".to_string())), // Wrong! Should be 10.00 * 3 = 30.00
+            kind: Some(Kind::Text("99.99".to_string())), // Wrong! Should be 10.00 * 3 = 30.00
         },
     );
 
@@ -921,7 +921,7 @@ async fn test_put_record_not_found(pool: sqlx::PgPool) {
     update_data.insert(
         "price".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("100.00".to_string())),
+            kind: Some(Kind::Text("100.00".to_string())),
         },
     );
 
@@ -964,13 +964,13 @@ async fn test_put_steel_script_error_handling(pool: sqlx::PgPool) {
     update_data.insert(
         "price".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("100.00".to_string())),
+            kind: Some(Kind::Text("100.00".to_string())),
         },
     );
     update_data.insert(
         "total".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("999.99".to_string())),
+            kind: Some(Kind::Text("999.99".to_string())),
         },
     );
 
@@ -1072,19 +1072,19 @@ async fn test_decimal_precision_behavior(pool: sqlx::PgPool) {
     initial_data.insert(
         "dividend".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("100.00".to_string())),
+            kind: Some(Kind::Text("100.00".to_string())),
         },
     );
     initial_data.insert(
         "divisor".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("10.00".to_string())),
+            kind: Some(Kind::Text("10.00".to_string())),
         },
     );
     initial_data.insert(
         "result".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("10.000000000000000000000000".to_string())),
+            kind: Some(Kind::Text("10.000000000000000000000000".to_string())),
         },
     );
 
@@ -1105,20 +1105,20 @@ async fn test_decimal_precision_behavior(pool: sqlx::PgPool) {
     update_data.insert(
         "dividend".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("1000.00".to_string())),
+            kind: Some(Kind::Text("1000.00".to_string())),
         },
     );
     update_data.insert(
         "divisor".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("3.00".to_string())),
+            kind: Some(Kind::Text("3.00".to_string())),
         },
     );
     // Let's put a placeholder value and see what the script actually calculates
     update_data.insert(
         "result".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue(
+            kind: Some(Kind::Text(
                 "333.333333333333333333333333".to_string(),
             )),
         },
@@ -1264,25 +1264,25 @@ async fn create_initial_record_via_handler(
     data.insert(
         "price".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue(price.to_string())),
+            kind: Some(Kind::Text(price.to_string())),
         },
     );
     data.insert(
         "quantity".to_string(),
         ProtoValue {
-            kind: Some(Kind::NumberValue(quantity)),
+            kind: Some(Kind::Decimal((quantity).to_string())),
         },
     );
     data.insert(
         "total".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue(total.to_string())),
+            kind: Some(Kind::Text(total.to_string())),
         },
     );
     data.insert(
         "percentage".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("100.00".to_string())),
+            kind: Some(Kind::Text("100.00".to_string())),
         },
     );
 
@@ -1342,19 +1342,19 @@ async fn test_put_complex_formula_validation_via_handlers(pool: sqlx::PgPool) {
     update_data.insert(
         "price".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("100.00".to_string())),
+            kind: Some(Kind::Text("100.00".to_string())),
         },
     );
     update_data.insert(
         "quantity".to_string(),
         ProtoValue {
-            kind: Some(Kind::NumberValue(2.0)),
+            kind: Some(Kind::Decimal((2.0).to_string())),
         },
     );
     update_data.insert(
         "total".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("216.00".to_string())),
+            kind: Some(Kind::Text("216.00".to_string())),
         },
     );
 
@@ -1420,19 +1420,19 @@ async fn test_put_basic_arithmetic_validation_via_handlers(pool: sqlx::PgPool) {
     update_data.insert(
         "price".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("25.50".to_string())),
+            kind: Some(Kind::Text("25.50".to_string())),
         },
     );
     update_data.insert(
         "quantity".to_string(),
         ProtoValue {
-            kind: Some(Kind::NumberValue(3.0)),
+            kind: Some(Kind::Decimal((3.0).to_string())),
         },
     );
     update_data.insert(
         "total".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("76.50".to_string())),
+            kind: Some(Kind::Text("76.50".to_string())),
         },
     );
 
@@ -1492,19 +1492,19 @@ async fn test_put_arithmetic_validation_failure_via_handlers(pool: sqlx::PgPool)
     update_data.insert(
         "price".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("25.50".to_string())),
+            kind: Some(Kind::Text("25.50".to_string())),
         },
     );
     update_data.insert(
         "quantity".to_string(),
         ProtoValue {
-            kind: Some(Kind::NumberValue(3.0)),
+            kind: Some(Kind::Decimal((3.0).to_string())),
         },
     );
     update_data.insert(
         "total".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("70.00".to_string())),
+            kind: Some(Kind::Text("70.00".to_string())),
         },
     );
 

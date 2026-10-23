@@ -6,8 +6,8 @@ use common::proto::komp_ac::table_structure::GetTableStructureRequest;
 use common::proto::komp_ac::tables_data::{
     DeleteTableDataRequest, GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
 };
-use prost_types::Value;
-use prost_types::value::Kind;
+use common::proto::komp_ac::common::CellValue as Value;
+use common::proto::komp_ac::common::cell_value::Kind;
 use server::db::DatabaseContext;
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
@@ -22,9 +22,9 @@ use std::sync::Arc;
 use tokio::sync::{Barrier, mpsc};
 use tonic::Code;
 
-fn number_value(value: f64) -> Value {
+fn number_value(value: i64) -> Value {
     Value {
-        kind: Some(Kind::NumberValue(value)),
+        kind: Some(Kind::Integer(value)),
     }
 }
 
@@ -75,9 +75,9 @@ async fn post_concurrent_deliveries(
                         profile_name: profile,
                         table_name: delivery_table,
                         data: HashMap::from([
-                            ("quantity".to_string(), number_value(1.0)),
-                            ("processed".to_string(), number_value(1.0)),
-                            ("product".to_string(), number_value(product_id as f64)),
+                            ("quantity".to_string(), number_value(1)),
+                            ("processed".to_string(), number_value(1)),
+                            ("product".to_string(), number_value(product_id)),
                         ]),
                     },
                     &indexer_tx,
@@ -177,7 +177,7 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
             data: HashMap::from([(
                 "name".to_string(),
                 Value {
-                    kind: Some(Kind::StringValue("Chair".to_string())),
+                    kind: Some(Kind::Text("Chair".to_string())),
                 },
             )]),
         },
@@ -206,10 +206,10 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
                 (
                     "name".to_string(),
                     Value {
-                        kind: Some(Kind::StringValue("Desk".to_string())),
+                        kind: Some(Kind::Text("Desk".to_string())),
                     },
                 ),
-                ("stock".to_string(), number_value(5.0)),
+                ("stock".to_string(), number_value(5)),
             ]),
         },
         &indexer_tx,
@@ -224,7 +224,7 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
             profile_name: profile.to_string(),
             table_name: table.to_string(),
             id: inserted.inserted_id,
-            data: HashMap::from([("stock".to_string(), number_value(5.0))]),
+            data: HashMap::from([("stock".to_string(), number_value(5))]),
             expected_revision: inserted.row_revision,
         },
         &indexer_tx,
@@ -363,7 +363,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
                 data: HashMap::from([(
                     "name".to_string(),
                     Value {
-                        kind: Some(Kind::StringValue(format!("Product {index}"))),
+                        kind: Some(Kind::Text(format!("Product {index}"))),
                     },
                 )]),
             },
@@ -600,7 +600,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             data: HashMap::from([(
                 "name".to_string(),
                 Value {
-                    kind: Some(Kind::StringValue("Chair".to_string())),
+                    kind: Some(Kind::Text("Chair".to_string())),
                 },
             )]),
         },
@@ -616,7 +616,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             data: HashMap::from([(
                 "name".to_string(),
                 Value {
-                    kind: Some(Kind::StringValue("Desk".to_string())),
+                    kind: Some(Kind::Text("Desk".to_string())),
                 },
             )]),
         },
@@ -630,11 +630,11 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             profile_name: profile.to_string(),
             table_name: delivery_table.to_string(),
             data: HashMap::from([
-                ("quantity".to_string(), number_value(5.0)),
-                ("processed".to_string(), number_value(5.0)),
+                ("quantity".to_string(), number_value(5)),
+                ("processed".to_string(), number_value(5)),
                 (
                     "product".to_string(),
-                    number_value(first_product.inserted_id as f64),
+                    number_value(first_product.inserted_id),
                 ),
             ]),
         },
@@ -664,8 +664,8 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             table_name: delivery_table.to_string(),
             id: delivery.inserted_id,
             data: HashMap::from([
-                ("quantity".to_string(), number_value(8.0)),
-                ("processed".to_string(), number_value(8.0)),
+                ("quantity".to_string(), number_value(8)),
+                ("processed".to_string(), number_value(8)),
             ]),
             expected_revision: delivery.row_revision,
         },
@@ -701,8 +701,8 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             table_name: delivery_table.to_string(),
             id: delivery.inserted_id,
             data: HashMap::from([
-                ("quantity".to_string(), number_value(8.0)),
-                ("processed".to_string(), number_value(8.0)),
+                ("quantity".to_string(), number_value(8)),
+                ("processed".to_string(), number_value(8)),
             ]),
             expected_revision: updated.row_revision,
         },
@@ -727,7 +727,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             id: delivery.inserted_id,
             data: HashMap::from([(
                 "product".to_string(),
-                number_value(second_product.inserted_id as f64),
+                number_value(second_product.inserted_id),
             )]),
             expected_revision: unchanged.row_revision,
         },

@@ -7,8 +7,8 @@ use common::proto::komp_ac::table_definition::{
 use common::proto::komp_ac::tables_data::GetTableDataRequest;
 use common::proto::komp_ac::tables_data::PostTableDataRequest;
 use futures::future::join_all;
-use prost_types::Value;
-use prost_types::value::Kind;
+use common::proto::komp_ac::common::CellValue as Value;
+use common::proto::komp_ac::common::cell_value::Kind;
 use rand::RngExt;
 use rand::distr::Alphanumeric;
 use rstest::{fixture, rstest};

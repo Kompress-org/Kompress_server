@@ -34,7 +34,7 @@ async fn test_boolean_system_column_validation(#[future] test_context: TestConte
 
     if let Err(err) = result {
         assert_eq!(err.code(), tonic::Code::InvalidArgument);
-        assert!(err.message().contains("Expected boolean for column 'deleted'"));
+        assert!(err.message().contains("Column 'deleted' requires true or false."));
     }
 }
 
@@ -420,6 +420,7 @@ async fn test_indexer_command_generation(#[future] test_context: TestContext) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
+#[cfg(feature = "tantivy")]
 async fn test_indexer_failure_resilience(#[future] test_context: TestContext) {
     let context = test_context.await;
     let kz_column = db_column(&context, "kz").await;
@@ -508,6 +509,7 @@ async fn test_indexer_failure_resilience(#[future] test_context: TestContext) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
+#[cfg(feature = "tantivy")]
 async fn test_failed_index_job_remains_durable(#[future] test_context: TestContext) {
     let context = test_context.await;
     let job_id: i64 = sqlx::query_scalar(

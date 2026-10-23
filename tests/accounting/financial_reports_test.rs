@@ -6,7 +6,7 @@ use common::proto::komp_ac::table_definition::{
     self as td, table_definition_server::TableDefinition,
 };
 use common::proto::komp_ac::tables_data::PostTableDataRequest;
-use prost_types::{Value, value::Kind};
+use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
 use server::db::DatabaseContext;
 use server::modules::accounting::{
     close_accounting_period, close_journal, configure_accounting_period, post_journal,
@@ -22,7 +22,7 @@ use crate::common::{
 
 fn text(value: &str) -> Value {
     Value {
-        kind: Some(Kind::StringValue(value.into())),
+        kind: Some(Kind::Text(value.into())),
     }
 }
 
@@ -1624,7 +1624,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
         data: HashMap::from([(
             "unrestricted_transfers".into(),
             Value {
-                kind: Some(Kind::BoolValue(false)),
+                kind: Some(Kind::Boolean(false)),
             },
         )]),
     };
@@ -1689,7 +1689,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
         data: HashMap::from([(
             "unrestricted_transfers".into(),
             Value {
-                kind: Some(Kind::BoolValue(true)),
+                kind: Some(Kind::Boolean(true)),
             },
         )]),
     };
@@ -1890,7 +1890,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
             data: HashMap::from([(
                 "unrestricted_transfers".into(),
                 Value {
-                    kind: Some(Kind::BoolValue(false)),
+                    kind: Some(Kind::Boolean(false)),
                 },
             )]),
         },

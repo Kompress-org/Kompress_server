@@ -14,8 +14,8 @@ use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use common::proto::komp_ac::tables_data::{
     GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
 };
-use prost_types::Value;
-use prost_types::value::Kind;
+use common::proto::komp_ac::common::CellValue as Value;
+use common::proto::komp_ac::common::cell_value::Kind;
 use server::db::DatabaseContext;
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
@@ -28,9 +28,9 @@ use tokio::sync::mpsc;
 
 const PROFILE: &str = "aggregate_path_naming";
 
-fn number_value(value: f64) -> Value {
+fn number_value(value: i64) -> Value {
     Value {
-        kind: Some(Kind::NumberValue(value)),
+        kind: Some(Kind::Integer(value)),
     }
 }
 
@@ -39,7 +39,7 @@ fn number_value(value: f64) -> Value {
 /// it; what is under test is the path the aggregate travels, not the type.
 fn text_value(value: &str) -> Value {
     Value {
-        kind: Some(Kind::StringValue(value.to_string())),
+        kind: Some(Kind::Text(value.to_string())),
     }
 }
 
@@ -171,7 +171,7 @@ async fn add_line_named(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     link_alias: &str,
     invoice: i64,
-    amount: f64,
+    amount: i64,
 ) {
     post_table_data(
         pool,
@@ -179,7 +179,7 @@ async fn add_line_named(
             profile_name: PROFILE.to_string(),
             table_name: "line".to_string(),
             data: HashMap::from([
-                (link_alias.to_string(), number_value(invoice as f64)),
+                (link_alias.to_string(), number_value(invoice)),
                 ("amount".to_string(), number_value(amount)),
             ]),
         },
@@ -193,7 +193,7 @@ async fn add_line(
     pool: &DatabaseContext,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     invoice: i64,
-    amount: f64,
+    amount: i64,
 ) {
     add_line_named(pool, indexer_tx, "patri_k", invoice, amount).await;
 }
@@ -204,7 +204,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
     let indexer_tx = indexer_channel();
     invoice_and_lines(&pool).await;
     let mut invoices = Vec::new();
-    for amount in [10.0, 32.0] {
+    for amount in [10, 32] {
         let invoice = post_table_data(
             &pool,
             PostTableDataRequest {
@@ -271,9 +271,9 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
             data: HashMap::from([
                 (
                     "selected_invoice".to_string(),
-                    number_value(invoices[0] as f64),
+                    number_value(invoices[0]),
                 ),
-                ("amount".to_string(), number_value(5.0)),
+                ("amount".to_string(), number_value(5)),
                 ("total".to_string(), text_value("10")),
                 ("own_total".to_string(), text_value("5")),
             ]),
@@ -307,10 +307,10 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
             table_name: "report".to_string(),
             row_id: report.inserted_id,
             row_data: HashMap::from([
-                ("customer.invoice".to_string(), invoices[1].to_string()),
-                ("sum".to_string(), "7".to_string()),
-                ("total".to_string(), "10".to_string()),
-                ("own_sum".to_string(), "5".to_string()),
+                ("customer.invoice".to_string(), server::catalog::shared::cell::Cell::Integer(invoices[1]).to_proto()),
+                ("sum".to_string(), server::catalog::shared::cell::Cell::Decimal("7".parse().unwrap()).to_proto()),
+                ("total".to_string(), server::catalog::shared::cell::Cell::Decimal("10".parse().unwrap()).to_proto()),
+                ("own_sum".to_string(), server::catalog::shared::cell::Cell::Decimal("5".parse().unwrap()).to_proto()),
             ]),
         },
     )
@@ -323,7 +323,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
             .find(|value| value.target_table == "line")
             .unwrap()
             .value,
-        "32"
+        Some(server::catalog::shared::cell::Cell::Decimal("32".parse().unwrap()).to_proto())
     );
     assert_eq!(
         hydrated
@@ -332,14 +332,14 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
             .find(|value| value.target_table == "report")
             .unwrap()
             .value,
-        "7"
+        Some(server::catalog::shared::cell::Cell::Decimal("7".parse().unwrap()).to_proto())
     );
     for (data, expected_total, expected_own_total, succeeds) in [
         (
             HashMap::from([
                 (
                     "customer.invoice".to_string(),
-                    number_value(invoices[1] as f64),
+                    number_value(invoices[1]),
                 ),
                 ("total".to_string(), text_value("10")),
             ]),
@@ -351,7 +351,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
             HashMap::from([
                 (
                     "customer.invoice".to_string(),
-                    number_value(invoices[1] as f64),
+                    number_value(invoices[1]),
                 ),
                 ("total".to_string(), text_value("32")),
             ]),
@@ -361,7 +361,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
         ),
         (
             HashMap::from([
-                ("sum".to_string(), number_value(7.0)),
+                ("sum".to_string(), number_value(7)),
                 ("own_sum".to_string(), text_value("5")),
             ]),
             "32",
@@ -370,7 +370,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
         ),
         (
             HashMap::from([
-                ("sum".to_string(), number_value(7.0)),
+                ("sum".to_string(), number_value(7)),
                 ("own_sum".to_string(), text_value("7")),
             ]),
             "32",
@@ -382,7 +382,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
                 (
                     "customer.invoice".to_string(),
                     Value {
-                        kind: Some(Kind::NullValue(0)),
+                        kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
                     },
                 ),
                 ("total".to_string(), text_value("")),
@@ -447,8 +447,8 @@ async fn an_aggregate_sums_the_rows_reached_through_its_stored_path(pool: sqlx::
     .await
     .unwrap();
 
-    add_line(&pool, &indexer_tx, invoice.inserted_id, 10.0).await;
-    add_line(&pool, &indexer_tx, invoice.inserted_id, 32.0).await;
+    add_line(&pool, &indexer_tx, invoice.inserted_id, 10).await;
+    add_line(&pool, &indexer_tx, invoice.inserted_id, 32).await;
 
     // The owner's script runs when the owner is written, so the invoice is
     // touched once the lines exist.
@@ -508,7 +508,7 @@ async fn renaming_the_travelled_link_leaves_the_aggregate_working(pool: sqlx::Pg
     .await
     .unwrap();
 
-    add_line_named(&pool, &indexer_tx, "faktura", invoice.inserted_id, 42.0).await;
+    add_line_named(&pool, &indexer_tx, "faktura", invoice.inserted_id, 42).await;
 
     put_table_data_confirmed_for_timezone(
         &pool,
@@ -555,8 +555,8 @@ async fn a_column_is_renamed_while_the_table_holds_data(pool: sqlx::PgPool) {
     )
     .await
     .unwrap();
-    add_line(&pool, &indexer_tx, invoice.inserted_id, 10.0).await;
-    add_line(&pool, &indexer_tx, invoice.inserted_id, 32.0).await;
+    add_line(&pool, &indexer_tx, invoice.inserted_id, 10).await;
+    add_line(&pool, &indexer_tx, invoice.inserted_id, 32).await;
 
     // Both of the names the script uses: the column it sums, and the link it
     // travels to reach it.

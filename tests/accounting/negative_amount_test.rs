@@ -18,8 +18,8 @@ use common::proto::komp_ac::tables_data::{
     GetTableDataCountRequest, PostTableDataRequest, RowNavigationMode, StageTableDataImportRequest,
     TableDataImportRow,
 };
-use prost_types::Value;
-use prost_types::value::Kind;
+use common::proto::komp_ac::common::CellValue as Value;
+use common::proto::komp_ac::common::cell_value::Kind;
 use rust_decimal::Decimal;
 use server::db::DatabaseContext;
 use server::modules::accounting::{
@@ -33,15 +33,25 @@ use sqlx::Row;
 use tonic::{Code, Request};
 use uuid::Uuid;
 
+fn money_value(value: &str) -> Value {
+    server::catalog::shared::cell::Cell::Money(
+        common::iso_money::money_from_decimal(common::decimal::parse_decimal_exact(value).unwrap(), "EUR").unwrap(),
+    ).to_proto()
+}
+
+fn temporal_value(value: &str) -> Value {
+    Value { kind: Some(Kind::Temporal(value.into())) }
+}
+
 fn text_value(value: &str) -> Value {
     Value {
-        kind: Some(Kind::StringValue(value.to_string())),
+        kind: Some(Kind::Text(value.to_string())),
     }
 }
 
 fn bool_value(value: bool) -> Value {
     Value {
-        kind: Some(Kind::BoolValue(value)),
+        kind: Some(Kind::Boolean(value)),
     }
 }
 
@@ -658,7 +668,7 @@ async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_ent
                 table_name: "journal_rows".to_string(),
                 data: std::collections::HashMap::from([
                     ("name".to_string(), text_value("NEG04")),
-                    ("tax_point_date".to_string(), text_value("2026-01-15")),
+                    ("tax_point_date".to_string(), temporal_value("2026-01-15")),
                     ("account".to_string(), text_value(account)),
                     (side.to_string(), text_value("-120.00")),
                 ]),
@@ -696,10 +706,10 @@ async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_ent
             table_name: "journal_rows".to_string(),
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("NEG08")),
-                ("tax_point_date".to_string(), text_value("2026-01-15")),
+                ("tax_point_date".to_string(), temporal_value("2026-01-15")),
                 ("account".to_string(), text_value("604")),
-                ("debit".to_string(), text_value("0")),
-                ("credit".to_string(), text_value("-120.00")),
+                ("debit".to_string(), money_value("0")),
+                ("credit".to_string(), money_value("-120.00")),
             ]),
         },
         &indexer_tx,
@@ -729,10 +739,10 @@ async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_ent
             table_name: "journal_rows".to_string(),
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("NEG05")),
-                ("tax_point_date".to_string(), text_value("2026-01-15")),
+                ("tax_point_date".to_string(), temporal_value("2026-01-15")),
                 ("account".to_string(), text_value("311")),
-                ("debit".to_string(), text_value("0")),
-                ("credit".to_string(), text_value("0")),
+                ("debit".to_string(), money_value("0")),
+                ("credit".to_string(), money_value("0")),
             ]),
         },
         &indexer_tx,
@@ -787,10 +797,10 @@ async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
     let row = |name: &str, debit: &str, credit: &str| TableDataImportRow {
         data: std::collections::HashMap::from([
             ("name".to_string(), text_value(name)),
-            ("tax_point_date".to_string(), text_value("2026-01-15")),
+            ("tax_point_date".to_string(), temporal_value("2026-01-15")),
             ("account".to_string(), text_value("311")),
-            ("debit".to_string(), text_value(debit)),
-            ("credit".to_string(), text_value(credit)),
+            ("debit".to_string(), money_value(debit)),
+            ("credit".to_string(), money_value(credit)),
         ]),
         reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
         link_display_columns: Vec::new(),
@@ -1101,10 +1111,10 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
     let row = |name: &str, value: &str, mode: ImportReferenceMatch| TableDataImportRow {
         data: std::collections::HashMap::from([
             ("name".into(), text_value(name)),
-            ("tax_point_date".into(), text_value("2026-01-15")),
+            ("tax_point_date".into(), temporal_value("2026-01-15")),
             ("account".into(), text_value(value)),
-            ("debit".into(), text_value("10")),
-            ("credit".into(), text_value("0")),
+            ("debit".into(), money_value("10")),
+            ("credit".into(), money_value("0")),
         ]),
         link_display_columns: Vec::new(),
         reference_match: mode as i32,
@@ -1292,8 +1302,8 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
             profile_name: profile.clone(),
             table_name: "accounting_cash_rounding_accounts".into(),
             data: HashMap::from([
-                ("gain_account".into(), text_value(&gain.to_string())),
-                ("loss_account".into(), text_value(&loss.to_string())),
+                ("gain_account".into(), server::catalog::shared::cell::Cell::Integer(gain).to_proto()),
+                ("loss_account".into(), server::catalog::shared::cell::Cell::Integer(loss).to_proto()),
             ]),
         },
         &indexer,
@@ -1304,22 +1314,22 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
         profile_name: profile.clone(),
         table_name: "accounting_cash_rounding_rules".into(),
         data: HashMap::from([
-            ("table_id".into(), text_value(&table.to_string())),
+            ("table_id".into(), server::catalog::shared::cell::Cell::Integer(table).to_proto()),
             (
                 "amount_due_column_id".into(),
-                text_value(&columns["Invoice total"].to_string()),
+                server::catalog::shared::cell::Cell::Integer(columns["Invoice total"]).to_proto(),
             ),
             (
                 "amount_due_link_column_id".into(),
-                text_value(&columns["Invoice"].to_string()),
+                server::catalog::shared::cell::Cell::Integer(columns["Invoice"]).to_proto(),
             ),
             (
                 "amount_paid_column_id".into(),
-                text_value(&columns["Paid"].to_string()),
+                server::catalog::shared::cell::Cell::Integer(columns["Paid"]).to_proto(),
             ),
             (
                 "payment_method_column_id".into(),
-                text_value(&columns["Method"].to_string()),
+                server::catalog::shared::cell::Cell::Integer(columns["Method"]).to_proto(),
             ),
             ("increment".into(), text_value("0.05")),
             ("enabled".into(), bool_value(true)),
@@ -1341,16 +1351,16 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
         ("increment", text_value("0.005")),
         (
             "amount_paid_column_id",
-            text_value(&columns["Invoice total"].to_string()),
+            server::catalog::shared::cell::Cell::Integer(columns["Invoice total"]).to_proto(),
         ),
         (
             "payment_method_column_id",
-            text_value(&columns["Paid"].to_string()),
+            server::catalog::shared::cell::Cell::Integer(columns["Paid"]).to_proto(),
         ),
         (
             "amount_due_link_column_id",
             Value {
-                kind: Some(Kind::NullValue(0)),
+                kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
             },
         ),
     ] {
@@ -1419,12 +1429,12 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
         table_name: "settlements".into(),
         data: HashMap::from([
             ("name".into(), text_value("ROUND01")),
-            ("tax_point_date".into(), text_value("2026-01-15")),
+            ("tax_point_date".into(), temporal_value("2026-01-15")),
             ("account".into(), text_value("311")),
-            ("debit".into(), text_value("130.23")),
+            ("debit".into(), money_value("130.23")),
             (
                 "Invoice".into(),
-                text_value(&invoice.inserted_id.to_string()),
+                server::catalog::shared::cell::Cell::Integer(invoice.inserted_id).to_proto(),
             ),
             ("Paid renamed".into(), text_value(paid)),
             ("Method".into(), text_value(method)),
@@ -1620,12 +1630,12 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
                 ("enabled".into(), bool_value(true)),
                 (
                     "amount_due_column_id".into(),
-                    text_value(&columns["debit"].to_string()),
+                    server::catalog::shared::cell::Cell::Integer(columns["debit"]).to_proto(),
                 ),
                 (
                     "amount_due_link_column_id".into(),
                     Value {
-                        kind: Some(Kind::NullValue(0)),
+                        kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
                     },
                 ),
             ]),
@@ -1638,7 +1648,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
     .await
     .unwrap();
     let mut downward = receipt("cash", "130.20");
-    downward.data.insert("debit".into(), text_value("130.22"));
+    downward.data.insert("debit".into(), money_value("130.22"));
     let downward = post_table_data(&pool, downward, &indexer).await.unwrap();
     let adjustment: (i64, String, Decimal) = sqlx::query_as(
         "SELECT account_ref, side, amount FROM journal_lines WHERE source_table_definition_id = $1

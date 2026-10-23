@@ -453,8 +453,8 @@ async fn test_wrong_type_for_mixed_integer_columns(#[future] integer_robustness_
     // Try to put i64 values into i32 columns
     let mut data = HashMap::new();
     data.insert("name".into(), create_string_value("Wrong type test"));
-    data.insert("small_int".into(), create_number_value(3000000000.0)); // Too big for i32
-    data.insert("big_int".into(), create_number_value(42.0)); // This should be fine
+    data.insert("small_int".into(), crate::common::integer_cell(3000000000)); // Too big for i32
+    data.insert("big_int".into(), crate::common::integer_cell(42)); // This should be fine
 
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -521,8 +521,8 @@ async fn test_null_integer_handling_comprehensive(#[future] integer_robustness_c
     data.insert("name".into(), create_string_value("Null integer test"));
     data.insert("small_int".into(), create_null_value());
     data.insert("big_int".into(), create_null_value());
-    data.insert("another_int".into(), create_number_value(42.0));
-    data.insert("another_bigint".into(), create_number_value(1000000000000.0));
+    data.insert("another_int".into(), crate::common::integer_cell(42));
+    data.insert("another_bigint".into(), crate::common::integer_cell(1000000000000));
 
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),

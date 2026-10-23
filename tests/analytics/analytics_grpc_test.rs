@@ -1,3 +1,5 @@
+#![cfg(feature = "datafusion")]
+
 use crate::common::{load_display_to_physical_map, setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::analytics::analytics_service_client::AnalyticsServiceClient;
 use common::proto::komp_ac::analytics::analytics_service_server::AnalyticsServiceServer;

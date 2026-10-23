@@ -301,8 +301,8 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
             table_name: "orders".into(),
             data: HashMap::from([(
                 "Company".into(),
-                prost_types::Value {
-                    kind: Some(prost_types::value::Kind::NullValue(0)),
+                common::proto::komp_ac::common::CellValue {
+                    kind: Some(common::proto::komp_ac::common::cell_value::Kind::Empty(common::proto::komp_ac::common::Empty {})),
                 },
             )]),
         },

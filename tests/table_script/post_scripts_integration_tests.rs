@@ -1482,7 +1482,6 @@ mod steel_decimal_integration_tests {
         // STEP 3: Execute the transformed script
         let result = execute_script(
             transformed_script, // ✅ Now using the transformed script
-            "STRINGS",
             script_context(
                 "test_execution_table",
                 row_data_by_real_names(&helper, "test_execution_table", row_data).await,
@@ -1592,7 +1591,6 @@ mod steel_decimal_integration_tests {
         // STEP 3: Execute the transformed script
         let result = execute_script(
             transformed_script, // ✅ Now using the transformed script
-            "STRINGS",
             script_context(
                 "precision_test_table",
                 row_data_by_real_names(&helper, "precision_test_table", row_data).await,
@@ -1603,18 +1601,7 @@ mod steel_decimal_integration_tests {
         match &result {
             Ok(value) => {
                 println!("✓ Steel decimal precision test succeeded!");
-                match value {
-                    server::steel::execution::Value::Strings(values) => {
-                        println!("String results: {:?}", values);
-                        if !values.is_empty() {
-                            if let Ok(result_value) = values[0].parse::<f64>() {
-                                println!("Parsed result: {}", result_value);
-                                println!("Expected > 300.0: {}", result_value > 300.0);
-                            }
-                        }
-                    }
-                    other => println!("Non-string result: {:?}", other),
-                }
+                println!("Typed results: {:?}", value.values);
             }
             Err(error) => {
                 println!("✗ Steel decimal precision test failed!");
@@ -1629,12 +1616,13 @@ mod steel_decimal_integration_tests {
             result.err()
         );
 
-        if let Ok(server::steel::execution::Value::Strings(values)) = result {
+        if let Ok(result) = result {
+            let values = result.values;
             assert!(!values.is_empty(), "Should return calculated values");
             // The result should maintain precision
-            let result_value: f64 = values[0].parse().unwrap_or(0.0);
+            let ScriptValue::Decimal(result_value) = values[0] else { panic!("Expected a decimal result") };
             assert!(
-                result_value > 300.0,
+                result_value > rust_decimal::Decimal::from(300),
                 "Calculation result should be reasonable, got: {}",
                 result_value
             );

@@ -12,8 +12,8 @@ use common::proto::komp_ac::tables_data::{
     AbortTableDataImportRequest, BeginTableDataImportRequest, CommitTableDataImportRequest,
     GetTableDataRequest, PostTableDataRequest, StageTableDataImportRequest, TableDataImportRow,
 };
-use prost_types::Value;
-use prost_types::value::Kind;
+use common::proto::komp_ac::common::CellValue as Value;
+use common::proto::komp_ac::common::cell_value::Kind;
 use server::db::DatabaseContext;
 use server::table_definition::post_table_definition;
 use server::tables_data::grpc::TablesDataService;
@@ -47,7 +47,7 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
 
 fn text(value: &str) -> Value {
     Value {
-        kind: Some(Kind::StringValue(value.to_string())),
+        kind: Some(Kind::Text(value.to_string())),
     }
 }
 
@@ -1014,7 +1014,7 @@ async fn staged_import_accepts_unspecified_optional_links_in_both_matching_modes
         for value in [
             None,
             Some(Value {
-                kind: Some(Kind::NullValue(0)),
+                kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
             }),
             Some(Value { kind: None }),
         ] {

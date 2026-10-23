@@ -5,12 +5,14 @@ use common::proto::komp_ac::table_definition::{
     ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::tables_data::{PostTableDataRequest, PostTableDataResponse};
-use prost_types::Value;
-use prost_types::value::Kind;
+use common::proto::komp_ac::common::CellValue as Value;
+use common::proto::komp_ac::common::cell_value::Kind;
 use rand::RngExt;
 use rand::distr::Alphanumeric;
 use rstest::{fixture, rstest};
-use server::search::{IndexCommand, indexer_task};
+use server::search::IndexCommand;
+#[cfg(feature = "tantivy")]
+use server::search::indexer_task;
 use server::table_definition::post_table_definition;
 use server::tables_data::post_table_data;
 use sqlx::Row;
@@ -31,7 +33,7 @@ fn generate_unique_id() -> String {
 // Helper function to convert string to protobuf Value
 fn string_to_proto_value(s: String) -> Value {
     Value {
-        kind: Some(Kind::StringValue(s)),
+        kind: Some(Kind::Text(s)),
     }
 }
 
@@ -707,7 +709,7 @@ async fn test_create_table_data_with_null_values(#[future] test_context: TestCon
     data.insert(
         "telefon".into(),
         Value {
-            kind: Some(Kind::NullValue(0)),
+            kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
         },
     ); // Explicit null
     data.insert("ulica".into(), Value { kind: None }); // Another way to represent null

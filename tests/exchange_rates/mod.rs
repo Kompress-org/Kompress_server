@@ -5,7 +5,7 @@ use common::proto::komp_ac::tables_data::{
     DeleteTableDataRequest, PostTableDataRequest, PutTableDataRequest,
 };
 use jiff::civil::Date;
-use prost_types::{Value, value::Kind};
+use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
 use server::db::DatabaseContext;
 use server::modules::exchange_rates::{
     CurrencyCode, DirectConversionContext, DirectRateRequest, DirectRateSource, ExchangeRateError,
@@ -157,13 +157,13 @@ async fn source_id(pool: &DatabaseContext, profile: &str, currency: &str, source
 
 fn text(value: &str) -> Value {
     Value {
-        kind: Some(Kind::StringValue(value.into())),
+        kind: Some(Kind::Text(value.into())),
     }
 }
 
 fn flag(value: bool) -> Value {
     Value {
-        kind: Some(Kind::BoolValue(value)),
+        kind: Some(Kind::Boolean(value)),
     }
 }
 

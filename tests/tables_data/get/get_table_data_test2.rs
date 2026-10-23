@@ -16,23 +16,23 @@ fn generate_test_id() -> String {
 
 // Helper to create protobuf values
 fn proto_string(s: &str) -> Value {
-    Value { kind: Some(Kind::StringValue(s.to_string())) }
+    Value { kind: Some(Kind::Text(s.to_string())) }
 }
 
 fn proto_number(n: f64) -> Value {
-    Value { kind: Some(Kind::NumberValue(n)) }
+    Value { kind: Some(Kind::Decimal((n).to_string())) }
 }
 
 fn proto_bigint(value: i64) -> Value {
-    proto_string(&value.to_string())
+    Value { kind: Some(Kind::Integer(value)) }
 }
 
 fn proto_bool(b: bool) -> Value {
-    Value { kind: Some(Kind::BoolValue(b)) }
+    Value { kind: Some(Kind::Boolean(b)) }
 }
 
 fn proto_null() -> Value {
-    Value { kind: Some(Kind::NullValue(0)) }
+    Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }
 }
 
 // ========================================================================
@@ -119,11 +119,11 @@ async fn insert_test_records_for_retrieval(context: &DataTypeRetrievalContext) -
     let mut complete_data = HashMap::new();
     complete_data.insert("text_field".into(), proto_string("Complete Record"));
     complete_data.insert("bool_field".into(), proto_bool(true));
-    complete_data.insert("int_field".into(), proto_number(42.0));
+    complete_data.insert("int_field".into(), crate::common::integer_cell(42));
     complete_data.insert("bigint_field".into(), proto_bigint(1234567890123));
-    complete_data.insert("decimal_field".into(), proto_string("123.45"));
-    complete_data.insert("money_field".into(), proto_string("9999.9999"));
-    complete_data.insert("timestamp_field".into(), proto_string("2024-01-15T10:30:00"));
+    complete_data.insert("decimal_field".into(), crate::common::decimal_cell("123.45"));
+    complete_data.insert("money_field".into(), crate::common::decimal_cell("9999.9999"));
+    complete_data.insert("timestamp_field".into(), crate::common::temporal_cell("2024-01-15T10:30:00"));
 
     let complete_request = PostTableDataRequest {
         profile_name: context.schema_name.clone(),
@@ -154,10 +154,10 @@ async fn insert_test_records_for_retrieval(context: &DataTypeRetrievalContext) -
     let mut edge_data = HashMap::new();
     edge_data.insert("text_field".into(), proto_string("Edge Cases 🚀"));
     edge_data.insert("bool_field".into(), proto_bool(false));
-    edge_data.insert("int_field".into(), proto_number(2147483647.0)); // i32::MAX
+    edge_data.insert("int_field".into(), crate::common::integer_cell(2147483647)); // i32::MAX
     edge_data.insert("bigint_field".into(), proto_bigint(-9223372036854774784)); // Near i64::MIN
-    edge_data.insert("decimal_field".into(), proto_string("-999.99"));
-    edge_data.insert("money_field".into(), proto_string("0.0001"));
+    edge_data.insert("decimal_field".into(), crate::common::decimal_cell("-999.99"));
+    edge_data.insert("money_field".into(), crate::common::decimal_cell("0.0001"));
 
     let edge_request = PostTableDataRequest {
         profile_name: context.schema_name.clone(),
@@ -275,7 +275,7 @@ async fn create_foreign_key_retrieval_setup(pool: &DatabaseContext, schema_name:
     // Insert product
     let mut product_data = HashMap::new();
     product_data.insert("name".into(), proto_string("Gaming Laptop"));
-    product_data.insert("price".into(), proto_string("1299.99"));
+    product_data.insert("price".into(), crate::common::decimal_cell("1299.99"));
     product_data.insert(category_table.to_string(), proto_number(category_response.inserted_id as f64));
 
     let product_request = PostTableDataRequest {
@@ -288,7 +288,7 @@ async fn create_foreign_key_retrieval_setup(pool: &DatabaseContext, schema_name:
 
     // Insert order
     let mut order_data = HashMap::new();
-    order_data.insert("quantity".into(), proto_number(2.0));
+    order_data.insert("quantity".into(), crate::common::integer_cell(2));
     order_data.insert("notes".into(), proto_string("Express shipping requested"));
     order_data.insert(product_table.to_string(), proto_number(product_response.inserted_id as f64));
     order_data.insert(category_table.to_string(), proto_number(category_response.inserted_id as f64));

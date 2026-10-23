@@ -12,7 +12,7 @@ use common::proto::komp_ac::accounting::{
 use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, PostTableDataRequest};
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
-use prost_types::{Value, value::Kind};
+use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
 use rust_decimal::Decimal;
 use server::db::DatabaseContext;
 use server::modules::accounting::{
@@ -29,7 +29,7 @@ const CONDITIONS: &str = "accounting_carry_forward_conditions";
 
 fn text(value: &str) -> Value {
     Value {
-        kind: Some(Kind::StringValue(value.to_string())),
+        kind: Some(Kind::Text(value.to_string())),
     }
 }
 
@@ -435,7 +435,7 @@ async fn set_manual_revaluation(pool: &DatabaseContext, profile_name: &str, acco
                     (
                         name.to_string(),
                         Value {
-                            kind: Some(Kind::StringValue(value)),
+                            kind: Some(Kind::Text(value)),
                         },
                     )
                 })

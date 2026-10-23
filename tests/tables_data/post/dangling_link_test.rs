@@ -7,8 +7,8 @@
 use crate::common::{resolve_db_column_name, setup_isolated_db, unique_profile_name};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::tables_data::{PostTableDataRequest, PutTableDataRequest};
-use prost_types::Value;
-use prost_types::value::Kind;
+use common::proto::komp_ac::common::CellValue as Value;
+use common::proto::komp_ac::common::cell_value::Kind;
 use server::db::DatabaseContext;
 use server::table_definition::post_table_definition;
 use server::tables_data::{post_table_data, put_table_data};
@@ -85,13 +85,13 @@ async fn linked_tables() -> LinkedTables {
 
 fn number(value: i64) -> Value {
     Value {
-        kind: Some(Kind::NumberValue(value as f64)),
+        kind: Some(Kind::Integer(value)),
     }
 }
 
 fn text(value: &str) -> Value {
     Value {
-        kind: Some(Kind::StringValue(value.to_string())),
+        kind: Some(Kind::Text(value.to_string())),
     }
 }
 

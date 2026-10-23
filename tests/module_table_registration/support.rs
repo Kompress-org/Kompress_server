@@ -144,7 +144,7 @@ impl Fixture {
         &self,
         profile: &str,
         table: &str,
-        values: HashMap<String, prost_types::Value>,
+        values: HashMap<String, common::proto::komp_ac::common::CellValue>,
     ) -> Result<data::PostTableDataResponse, tonic::Status> {
         server::tables_data::post_table_data(
             &self.db,

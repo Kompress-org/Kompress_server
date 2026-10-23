@@ -3,8 +3,8 @@ use common::proto::komp_ac::table_definition::{
 };
 use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequest};
-use prost_types::Value;
-use prost_types::value::Kind;
+use common::proto::komp_ac::common::CellValue as Value;
+use common::proto::komp_ac::common::cell_value::Kind;
 use serial_test::serial;
 use server::db::DatabaseContext;
 use server::search::IndexCommand;
@@ -23,9 +23,9 @@ const PROFILE: &str = "post_idempotency";
 const PRODUCT_TABLE: &str = "product";
 const DELIVERY_TABLE: &str = "delivery";
 
-fn number_value(value: f64) -> Value {
+fn number_value(value: i64) -> Value {
     Value {
-        kind: Some(Kind::NumberValue(value)),
+        kind: Some(Kind::Integer(value)),
     }
 }
 
@@ -152,7 +152,7 @@ async fn setup_quantity_tables(
             data: HashMap::from([(
                 "name".to_string(),
                 Value {
-                    kind: Some(Kind::StringValue("Product".to_string())),
+                    kind: Some(Kind::Text("Product".to_string())),
                 },
             )]),
         },
@@ -168,9 +168,9 @@ fn delivery_request(product_id: i64, quantity: i64, processed: i64) -> PostTable
         profile_name: PROFILE.to_string(),
         table_name: DELIVERY_TABLE.to_string(),
         data: HashMap::from([
-            ("quantity".to_string(), number_value(quantity as f64)),
-            ("processed".to_string(), number_value(processed as f64)),
-            ("product".to_string(), number_value(product_id as f64)),
+            ("quantity".to_string(), number_value(quantity)),
+            ("processed".to_string(), number_value(processed)),
+            ("product".to_string(), number_value(product_id)),
         ]),
     }
 }

@@ -5,7 +5,7 @@ use common::proto::komp_ac::table_definition::{
     ColumnDefinition as TableColumnDefinition, GeneratedColumnAlias, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::tables_data::{PostTableDataRequest, PutTableDataRequest};
-use prost_types::{Value, value::Kind};
+use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
 use rstest::{fixture, rstest};
 use server::table_definition::post_table_definition;
 use sqlx::Row;
@@ -38,17 +38,17 @@ fn generate_unique_id() -> String {
 
 fn string_to_proto_value(s: &str) -> Value {
     Value {
-        kind: Some(Kind::StringValue(s.to_string())),
+        kind: Some(Kind::Text(s.to_string())),
     }
 }
 
 fn bigint_to_proto_value(value: i64) -> Value {
-    string_to_proto_value(&value.to_string())
+    Value { kind: Some(Kind::Integer(value)) }
 }
 
 fn bool_to_proto_value(b: bool) -> Value {
     Value {
-        kind: Some(Kind::BoolValue(b)),
+        kind: Some(Kind::Boolean(b)),
     }
 }
 

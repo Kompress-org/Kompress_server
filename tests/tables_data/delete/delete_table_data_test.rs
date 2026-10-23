@@ -2,7 +2,7 @@ use server::db::DatabaseContext;
 // tests/tables_data/handlers/delete_table_data_test.rs
 
 use futures::future::join_all;
-use prost_types::{Value, value::Kind};
+use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
 use rand::RngExt;
 use rand::distr::Alphanumeric;
 use rstest::{fixture, rstest};
@@ -45,7 +45,7 @@ fn generate_unique_id() -> String {
 
 fn string_to_proto_value(s: &str) -> Value {
     Value {
-        kind: Some(Kind::StringValue(s.to_string())),
+        kind: Some(Kind::Text(s.to_string())),
     }
 }
 

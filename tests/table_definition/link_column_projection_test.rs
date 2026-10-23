@@ -7,7 +7,7 @@ use common::proto::komp_ac::tables_data::{
     ArchiveTableDataRequest, GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
     ResolvedTableLinkStatus,
 };
-use prost_types::{Value, value::Kind};
+use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
 use rstest::{fixture, rstest};
 use server::db::DatabaseContext;
 use server::search::IndexCommand;
@@ -52,7 +52,7 @@ fn linked_value(name: &str, link: &str, source: &str) -> ColumnDefinition {
 
 fn row_id(id: i64) -> Value {
     Value {
-        kind: Some(Kind::StringValue(id.to_string())),
+        kind: Some(Kind::Integer(id)),
     }
 }
 
@@ -189,7 +189,7 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: Databa
                 (
                     "customer_name".into(),
                     Value {
-                        kind: Some(Kind::StringValue("spoofed".into())),
+                        kind: Some(Kind::Text("spoofed".into())),
                     },
                 ),
             ]),
@@ -420,7 +420,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             data: HashMap::from([(
                 "secondary.link".into(),
                 Value {
-                    kind: Some(Kind::NullValue(0)),
+                    kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
                 },
             )]),
         },
@@ -553,7 +553,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             data: HashMap::from([(
                 "primary.link".into(),
                 Value {
-                    kind: Some(Kind::NullValue(0)),
+                    kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
                 },
             )]),
             ..request
@@ -746,7 +746,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
 
 fn text(value: &str) -> Value {
     Value {
-        kind: Some(Kind::StringValue(value.into())),
+        kind: Some(Kind::Text(value.into())),
     }
 }
 
@@ -1155,7 +1155,7 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
             data: HashMap::from([(
                 "source".into(),
                 Value {
-                    kind: Some(Kind::NullValue(0)),
+                    kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
                 },
             )]),
         },
@@ -1188,12 +1188,9 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
 
 fn selection(id: i64, version: i64) -> Value {
     Value {
-        kind: Some(Kind::StructValue(prost_types::Struct {
-            fields: [
-                ("id".into(), row_id(id)),
-                ("version".into(), row_id(version)),
-            ]
-            .into(),
+        kind: Some(Kind::Link(common::proto::komp_ac::common::LinkValue {
+            id,
+            version: Some(version),
         })),
     }
 }
