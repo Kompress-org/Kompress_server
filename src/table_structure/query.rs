@@ -5,6 +5,7 @@ use crate::catalog::shared::features::CatalogFeatures;
 use crate::table_definition::models::column_semantics;
 use crate::table_definition::models::ColumnDeclaration;
 use common::field_type::FieldType;
+use common::proto::komp_ac::common::CellKind;
 use common::proto::komp_ac::table_structure::{
     GetTableStructureRequest, GetTableStructureResponse, TableColumn, TableStructureResponse,
 };
@@ -166,6 +167,8 @@ pub async fn get_table_structure(
     let mut quantity_ledger_by_table = HashMap::<String, HashMap<String, bool>>::new();
     let mut ledger_backed_by_table = HashMap::<String, HashMap<String, bool>>::new();
     let mut logical_types_by_table = HashMap::<String, HashMap<String, FieldType>>::new();
+    let mut currencies_by_table = HashMap::<String, HashMap<String, String>>::new();
+    let mut text_inputs_by_table = HashMap::<String, HashSet<String>>::new();
     let mut behavior_by_table = HashMap::new();
     let mut system_tables = HashSet::new();
     let mut declared_storage = HashMap::new();
@@ -224,6 +227,23 @@ pub async fn get_table_structure(
             stored_columns
                 .iter()
                 .map(|column| (column.name.clone(), column.field_type.clone()))
+                .collect(),
+        );
+        currencies_by_table.insert(
+            table_name.clone(),
+            stored_columns
+                .iter()
+                .filter(|column| column.field_type.is_money())
+                .map(|column| (column.name.clone(), column.currency.clone()))
+                .collect(),
+        );
+        let bindings = crate::capabilities::registry()
+            .load_value_bindings(db_pool, table_definition_id)
+            .await?;
+        text_inputs_by_table.insert(
+            table_name.clone(),
+            bindings.import_bindings().iter()
+                .map(|binding| binding.physical_name.to_string())
                 .collect(),
         );
         let generated_from = generated_from_by_table.get(&table_definition_id);
@@ -467,11 +487,38 @@ pub async fn get_table_structure(
             .data_type
             .unwrap_or(&db_col.formatted_data_type)
             .to_string();
+        let logical_type = logical_types_by_table
+            .get(&table_name)
+            .and_then(|columns| columns.get(&display_name))
+            .cloned()
+            .or_else(|| (db_col.column_name == "deleted").then_some(FieldType::Boolean));
+        let writable = !read_only && !db_col.is_primary_key
+            && (!is_system_column(&db_col.column_name) || db_col.column_name == "deleted");
+        // Read-only columns keep their type too: imports verify projected values against it.
+        let field_type = logical_type.as_ref().map(ToString::to_string).unwrap_or_default();
+        let currency = currencies_by_table.get(&table_name)
+            .and_then(|columns| columns.get(&display_name))
+            .cloned()
+            .unwrap_or_default();
+        let cell_kind = if text_inputs_by_table.get(&table_name).is_some_and(|columns| columns.contains(&db_col.column_name)) {
+            CellKind::Text
+        } else {
+            match logical_type.as_ref().and_then(crate::catalog::shared::cell::cell_kind) {
+                Some(kind) => kind,
+                None if writable => {
+                    return Err(crate::error::internal(format!("Missing input type for {table_name}.{display_name}")));
+                }
+                None => CellKind::Unspecified,
+            }
+        };
         columns_by_table
             .entry(table_name.clone())
             .or_default()
             .push(TableColumn {
                 column_id,
+                field_type,
+                currency,
+                cell_kind: cell_kind as i32,
                 name: display_name,
                 data_type,
                 is_nullable: db_col.is_nullable,

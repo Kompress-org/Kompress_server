@@ -4,9 +4,10 @@ use std::collections::{HashMap, HashSet};
 use crate::table_definition::models::ColumnDeclaration;
 use common::proto::komp_ac::table_structure::{
     GetTableImportDescriptorRequest, GetTableImportDescriptorResponse, GetTableStructureRequest,
-    ImportFieldDescriptor, ImportLinkDescriptor, ImportValueKind,
+    ImportFieldDescriptor, ImportLinkDescriptor,
 };
 use common::system_column::is_system_column;
+use common::proto::komp_ac::common::CellKind;
 use sqlx::{PgPool, Row};
 use tonic::Status;
 
@@ -129,17 +130,13 @@ pub async fn get_table_import_descriptor(
                     || script_targets.contains(&column.name));
             let deleted = column.name == "deleted";
             let accepts_null = writable && !required && !deleted;
-            let mut accepted_value_kinds = accepted_value_kinds(
+            let accepted_kinds = accepted_kinds(
                 writable,
-                accepts_null,
-                logical_type.as_ref(),
-                &storage_type,
+                CellKind::try_from(column.cell_kind).map_err(crate::error::internal)?,
                 links.contains_key(&column.column_id),
+                module_reference,
             );
-            if writable && module_reference {
-                accepted_value_kinds.push(ImportValueKind::IntegerString as i32);
-            }
-            ImportFieldDescriptor {
+            Ok(ImportFieldDescriptor {
                 column_id: column.column_id,
                 name: column.name,
                 logical_type: logical_type.map_or_else(|| "system".into(), |kind| kind.to_string()),
@@ -152,11 +149,11 @@ pub async fn get_table_import_descriptor(
                 generated: column.generated,
                 generated_from: column.generated_from,
                 link: links.get(&column.column_id).cloned(),
-                accepted_value_kinds,
+                accepted_kinds,
                 module_reference,
-            }
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, Status>>()?;
 
     let current_revision = sqlx::query_scalar::<_, i64>(
         "SELECT import_revision FROM table_definitions WHERE id = $1 AND deleted = FALSE",
@@ -244,39 +241,42 @@ fn system_logical_type(name: &str) -> Option<FieldType> {
     }
 }
 
-fn accepted_value_kinds(
-    writable: bool,
-    accepts_null: bool,
-    logical_type: Option<&FieldType>,
-    storage_type: &str,
-    link: bool,
-) -> Vec<i32> {
+fn accepted_kinds(writable: bool, kind: CellKind, link: bool, module_reference: bool) -> Vec<i32> {
     if !writable {
         return Vec::new();
     }
-    let mut kinds = Vec::new();
-    if accepts_null {
-        kinds.push(ImportValueKind::Null as i32);
+    if module_reference {
+        return vec![CellKind::Text as i32, CellKind::Integer as i32];
     }
+    let mut kinds = vec![kind as i32];
     if link {
-        kinds.extend([
-            ImportValueKind::Number as i32,
-            ImportValueKind::IntegerString as i32,
-            ImportValueKind::LinkDisplay as i32,
-        ]);
-    } else if storage_type.eq_ignore_ascii_case("TEXT") {
-        kinds.push(ImportValueKind::String as i32);
-    } else if logical_type == Some(&FieldType::Boolean) {
-        kinds.push(ImportValueKind::Boolean as i32);
-    } else if storage_type.eq_ignore_ascii_case("BIGINT") {
-        kinds.extend([
-            ImportValueKind::Number as i32,
-            ImportValueKind::IntegerString as i32,
-        ]);
-    } else if storage_type.eq_ignore_ascii_case("INTEGER") {
-        kinds.push(ImportValueKind::Number as i32);
-    } else {
-        kinds.push(ImportValueKind::String as i32);
+        kinds.extend([CellKind::Integer as i32, CellKind::Text as i32]);
     }
     kinds
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_kinds_describe_typed_values_and_optional_link_labels() {
+        for kind in [CellKind::Money, CellKind::Boolean, CellKind::Decimal, CellKind::Temporal] {
+            assert_eq!(accepted_kinds(true, kind, false, false), vec![kind as i32]);
+        }
+        assert_eq!(
+            accepted_kinds(true, CellKind::Link, true, false),
+            vec![CellKind::Link as i32, CellKind::Integer as i32, CellKind::Text as i32],
+        );
+    }
+
+    #[test]
+    fn module_references_take_paths_or_integer_ids_and_read_only_fields_take_nothing() {
+        assert_eq!(
+            accepted_kinds(true, CellKind::Text, false, true),
+            vec![CellKind::Text as i32, CellKind::Integer as i32],
+        );
+        assert_eq!(accepted_kinds(true, CellKind::Text, false, false), vec![CellKind::Text as i32]);
+        assert!(accepted_kinds(false, CellKind::Unspecified, true, true).is_empty());
+    }
 }
