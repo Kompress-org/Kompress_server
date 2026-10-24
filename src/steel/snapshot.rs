@@ -137,7 +137,7 @@ pub async fn prepare_script_context(
                             &[("v0", format!("{}", table)), ("v1", format!("{}", column))],
                         )
                     })?;
-                    value.script_value(field_type.as_ref())
+                    value.script_value(field_type.as_ref())?
                 } else {
                     // The link this dependency travels was resolved when the
                     // script was saved; its column is the one holding the
@@ -227,7 +227,7 @@ pub async fn prepare_script_context(
                             )
                         })?;
                     Cell::read(&row, "value", field_type, currency.as_deref())?
-                        .script_value(Some(field_type))
+                        .script_value(Some(field_type))?
                 };
 
                 // The Steel runtime asks for its inputs by the text the script
@@ -460,7 +460,7 @@ pub(crate) async fn aggregate_dependency_value(
             let field_type = field_type.ok_or_else(|| {
                 crate::error::internal("Related aggregate column has no column type")
             })?;
-            Ok(Cell::read(&row, "value", field_type, currency)?.script_value(Some(field_type)))
+            Cell::read(&row, "value", field_type, currency)?.script_value(Some(field_type))
         }
     }
 }
@@ -496,7 +496,7 @@ fn pending_current_row_aggregate_value(
             | AggregateOperation::Any
             | AggregateOperation::All,
             _,
-        ) => Ok(value.map_or(ScriptValue::Empty, |value| value.script_value(field_type))),
+        ) => value.map_or(Ok(ScriptValue::Empty), |value| value.script_value(field_type)),
         (operation, _) => Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-81cc0cd970c1",
@@ -677,7 +677,7 @@ mod tests {
     #[test]
     fn boolean_script_inputs_preserve_their_type() {
         for expected in [true, false] {
-            let value = Cell::Boolean(expected).script_value(Some(&FieldType::Boolean));
+            let value = Cell::Boolean(expected).script_value(Some(&FieldType::Boolean)).unwrap();
             let context = SteelContext::new(
                 HashMap::from([(("orders".to_string(), "approved".to_string()), value)]),
                 HashMap::new(),
@@ -691,7 +691,7 @@ mod tests {
         }
         for raw in ["true", "false", "#true", "#false"] {
             assert!(matches!(
-                Cell::Text(raw.to_string()).script_value(Some(&FieldType::Text)),
+                Cell::Text(raw.to_string()).script_value(Some(&FieldType::Text)).unwrap(),
                 ScriptValue::Text(value) if value == raw
             ));
         }

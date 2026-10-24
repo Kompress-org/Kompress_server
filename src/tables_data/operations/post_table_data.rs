@@ -833,6 +833,7 @@ async fn post_table_data_attempt(
 
         let expected_value = request_value(
             target_storage,
+            target_mapping,
             script_output
                 .pop()
                 .ok_or_else(|| crate::error::internal("Script returned no values"))?,

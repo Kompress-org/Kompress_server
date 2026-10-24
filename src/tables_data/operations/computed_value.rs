@@ -1,6 +1,5 @@
 use std::mem::discriminant;
 
-use rust_decimal::Decimal;
 use tonic::Status;
 
 use crate::catalog::shared::cell::Cell;
@@ -20,41 +19,17 @@ pub(crate) enum ComputedValues {
     Server,
 }
 
-/// A script result as the value of a column of `storage`. A script cannot
-/// target a plain BIGINT column, so a whole number there is always a link.
-pub(super) fn request_value(storage: Storage, value: ScriptValue) -> Result<Cell, Status> {
-    let invalid = |value: &ScriptValue| {
-        crate::error::internal(format!(
-            "Script result {value:?} does not fit a {storage:?} column"
-        ))
-    };
-    let integer = |value: &Decimal| {
-        value
-            .is_integer()
-            .then(|| i64::try_from(*value).ok())
-            .flatten()
-    };
-    Ok(match (storage, value) {
-        (_, ScriptValue::Empty) => Cell::Empty,
-        (Storage::Boolean, ScriptValue::Boolean(value)) => Cell::Boolean(value),
-        (Storage::Integer, ScriptValue::Decimal(value)) => integer(&value)
-            .filter(|value| i32::try_from(*value).is_ok())
-            .map(Cell::Integer)
-            .ok_or_else(|| invalid(&ScriptValue::Decimal(value)))?,
-        (Storage::Link, ScriptValue::Decimal(value)) => integer(&value)
-            .map(|id| Cell::Link { id, version: None })
-            .ok_or_else(|| invalid(&ScriptValue::Decimal(value)))?,
-        (Storage::Decimal, ScriptValue::Decimal(value)) => Cell::Decimal(value),
-        (Storage::Money, ScriptValue::Money(money)) => Cell::Money(money),
-        (Storage::Temporal(_), ScriptValue::Text(text)) => Cell::Temporal(text),
-        // A text column keeps a number or a boolean as the text it reads as.
-        (Storage::Text, ScriptValue::Text(text)) => Cell::Text(text),
-        (Storage::Text, ScriptValue::Decimal(value)) => {
-            Cell::Text(common::decimal::format_decimal(&value))
-        }
-        (Storage::Text, ScriptValue::Boolean(value)) => Cell::Text(value.to_string()),
-        (_, value) => return Err(invalid(&value)),
-    })
+/// A script result as the value of a column of `storage`, by the rule
+/// clients preview it with: see [`ScriptValue::column_value`].
+pub(super) fn request_value(
+    storage: Storage,
+    mapping: &TableColumnMapping,
+    value: ScriptValue,
+) -> Result<Cell, Status> {
+    let value = value
+        .column_value(storage.cell_kind(), &mapping.field_type, mapping.currency.as_deref())
+        .map_err(crate::error::internal)?;
+    Cell::from_request(value, &mapping.display_name)
 }
 
 #[derive(Clone, Copy)]
@@ -108,6 +83,7 @@ fn invalid_value(source: ComparedValueSource, mapping: &TableColumnMapping, valu
 mod tests {
     use super::*;
     use common::field_type::FieldType;
+    use rust_decimal::Decimal;
 
     fn mapping(field_type: FieldType) -> TableColumnMapping {
         TableColumnMapping {
@@ -135,27 +111,43 @@ mod tests {
         values_match(&value, &computed, mapping, ComparedValueSource::Request)
     }
 
+    fn computed(field_type: FieldType, value: ScriptValue) -> Result<Cell, Status> {
+        let storage = Storage::of(&field_type).unwrap();
+        request_value(storage, &mapping(field_type), value)
+    }
+
     /// A computed integer reaches the SQL binder unchanged at every boundary
     /// of its column type.
     #[test]
     fn computed_integers_fit_their_column_width() {
         for expected in [i32::MIN, -1, 0, 1, i32::MAX] {
             assert_eq!(
-                request_value(Storage::Integer, ScriptValue::Decimal(expected.into())).unwrap(),
+                computed(FieldType::Int, ScriptValue::Decimal(expected.into())).unwrap(),
                 Cell::Integer(expected.into())
             );
         }
+        let link = || FieldType::Link("customers".into());
         for id in [9_007_199_254_740_993, i64::MAX] {
             assert_eq!(
-                request_value(Storage::Link, ScriptValue::Decimal(id.into())).unwrap(),
+                computed(link(), ScriptValue::Decimal(id.into())).unwrap(),
                 Cell::Link { id, version: None }
             );
         }
-        assert!(request_value(Storage::Integer, ScriptValue::Decimal(decimal("2147483648"))).is_err());
-        assert!(request_value(Storage::Link, ScriptValue::Decimal(decimal("9223372036854775808"))).is_err());
-        assert!(request_value(Storage::Integer, ScriptValue::Decimal(decimal("1.5"))).is_err());
-        assert!(request_value(Storage::Boolean, ScriptValue::Text("true".into())).is_err());
-        assert!(request_value(Storage::BigInt, ScriptValue::Decimal(Decimal::ONE)).is_err());
+        assert!(computed(FieldType::Int, ScriptValue::Decimal(decimal("2147483648"))).is_err());
+        assert!(computed(link(), ScriptValue::Decimal(decimal("9223372036854775808"))).is_err());
+        assert!(computed(FieldType::Int, ScriptValue::Decimal(decimal("1.5"))).is_err());
+        assert!(computed(FieldType::Boolean, ScriptValue::Text("true".into())).is_err());
+    }
+
+    /// A script reads a link as its row id's text, and can write it to
+    /// another link column.
+    #[test]
+    fn a_link_read_by_a_script_is_a_link_again() {
+        let link = || FieldType::Link("customers".into());
+        let read = Cell::Link { id: 7, version: Some(2) }.script_value(Some(&link())).unwrap();
+        assert_eq!(computed(link(), read).unwrap(), Cell::Link { id: 7, version: None });
+        assert!(computed(link(), ScriptValue::Text("KUPE SRO".into())).is_err());
+        assert!(computed(link(), ScriptValue::Boolean(true)).is_err());
     }
 
     #[test]

@@ -245,12 +245,13 @@ fn accepted_kinds(writable: bool, kind: CellKind, link: bool, module_reference: 
     if !writable {
         return Vec::new();
     }
+    // A module reference is the text the module resolves, a path or an id.
     if module_reference {
-        return vec![CellKind::Text as i32, CellKind::Integer as i32];
+        return vec![CellKind::Text as i32];
     }
     let mut kinds = vec![kind as i32];
     if link {
-        kinds.extend([CellKind::Integer as i32, CellKind::Text as i32]);
+        kinds.push(CellKind::Text as i32);
     }
     kinds
 }
@@ -266,16 +267,13 @@ mod tests {
         }
         assert_eq!(
             accepted_kinds(true, CellKind::Link, true, false),
-            vec![CellKind::Link as i32, CellKind::Integer as i32, CellKind::Text as i32],
+            vec![CellKind::Link as i32, CellKind::Text as i32],
         );
     }
 
     #[test]
-    fn module_references_take_paths_or_integer_ids_and_read_only_fields_take_nothing() {
-        assert_eq!(
-            accepted_kinds(true, CellKind::Text, false, true),
-            vec![CellKind::Text as i32, CellKind::Integer as i32],
-        );
+    fn module_references_take_text_and_read_only_fields_take_nothing() {
+        assert_eq!(accepted_kinds(true, CellKind::Text, false, true), vec![CellKind::Text as i32]);
         assert_eq!(accepted_kinds(true, CellKind::Text, false, false), vec![CellKind::Text as i32]);
         assert!(accepted_kinds(false, CellKind::Unspecified, true, true).is_empty());
     }

@@ -116,9 +116,10 @@ enum AccountInput {
 }
 
 impl AccountInput {
-    /// `link` says whether the column takes the account as a link or as a
-    /// plain number.
-    fn parse(value: Cell, mode: ImportReferenceMatch, link: bool, field: &str) -> Result<Self, Status> {
+    /// An account arrives as the text it was written as, whether the column
+    /// stores it as a link or as a number; `mode` says whether that text is
+    /// a path or an id.
+    fn parse(value: Cell, mode: ImportReferenceMatch, field: &str) -> Result<Self, Status> {
         let invalid_id = || {
             crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -135,12 +136,6 @@ impl AccountInput {
                 ));
             }
             Cell::Text(text) => text,
-            Cell::Link { id, .. } if mode == ImportReferenceMatch::Id && link => {
-                return (id > 0).then_some(Self::Id(id)).ok_or_else(invalid_id);
-            }
-            Cell::Integer(id) if mode == ImportReferenceMatch::Id && !link => {
-                return (id > 0).then_some(Self::Id(id)).ok_or_else(invalid_id);
-            }
             _ => {
                 return Err(crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
@@ -151,7 +146,6 @@ impl AccountInput {
         };
         match mode {
             ImportReferenceMatch::Key => Ok(Self::Path(text)),
-            // Imported ids arrive as the text of the file.
             ImportReferenceMatch::Id => text
                 .parse::<i64>()
                 .ok()
@@ -195,7 +189,7 @@ pub(crate) async fn resolve_account_input(
         }
         return Ok(());
     };
-    let account = AccountInput::parse(value, reference_match, binding.link, &binding.public_name)?;
+    let account = AccountInput::parse(value, reference_match, &binding.public_name)?;
     let currency =
         crate::modules::accounting::accounting_reference_currency(db_pool, table_definition_id)
             .await?
@@ -335,16 +329,16 @@ mod tests {
     fn account_input_mode_distinguishes_numeric_paths_from_ids() {
         let value = || Cell::Text("1015".into());
         assert_eq!(
-            AccountInput::parse(value(), ImportReferenceMatch::Key, false, "Account").unwrap(),
+            AccountInput::parse(value(), ImportReferenceMatch::Key, "Account").unwrap(),
             AccountInput::Path("1015".into())
         );
         assert_eq!(
-            AccountInput::parse(value(), ImportReferenceMatch::Id, false, "Account").unwrap(),
+            AccountInput::parse(value(), ImportReferenceMatch::Id, "Account").unwrap(),
             AccountInput::Id(1015)
         );
         let path = Cell::Text("221/20/1".into());
         assert_eq!(
-            AccountInput::parse(path, ImportReferenceMatch::Key, false, "Renamed account").unwrap(),
+            AccountInput::parse(path, ImportReferenceMatch::Key, "Renamed account").unwrap(),
             AccountInput::Path("221/20/1".into())
         );
     }
@@ -354,36 +348,20 @@ mod tests {
         for invalid in ["", "0", "-1", "1.5", "221/20/1", "9223372036854775808"] {
             let value = Cell::Text(invalid.into());
             assert_eq!(
-                AccountInput::parse(value, ImportReferenceMatch::Id, false, "Account")
+                AccountInput::parse(value, ImportReferenceMatch::Id, "Account")
                     .unwrap_err()
                     .code(),
                 tonic::Code::InvalidArgument
             );
         }
-        for value in [Cell::Integer(0), Cell::Empty, Cell::Boolean(true)] {
-            assert!(AccountInput::parse(value, ImportReferenceMatch::Id, false, "Account").is_err());
+        for value in [Cell::Integer(1015), Cell::Link { id: 1015, version: None }, Cell::Empty, Cell::Boolean(true)] {
+            assert!(AccountInput::parse(value, ImportReferenceMatch::Id, "Account").is_err());
         }
-        assert_eq!(
-            AccountInput::parse(Cell::Integer(1015), ImportReferenceMatch::Id, false, "Account").unwrap(),
-            AccountInput::Id(1015)
-        );
-        assert!(AccountInput::parse(Cell::Integer(1015), ImportReferenceMatch::Key, false, "Account").is_err());
         let value = Cell::Text(i64::MAX.to_string());
         assert_eq!(
-            AccountInput::parse(value, ImportReferenceMatch::Id, false, "Account").unwrap(),
+            AccountInput::parse(value, ImportReferenceMatch::Id, "Account").unwrap(),
             AccountInput::Id(i64::MAX)
         );
-    }
-
-    #[test]
-    fn a_linked_account_takes_a_link_and_a_numbered_one_an_integer() {
-        let link = || Cell::Link { id: 1015, version: None };
-        assert_eq!(
-            AccountInput::parse(link(), ImportReferenceMatch::Id, true, "Account").unwrap(),
-            AccountInput::Id(1015)
-        );
-        assert!(AccountInput::parse(Cell::Integer(1015), ImportReferenceMatch::Id, true, "Account").is_err());
-        assert!(AccountInput::parse(link(), ImportReferenceMatch::Id, false, "Account").is_err());
     }
 
     fn bindings(public_name: &str, physical_name: &str) -> ValueBindings {

@@ -1,7 +1,7 @@
 //! Moves record trees between tables and templates.
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use sqlx::{PgConnection, Postgres, Row, Transaction};
@@ -274,6 +274,8 @@ struct Inserter<'a> {
     ids: BTreeMap<usize, Vec<i64>>,
     /// Columns of each scope's table by physical name, loaded once.
     columns: HashMap<i64, HashMap<String, TableColumnMapping>>,
+    /// Columns of each scope's table that a module binding reads as text.
+    text_inputs: HashMap<i64, HashSet<String>>,
 }
 
 impl Inserter<'_> {
@@ -295,7 +297,22 @@ impl Inserter<'_> {
                     .collect(),
             ),
         };
-        // The file holds text; each value is read as its column's type.
+        let text_inputs = match self.text_inputs.entry(scope_def.table_id) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let bindings = crate::capabilities::registry()
+                    .value_bindings(&mut **tx, scope_def.table_id)
+                    .await?;
+                entry.insert(
+                    bindings
+                        .import_bindings()
+                        .iter()
+                        .map(|binding| binding.physical_name.to_string())
+                        .collect(),
+                )
+            }
+        };
+        // The file holds text; each value is read as an import reads it.
         let mut data = record
             .values
             .iter()
@@ -303,11 +320,12 @@ impl Inserter<'_> {
                 let mapping = columns.get(column).ok_or_else(|| {
                     crate::error::internal(format!("XML template column '{column}' is not in its table"))
                 })?;
-                let cell = Cell::parse(
+                let cell = Cell::parse_import(
                     value,
                     &mapping.field_type,
                     mapping.currency.as_deref(),
                     &mapping.display_name,
+                    text_inputs.contains(column),
                 )?;
                 Ok((column.clone(), cell))
             })
@@ -365,6 +383,7 @@ pub(crate) async fn insert_record(
         cache: LinkDisplayCache::new(),
         ids: BTreeMap::new(),
         columns: HashMap::new(),
+        text_inputs: HashMap::new(),
     };
     let record_id = inserter.insert(tx, 0, record, None).await?;
     Ok(Inserted {

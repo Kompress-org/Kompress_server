@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use common::cell_input::ImportedLinks;
 use common::field_type::FieldType;
 use common::iso_money::IsoMoney;
 use common::proto::komp_ac::common::{CellKind, CellValue, Empty, LinkValue, cell_value::Kind};
@@ -79,11 +80,43 @@ impl Cell {
         let kind = cell_kind(field_type).ok_or_else(|| {
             crate::error::internal(format!("Column '{column}' has no storage"))
         })?;
-        let value = common::cell_input::convert_input_value(
+        Self::from_text(raw, kind, field_type, currency, column, ImportedLinks::Ids)
+    }
+
+    /// Reads a value of an imported file for its column. The text of a
+    /// module reference, a column a module binding reads as `text_input`,
+    /// and of a link label is kept for the resolvers of the write: see
+    /// [`common::cell_input::convert_import_value`].
+    pub fn parse_import(
+        raw: &str,
+        field_type: &FieldType,
+        currency: Option<&str>,
+        column: &str,
+        text_input: bool,
+    ) -> Result<Self, Status> {
+        let kind = match text_input {
+            true => CellKind::Text,
+            false => cell_kind(field_type).ok_or_else(|| {
+                crate::error::internal(format!("Column '{column}' has no storage"))
+            })?,
+        };
+        Self::from_text(raw, kind, field_type, currency, column, ImportedLinks::IdsOrLabels)
+    }
+
+    fn from_text(
+        raw: &str,
+        kind: CellKind,
+        field_type: &FieldType,
+        currency: Option<&str>,
+        column: &str,
+        links: ImportedLinks,
+    ) -> Result<Self, Status> {
+        let value = common::cell_input::convert_import_value(
             raw,
             kind,
             field_type,
             currency.unwrap_or_default(),
+            links,
         )
         .map_err(|detail| {
             crate::i18n::status_args(
@@ -140,20 +173,10 @@ impl Cell {
         }
     }
 
-    /// What a script reads for this value. Numbers in number columns are
-    /// decimals; every other value that is not a boolean or money, such as a
-    /// date, a link or a module reference, is text, as it always was.
-    pub fn script_value(&self, field_type: Option<&FieldType>) -> ScriptValue {
-        match self {
-            _ if self.is_empty() => ScriptValue::Empty,
-            Self::Boolean(value) => ScriptValue::Boolean(*value),
-            Self::Decimal(value) => ScriptValue::Decimal(*value),
-            Self::Money(money) => ScriptValue::Money(*money),
-            Self::Integer(value) if field_type.is_some_and(FieldType::is_numeric) => {
-                ScriptValue::Decimal(Decimal::from(*value))
-            }
-            other => ScriptValue::Text(other.to_string()),
-        }
+    /// What a script reads for this value of a column of `field_type`, by
+    /// the rule clients read it with: see [`ScriptValue::from_cell`].
+    pub fn script_value(&self, field_type: Option<&FieldType>) -> Result<ScriptValue, Status> {
+        ScriptValue::from_cell(&self.to_proto(), field_type).map_err(crate::error::internal)
     }
 
     /// Reads a stored column as the value its storage holds. Null is `Empty`.
@@ -323,17 +346,33 @@ mod tests {
     }
 
     #[test]
+    fn imported_text_keeps_what_its_resolvers_read() {
+        let link = FieldType::Link("customers".into());
+        let import = |raw, field_type: &FieldType, text_input| {
+            Cell::parse_import(raw, field_type, None, "Column", text_input).unwrap()
+        };
+        assert_eq!(import("KUPE SRO", &link, false), Cell::Text("KUPE SRO".into()));
+        assert_eq!(import("12", &link, false), Cell::Link { id: 12, version: None });
+        assert_eq!(import("221/20/1", &link, true), Cell::Text("221/20/1".into()));
+        assert!(Cell::parse("KUPE SRO", &link, None, "Column").is_err());
+    }
+
+    #[test]
     fn scripts_read_numbers_only_from_number_columns() {
         assert!(matches!(
-            Cell::Integer(3).script_value(Some(&FieldType::Int)),
+            Cell::Integer(3).script_value(Some(&FieldType::Int)).unwrap(),
             ScriptValue::Decimal(value) if value == Decimal::from(3)
         ));
         assert!(matches!(
-            Cell::Link { id: 3, version: None }.script_value(None),
+            Cell::Integer(421).script_value(Some(&FieldType::PhoneCallingCode)).unwrap(),
+            ScriptValue::Text(text) if text == "421"
+        ));
+        assert!(matches!(
+            Cell::Link { id: 3, version: None }.script_value(Some(&FieldType::Link("customers".into()))).unwrap(),
             ScriptValue::Text(text) if text == "3"
         ));
         assert!(matches!(
-            Cell::Text(String::new()).script_value(None),
+            Cell::Text(String::new()).script_value(Some(&FieldType::Text)).unwrap(),
             ScriptValue::Empty
         ));
     }

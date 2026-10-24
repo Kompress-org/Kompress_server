@@ -794,6 +794,7 @@ async fn put_table_data_attempt_with_transaction(
 
         let script_output = request_value(
             target_storage,
+            target_mapping,
             script_output_vec
                 .pop()
                 .ok_or_else(|| crate::error::internal("Script returned no values"))?,
