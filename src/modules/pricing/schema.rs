@@ -1,6 +1,7 @@
 use common::field_type::{FieldType, PricingField};
 use crate::capabilities::contracts::IntrinsicOptions;
 use crate::column_types::registry::ColumnTypeSpec;
+use crate::column_types::storage::Storage;
 
 pub(super) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::generated(FieldType::Pricing(PricingField::Publication)),
@@ -13,18 +14,18 @@ pub(super) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::generated(FieldType::Pricing(PricingField::ColumnRef)),
 ];
 
-pub(super) fn storage_type(field_type: &FieldType) -> Option<&'static str> {
+pub(super) fn storage_type(field_type: &FieldType) -> Option<Storage> {
     let FieldType::Pricing(kind) = field_type else {
         return None;
     };
     match kind {
-        PricingField::TableRef | PricingField::ColumnRef => Some("BIGINT"),
+        PricingField::TableRef | PricingField::ColumnRef => Some(Storage::BigInt),
         PricingField::Publication
         | PricingField::SelectionStrategy
         | PricingField::MissingPolicy
         | PricingField::ManualPolicy
         | PricingField::Rounding
-        | PricingField::Origin => Some("TEXT"),
+        | PricingField::Origin => Some(Storage::Text),
     }
 }
 

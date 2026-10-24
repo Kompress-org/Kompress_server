@@ -1,6 +1,7 @@
 use common::field_type::{FieldType, SalesField};
 use crate::capabilities::contracts::IntrinsicOptions;
 use crate::column_types::registry::ColumnTypeSpec;
+use crate::column_types::storage::Storage;
 
 pub(super) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::generated(FieldType::Sales(SalesField::DocumentKind)),
@@ -8,13 +9,13 @@ pub(super) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::generated(FieldType::Sales(SalesField::ColumnRef)),
 ];
 
-pub(super) fn storage_type(field_type: &FieldType) -> Option<&'static str> {
+pub(super) fn storage_type(field_type: &FieldType) -> Option<Storage> {
     let FieldType::Sales(kind) = field_type else {
         return None;
     };
     match kind {
-        SalesField::TableRef | SalesField::ColumnRef => Some("BIGINT"),
-        SalesField::DocumentKind => Some("TEXT"),
+        SalesField::TableRef | SalesField::ColumnRef => Some(Storage::BigInt),
+        SalesField::DocumentKind => Some(Storage::Text),
     }
 }
 

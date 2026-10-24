@@ -2,6 +2,7 @@ use common::field_type::{FieldType, EshopField};
 use crate::capabilities::contracts::IntrinsicOptions;
 use crate::catalog::module_tables::exposure::ExposedTable;
 use crate::column_types::registry::ColumnTypeSpec;
+use crate::column_types::storage::Storage;
 
 pub(super) const CONNECTIONS: &str = "eshop_connections";
 pub(super) const BINDINGS: &str = "eshop_bindings";
@@ -16,13 +17,13 @@ pub(super) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::generated(FieldType::Eshop(EshopField::Conversion)),
 ];
 
-pub(super) fn storage_type(field_type: &FieldType) -> Option<&'static str> {
+pub(super) fn storage_type(field_type: &FieldType) -> Option<Storage> {
     let FieldType::Eshop(kind) = field_type else {
         return None;
     };
     match kind {
-        EshopField::TableRef | EshopField::ColumnRef => Some("BIGINT"),
-        EshopField::Conversion => Some("TEXT"),
+        EshopField::TableRef | EshopField::ColumnRef => Some(Storage::BigInt),
+        EshopField::Conversion => Some(Storage::Text),
     }
 }
 

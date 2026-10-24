@@ -8,6 +8,8 @@ use crate::catalog::shared::{
 };
 use crate::catalog::shared::cell::Cell;
 use crate::column_types::money::{IsoMoney, money};
+use crate::column_types::storage::Storage;
+use crate::column_types::temporal::TemporalKind;
 use crate::db::DatabaseContext;
 use common::proto::komp_ac::tables_data::{
     GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
@@ -347,13 +349,20 @@ pub(super) async fn check(
                         "Shop timestamps require an instant(6) column to preserve microseconds",
                     ));
                 }
-                let compatible = match crate::table_definition::models::field_type_sql(&column.field_type) {
-                    Some(actual) => {
-                        actual == expected
-                            || (expected == "BIGINT" && actual == "INTEGER")
-                            || (expected == "TIMESTAMPTZ" && actual.starts_with("TIMESTAMPTZ"))
+                // A shop id is a number of its own; a link to a received
+                // record is mapped as a record link.
+                let storage = Storage::of(&column.field_type);
+                let compatible = match source_field.kind {
+                    model::FieldKind::Text => storage == Some(Storage::Text),
+                    model::FieldKind::Integer => {
+                        matches!(storage, Some(Storage::BigInt | Storage::Integer))
                     }
-                    None => false,
+                    model::FieldKind::Boolean => storage == Some(Storage::Boolean),
+                    model::FieldKind::Timestamp => matches!(
+                        storage,
+                        Some(Storage::Temporal(temporal_type))
+                            if temporal_type.kind() == TemporalKind::Instant
+                    ),
                 };
                 if !compatible {
                     return Err(Status::invalid_argument(format!(

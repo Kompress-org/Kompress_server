@@ -3,6 +3,7 @@ use crate::table_definition::operations::post_table_definition::TableIdentifierK
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
+use crate::column_types::storage::Storage;
 use crate::table_definition::operations::post_table_definition::{
     validate_column_alias, validate_table_identifier,
 };
@@ -13,54 +14,11 @@ use common::proto::komp_ac::table_definition::{
     MoneyRounding, PostTableDefinitionRequest,
 };
 
-/// The PostgreSQL type a core column type is stored as, or `None` for a
-/// module's type, which its capability stores; see [`field_type_sql`].
-fn core_sql_type(kind: &FieldType) -> Option<String> {
-    let precision = |precision: &common::field_type::FieldPrecision| precision.get();
-    Some(match kind {
-        FieldType::Text
-        | FieldType::Phone
-        | FieldType::PhoneExtension
-        | FieldType::PhoneType
-        | FieldType::PhoneCountry
-        | FieldType::Iban
-        | FieldType::IbanCountry
-        | FieldType::IbanBban
-        | FieldType::IbanBankIdentifier
-        | FieldType::IbanBranchIdentifier
-        | FieldType::CreditCard
-        | FieldType::EmailAddress
-        | FieldType::Gtin8
-        | FieldType::Gtin12
-        | FieldType::Gtin13
-        | FieldType::Gtin14 => "TEXT".to_string(),
-        FieldType::Boolean => "BOOLEAN".to_string(),
-        FieldType::PhoneCallingCode | FieldType::Int => "INTEGER".to_string(),
-        FieldType::BigInt | FieldType::Link(_) => "BIGINT".to_string(),
-        FieldType::Money | FieldType::Numeric => "NUMERIC".to_string(),
-        FieldType::Date => "DATE".to_string(),
-        FieldType::Period => "INTERVAL".to_string(),
-        FieldType::Instant(p) => format!("TIMESTAMPTZ({})", precision(p)),
-        FieldType::RawDateTime(p) => format!("TIMESTAMP({})", precision(p)),
-        FieldType::Time(p) => format!("TIME({})", precision(p)),
-        FieldType::Duration(p) => format!("INTERVAL({})", precision(p)),
-        FieldType::Accounting(_)
-        | FieldType::BankReconciliation(_)
-        | FieldType::Eshop(_)
-        | FieldType::ExchangeRates(_)
-        | FieldType::Inventory(_)
-        | FieldType::PostingTemplates(_)
-        | FieldType::Pricing(_)
-        | FieldType::Sales(_) => return None,
-    })
-}
-
-/// The PostgreSQL type a column of this type is stored as: the core type's,
-/// or the one the owning module's capability names. `None` is a compound type
-/// such as `accounting`, which expands into other columns and is never stored.
+/// The PostgreSQL type a column of this type is created as. `None` is a
+/// compound type such as `accounting`, which expands into other columns and is
+/// never stored.
 pub fn field_type_sql(kind: &FieldType) -> Option<String> {
-    core_sql_type(kind)
-        .or_else(|| crate::capabilities::registry().storage_type(kind).map(str::to_owned))
+    Storage::of(kind).map(Storage::sql_type)
 }
 
 /// Reads a column type a client sent: in a table definition, a column change

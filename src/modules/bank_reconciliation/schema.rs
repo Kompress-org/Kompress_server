@@ -1,6 +1,7 @@
 use common::field_type::{FieldType, BankReconciliationField};
 use crate::capabilities::contracts::IntrinsicOptions;
 use crate::column_types::registry::ColumnTypeSpec;
+use crate::column_types::storage::Storage;
 
 pub(super) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::generated(FieldType::BankReconciliation(BankReconciliationField::Bank)),
@@ -10,15 +11,15 @@ pub(super) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::generated(FieldType::BankReconciliation(BankReconciliationField::ColumnRef)),
 ];
 
-pub(super) fn storage_type(field_type: &FieldType) -> Option<&'static str> {
+pub(super) fn storage_type(field_type: &FieldType) -> Option<Storage> {
     let FieldType::BankReconciliation(kind) = field_type else {
         return None;
     };
     match kind {
-        BankReconciliationField::TableRef | BankReconciliationField::ColumnRef => Some("BIGINT"),
+        BankReconciliationField::TableRef | BankReconciliationField::ColumnRef => Some(Storage::BigInt),
         BankReconciliationField::Bank
         | BankReconciliationField::SourceKind
-        | BankReconciliationField::Flow => Some("TEXT"),
+        | BankReconciliationField::Flow => Some(Storage::Text),
     }
 }
 

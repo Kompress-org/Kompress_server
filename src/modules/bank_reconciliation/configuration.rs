@@ -116,7 +116,7 @@ pub(super) async fn binding(
     let replaced = context.previous.is_some_and(|previous| {
         account
             .into_iter()
-            .any(|(column, value)| previous.get(column).is_some_and(|old| old.link_id() != Some(value)))
+            .any(|(column, value)| previous.get(column).is_some_and(|old| *old != Cell::Integer(value)))
     }) || (binding.iban.as_str(), binding.currency.as_str())
         != (recorded.0.as_str(), recorded.1.as_str());
     if context.mutation == RowMutation::Update
@@ -249,7 +249,7 @@ async fn guard_matched_source(
     .map_err(crate::error::internal)?;
     let optional = |value: Option<i64>| value.map_or(Cell::Empty, Cell::Integer);
     let current = [
-        ("binding_id", Cell::Integer(binding)),
+        ("binding_id", Cell::Link { id: binding, version: None }),
         ("table_id", Cell::Integer(table)),
         ("kind", Cell::Text(kind)),
         ("amount_column_id", Cell::Integer(amount)),
@@ -266,9 +266,9 @@ async fn guard_matched_source(
         return Ok(());
     }
     let id_before = |column: &str, current: i64| match previous(column) {
-        Some(old) => old.link_id().ok_or_else(|| {
-            crate::error::internal(format!("Bank source {column} is not a row id"))
-        }),
+        Some(Cell::Link { id, .. }) if column == "binding_id" => Ok(*id),
+        Some(Cell::Integer(id)) if column != "binding_id" => Ok(*id),
+        Some(_) => Err(crate::error::internal(format!("Bank source {column} is not a row id"))),
         None => Ok(current),
     };
     let matched: bool = sqlx::query_scalar(

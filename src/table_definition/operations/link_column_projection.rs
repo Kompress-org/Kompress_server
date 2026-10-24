@@ -1,4 +1,5 @@
 use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
+use crate::column_types::storage::Storage;
 use crate::db::DatabaseContext;
 use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::komp_ac::table_definition::{
@@ -693,7 +694,7 @@ async fn backfill_projection(
             crate::error::internal(format!("Failed to backfill link projection: {error}"))
         })?;
     if projection.column.required {
-        let empty_text = if field_type_sql(&projection.column.field_type).as_deref() == Some("TEXT") {
+        let empty_text = if Storage::of(&projection.column.field_type) == Some(Storage::Text) {
             format!(" OR {} = ''", quote(&output))
         } else {
             String::new()

@@ -6,7 +6,7 @@ use tonic::Status;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::TableColumnMapping;
 use crate::column_types::money::column_money;
-use crate::column_types::temporal::is_temporal_sql_type;
+use crate::column_types::storage::Storage;
 use crate::steel::builtins::functions::ScriptValue;
 
 /// Who supplies the values of script-computed columns on a write.
@@ -20,11 +20,12 @@ pub(crate) enum ComputedValues {
     Server,
 }
 
-/// A script result as the value of a column of `sql_type`.
-pub(super) fn request_value(sql_type: &str, value: ScriptValue) -> Result<Cell, Status> {
+/// A script result as the value of a column of `storage`. A script cannot
+/// target a plain BIGINT column, so a whole number there is always a link.
+pub(super) fn request_value(storage: Storage, value: ScriptValue) -> Result<Cell, Status> {
     let invalid = |value: &ScriptValue| {
         crate::error::internal(format!(
-            "Script result {value:?} does not fit a {sql_type} column"
+            "Script result {value:?} does not fit a {storage:?} column"
         ))
     };
     let integer = |value: &Decimal| {
@@ -33,31 +34,25 @@ pub(super) fn request_value(sql_type: &str, value: ScriptValue) -> Result<Cell, 
             .then(|| i64::try_from(*value).ok())
             .flatten()
     };
-    Ok(match (sql_type, value) {
+    Ok(match (storage, value) {
         (_, ScriptValue::Empty) => Cell::Empty,
-        ("BOOLEAN", ScriptValue::Boolean(value)) => Cell::Boolean(value),
-        ("INTEGER", ScriptValue::Decimal(value)) => integer(&value)
+        (Storage::Boolean, ScriptValue::Boolean(value)) => Cell::Boolean(value),
+        (Storage::Integer, ScriptValue::Decimal(value)) => integer(&value)
             .filter(|value| i32::try_from(*value).is_ok())
             .map(Cell::Integer)
             .ok_or_else(|| invalid(&ScriptValue::Decimal(value)))?,
-        ("BIGINT", ScriptValue::Decimal(value)) => integer(&value)
-            .map(Cell::Integer)
+        (Storage::Link, ScriptValue::Decimal(value)) => integer(&value)
+            .map(|id| Cell::Link { id, version: None })
             .ok_or_else(|| invalid(&ScriptValue::Decimal(value)))?,
-        (sql_type, ScriptValue::Decimal(value)) if sql_type.starts_with("NUMERIC") => {
-            Cell::Decimal(value)
-        }
-        (sql_type, ScriptValue::Money(money)) if sql_type.starts_with("NUMERIC") => {
-            Cell::Money(money)
-        }
-        (sql_type, ScriptValue::Text(text)) if is_temporal_sql_type(sql_type) => {
-            Cell::Temporal(text)
-        }
+        (Storage::Decimal, ScriptValue::Decimal(value)) => Cell::Decimal(value),
+        (Storage::Money, ScriptValue::Money(money)) => Cell::Money(money),
+        (Storage::Temporal(_), ScriptValue::Text(text)) => Cell::Temporal(text),
         // A text column keeps a number or a boolean as the text it reads as.
-        ("TEXT", ScriptValue::Text(text)) => Cell::Text(text),
-        ("TEXT", ScriptValue::Decimal(value)) => {
+        (Storage::Text, ScriptValue::Text(text)) => Cell::Text(text),
+        (Storage::Text, ScriptValue::Decimal(value)) => {
             Cell::Text(common::decimal::format_decimal(&value))
         }
-        ("TEXT", ScriptValue::Boolean(value)) => Cell::Text(value.to_string()),
+        (Storage::Text, ScriptValue::Boolean(value)) => Cell::Text(value.to_string()),
         (_, value) => return Err(invalid(&value)),
     })
 }
@@ -87,10 +82,8 @@ pub(super) fn values_match(
         return Ok(value == column_money(computed, mapping)?);
     }
     match (value, computed) {
-        // A link and the integer a script computed for it are the same row id.
-        (Cell::Integer(_) | Cell::Link { .. }, Cell::Integer(_) | Cell::Link { .. }) => {
-            Ok(value.link_id() == computed.link_id())
-        }
+        // A script computes a link's row, never the version the writer accepts.
+        (Cell::Link { id, .. }, Cell::Link { id: computed, .. }) => Ok(id == computed),
         (value, computed) if discriminant(value) == discriminant(computed) => Ok(value == computed),
         _ => Err(invalid_value(source, mapping, value)),
     }
@@ -148,20 +141,21 @@ mod tests {
     fn computed_integers_fit_their_column_width() {
         for expected in [i32::MIN, -1, 0, 1, i32::MAX] {
             assert_eq!(
-                request_value("INTEGER", ScriptValue::Decimal(expected.into())).unwrap(),
+                request_value(Storage::Integer, ScriptValue::Decimal(expected.into())).unwrap(),
                 Cell::Integer(expected.into())
             );
         }
-        for expected in [i64::MIN, -9_007_199_254_740_993, 9_007_199_254_740_993, i64::MAX] {
+        for id in [9_007_199_254_740_993, i64::MAX] {
             assert_eq!(
-                request_value("BIGINT", ScriptValue::Decimal(expected.into())).unwrap(),
-                Cell::Integer(expected)
+                request_value(Storage::Link, ScriptValue::Decimal(id.into())).unwrap(),
+                Cell::Link { id, version: None }
             );
         }
-        assert!(request_value("INTEGER", ScriptValue::Decimal(decimal("2147483648"))).is_err());
-        assert!(request_value("BIGINT", ScriptValue::Decimal(decimal("9223372036854775808"))).is_err());
-        assert!(request_value("INTEGER", ScriptValue::Decimal(decimal("1.5"))).is_err());
-        assert!(request_value("BOOLEAN", ScriptValue::Text("true".into())).is_err());
+        assert!(request_value(Storage::Integer, ScriptValue::Decimal(decimal("2147483648"))).is_err());
+        assert!(request_value(Storage::Link, ScriptValue::Decimal(decimal("9223372036854775808"))).is_err());
+        assert!(request_value(Storage::Integer, ScriptValue::Decimal(decimal("1.5"))).is_err());
+        assert!(request_value(Storage::Boolean, ScriptValue::Text("true".into())).is_err());
+        assert!(request_value(Storage::BigInt, ScriptValue::Decimal(Decimal::ONE)).is_err());
     }
 
     #[test]
@@ -229,8 +223,10 @@ mod tests {
             id: 7,
             version: Some(2),
         };
-        assert!(matches(stored.clone(), Cell::Integer(7), &link).unwrap());
-        assert!(!matches(stored, Cell::Integer(8), &link).unwrap());
+        let computed = |id| Cell::Link { id, version: None };
+        assert!(matches(stored.clone(), computed(7), &link).unwrap());
+        assert!(!matches(stored.clone(), computed(8), &link).unwrap());
+        assert!(matches(stored, Cell::Integer(7), &link).is_err());
     }
 }
 

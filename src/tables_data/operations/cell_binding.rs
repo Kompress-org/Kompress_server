@@ -1,6 +1,5 @@
 //! A row value as the SQL parameter of its column, shared by insert and update.
 
-use common::field_type::FieldType;
 use rust_decimal::Decimal;
 use sqlx::Arguments;
 use sqlx::postgres::PgArguments;
@@ -8,15 +7,13 @@ use tonic::Status;
 
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::TableColumnMapping;
-use crate::column_types::temporal::{
-    TemporalType, add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx,
-};
+use crate::column_types::storage::Storage;
+use crate::column_types::temporal::{add_null_for_sqlx, parse_for_sqlx};
 
 pub(super) struct BoundColumn<'a> {
     /// The public name, used in errors.
     pub label: &'a str,
-    pub sql_type: &'a str,
-    pub field_type: Option<&'a FieldType>,
+    pub storage: Storage,
     pub mapping: Option<&'a TableColumnMapping>,
 }
 
@@ -48,50 +45,25 @@ pub(super) fn bind_cell(
             )
         }
     };
-    let temporal_type = || {
-        let field_type = column
-            .field_type
-            .ok_or_else(|| status("server-template-100b68a9a64d"))?;
-        TemporalType::try_from(field_type)
-    };
-    let sql_type = column.sql_type;
 
     // Empty text is a value only in a text column.
-    if matches!(cell, Cell::Empty) || (sql_type != "TEXT" && cell.is_empty()) {
-        match sql_type {
-            "BOOLEAN" => params.add(None::<bool>),
-            "TEXT" => params.add(None::<String>),
-            sql_type if is_temporal_sql_type(sql_type) => {
-                add_null_for_sqlx(params, temporal_type()?)
-            }
-            "BIGINT" => params.add(None::<i64>),
-            "INTEGER" => params.add(None::<i32>),
-            s if s.starts_with("NUMERIC") => params.add(None::<Decimal>),
-            _ => {
-                return Err(crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-template-078d0afee401",
-                    &[("v0", sql_type.to_string())],
-                ));
-            }
-        }
-        .map_err(|e| {
+    if matches!(cell, Cell::Empty) || (column.storage != Storage::Text && cell.is_empty()) {
+        add_null(params, column.storage).map_err(|e| {
             crate::error::internal(format!("Failed to add null parameter for {label}: {e}"))
         })?;
         return Ok(None);
     }
 
-    match (sql_type, cell) {
-        ("TEXT", Cell::Text(text)) => params
+    match (column.storage, cell) {
+        (Storage::Text, Cell::Text(text)) => params
             .add(text)
             .map_err(added("server-template-e7dc347333a7"))?,
-        ("TEXT", _) => return Err(status("server-template-15b62340c99d")),
-        ("BOOLEAN", Cell::Boolean(value)) => params
+        (Storage::Text, _) => return Err(status("server-template-15b62340c99d")),
+        (Storage::Boolean, Cell::Boolean(value)) => params
             .add(value)
             .map_err(added("server-template-f59ff4f7d77e"))?,
-        ("BOOLEAN", _) => return Err(status("server-template-82f2aa72fb14")),
-        (sql_type, Cell::Temporal(text)) if is_temporal_sql_type(sql_type) => {
-            let temporal_type = temporal_type()?;
+        (Storage::Boolean, _) => return Err(status("server-template-82f2aa72fb14")),
+        (Storage::Temporal(temporal_type), Cell::Temporal(text)) => {
             let normalized =
                 parse_for_sqlx(&text, temporal_type, user_timezone).map_err(|error| {
                     crate::i18n::status_args(
@@ -109,68 +81,79 @@ pub(super) fn bind_cell(
             let timezone = temporal_type.kind().source_timezone(user_timezone);
             return Ok(Some((text, timezone)));
         }
-        (sql_type, _) if is_temporal_sql_type(sql_type) => {
+        (Storage::Temporal(_), _) => {
             return Err(status("server-template-54dcb9b2c32c"));
         }
-        ("BIGINT", Cell::Integer(value) | Cell::Link { id: value, .. }) => params
-            .add(value)
-            .map_err(added("server-template-9b840886c332"))?,
-        ("INTEGER", Cell::Integer(value)) => params
+        (Storage::BigInt, Cell::Integer(value)) | (Storage::Link, Cell::Link { id: value, .. }) => {
+            params
+                .add(value)
+                .map_err(added("server-template-9b840886c332"))?
+        }
+        (Storage::Integer, Cell::Integer(value)) => params
             .add(i32::try_from(value).map_err(|_| status("server-template-304fe1852d2d"))?)
             .map_err(added("server-template-3a9967ba1d0b"))?,
-        ("BIGINT" | "INTEGER", _) => return Err(status("server-template-c8f2fc259147")),
-        (s, cell) if s.starts_with("NUMERIC") => {
-            let amount = match column.mapping.filter(|mapping| mapping.field_type.is_money()) {
-                Some(mapping) => *crate::column_types::money::column_money(&cell, mapping)?
-                    .ok_or_else(|| status("server-cell-expected-money"))?
-                    .amount(),
-                None => match cell {
-                    Cell::Decimal(value) => value,
-                    _ => return Err(status("server-template-696d4792dd1f")),
-                },
-            };
+        (Storage::BigInt | Storage::Integer, _) => {
+            return Err(status("server-template-c8f2fc259147"));
+        }
+        (Storage::Link, _) => return Err(status("server-cell-expected-link")),
+        (Storage::Money, cell) => {
+            let mapping = column.mapping.ok_or_else(|| {
+                crate::error::internal(format!("MONEY column '{label}' has no column mapping"))
+            })?;
+            let amount = *crate::column_types::money::column_money(&cell, mapping)?
+                .ok_or_else(|| status("server-cell-expected-money"))?
+                .amount();
             params
                 .add(Some(amount))
                 .map_err(added("server-template-6aab73b12ffc"))?
         }
-        (sql_type, _) => {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-9bd0576e2baf",
-                &[("v0", sql_type.to_string())],
-            ));
-        }
+        (Storage::Decimal, Cell::Decimal(value)) => params
+            .add(Some(value))
+            .map_err(added("server-template-6aab73b12ffc"))?,
+        (Storage::Decimal, _) => return Err(status("server-template-696d4792dd1f")),
     }
     Ok(None)
 }
 
+/// Adds no value as the parameter for a column of `storage`.
+fn add_null(params: &mut PgArguments, storage: Storage) -> Result<(), sqlx::error::BoxDynError> {
+    match storage {
+        Storage::Text => params.add(None::<String>),
+        Storage::Boolean => params.add(None::<bool>),
+        Storage::Integer => params.add(None::<i32>),
+        Storage::BigInt | Storage::Link => params.add(None::<i64>),
+        Storage::Decimal | Storage::Money => params.add(None::<Decimal>),
+        Storage::Temporal(temporal_type) => add_null_for_sqlx(params, temporal_type),
+    }
+}
+
 /// Adds a value read from storage, such as a linked row's projected column,
-/// as the parameter for a column of `sql_type`. Temporal values are bound by
+/// as the parameter for a column of `storage`. Temporal values are bound by
 /// their caller, which holds them natively.
 pub(super) fn add_stored(
     params: &mut PgArguments,
     cell: &Cell,
-    sql_type: &str,
+    storage: Storage,
 ) -> Result<(), Status> {
-    match (sql_type, cell) {
-        ("TEXT", Cell::Empty) => params.add(None::<String>),
-        ("TEXT", Cell::Text(text)) => params.add(text.clone()),
-        ("BOOLEAN", Cell::Empty) => params.add(None::<bool>),
-        ("BOOLEAN", Cell::Boolean(value)) => params.add(*value),
-        ("BIGINT", Cell::Empty) => params.add(None::<i64>),
-        ("BIGINT", Cell::Integer(value) | Cell::Link { id: value, .. }) => params.add(*value),
-        ("INTEGER", Cell::Empty) => params.add(None::<i32>),
-        ("INTEGER", Cell::Integer(value)) => params.add(
+    match (storage, cell) {
+        (storage, Cell::Empty) if !matches!(storage, Storage::Temporal(_)) => {
+            add_null(params, storage)
+        }
+        (Storage::Text, Cell::Text(text)) => params.add(text.clone()),
+        (Storage::Boolean, Cell::Boolean(value)) => params.add(*value),
+        (Storage::BigInt, Cell::Integer(value)) | (Storage::Link, Cell::Link { id: value, .. }) => {
+            params.add(*value)
+        }
+        (Storage::Integer, Cell::Integer(value)) => params.add(
             i32::try_from(*value).map_err(|_| {
                 crate::error::internal(format!("Stored value {value} does not fit INTEGER"))
             })?,
         ),
-        (s, Cell::Empty) if s.starts_with("NUMERIC") => params.add(None::<Decimal>),
-        (s, Cell::Decimal(value)) if s.starts_with("NUMERIC") => params.add(*value),
-        (s, Cell::Money(money)) if s.starts_with("NUMERIC") => params.add(*money.amount()),
-        (sql_type, cell) => {
+        (Storage::Decimal, Cell::Decimal(value)) => params.add(*value),
+        (Storage::Money, Cell::Money(money)) => params.add(*money.amount()),
+        (storage, cell) => {
             return Err(crate::error::internal(format!(
-                "Stored value {cell:?} cannot be written to a {sql_type} column"
+                "Stored value {cell:?} cannot be written to a {storage:?} column"
             )));
         }
     }
@@ -181,46 +164,53 @@ pub(super) fn add_stored(
 mod tests {
     use super::*;
 
-    fn column(sql_type: &'static str) -> BoundColumn<'static> {
+    fn column(storage: Storage) -> BoundColumn<'static> {
         BoundColumn {
             label: "c",
-            sql_type,
-            field_type: None,
+            storage,
             mapping: None,
         }
     }
 
-    fn bind(cell: Cell, sql_type: &'static str) -> Result<Option<RawTemporal>, Status> {
-        bind_cell(&mut PgArguments::default(), cell, &column(sql_type), "UTC")
+    fn bind(cell: Cell, storage: Storage) -> Result<Option<RawTemporal>, Status> {
+        bind_cell(&mut PgArguments::default(), cell, &column(storage), "UTC")
     }
 
     #[test]
     fn integers_bind_exactly_at_every_boundary() {
         for value in [i64::MIN, -9_007_199_254_740_993, 9_007_199_254_740_993, i64::MAX] {
-            assert!(bind(Cell::Integer(value), "BIGINT").is_ok());
+            assert!(bind(Cell::Integer(value), Storage::BigInt).is_ok());
         }
         for value in [i32::MIN, i32::MAX] {
-            assert!(bind(Cell::Integer(i64::from(value)), "INTEGER").is_ok());
+            assert!(bind(Cell::Integer(i64::from(value)), Storage::Integer).is_ok());
         }
         for value in [i64::from(i32::MAX) + 1, i64::from(i32::MIN) - 1] {
-            assert!(bind(Cell::Integer(value), "INTEGER").is_err());
+            assert!(bind(Cell::Integer(value), Storage::Integer).is_err());
         }
-        assert!(bind(Cell::Link { id: 7, version: None }, "BIGINT").is_ok());
+    }
+
+    #[test]
+    fn links_and_integers_do_not_stand_in_for_each_other() {
+        assert!(bind(Cell::Link { id: 7, version: None }, Storage::Link).is_ok());
+        assert!(bind(Cell::Integer(7), Storage::Link).is_err());
+        assert!(bind(Cell::Link { id: 7, version: None }, Storage::BigInt).is_err());
+        assert!(add_stored(&mut PgArguments::default(), &Cell::Integer(7), Storage::Link).is_err());
+        assert!(add_stored(&mut PgArguments::default(), &Cell::Link { id: 7, version: None }, Storage::BigInt).is_err());
     }
 
     #[test]
     fn values_of_the_wrong_kind_are_rejected() {
-        assert!(bind(Cell::Text("1".into()), "BIGINT").is_err());
-        assert!(bind(Cell::Integer(1), "TEXT").is_err());
-        assert!(bind(Cell::Text("true".into()), "BOOLEAN").is_err());
-        assert!(bind(Cell::Integer(1), "NUMERIC").is_err());
-        assert!(bind(Cell::Decimal(Decimal::ONE), "NUMERIC(10, 2)").is_ok());
+        assert!(bind(Cell::Text("1".into()), Storage::BigInt).is_err());
+        assert!(bind(Cell::Integer(1), Storage::Text).is_err());
+        assert!(bind(Cell::Text("true".into()), Storage::Boolean).is_err());
+        assert!(bind(Cell::Integer(1), Storage::Decimal).is_err());
+        assert!(bind(Cell::Decimal(Decimal::ONE), Storage::Decimal).is_ok());
     }
 
     #[test]
     fn empty_text_is_null_outside_text_columns() {
-        assert!(bind(Cell::Text(String::new()), "BIGINT").unwrap().is_none());
-        assert!(bind(Cell::Text(String::new()), "TEXT").unwrap().is_none());
-        assert!(bind(Cell::Empty, "NUMERIC").unwrap().is_none());
+        assert!(bind(Cell::Text(String::new()), Storage::BigInt).unwrap().is_none());
+        assert!(bind(Cell::Text(String::new()), Storage::Text).unwrap().is_none());
+        assert!(bind(Cell::Empty, Storage::Decimal).unwrap().is_none());
     }
 }

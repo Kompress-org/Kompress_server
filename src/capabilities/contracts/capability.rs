@@ -11,6 +11,7 @@ use super::{
 };
 use super::{DefinitionPhase, OperationContext, RowContext, RowInput, RowPhase, RowResponse};
 use crate::column_types::registry::ColumnTypeSpec;
+use crate::column_types::storage::Storage;
 use crate::table_definition::managed_table::ManagedColumnDefinition;
 use crate::table_definition::models::{ColumnSemantics, ExpandedColumn};
 
@@ -160,11 +161,11 @@ pub(crate) trait Capability {
         &[]
     }
 
-    fn storage_type(&self, _field_type: &FieldType) -> Option<&'static str> {
+    fn storage_type(&self, _field_type: &FieldType) -> Option<Storage> {
         None
     }
 
-    fn validation_type(&self, _field_type: &FieldType) -> Option<&'static str> {
+    fn validation_type(&self, _field_type: &FieldType) -> Option<Storage> {
         None
     }
 

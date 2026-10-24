@@ -1,6 +1,7 @@
 use common::field_type::{FieldType, InventoryField};
 use crate::capabilities::contracts::IntrinsicOptions;
 use crate::column_types::registry::ColumnTypeSpec;
+use crate::column_types::storage::Storage;
 
 use super::configuration_model::*;
 
@@ -17,12 +18,12 @@ pub(super) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::generated(FieldType::Inventory(InventoryField::ColumnRef)),
 ];
 
-pub(super) fn storage_type(field_type: &FieldType) -> Option<&'static str> {
+pub(super) fn storage_type(field_type: &FieldType) -> Option<Storage> {
     let FieldType::Inventory(kind) = field_type else {
         return None;
     };
     match kind {
-        InventoryField::TableRef | InventoryField::ColumnRef => Some("BIGINT"),
+        InventoryField::TableRef | InventoryField::ColumnRef => Some(Storage::BigInt),
         InventoryField::CostingPolicy
         | InventoryField::TemporalPrecision
         | InventoryField::ProvisionalClosure
@@ -30,7 +31,7 @@ pub(super) fn storage_type(field_type: &FieldType) -> Option<&'static str> {
         | InventoryField::PostingTrigger
         | InventoryField::AmountSemantics
         | InventoryField::Ownership
-        | InventoryField::BindingEffect => Some("TEXT"),
+        | InventoryField::BindingEffect => Some(Storage::Text),
     }
 }
 

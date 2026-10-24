@@ -1,6 +1,6 @@
 // src/tables_data/operations/post_table_data.rs
 
-use crate::table_definition::models::{is_ledger_backed, field_type_sql};
+use crate::table_definition::models::is_ledger_backed;
 use common::proto::komp_ac::common::cell_value::Kind;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{PostTableDataRequest, PostTableDataResponse};
@@ -28,6 +28,7 @@ use crate::column_types::gtin::validate_gtin_values;
 use crate::column_types::iban::enrich_iban_values;
 use crate::column_types::money::validate_money_input;
 use crate::column_types::phone_number::enrich_phone_values;
+use crate::column_types::storage::Storage;
 use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
@@ -501,7 +502,7 @@ async fn post_table_data_attempt(
     let mut logical_types = HashMap::new();
     for col_def in &stored_columns {
         let col_name = col_def.name.clone();
-        let sql_type = field_type_sql(&col_def.field_type).ok_or_else(|| {
+        let storage = Storage::of(&col_def.field_type).ok_or_else(|| {
             crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-d6c075c2ad9e",
@@ -512,17 +513,16 @@ async fn post_table_data_attempt(
             )
         })?;
         logical_types.insert(col_name.clone(), col_def.field_type.clone());
-        columns.push((col_name, sql_type));
+        columns.push((col_name, storage));
     }
-    let column_types: HashMap<String, String> = columns.iter().cloned().collect();
+    let column_types: HashMap<String, Storage> = columns.iter().cloned().collect();
     let validation_column_types = column_types
         .iter()
-        .map(|(name, sql_type)| {
+        .map(|(name, storage)| {
             let validation_type = logical_types
                 .get(name)
                 .and_then(|field_type| crate::capabilities::registry().validation_type(field_type))
-                .map(str::to_string)
-                .unwrap_or_else(|| sql_type.clone());
+                .unwrap_or(*storage);
             (name.clone(), validation_type)
         })
         .collect::<HashMap<_, _>>();
@@ -768,7 +768,7 @@ async fn post_table_data_attempt(
         let script_id = script_record.id;
         let target_column = script_record.target_column;
         let target_label = column_names.alias(&target_column)?;
-        let target_sql_type = column_types.get(&target_column).ok_or_else(|| {
+        let target_storage = *column_types.get(&target_column).ok_or_else(|| {
             crate::error::internal(format!(
                 "Script target column '{}' has no SQL type",
                 target_column
@@ -832,7 +832,7 @@ async fn post_table_data_attempt(
         ledger_effects_by_script.push((script_id, effects));
 
         let expected_value = request_value(
-            target_sql_type,
+            target_storage,
             script_output
                 .pop()
                 .ok_or_else(|| crate::error::internal("Script returned no values"))?,
@@ -890,10 +890,10 @@ async fn post_table_data_attempt(
             column_names.alias(&col)?
         };
         let sql_column_name = col.as_str();
-        let sql_type = if system_columns_set.contains(col.as_str()) {
+        let storage = if system_columns_set.contains(col.as_str()) {
             match col.as_str() {
-                "deleted" => "BOOLEAN",
-                _ if col.ends_with("_id") => "BIGINT",
+                "deleted" => Storage::Boolean,
+                _ if col.ends_with("_id") => Storage::BigInt,
                 _ => {
                     return Err(crate::i18n::status(
                         tonic::Code::InvalidArgument,
@@ -905,7 +905,7 @@ async fn post_table_data_attempt(
             columns
                 .iter()
                 .find(|(name, _)| name == &col)
-                .map(|(_, sql_type)| sql_type.as_str())
+                .map(|(_, storage)| *storage)
                 .ok_or_else(|| {
                     crate::i18n::status_args(
                         tonic::Code::InvalidArgument,
@@ -917,8 +917,7 @@ async fn post_table_data_attempt(
 
         let column = BoundColumn {
             label: column_label,
-            sql_type,
-            field_type: logical_types.get(&col),
+            storage,
             mapping: money_mappings.get(col.as_str()).copied(),
         };
         if let Some((raw_value, source_timezone)) =

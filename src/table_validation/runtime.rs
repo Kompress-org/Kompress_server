@@ -12,6 +12,7 @@ use common::proto::komp_ac::table_validation::{
     CharacterConstraintKind, CountMode, FieldValidation, MaskStorageMode, PatternPositionKind,
 };
 use crate::catalog::shared::cell::Cell;
+use crate::column_types::storage::Storage;
 use regex::Regex;
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
@@ -60,11 +61,11 @@ pub async fn load_runtime_validations(
 
 pub fn validate_post_input(
     validations: &HashMap<String, FieldValidation>,
-    column_types: &HashMap<String, String>,
+    column_types: &HashMap<String, Storage>,
     request_data: &HashMap<String, Cell>,
 ) -> Result<(), Status> {
     for (field_name, validation) in validations {
-        let sql_type = column_types.get(field_name).ok_or_else(|| {
+        let storage = *column_types.get(field_name).ok_or_else(|| {
             crate::error::internal(format!(
                 "Validation config references unknown column '{}'",
                 field_name
@@ -80,7 +81,7 @@ pub fn validate_post_input(
         }
 
         if let Some(value) = request_data.get(field_name) {
-            validate_field_value(&validation.data_key, sql_type, value, validation)?;
+            validate_field_value(&validation.data_key, storage, value, validation)?;
         }
     }
 
@@ -89,7 +90,7 @@ pub fn validate_post_input(
 
 pub fn validate_put_input(
     validations: &HashMap<String, FieldValidation>,
-    column_types: &HashMap<String, String>,
+    column_types: &HashMap<String, Storage>,
     request_data: &HashMap<String, Cell>,
 ) -> Result<(), Status> {
     for (field_name, value) in request_data {
@@ -97,14 +98,14 @@ pub fn validate_put_input(
             continue;
         };
 
-        let sql_type = column_types.get(field_name).ok_or_else(|| {
+        let storage = *column_types.get(field_name).ok_or_else(|| {
             crate::error::internal(format!(
                 "Validation config references unknown column '{}'",
                 field_name
             ))
         })?;
 
-        validate_field_value(&validation.data_key, sql_type, value, validation)?;
+        validate_field_value(&validation.data_key, storage, value, validation)?;
     }
 
     Ok(())
@@ -112,7 +113,7 @@ pub fn validate_put_input(
 
 fn validate_field_value(
     field_name: &str,
-    sql_type: &str,
+    storage: Storage,
     value: &Cell,
     validation: &FieldValidation,
 ) -> Result<(), Status> {
@@ -120,7 +121,7 @@ fn validate_field_value(
         return validate_empty_value(field_name, validation);
     }
 
-    if sql_type != "TEXT" {
+    if storage != Storage::Text {
         return Ok(());
     }
 

@@ -16,6 +16,7 @@ use crate::capabilities::contracts::{
 };
 use crate::catalog::module_tables::exposure::ExposedTable;
 use crate::column_types::registry::ColumnTypeSpec;
+use crate::column_types::storage::Storage;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
@@ -51,10 +52,10 @@ impl Capability for EshopCapability {
     fn column_types(&self) -> &'static [ColumnTypeSpec] {
         tables::COLUMN_TYPES
     }
-    fn storage_type(&self, field_type: &FieldType) -> Option<&'static str> {
+    fn storage_type(&self, field_type: &FieldType) -> Option<Storage> {
         tables::storage_type(field_type)
     }
-    fn validation_type(&self, field_type: &FieldType) -> Option<&'static str> {
+    fn validation_type(&self, field_type: &FieldType) -> Option<Storage> {
         tables::storage_type(field_type)
     }
     fn intrinsic_options(&self, field_type: &FieldType) -> Option<IntrinsicOptions> {

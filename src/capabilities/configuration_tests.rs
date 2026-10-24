@@ -999,7 +999,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
         PostTableDataRequest {
             profile_name: "books".into(),
             table_name: "links".into(),
-            data: HashMap::from([("entry".into(), crate::catalog::shared::cell::Cell::Integer(inserted.inserted_id).to_proto())]),
+            data: HashMap::from([("entry".into(), crate::catalog::shared::cell::Cell::Link { id: inserted.inserted_id, version: None }.to_proto())]),
         },
         &indexer,
     )

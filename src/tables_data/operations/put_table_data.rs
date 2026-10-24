@@ -27,12 +27,12 @@ use crate::column_types::gtin::validate_gtin_values;
 use crate::column_types::iban::enrich_iban_values;
 use crate::column_types::money::validate_money_input;
 use crate::column_types::phone_number::enrich_phone_values;
-use crate::column_types::temporal::is_temporal_sql_type;
+use crate::column_types::storage::Storage;
 use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
 use crate::steel::execution;
-use crate::table_definition::models::{is_ledger_backed, field_type_sql};
+use crate::table_definition::models::is_ledger_backed;
 use crate::table_validation::runtime::{load_runtime_validations, validate_put_input};
 use tokio::sync::mpsc;
 use tracing::{error, warn};
@@ -386,7 +386,7 @@ async fn put_table_data_attempt_with_transaction(
     let mut logical_types = HashMap::new();
     for col_def in &stored_columns {
         let col_name = col_def.name.clone();
-        let sql_type = field_type_sql(&col_def.field_type).ok_or_else(|| {
+        let storage = Storage::of(&col_def.field_type).ok_or_else(|| {
             crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-d6c075c2ad9e",
@@ -397,9 +397,9 @@ async fn put_table_data_attempt_with_transaction(
             )
         })?;
         logical_types.insert(col_name.clone(), col_def.field_type.clone());
-        columns.push((col_name, sql_type));
+        columns.push((col_name, storage));
     }
-    let column_types: HashMap<String, String> = columns.iter().cloned().collect();
+    let column_types: HashMap<String, Storage> = columns.iter().cloned().collect();
     let mut raw_temporal_updates: Vec<(String, Option<String>, Option<String>)> = Vec::new();
     // Which column is a phone's country, or an IBAN's BBAN, is what the table
     // recorded when the columns were created -- so a renamed companion, or a
@@ -742,10 +742,10 @@ async fn put_table_data_attempt_with_transaction(
         let target_column = script_record.target_column;
         let target_label = column_names.alias(&target_column)?;
 
-        let target_sql_type = columns
+        let target_storage = columns
             .iter()
             .find(|(name, _)| name == &target_column)
-            .map(|(_, sql_type)| sql_type.as_str())
+            .map(|(_, storage)| *storage)
             .ok_or_else(|| {
                 crate::error::internal(format!(
                     "Script target column '{}' has no SQL type",
@@ -793,7 +793,7 @@ async fn put_table_data_attempt_with_transaction(
         ledger_effects_by_script.push((script_id, effects));
 
         let script_output = request_value(
-            target_sql_type,
+            target_storage,
             script_output_vec
                 .pop()
                 .ok_or_else(|| crate::error::internal("Script returned no values"))?,
@@ -878,11 +878,11 @@ async fn put_table_data_attempt_with_transaction(
         let column_label = column_names.alias(&col)?;
         let sql_column_name = col.as_str();
 
-        // Determine SQL type for proper parameter binding
-        let sql_type = columns
+        // Determine storage for proper parameter binding
+        let storage = columns
             .iter()
             .find(|(name, _)| name == &col)
-            .map(|(_, sql_type)| sql_type.as_str())
+            .map(|(_, storage)| *storage)
             .ok_or_else(|| {
                 crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
@@ -893,8 +893,7 @@ async fn put_table_data_attempt_with_transaction(
 
         let column = BoundColumn {
             label: column_label,
-            sql_type,
-            field_type: logical_types.get(&col),
+            storage,
             mapping: column_mappings
                 .iter()
                 .find(|mapping| mapping.physical_name == col),
@@ -905,7 +904,7 @@ async fn put_table_data_attempt_with_transaction(
                 Some(raw_value),
                 source_timezone,
             )),
-            None if is_temporal_sql_type(sql_type) => {
+            None if matches!(storage, Storage::Temporal(_)) => {
                 raw_temporal_updates.push((sql_column_name.to_string(), None, None));
             }
             None => {}

@@ -8,6 +8,7 @@ use crate::capabilities::contracts::{
 };
 use crate::catalog::module_tables::exposure::ExposedTable;
 use crate::column_types::registry::ColumnTypeSpec;
+use crate::column_types::storage::Storage;
 use crate::table_definition::managed_table::ManagedColumnDefinition;
 
 use super::{configuration, schema, tables};
@@ -62,11 +63,11 @@ impl Capability for PricingCapability {
         schema::COLUMN_TYPES
     }
 
-    fn storage_type(&self, field_type: &FieldType) -> Option<&'static str> {
+    fn storage_type(&self, field_type: &FieldType) -> Option<Storage> {
         schema::storage_type(field_type)
     }
 
-    fn validation_type(&self, field_type: &FieldType) -> Option<&'static str> {
+    fn validation_type(&self, field_type: &FieldType) -> Option<Storage> {
         schema::storage_type(field_type)
     }
 

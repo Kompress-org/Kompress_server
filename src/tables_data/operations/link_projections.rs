@@ -9,12 +9,12 @@ use sqlx::{Postgres, Row, Transaction};
 use std::collections::HashMap;
 use tonic::Status;
 
-use crate::table_definition::models::field_type_sql;
+use crate::column_types::storage::Storage;
 
 #[derive(Debug)]
 pub(crate) struct ProjectionWrite {
     pub(crate) output_physical_name: String,
-    pub(crate) sql_type: String,
+    pub(crate) storage: Storage,
     /// The source's value. Validation, scripts and import checks read this.
     pub(crate) cell: Cell,
     temporal_type: Option<TemporalType>,
@@ -26,7 +26,7 @@ impl ProjectionWrite {
         match (self.temporal_type, &self.temporal_value) {
             (Some(_), Some(value)) => value.clone().add_to(arguments).map_err(crate::error::internal),
             (Some(kind), None) => add_null_for_sqlx(arguments, kind).map_err(crate::error::internal),
-            (None, _) => super::cell_binding::add_stored(arguments, &self.cell, &self.sql_type),
+            (None, _) => super::cell_binding::add_stored(arguments, &self.cell, self.storage),
         }
     }
 }
@@ -46,7 +46,7 @@ pub(crate) fn validation_values(projections: &[ProjectionWrite]) -> HashMap<Stri
 struct ProjectionMetadata {
     output_physical_name: String,
     source_physical_name: String,
-    sql_type: String,
+    storage: Storage,
     field_type: FieldType,
     currency: Option<String>,
     source_display_name: String,
@@ -325,7 +325,7 @@ pub(crate) async fn resolve_writes_with_versions(
                     effective_data.insert(projection.output_physical_name.clone(), cell.clone());
                     projection_writes.push(ProjectionWrite {
                         output_physical_name: projection.output_physical_name,
-                        sql_type: projection.sql_type,
+                        storage: projection.storage,
                         cell,
                         temporal_type: projection.temporal_type,
                         temporal_value,
@@ -342,7 +342,7 @@ pub(crate) async fn resolve_writes_with_versions(
                     effective_data.insert(projection.output_physical_name.clone(), Cell::Empty);
                     ProjectionWrite {
                         output_physical_name: projection.output_physical_name,
-                        sql_type: projection.sql_type,
+                        storage: projection.storage,
                         cell: Cell::Empty,
                         temporal_type: projection.temporal_type,
                         temporal_value: None,
@@ -494,7 +494,7 @@ async fn load_links(
                 .push(ProjectionMetadata {
                     output_physical_name: row.try_get("output_physical").map_err(row_error)?,
                     source_physical_name: row.try_get("source_physical").map_err(row_error)?,
-                    sql_type: crate::table_definition::models::field_type_sql(&field_type).ok_or_else(|| crate::error::internal("Projection has a compound field type"))?,
+                    storage: Storage::of(&field_type).ok_or_else(|| crate::error::internal("Projection has a compound field type"))?,
                     temporal_type: TemporalType::try_from(&field_type).ok(),
                     currency: row.try_get("output_currency").map_err(row_error)?,
                     field_type,
@@ -562,14 +562,13 @@ mod tests {
     }
 
     #[test]
-    fn only_an_empty_value_clears_a_link_and_text_is_rejected() {
+    fn only_an_empty_value_clears_a_link_and_other_kinds_are_rejected() {
         assert_eq!(link_row_id(&Cell::Empty, "customer").unwrap(), None);
         assert_eq!(
             link_row_id(&Cell::Text(String::new()), "customer").unwrap(),
             None
         );
-        assert_eq!(link_row_id(&Cell::Integer(42), "customer").unwrap(), Some(42));
-        for value in [Cell::Text("42".into()), Cell::Boolean(true)] {
+        for value in [Cell::Text("42".into()), Cell::Integer(42), Cell::Boolean(true)] {
             assert!(
                 link_row_id(&value, "customer").is_err(),
                 "unexpectedly accepted {value:?}"
@@ -614,7 +613,7 @@ mod tests {
             };
             ProjectionWrite {
                 output_physical_name: name.into(),
-                sql_type: field_type_sql(&kind).unwrap(),
+                storage: Storage::of(&kind).unwrap(),
                 cell,
                 temporal_type: Some(temporal_type),
                 temporal_value,

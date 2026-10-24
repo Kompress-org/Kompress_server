@@ -13,7 +13,8 @@ use sqlx::postgres::PgRow;
 use sqlx::{Column, Row, TypeInfo};
 use tonic::Status;
 
-use crate::column_types::temporal::{InstantText, TemporalType, read_temporal_text};
+use crate::column_types::storage::Storage;
+use crate::column_types::temporal::{InstantText, read_temporal_text};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cell {
@@ -126,17 +127,15 @@ impl Cell {
     pub fn same_value(&self, other: &Self) -> bool {
         match (self, other) {
             _ if self.is_empty() || other.is_empty() => self.is_empty() && other.is_empty(),
-            (Self::Integer(_) | Self::Link { .. }, Self::Integer(_) | Self::Link { .. }) => {
-                self.link_id() == other.link_id()
-            }
+            (Self::Link { id, .. }, Self::Link { id: other, .. }) => id == other,
             _ => self == other,
         }
     }
 
-    /// The row id a link column holds.
+    /// The row id a link holds.
     pub fn link_id(&self) -> Option<i64> {
         match self {
-            Self::Link { id, .. } | Self::Integer(id) => Some(*id),
+            Self::Link { id, .. } => Some(*id),
             _ => None,
         }
     }
@@ -168,50 +167,51 @@ impl Cell {
         let read_error = |error| {
             crate::error::internal(format!("Failed to read column '{column}': {error}"))
         };
-        if field_type.is_temporal() {
-            let text = read_temporal_text(
-                row,
-                column,
-                TemporalType::try_from(field_type)?,
-                InstantText::Canonical,
-            )?;
-            return Ok(if text.is_empty() {
-                Self::Empty
-            } else {
-                Self::Temporal(text)
-            });
-        }
-        if field_type.is_money() {
-            let currency = currency.ok_or_else(|| {
-                crate::error::internal(format!("MONEY column '{column}' is missing its currency"))
-            })?;
-            return Ok(
-                crate::column_types::stored_money::read_optional_money(row, column, currency)?
-                    .map_or(Self::Empty, Self::Money),
-            );
-        }
-        let sql_type = crate::table_definition::models::field_type_sql(field_type)
+        let storage = Storage::of(field_type)
             .ok_or_else(|| crate::error::internal(format!("Column '{column}' has no storage")))?;
-        let value = match sql_type.as_str() {
-            "BOOLEAN" => row
+        let value = match storage {
+            Storage::Temporal(temporal_type) => {
+                let text =
+                    read_temporal_text(row, column, temporal_type, InstantText::Canonical)?;
+                return Ok(if text.is_empty() {
+                    Self::Empty
+                } else {
+                    Self::Temporal(text)
+                });
+            }
+            Storage::Money => {
+                let currency = currency.ok_or_else(|| {
+                    crate::error::internal(format!(
+                        "MONEY column '{column}' is missing its currency"
+                    ))
+                })?;
+                return Ok(
+                    crate::column_types::stored_money::read_optional_money(row, column, currency)?
+                        .map_or(Self::Empty, Self::Money),
+                );
+            }
+            Storage::Boolean => row
                 .try_get::<Option<bool>, _>(column)
                 .map(|value| value.map(Self::Boolean)),
             // A module may store a small integer.
-            "INTEGER" if row.try_column(column).is_ok_and(|c| c.type_info().name() == "INT2") => row
-                .try_get::<Option<i16>, _>(column)
-                .map(|value| value.map(|value| Self::Integer(i64::from(value)))),
-            "INTEGER" => row
+            Storage::Integer
+                if row.try_column(column).is_ok_and(|c| c.type_info().name() == "INT2") =>
+            {
+                row.try_get::<Option<i16>, _>(column)
+                    .map(|value| value.map(|value| Self::Integer(i64::from(value))))
+            }
+            Storage::Integer => row
                 .try_get::<Option<i32>, _>(column)
                 .map(|value| value.map(|value| Self::Integer(i64::from(value)))),
-            "BIGINT" if field_type.link_target().is_some() => row
+            Storage::Link => row
                 .try_get::<Option<i64>, _>(column)
                 .map(|value| value.map(|id| Self::Link { id, version: None })),
-            "BIGINT" => row
+            Storage::BigInt => row
                 .try_get::<Option<i64>, _>(column)
                 .map(|value| value.map(Self::Integer)),
-            "NUMERIC" => crate::column_types::stored_decimal::read_optional(row, column)
+            Storage::Decimal => crate::column_types::stored_decimal::read_optional(row, column)
                 .map(|value| value.map(Self::Decimal)),
-            _ => row
+            Storage::Text => row
                 .try_get::<Option<String>, _>(column)
                 .map(|value| value.map(Self::Text)),
         };
@@ -222,30 +222,14 @@ impl Cell {
 /// The kind of value a column takes in a row write. `None` for a compound
 /// type, which has no column of its own.
 pub fn cell_kind(field_type: &FieldType) -> Option<CellKind> {
-    if field_type.is_temporal() {
-        return Some(CellKind::Temporal);
-    }
-    if field_type.is_money() {
-        return Some(CellKind::Money);
-    }
-    if field_type.link_target().is_some() {
-        return Some(CellKind::Link);
-    }
-    Some(
-        match crate::table_definition::models::field_type_sql(field_type)?.as_str() {
-            "BOOLEAN" => CellKind::Boolean,
-            "INTEGER" | "BIGINT" => CellKind::Integer,
-            "NUMERIC" => CellKind::Decimal,
-            _ => CellKind::Text,
-        },
-    )
+    Storage::of(field_type).map(Storage::cell_kind)
 }
 
 /// What a select appends to a column it reads with [`Cell::read`]. Text
 /// columns are cast, because a module may store one as a uuid, json or array.
 pub fn read_cast(field_type: &FieldType) -> &'static str {
-    match crate::table_definition::models::field_type_sql(field_type).as_deref() {
-        Some("TEXT") => "::TEXT",
+    match Storage::of(field_type) {
+        Some(Storage::Text) => "::TEXT",
         _ => "",
     }
 }
@@ -288,7 +272,8 @@ mod tests {
     fn same_value_compares_values_not_their_spelling() {
         assert!(Cell::Decimal(Decimal::new(1250, 2)).same_value(&Cell::Decimal(Decimal::new(125, 1))));
         assert!(Cell::Text(String::new()).same_value(&Cell::Empty));
-        assert!(Cell::Integer(7).same_value(&Cell::Link { id: 7, version: Some(2) }));
+        assert!(Cell::Link { id: 7, version: None }.same_value(&Cell::Link { id: 7, version: Some(2) }));
+        assert!(!Cell::Integer(7).same_value(&Cell::Link { id: 7, version: None }));
         assert!(!Cell::Integer(7).same_value(&Cell::Integer(8)));
         assert!(!Cell::Text("7".into()).same_value(&Cell::Integer(7)));
         assert!(!Cell::Empty.same_value(&Cell::Integer(0)));
@@ -342,10 +327,6 @@ mod tests {
         assert!(matches!(
             Cell::Integer(3).script_value(Some(&FieldType::Int)),
             ScriptValue::Decimal(value) if value == Decimal::from(3)
-        ));
-        assert!(matches!(
-            Cell::Integer(3).script_value(Some(&FieldType::Link("rows".into()))),
-            ScriptValue::Text(text) if text == "3"
         ));
         assert!(matches!(
             Cell::Link { id: 3, version: None }.script_value(None),

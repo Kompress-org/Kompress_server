@@ -52,9 +52,10 @@ fn line_ids_preserve_integer_precision_and_reject_empty_links() {
         9_007_199_254_740_993
     );
     for id in [0, -1] {
-        assert!(rules::parent_id(&Cell::Integer(id)).is_err());
+        assert!(rules::parent_id(&Cell::Link { id, version: None }).is_err());
     }
     assert!(rules::parent_id(&Cell::Text("1".into())).is_err());
+    assert!(rules::parent_id(&Cell::Integer(1)).is_err());
     assert!(rules::parent_id(&Cell::Empty).is_err());
 }
 
@@ -73,7 +74,7 @@ fn sales_setup_is_exposed_as_catalog_tables_with_typed_fields() {
     );
     assert_eq!(
         SalesCapability.storage_type(&FieldType::Sales(SalesField::ColumnRef)),
-        Some("BIGINT")
+        Some(crate::column_types::storage::Storage::BigInt)
     );
     assert!(SalesCapability.migrations().is_some());
     assert!(SalesCapability.profile_migrations().is_none());

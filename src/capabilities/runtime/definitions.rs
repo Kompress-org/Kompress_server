@@ -6,6 +6,7 @@ use tonic::Status;
 
 use super::*;
 use crate::column_types::registry::ColumnTypeSpec;
+use crate::column_types::storage::Storage;
 use crate::table_definition::managed_table::ManagedColumnDefinition;
 use crate::table_definition::models::{
     ColumnSemantics, ColumnDeclaration, ExpandedColumn, TableDefinitionRequest,
@@ -42,13 +43,13 @@ impl CapabilityRegistry {
             })
     }
 
-    pub(crate) fn storage_type(&self, field_type: &FieldType) -> Option<&'static str> {
+    pub(crate) fn storage_type(&self, field_type: &FieldType) -> Option<Storage> {
         self.entries
             .iter()
             .find_map(|entry| entry.storage_type(field_type))
     }
 
-    pub(crate) fn validation_type(&self, field_type: &FieldType) -> Option<&'static str> {
+    pub(crate) fn validation_type(&self, field_type: &FieldType) -> Option<Storage> {
         self.entries
             .iter()
             .find_map(|entry| entry.validation_type(field_type))

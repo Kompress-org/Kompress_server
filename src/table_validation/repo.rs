@@ -5,6 +5,8 @@ use common::alias::canonical_alias;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 
+use crate::column_types::storage::Storage;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RequiredSettingSource {
     User,
@@ -172,7 +174,7 @@ pub(crate) async fn store_field_validation(
                     crate::catalog::module_tables::table_spec::storage_field_type(column.column_type)
                 })?;
             let empty_text =
-                if crate::table_definition::models::field_type_sql(&effective_type).as_deref() == Some("TEXT") {
+                if Storage::of(&effective_type) == Some(Storage::Text) {
                     format!(" OR {quoted} = ''")
                 } else {
                     String::new()

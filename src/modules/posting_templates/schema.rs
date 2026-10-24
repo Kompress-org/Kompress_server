@@ -1,6 +1,7 @@
 use common::field_type::{FieldType, PostingTemplateField};
 use crate::capabilities::contracts::IntrinsicOptions;
 use crate::column_types::registry::ColumnTypeSpec;
+use crate::column_types::storage::Storage;
 
 pub(super) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::generated(FieldType::PostingTemplates(PostingTemplateField::TableRef)),
@@ -9,13 +10,13 @@ pub(super) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::generated(FieldType::PostingTemplates(PostingTemplateField::Side)),
 ];
 
-pub(super) fn storage_type(field_type: &FieldType) -> Option<&'static str> {
+pub(super) fn storage_type(field_type: &FieldType) -> Option<Storage> {
     let FieldType::PostingTemplates(kind) = field_type else {
         return None;
     };
     match kind {
-        PostingTemplateField::TableRef | PostingTemplateField::ColumnRef => Some("BIGINT"),
-        PostingTemplateField::InputKind | PostingTemplateField::Side => Some("TEXT"),
+        PostingTemplateField::TableRef | PostingTemplateField::ColumnRef => Some(Storage::BigInt),
+        PostingTemplateField::InputKind | PostingTemplateField::Side => Some(Storage::Text),
     }
 }
 

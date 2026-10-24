@@ -2,6 +2,7 @@ use common::field_type::{AccountingField, FieldType};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tonic::Status;
 
+use crate::column_types::storage::Storage;
 use crate::capabilities::contracts::{
     Capability, RowContext, RowInput, RowMutation, RowPhase, RowResponse,
 };
@@ -195,13 +196,13 @@ impl Capability for AccountingCapability {
         super::schema::COLUMN_TYPES
     }
 
-    fn storage_type(&self, field_type: &FieldType) -> Option<&'static str> {
+    fn storage_type(&self, field_type: &FieldType) -> Option<Storage> {
         let FieldType::Accounting(kind) = field_type else { return None };
         match kind {
             AccountingField::Account
             | AccountingField::TableRef
             | AccountingField::ColumnRef
-            | AccountingField::InventoryAccountRef => Some("BIGINT"),
+            | AccountingField::InventoryAccountRef => Some(Storage::BigInt),
             AccountingField::Accounting => None,
             AccountingField::AccountGroup
             | AccountingField::BalanceSide
@@ -223,14 +224,14 @@ impl Capability for AccountingCapability {
             | AccountingField::CarryForwardWhen
             | AccountingField::CarryForwardTargetMode
             | AccountingField::CarryForwardAttribute
-            | AccountingField::CarryForwardOperator => Some("TEXT"),
+            | AccountingField::CarryForwardOperator => Some(Storage::Text),
         }
     }
 
-    fn validation_type(&self, field_type: &FieldType) -> Option<&'static str> {
+    fn validation_type(&self, field_type: &FieldType) -> Option<Storage> {
         let FieldType::Accounting(kind) = field_type else { return None };
         match kind {
-            AccountingField::Account => Some("TEXT"),
+            AccountingField::Account => Some(Storage::Text),
             AccountingField::Accounting
             | AccountingField::AccountGroup
             | AccountingField::BalanceSide

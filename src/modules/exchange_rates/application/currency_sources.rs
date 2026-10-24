@@ -14,6 +14,7 @@ use crate::catalog::module_tables::exposure::ExposedTable;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::column_types::registry::ColumnTypeSpec;
+use crate::column_types::storage::Storage;
 
 use super::CurrencyCode;
 
@@ -26,12 +27,12 @@ pub(super) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::generated(FieldType::ExchangeRates(ExchangeRatesField::Currency)),
 ];
 
-pub(super) fn storage_type(field_type: &FieldType) -> Option<&'static str> {
+pub(super) fn storage_type(field_type: &FieldType) -> Option<Storage> {
     let FieldType::ExchangeRates(kind) = field_type else {
         return None;
     };
     match kind {
-        ExchangeRatesField::Source | ExchangeRatesField::Currency => Some("TEXT"),
+        ExchangeRatesField::Source | ExchangeRatesField::Currency => Some(Storage::Text),
     }
 }
 

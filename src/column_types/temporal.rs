@@ -112,17 +112,6 @@ pub fn validate_timezone(timezone: &str) -> Result<TimeZone, Status> {
     })
 }
 
-pub fn is_temporal_sql_type(sql_type: &str) -> bool {
-    let base_type = sql_type
-        .split_once('(')
-        .map(|(base_type, _)| base_type)
-        .unwrap_or(sql_type);
-    matches!(
-        base_type,
-        "TIMESTAMPTZ" | "TIMESTAMP" | "DATE" | "TIME" | "INTERVAL"
-    )
-}
-
 fn require_configured_precision(
     nanoseconds: i64,
     precision: u8,

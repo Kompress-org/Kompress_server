@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use common::field_type::FieldType;
 use common::proto::komp_ac::tables_data::ImportReferenceMatch;
 use sqlx::{PgExecutor, PgPool};
 use tonic::Status;
@@ -13,6 +14,9 @@ pub(crate) struct AccountBinding {
     mapped_name: String,
     physical_name: String,
     defines_account: bool,
+    /// The column links the account row, rather than holding its id as a
+    /// plain number.
+    link: bool,
 }
 
 impl AccountBinding {
@@ -62,15 +66,15 @@ pub(crate) async fn load_account_binding(
     executor: impl PgExecutor<'_>,
     table_definition_id: i64,
 ) -> Result<Option<AccountBinding>, Status> {
-    sqlx::query_as::<_, (String, String, String, bool)>(
-        r#"SELECT column_definition.display_name, column_definition.display_name, column_definition.physical_name, FALSE
+    let binding = sqlx::query_as::<_, (String, String, String, bool, String)>(
+        r#"SELECT column_definition.display_name, column_definition.display_name, column_definition.physical_name, FALSE, column_definition.field_type
            FROM table_accounting_definitions accounting
            JOIN table_definition_columns column_definition
              ON column_definition.table_definition_id = accounting.table_definition_id
             AND column_definition.physical_name = accounting.account_physical_column
            WHERE accounting.table_definition_id = $1
            UNION ALL
-           SELECT column_definition.display_name, column_definition.display_name, column_definition.physical_name, FALSE
+           SELECT column_definition.display_name, column_definition.display_name, column_definition.physical_name, FALSE, column_definition.field_type
            FROM table_definitions definition
            JOIN table_definition_columns column_definition
              ON column_definition.table_definition_id = definition.id
@@ -79,7 +83,7 @@ pub(crate) async fn load_account_binding(
              AND definition.table_kind = 'system'
              AND definition.table_name = $2
            UNION ALL
-           SELECT column_definition.display_name, column_definition.display_name, column_definition.physical_name, TRUE
+           SELECT column_definition.display_name, column_definition.display_name, column_definition.physical_name, TRUE, column_definition.field_type
            FROM profile_account_definitions account_definition
            JOIN table_definition_columns column_definition
              ON column_definition.id = account_definition.account_column_id
@@ -90,15 +94,19 @@ pub(crate) async fn load_account_binding(
     .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_optional(executor)
     .await
-    .map(|binding| {
-        binding.map(|(public_name, mapped_name, physical_name, defines_account)| AccountBinding {
-            public_name,
-            mapped_name,
-            physical_name,
-            defines_account,
+    .map_err(|error| crate::error::internal(format!("Failed to load account binding: {error}")))?;
+    binding
+        .map(|(public_name, mapped_name, physical_name, defines_account, field_type)| {
+            let field_type = FieldType::parse(&field_type).map_err(crate::error::internal)?;
+            Ok(AccountBinding {
+                public_name,
+                mapped_name,
+                physical_name,
+                defines_account,
+                link: field_type.link_target().is_some(),
+            })
         })
-    })
-    .map_err(|error| crate::error::internal(format!("Failed to load account binding: {error}")))
+        .transpose()
 }
 
 #[derive(Debug, PartialEq)]
@@ -108,7 +116,9 @@ enum AccountInput {
 }
 
 impl AccountInput {
-    fn parse(value: Cell, mode: ImportReferenceMatch, field: &str) -> Result<Self, Status> {
+    /// `link` says whether the column takes the account as a link or as a
+    /// plain number.
+    fn parse(value: Cell, mode: ImportReferenceMatch, link: bool, field: &str) -> Result<Self, Status> {
         let invalid_id = || {
             crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -125,7 +135,10 @@ impl AccountInput {
                 ));
             }
             Cell::Text(text) => text,
-            Cell::Integer(id) | Cell::Link { id, .. } if mode == ImportReferenceMatch::Id => {
+            Cell::Link { id, .. } if mode == ImportReferenceMatch::Id && link => {
+                return (id > 0).then_some(Self::Id(id)).ok_or_else(invalid_id);
+            }
+            Cell::Integer(id) if mode == ImportReferenceMatch::Id && !link => {
                 return (id > 0).then_some(Self::Id(id)).ok_or_else(invalid_id);
             }
             _ => {
@@ -182,7 +195,7 @@ pub(crate) async fn resolve_account_input(
         }
         return Ok(());
     };
-    let account = AccountInput::parse(value, reference_match, &binding.public_name)?;
+    let account = AccountInput::parse(value, reference_match, binding.link, &binding.public_name)?;
     let currency =
         crate::modules::accounting::accounting_reference_currency(db_pool, table_definition_id)
             .await?
@@ -220,7 +233,12 @@ pub(crate) async fn resolve_account_input(
         }
         status
     })?;
-    data.insert(binding.physical_name.clone(), Cell::Integer(account_id));
+    let account = if binding.link {
+        Cell::Link { id: account_id, version: None }
+    } else {
+        Cell::Integer(account_id)
+    };
+    data.insert(binding.physical_name.clone(), account);
     Ok(())
 }
 
@@ -317,16 +335,16 @@ mod tests {
     fn account_input_mode_distinguishes_numeric_paths_from_ids() {
         let value = || Cell::Text("1015".into());
         assert_eq!(
-            AccountInput::parse(value(), ImportReferenceMatch::Key, "Account").unwrap(),
+            AccountInput::parse(value(), ImportReferenceMatch::Key, false, "Account").unwrap(),
             AccountInput::Path("1015".into())
         );
         assert_eq!(
-            AccountInput::parse(value(), ImportReferenceMatch::Id, "Account").unwrap(),
+            AccountInput::parse(value(), ImportReferenceMatch::Id, false, "Account").unwrap(),
             AccountInput::Id(1015)
         );
         let path = Cell::Text("221/20/1".into());
         assert_eq!(
-            AccountInput::parse(path, ImportReferenceMatch::Key, "Renamed account").unwrap(),
+            AccountInput::parse(path, ImportReferenceMatch::Key, false, "Renamed account").unwrap(),
             AccountInput::Path("221/20/1".into())
         );
     }
@@ -336,25 +354,36 @@ mod tests {
         for invalid in ["", "0", "-1", "1.5", "221/20/1", "9223372036854775808"] {
             let value = Cell::Text(invalid.into());
             assert_eq!(
-                AccountInput::parse(value, ImportReferenceMatch::Id, "Account")
+                AccountInput::parse(value, ImportReferenceMatch::Id, false, "Account")
                     .unwrap_err()
                     .code(),
                 tonic::Code::InvalidArgument
             );
         }
         for value in [Cell::Integer(0), Cell::Empty, Cell::Boolean(true)] {
-            assert!(AccountInput::parse(value, ImportReferenceMatch::Id, "Account").is_err());
+            assert!(AccountInput::parse(value, ImportReferenceMatch::Id, false, "Account").is_err());
         }
         assert_eq!(
-            AccountInput::parse(Cell::Integer(1015), ImportReferenceMatch::Id, "Account").unwrap(),
+            AccountInput::parse(Cell::Integer(1015), ImportReferenceMatch::Id, false, "Account").unwrap(),
             AccountInput::Id(1015)
         );
-        assert!(AccountInput::parse(Cell::Integer(1015), ImportReferenceMatch::Key, "Account").is_err());
+        assert!(AccountInput::parse(Cell::Integer(1015), ImportReferenceMatch::Key, false, "Account").is_err());
         let value = Cell::Text(i64::MAX.to_string());
         assert_eq!(
-            AccountInput::parse(value, ImportReferenceMatch::Id, "Account").unwrap(),
+            AccountInput::parse(value, ImportReferenceMatch::Id, false, "Account").unwrap(),
             AccountInput::Id(i64::MAX)
         );
+    }
+
+    #[test]
+    fn a_linked_account_takes_a_link_and_a_numbered_one_an_integer() {
+        let link = || Cell::Link { id: 1015, version: None };
+        assert_eq!(
+            AccountInput::parse(link(), ImportReferenceMatch::Id, true, "Account").unwrap(),
+            AccountInput::Id(1015)
+        );
+        assert!(AccountInput::parse(Cell::Integer(1015), ImportReferenceMatch::Id, true, "Account").is_err());
+        assert!(AccountInput::parse(link(), ImportReferenceMatch::Id, false, "Account").is_err());
     }
 
     fn bindings(public_name: &str, physical_name: &str) -> ValueBindings {
@@ -365,6 +394,7 @@ mod tests {
                     mapped_name: "stored_alias".to_string(),
                     physical_name: physical_name.to_string(),
                     defines_account: false,
+                    link: false,
                 }),
             ),
         ])
@@ -382,6 +412,7 @@ mod tests {
                         mapped_name: public_name.into(),
                         physical_name: "8".into(),
                         defines_account,
+                        link: false,
                     })),
                     ModuleValueBinding::Accounting(AccountValueBinding::Managed(
                         ManagedAccountBinding,
@@ -409,6 +440,7 @@ mod tests {
                 mapped_name: mapped.to_string(),
                 physical_name: "7".to_string(),
                 defines_account: false,
+                link: false,
             })
         }
 

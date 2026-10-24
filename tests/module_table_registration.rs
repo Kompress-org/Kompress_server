@@ -3268,7 +3268,7 @@ fn managed_row(result: &str, reference: i64) -> HashMap<String, common::proto::k
     HashMap::from([
         ("computed".into(), text("Input")),
         ("Result".into(), text(result)),
-        ("Reference".into(), server::catalog::shared::cell::Cell::Integer(reference).to_proto()),
+        ("Reference".into(), server::catalog::shared::cell::Cell::Link { id: reference, version: None }.to_proto()),
     ])
 }
 
@@ -4219,7 +4219,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
         data: HashMap::from([
             ("Renamed input".into(), text("Imported")),
             ("Result".into(), text("first")),
-            ("Reference".into(), server::catalog::shared::cell::Cell::Integer(reference).to_proto()),
+            ("Reference".into(), server::catalog::shared::cell::Cell::Link { id: reference, version: None }.to_proto()),
         ]),
         reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
         link_display_columns: Vec::new(),

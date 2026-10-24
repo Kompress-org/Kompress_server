@@ -5,6 +5,7 @@ use tonic::Status;
 
 use crate::capabilities::contracts::{Capability, RowContext, RowInput, RowMutation, RowPhase};
 use crate::column_types::registry::ColumnTypeSpec;
+use crate::column_types::storage::Storage;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ExchangeRatesCapability;
@@ -35,11 +36,11 @@ impl Capability for ExchangeRatesCapability {
         super::currency_sources::COLUMN_TYPES
     }
 
-    fn storage_type(&self, field_type: &FieldType) -> Option<&'static str> {
+    fn storage_type(&self, field_type: &FieldType) -> Option<Storage> {
         super::currency_sources::storage_type(field_type)
     }
 
-    fn validation_type(&self, field_type: &FieldType) -> Option<&'static str> {
+    fn validation_type(&self, field_type: &FieldType) -> Option<Storage> {
         super::currency_sources::storage_type(field_type)
     }
 

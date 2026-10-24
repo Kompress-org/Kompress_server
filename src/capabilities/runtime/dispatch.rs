@@ -6,6 +6,7 @@ use tonic::Status;
 
 use super::*;
 use crate::column_types::registry::ColumnTypeSpec;
+use crate::column_types::storage::Storage;
 use crate::table_definition::models::{
     ColumnSemantics, ColumnDeclaration, ExpandedColumn, TableDefinitionRequest,
 };
@@ -893,7 +894,7 @@ impl Module {
         }
     }
 
-    pub(crate) fn storage_type(&self, field_type: &FieldType) -> Option<&'static str> {
+    pub(crate) fn storage_type(&self, field_type: &FieldType) -> Option<Storage> {
         match self {
             Self::Accounting(module) => Capability::storage_type(module, field_type),
             Self::ExchangeRates(module) => Capability::storage_type(module, field_type),
@@ -914,7 +915,7 @@ impl Module {
         }
     }
 
-    pub(crate) fn validation_type(&self, field_type: &FieldType) -> Option<&'static str> {
+    pub(crate) fn validation_type(&self, field_type: &FieldType) -> Option<Storage> {
         match self {
             Self::Accounting(module) => Capability::validation_type(module, field_type),
             Self::ExchangeRates(module) => Capability::validation_type(module, field_type),

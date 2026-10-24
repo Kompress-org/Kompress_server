@@ -150,7 +150,7 @@ fn text_differs(changes: &PhysicalRow<Cell>, column: &str, stored: &str) -> bool
 fn id_differs(changes: &PhysicalRow<Cell>, column: &str, stored: i64) -> bool {
     changes
         .get(column)
-        .is_some_and(|value| value.link_id() != Some(stored))
+        .is_some_and(|value| *value != Cell::Integer(stored))
 }
 
 async fn field_binding(
