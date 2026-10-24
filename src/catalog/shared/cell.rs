@@ -80,7 +80,15 @@ impl Cell {
         let kind = cell_kind(field_type).ok_or_else(|| {
             crate::error::internal(format!("Column '{column}' has no storage"))
         })?;
-        Self::from_text(raw, kind, field_type, currency, column, ImportedLinks::Ids)
+        Self::from_text_result(
+            common::cell_input::convert_input_value(
+                raw,
+                kind,
+                field_type,
+                currency.unwrap_or_default(),
+            ),
+            column,
+        )
     }
 
     /// Reads a value of an imported file for its column. The text of a
@@ -100,25 +108,23 @@ impl Cell {
                 crate::error::internal(format!("Column '{column}' has no storage"))
             })?,
         };
-        Self::from_text(raw, kind, field_type, currency, column, ImportedLinks::IdsOrLabels)
+        Self::from_text_result(
+            common::cell_input::convert_import_value(
+                raw,
+                kind,
+                field_type,
+                currency.unwrap_or_default(),
+                ImportedLinks::IdsOrLabels,
+            ),
+            column,
+        )
     }
 
-    fn from_text(
-        raw: &str,
-        kind: CellKind,
-        field_type: &FieldType,
-        currency: Option<&str>,
+    fn from_text_result(
+        value: Result<CellValue, String>,
         column: &str,
-        links: ImportedLinks,
     ) -> Result<Self, Status> {
-        let value = common::cell_input::convert_import_value(
-            raw,
-            kind,
-            field_type,
-            currency.unwrap_or_default(),
-            links,
-        )
-        .map_err(|detail| {
+        let value = value.map_err(|detail| {
             crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-cell-invalid-text",
