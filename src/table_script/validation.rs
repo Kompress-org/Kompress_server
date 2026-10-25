@@ -1,5 +1,7 @@
 use common::field_type::FieldType;
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
+use steel_decimal::FunctionRegistryBuilder;
 
 use crate::table_script::dependencies::{AggregateOperation, LedgerEffectOperation};
 use crate::table_definition::models::ColumnDeclaration;
@@ -115,15 +117,52 @@ pub(crate) fn read_columns(value: Value) -> Result<Vec<ColumnDeclaration>, Statu
         .collect()
 }
 
+/// The decimal functions in the groups `select` turns on, as steel-decimal
+/// registers them. `decimal` and `decimal?`, which every group set
+/// registers, are left out.
+fn decimal_functions(
+    select: fn(FunctionRegistryBuilder) -> FunctionRegistryBuilder,
+) -> Vec<&'static str> {
+    let none = || {
+        FunctionRegistryBuilder::new()
+            .basic_arithmetic(false)
+            .precision_control(false)
+            .advanced_math(false)
+            .trigonometric(false)
+            .comparison(false)
+            .utility(false)
+            .constants(false)
+            .financial(false)
+    };
+    let conversion = none().function_names();
+    select(none())
+        .function_names()
+        .into_iter()
+        .filter(|name| !conversion.contains(name))
+        .collect()
+}
+
 /// The decimal functions, the only arithmetic a script has: Steel's own
 /// `+`, `>` and the like are not callable.
-const MATH_OPERATIONS: &[&str] = &[
-    "decimal-add", "decimal-sub", "decimal-mul", "decimal-div", "decimal-pow", "decimal-sqrt",
-    "decimal-gt", "decimal-lt", "decimal-eq", "decimal-gte", "decimal-lte", "decimal-min",
-    "decimal-max", "decimal-abs", "decimal-round", "decimal-ln", "decimal-log10", "decimal-exp",
-    "decimal-sin", "decimal-cos", "decimal-tan", "decimal-format", "decimal-percentage",
-    "decimal-compound",
-];
+static MATH_OPERATIONS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    decimal_functions(|functions| {
+        functions
+            .basic_arithmetic(true)
+            .advanced_math(true)
+            .trigonometric(true)
+            .comparison(true)
+            .utility(true)
+            .financial(true)
+    })
+});
+
+/// The decimal functions answering yes or no.
+static DECIMAL_COMPARISONS: LazyLock<Vec<&'static str>> =
+    LazyLock::new(|| decimal_functions(|functions| functions.comparison(true)));
+
+/// The decimal functions taking nothing and giving a fixed decimal.
+static DECIMAL_CONSTANTS: LazyLock<Vec<&'static str>> =
+    LazyLock::new(|| decimal_functions(|functions| functions.constants(true)));
 
 /// Checks a script is a non-empty S-expression before anything tries to read
 /// it. Whether the parentheses actually balance is Steel's parser's business.
@@ -882,8 +921,12 @@ fn infer_call_type(
             steel_decimal::ScriptDecimal::parse(&value)?;
             Ok(ScriptValueType::Decimal)
         }
-        "decimal-zero" | "decimal-one" | "decimal-pi" | "decimal-e" => Ok(ScriptValueType::Decimal),
+        function if DECIMAL_CONSTANTS.contains(&function) => Ok(ScriptValueType::Decimal),
         "decimal?" | "money?" => Ok(ScriptValueType::Boolean),
+        // The precision setting: setting or clearing it gives no value, and
+        // reading it gives its places, or #f when it is not set.
+        "set-precision" | "clear-precision" => Ok(ScriptValueType::Other),
+        "get-precision" => Ok(ScriptValueType::Unknown),
         "money-new" => {
             if list.args.len() != 3 {
                 return Err("money-new requires a currency and decimal amount".to_string());
@@ -945,14 +988,7 @@ fn infer_call_type(
             if argument_types.iter().any(|value| matches!(value, ScriptValueType::Other | ScriptValueType::Boolean)) {
                 return Err(format!("{function} requires decimal arguments; text and booleans are not decimals"));
             }
-            if matches!(
-                function,
-                "decimal-gt"
-                    | "decimal-lt"
-                    | "decimal-eq"
-                    | "decimal-gte"
-                    | "decimal-lte"
-            ) {
+            if DECIMAL_COMPARISONS.contains(&function) {
                 Ok(ScriptValueType::Boolean)
             } else {
                 Ok(ScriptValueType::Decimal)
@@ -1422,6 +1458,19 @@ mod tests {
         let sum = result_type("(decimal-add 1 2)", &HashMap::new());
         assert!(check_result_type(&FieldType::Numeric, None, sum.clone()).is_ok());
         assert!(check_result_type(&FieldType::Int, None, sum).is_ok());
+    }
+
+    #[test]
+    fn only_decimal_format_of_the_precision_functions_gives_a_decimal() {
+        let none = HashMap::new();
+        assert_eq!(result_type("(set-precision 2)", &none), ScriptValueType::Other);
+        assert_eq!(result_type("(clear-precision)", &none), ScriptValueType::Other);
+        assert_eq!(result_type("(get-precision)", &none), ScriptValueType::Unknown);
+        assert!(check_result_type(&FieldType::Boolean, None, result_type("(get-precision)", &none)).is_ok());
+        assert_eq!(
+            result_type(r#"(decimal-format (decimal "1.234") 2)"#, &none),
+            ScriptValueType::Decimal
+        );
     }
 
     #[test]

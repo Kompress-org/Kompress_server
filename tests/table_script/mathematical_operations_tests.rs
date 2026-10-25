@@ -669,7 +669,13 @@ async fn test_comparison_operations_with_valid_types() {
 
     let table_id = create_test_table(&pool, schema_id, "comparison_test", columns).await;
 
-    let comparison_operations = vec![">", "<", "=", ">=", "<="];
+    let comparison_operations = vec![
+        "decimal-gt",
+        "decimal-lt",
+        "decimal-eq",
+        "decimal-gte",
+        "decimal-lte",
+    ];
 
     for operation in comparison_operations {
         let script = format!(

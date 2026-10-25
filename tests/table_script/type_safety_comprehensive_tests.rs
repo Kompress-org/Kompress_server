@@ -51,10 +51,10 @@ pub fn prohibited_target_types() -> Vec<(&'static str, &'static str)> {
 #[once]
 pub fn basic_math_operations() -> Vec<(&'static str, &'static str)> {
     vec![
-        ("+", "addition"),
-        ("-", "subtraction"),
-        ("*", "multiplication"),
-        ("/", "division"),
+        ("decimal-add", "addition"),
+        ("decimal-sub", "subtraction"),
+        ("decimal-mul", "multiplication"),
+        ("decimal-div", "division"),
     ]
 }
 
@@ -63,11 +63,11 @@ pub fn basic_math_operations() -> Vec<(&'static str, &'static str)> {
 #[once]
 pub fn advanced_math_operations() -> Vec<(&'static str, &'static str)> {
     vec![
-        ("sqrt", "square root"),
-        ("abs", "absolute value"),
-        ("min", "minimum"),
-        ("max", "maximum"),
-        ("pow", "power"),
+        ("decimal-sqrt", "square root"),
+        ("decimal-abs", "absolute value"),
+        ("decimal-min", "minimum"),
+        ("decimal-max", "maximum"),
+        ("decimal-pow", "power"),
     ]
 }
 
@@ -152,10 +152,10 @@ async fn get_test_schema_id(pool: &DatabaseContext) -> i64 {
 }
 
 #[rstest]
-#[case::integer_addition("basic_integer", "+", "INTEGER addition should work")]
-#[case::numeric_multiplication("currency_numeric", "*", "NUMERIC multiplication should work")]
-#[case::high_precision_division("high_precision", "/", "High precision division should work")]
-#[case::zero_scale_subtraction("zero_scale", "-", "Zero scale NUMERIC subtraction should work")]
+#[case::integer_addition("basic_integer", "decimal-add", "INTEGER addition should work")]
+#[case::numeric_multiplication("currency_numeric", "decimal-mul", "NUMERIC multiplication should work")]
+#[case::high_precision_division("high_precision", "decimal-div", "High precision division should work")]
+#[case::zero_scale_subtraction("zero_scale", "decimal-sub", "Zero scale NUMERIC subtraction should work")]
 #[tokio::test]
 #[parallel(db)]
 async fn test_allowed_types_in_math_operations(
@@ -196,7 +196,7 @@ async fn test_allowed_types_in_math_operations(
 
     // Create script using the specified operation and column
     let script = match operation {
-        "sqrt" | "abs" => {
+        "decimal-sqrt" | "decimal-abs" => {
             format!(
                 r#"({} (steel_get_column "math_test_table" "{}"))"#,
                 operation, column_name
@@ -222,11 +222,11 @@ async fn test_allowed_types_in_math_operations(
 }
 
 #[rstest]
-#[case::text_addition("text_field", "+", "TEXT in addition should fail")]
-#[case::boolean_multiplication("boolean_field", "*", "BOOLEAN in multiplication should fail")]
-#[case::bigint_division("bigint_field", "/", "BIGINT in division should fail")]
-#[case::date_subtraction("date_field", "-", "DATE in subtraction should fail")]
-#[case::timestamp_sqrt("timestamp_field", "sqrt", "TIMESTAMPTZ in sqrt should fail")]
+#[case::text_addition("text_field", "decimal-add", "TEXT in addition should fail")]
+#[case::boolean_multiplication("boolean_field", "decimal-mul", "BOOLEAN in multiplication should fail")]
+#[case::bigint_division("bigint_field", "decimal-div", "BIGINT in division should fail")]
+#[case::date_subtraction("date_field", "decimal-sub", "DATE in subtraction should fail")]
+#[case::timestamp_sqrt("timestamp_field", "decimal-sqrt", "TIMESTAMPTZ in sqrt should fail")]
 #[tokio::test]
 #[parallel(db)]
 async fn test_prohibited_types_in_math_operations(
@@ -267,7 +267,7 @@ async fn test_prohibited_types_in_math_operations(
 
     // Create script using prohibited type in mathematical operation
     let script = match operation {
-        "sqrt" | "abs" => {
+        "decimal-sqrt" | "decimal-abs" => {
             format!(
                 r#"({} (steel_get_column "prohibited_math_table" "{}"))"#,
                 operation, column_name
@@ -524,15 +524,15 @@ async fn test_comprehensive_type_matrix() {
     // Test matrix: [source_column, operation, target_column, should_succeed]
     let test_matrix = vec![
         // Valid combinations
-        ("integer_col", "+", "result_numeric", true),
-        ("numeric_col", "*", "result_numeric", true),
-        ("high_precision", "/", "result_numeric", true),
+        ("integer_col", "decimal-add", "result_numeric", true),
+        ("numeric_col", "decimal-mul", "result_numeric", true),
+        ("high_precision", "decimal-div", "result_numeric", true),
         // Invalid source types in math
-        ("text_col", "+", "result_numeric", false),
-        ("boolean_col", "*", "result_numeric", false),
-        ("bigint_col", "/", "result_numeric", false),
-        ("date_col", "-", "result_numeric", false),
-        ("timestamp_col", "+", "result_numeric", false),
+        ("text_col", "decimal-add", "result_numeric", false),
+        ("boolean_col", "decimal-mul", "result_numeric", false),
+        ("bigint_col", "decimal-div", "result_numeric", false),
+        ("date_col", "decimal-sub", "result_numeric", false),
+        ("timestamp_col", "decimal-add", "result_numeric", false),
     ];
 
     for (source_col, operation, target_col, should_succeed) in test_matrix {
