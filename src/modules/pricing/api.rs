@@ -9,7 +9,7 @@ use crate::catalog::shared::cell::{Cell, request_cells};
 use crate::catalog::shared::column_mapping::load_table_column_mappings;
 use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
 use crate::catalog::shared::{read_plan_cache, table_resolution, table_source};
-use crate::column_types::money::{money_from_strings, money_to_proto};
+use crate::column_types::money::{format_decimal, money_from_strings, money_to_proto};
 use crate::db::DatabaseContext;
 use crate::table_definition::models::ColumnDeclaration;
 use crate::tables_data::operations::link_projections;
@@ -561,7 +561,7 @@ pub(super) async fn history(
                 .map_err(crate::error::internal)?
                 .unwrap_or_default(),
             pricing_date: evidence.quote.input.date.clone(),
-            quantity: evidence.quote.input.quantity.clone(),
+            quantity: format_decimal(&evidence.quote.input.quantity),
             rule: explanation(&mut connection, role, schema, &evidence.quote).await?,
             conversion: evidence
                 .quote
