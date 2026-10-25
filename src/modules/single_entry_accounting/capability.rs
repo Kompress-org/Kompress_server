@@ -223,7 +223,6 @@ impl Capability for SingleEntryAccountingCapability {
                     "responsible",
                     "note",
                     "created_by",
-                    "created_at",
                 ])
                 .display_by("document_number"),
             ExposedTable::shared("single_entry_inventory_count_lines")

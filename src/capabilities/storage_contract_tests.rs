@@ -79,6 +79,7 @@ async fn check_module(pool: PgPool, module_id: &str) {
     let db = DatabaseContext::uncached(pool.clone());
     let selected = registry().selected(&[module_id.to_string()]).unwrap();
     let enabled_modules = std::iter::once(module_id.to_string())
+        .chain((module_id == "einvoicing").then(|| "xml".to_string()))
         .chain(
             selected.entries[0]
                 .requested_data()

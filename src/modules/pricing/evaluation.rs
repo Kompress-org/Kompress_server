@@ -93,7 +93,8 @@ pub(super) async fn input(
 pub(super) struct InputEvidence {
     pub item: RecordIdentity,
     pub customer: Option<RecordIdentity>,
-    pub quantity: String,
+    #[serde(with = "common::decimal::serde")]
+    pub quantity: rust_decimal::Decimal,
     pub date: String,
     pub currency: String,
 }
@@ -103,7 +104,7 @@ impl InputEvidence {
         Self {
             item: input.item,
             customer: input.customer,
-            quantity: format_decimal(&input.quantity),
+            quantity: input.quantity.normalize(),
             date: input.date.to_string(),
             currency: currency.to_owned(),
         }

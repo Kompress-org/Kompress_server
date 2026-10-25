@@ -181,7 +181,10 @@ mod tests {
             converted(of(dec!(10), "CZK"), "CZK", Decimal::ONE).unwrap(),
             of(dec!(10), "CZK")
         );
-        assert!(amounts::add(of(dec!(1.5), "JPY"), of(dec!(1), "JPY")).is_err());
+        assert_eq!(
+            amounts::add(of(dec!(1.5), "JPY"), of(dec!(1), "JPY")).unwrap(),
+            of(dec!(2.5), "JPY")
+        );
         assert_eq!(
             amounts::add(of(dec!(1.5), "EUR"), of(dec!(1), "EUR")).unwrap(),
             of(dec!(2.5), "EUR")

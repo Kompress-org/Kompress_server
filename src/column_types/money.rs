@@ -244,7 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn native_money_allocation_accepts_large_integer_currencies_without_panicking() {
+    fn native_money_allocation_handles_extreme_totals_without_panicking() {
         for amount in [Decimal::MIN, Decimal::MAX] {
             let money = money_from_decimal(amount, "JPY").unwrap();
             let parts = money.allocate(vec![1, 1]).unwrap();
@@ -253,12 +253,10 @@ mod tests {
                 amount
             );
         }
-        let money = money_from_decimal(Decimal::MAX, "EUR").unwrap();
-        let parts = money.allocate(vec![1, 1]).unwrap();
-        assert_eq!(
-            parts.iter().map(|part| *part.amount()).sum::<Decimal>(),
-            Decimal::MAX
-        );
+        for amount in [Decimal::MIN, Decimal::MAX] {
+            let money = money_from_decimal(amount, "EUR").unwrap();
+            assert_eq!(money.allocate(vec![1, 1]), Err(rusty_money::MoneyError::Overflow));
+        }
     }
 
     #[test]

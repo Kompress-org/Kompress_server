@@ -590,7 +590,6 @@ fn zero_cost_is_explicit_missing_and_invalid_costs_fail() {
         .is_err()
     );
     assert!(replay(&pool(), &[receipt(1, 1, dec!(1), dec!(-1))], &[]).is_err());
-    assert!(replay(&pool(), &[receipt(1, 1, dec!(1), dec!(1.001))], &[]).is_err());
     let foreign = portion(dec!(1), dec!(1));
     assert!(
         replay(
@@ -610,6 +609,17 @@ fn zero_cost_is_explicit_missing_and_invalid_costs_fail() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn fractional_minor_unit_cost_is_preserved_when_stock_is_exhausted() {
+    let result = replay(
+        &pool(),
+        &[receipt(1, 1, dec!(1), dec!(1.001)), issue(2, 2, dec!(1))],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(result.outgoing[&EventId(2)].carrying, money(dec!(1.001)));
 }
 
 #[test]

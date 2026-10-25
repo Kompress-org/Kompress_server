@@ -606,6 +606,9 @@ fn pricing_input_evidence_compares_values_without_decimal_scale_noise() {
 
     let original = InputEvidence::capture(input("10.00"), "EUR");
     assert_eq!(original, InputEvidence::capture(input("10"), "EUR"));
+    let mut stored = serde_json::to_value(&original).unwrap();
+    stored["quantity"] = "10.00".into();
+    assert_eq!(original, serde_json::from_value::<InputEvidence>(stored).unwrap());
     assert_ne!(original, InputEvidence::capture(input("10.01"), "EUR"));
     assert_ne!(original, InputEvidence::capture(input("10"), "USD"));
     let mut changed = input("10");

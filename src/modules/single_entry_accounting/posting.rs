@@ -618,14 +618,25 @@ mod tests {
                 .with_quantity(dec!(1))
                 .is_err()
         );
-        assert!(
-            line(Target::Cash(1), dec!(1))
-                .with_foreign(of(dec!(0.001), "USD"))
-                .is_err()
-        );
-        assert!(Line::new(Target::Cash(1), of(dec!(0.001), "EUR")).is_err());
-        assert!(Line::new(Target::Cash(1), of(dec!(0.5), "JPY")).is_err());
         assert!(Flow::from_api(api::CategoryKind::Unspecified).is_err());
+    }
+
+    #[test]
+    fn lines_preserve_fractional_minor_units() {
+        let foreign = of(dec!(0.001), "USD");
+        assert_eq!(
+            line(Target::Cash(1), dec!(1))
+                .with_foreign(foreign)
+                .unwrap()
+                .foreign(),
+            Some(foreign)
+        );
+        for amount in [of(dec!(0.001), "EUR"), of(dec!(0.5), "JPY")] {
+            assert_eq!(
+                Line::new(Target::Cash(1), amount).unwrap().amount_accounting(),
+                amount
+            );
+        }
     }
 
     #[test]
