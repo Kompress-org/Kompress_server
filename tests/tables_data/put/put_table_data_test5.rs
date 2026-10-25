@@ -80,7 +80,7 @@ async fn test_update_required_foreign_key_to_null_fails(
         .insert("name".to_string(), string_to_proto_value("Test Product"));
     product_data.insert(
         context.category_table.to_string(),
-        Value { kind: Some(Kind::Integer(category_id)) },
+        crate::common::link_cell(category_id),
     );
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -171,7 +171,7 @@ async fn test_update_type_mismatch_string_for_integer(
         assert_eq!(err.code(), tonic::Code::InvalidArgument);
         assert!(err
             .message()
-            .contains("Expected integer string for BIGINT column 'my_bigint'"));
+            .contains("Column 'my_bigint' requires an integer."));
     }
 }
 
@@ -233,7 +233,7 @@ async fn test_update_with_various_valid_timestamp_formats(
         let mut update_data = HashMap::new();
         update_data.insert(
             "my_timestamp".to_string(),
-            create_string_value(timestamp_str),
+            crate::common::temporal_cell(timestamp_str),
         );
 
         let request = PutTableDataRequest {

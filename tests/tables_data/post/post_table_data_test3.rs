@@ -290,7 +290,7 @@ async fn test_type_mismatch_string_for_integer(#[future] data_type_test_context:
 
     if let Err(err) = result {
         assert_eq!(err.code(), tonic::Code::InvalidArgument);
-        assert!(err.message().contains("Expected integer string for BIGINT column 'my_bigint'"));
+        assert!(err.message().contains("Column 'my_bigint' requires an integer."));
     }
 }
 
@@ -394,7 +394,7 @@ async fn test_float_for_integer_field(#[future] data_type_test_context: DataType
 
     if let Err(err) = result {
         assert_eq!(err.code(), tonic::Code::InvalidArgument);
-        assert!(err.message().contains("Expected integer for column 'my_bigint', but got a float"));
+        assert!(err.message().contains("Column 'my_bigint' requires an integer."));
     }
 }
 
@@ -438,17 +438,17 @@ async fn test_boundary_integer_values(#[future] data_type_test_context: DataType
 
     // Verify common signed integer boundaries remain valid in a BIGINT column.
     let boundary_values = vec![
-        0.0,
-        1.0,
-        -1.0,
-        2147483647.0,  // i32::MAX
-        -2147483648.0, // i32::MIN
+        0,
+        1,
+        -1,
+        2147483647,  // i32::MAX
+        -2147483648, // i32::MIN
     ];
 
     for (i, value) in boundary_values.into_iter().enumerate() {
         let mut data = HashMap::new();
         data.insert("my_text".into(), create_string_value(&format!("Boundary test {}", i)));
-        data.insert("my_bigint".into(), create_number_value(value));
+        data.insert("my_bigint".into(), create_bigint_value(value));
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
@@ -543,7 +543,7 @@ async fn test_insert_with_valid_foreign_key(#[future] foreign_key_test_context: 
     let mut product_data = HashMap::new();
     product_data.insert("name".into(), create_string_value("Laptop"));
     product_data.insert("price".into(), crate::common::decimal_cell("999.99")); // Use string for decimal
-    product_data.insert(context.category_table.to_string(), create_number_value(category_id as f64));
+    product_data.insert(context.category_table.to_string(), crate::common::link_cell(category_id));
 
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -566,7 +566,7 @@ async fn test_insert_with_nonexistent_foreign_key(#[future] foreign_key_test_con
     let mut product_data = HashMap::new();
     product_data.insert("name".into(), create_string_value("Laptop"));
     product_data.insert("price".into(), crate::common::decimal_cell("999.99"));
-    product_data.insert(context.category_table.to_string(), create_number_value(99999.0)); // Non-existent ID
+    product_data.insert(context.category_table.to_string(), crate::common::link_cell(99999)); // Non-existent ID
 
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -635,7 +635,7 @@ async fn test_insert_with_null_optional_foreign_key(#[future] foreign_key_test_c
     let mut product_data = HashMap::new();
     product_data.insert("name".into(), create_string_value("Laptop"));
     product_data.insert("price".into(), crate::common::decimal_cell("999.99"));
-    product_data.insert(context.category_table.to_string(), create_number_value(category_response.inserted_id as f64));
+    product_data.insert(context.category_table.to_string(), crate::common::link_cell(category_response.inserted_id));
 
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -649,7 +649,7 @@ async fn test_insert_with_null_optional_foreign_key(#[future] foreign_key_test_c
     let mut order_data = HashMap::new();
     order_data.insert("quantity".into(), crate::common::integer_cell(2));
     order_data.insert("notes".into(), create_string_value("Test order"));
-    order_data.insert(context.product_table.to_string(), create_number_value(product_response.inserted_id as f64));
+    order_data.insert(context.product_table.to_string(), crate::common::link_cell(product_response.inserted_id));
     // Intentionally omit optional category_id
 
     let order_request = PostTableDataRequest {
@@ -685,7 +685,7 @@ async fn test_multiple_foreign_keys_scenario(#[future] foreign_key_test_context:
     let mut product_data = HashMap::new();
     product_data.insert("name".into(), create_string_value("Programming Book"));
     product_data.insert("price".into(), crate::common::decimal_cell("49.99"));
-    product_data.insert(context.category_table.to_string(), create_number_value(category_response.inserted_id as f64));
+    product_data.insert(context.category_table.to_string(), crate::common::link_cell(category_response.inserted_id));
 
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -699,8 +699,8 @@ async fn test_multiple_foreign_keys_scenario(#[future] foreign_key_test_context:
     let mut order_data = HashMap::new();
     order_data.insert("quantity".into(), crate::common::integer_cell(3));
     order_data.insert("notes".into(), create_string_value("Bulk order"));
-    order_data.insert(context.product_table.to_string(), create_number_value(product_response.inserted_id as f64));
-    order_data.insert(context.category_table.to_string(), create_number_value(category_response.inserted_id as f64));
+    order_data.insert(context.product_table.to_string(), crate::common::link_cell(product_response.inserted_id));
+    order_data.insert(context.category_table.to_string(), crate::common::link_cell(category_response.inserted_id));
 
     let order_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),

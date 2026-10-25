@@ -170,7 +170,7 @@ fn delivery_request(product_id: i64, quantity: i64, processed: i64) -> PostTable
         data: HashMap::from([
             ("quantity".to_string(), number_value(quantity)),
             ("processed".to_string(), number_value(processed)),
-            ("product".to_string(), number_value(product_id)),
+            ("product".to_string(), crate::common::link_cell(product_id)),
         ]),
     }
 }

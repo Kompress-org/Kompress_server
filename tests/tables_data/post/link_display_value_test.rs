@@ -387,7 +387,7 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
             table_name: CHILD_TABLE.to_string(),
             data: HashMap::from([
                 ("label".to_string(), text("product name")),
-                (LINK_ALIAS.to_string(), text(&parent_id.to_string())),
+                (LINK_ALIAS.to_string(), crate::common::link_cell(parent_id)),
             ]),
         },
         &indexer_tx,

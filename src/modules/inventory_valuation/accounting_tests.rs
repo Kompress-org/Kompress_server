@@ -513,7 +513,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
         profile_name: "inventory_first".into(),
         table_name: "stock_recognition".into(),
         data: HashMap::from([
-            ("Valuation result".into(), integer(id)),
+            ("Valuation result".into(), Value { kind: Some(Kind::Link(common::proto::komp_ac::common::LinkValue { id, version: None })) }),
             (
                 "Post".into(),
                 Value {

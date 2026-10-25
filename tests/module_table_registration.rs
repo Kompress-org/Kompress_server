@@ -606,7 +606,7 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
                 profile_name: "first".into(),
                 table_name: "links".into(),
                 data: HashMap::from([
-                    ("reference".into(), text("2")),
+                    ("reference".into(), crate::test_support::link_cell(2)),
                     ("Copied label".into(), text("Private B")),
                 ]),
             },
@@ -4412,7 +4412,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
             table_name: "entry_references".into(),
             data: HashMap::from([(
                 "Reference".into(),
-                server::catalog::shared::cell::Cell::Integer(targets[0].inserted_id).to_proto(),
+                crate::test_support::link_cell(targets[0].inserted_id),
             )]),
         },
         &indexer,
@@ -5012,7 +5012,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
                         ("name".into(), text("SAME")),
                         ("tax_point_date".into(), server::catalog::shared::cell::Cell::Temporal("2026-08-12".into()).to_proto()),
                         ("account".into(), text(account)),
-                        (side.into(), text(amount)),
+                        (side.into(), crate::test_support::money_cell(amount, "EUR")),
                     ]),
                 },
                 &indexer,
@@ -5115,7 +5115,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
                 table_name: "entries".into(),
                 id,
                 expected_revision: revision,
-                data: HashMap::from([(side.into(), text("15.00"))]),
+                data: HashMap::from([(side.into(), crate::test_support::money_cell("15.00", "EUR"))]),
             },
             &indexer,
         )

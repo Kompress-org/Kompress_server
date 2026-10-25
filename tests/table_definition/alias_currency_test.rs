@@ -247,7 +247,8 @@ impl MoneyFixture {
         self.aliases
             .iter()
             .zip([yen, dinar, exact, yen, dinar])
-            .map(|(alias, value)| (alias.clone(), text(value)))
+            .zip(CURRENCIES)
+            .map(|((alias, value), currency)| (alias.clone(), crate::common::money_cell(value, currency)))
             .collect()
     }
 
@@ -589,8 +590,8 @@ impl MoneyFixture {
         .expect("new money columns must use the copied table default and explicit override");
         self.assert_metadata().await;
         let mut data = self.row("12.3455");
-        data.insert("Added yen".into(), text("12.3455"));
-        data.insert("Added dinar".into(), text("12.3455"));
+        data.insert("Added yen".into(), crate::common::money_cell("12.3455", "JPY"));
+        data.insert("Added dinar".into(), crate::common::money_cell("12.3455", "KWD"));
         let inserted = post_table_data(
             &self.db,
             PostTableDataRequest {
@@ -687,7 +688,7 @@ async fn cached_money_renames_preserve_identity_values_metadata_and_scripts() {
         .await;
     let mut data = fixture.row_values("-12.3455", "-98.7655", "-42.123456789");
     data.remove(&fixture.aliases[0]);
-    data.insert("TOTAL".into(), text("-12.3455"));
+    data.insert("TOTAL".into(), crate::common::money_cell("-12.3455", "JPY"));
     put_table_data(
         &fixture.db,
         PutTableDataRequest {
@@ -740,7 +741,7 @@ async fn staged_money_imports_resolve_renamed_aliases_once_and_match_direct_writ
     let import_id = fixture.begin_import().await;
     let mut positive = fixture.row_values("12.3455", "98.7655", "42.123456789");
     positive.remove(&fixture.aliases[0]);
-    positive.insert("TOTAL".into(), text("12.3455"));
+    positive.insert("TOTAL".into(), crate::common::money_cell("12.3455", "JPY"));
     fixture
         .stage(
             &import_id,
@@ -775,7 +776,7 @@ async fn staged_money_imports_resolve_renamed_aliases_once_and_match_direct_writ
             .columns
             .iter()
             .zip(amounts)
-            .map(|(column, amount)| (column.physical.clone(), text(amount)))
+            .map(|(column, amount)| (column.physical.clone(), crate::common::money_cell(amount, column.currency.as_deref().unwrap())))
             .collect();
         assert_eq!(staged.data, expected);
     }
@@ -823,7 +824,7 @@ async fn money_write_paths_reject_stale_duplicate_unknown_and_unmapped_names_ato
         fixture.columns[1].physical.clone(),
     ] {
         let mut data = fixture.row("-12.3455");
-        data.insert(rejected.clone(), text("999"));
+        data.insert(rejected.clone(), crate::common::money_cell("999", "JPY"));
         let error = post_table_data(
             &fixture.db,
             PostTableDataRequest {
@@ -1218,7 +1219,7 @@ async fn failed_money_import_rolls_back_earlier_rows_and_search_outbox_changes()
     let before = fixture.data_snapshot().await;
     let import_id = fixture.begin_import().await;
     let mut invalid = fixture.row("-12.3455");
-    invalid.insert(fixture.aliases[1].clone(), text("not a decimal"));
+    invalid.insert(fixture.aliases[1].clone(), crate::common::money_cell("-12.3455", "EUR"));
     fixture
         .stage(&import_id, vec![fixture.row("12.5"), invalid])
         .await
@@ -1241,7 +1242,7 @@ async fn failed_money_import_rolls_back_earlier_rows_and_search_outbox_changes()
     assert_eq!(
         error.code(),
         Code::InvalidArgument,
-        "malformed submitted money must be an input error: {error}"
+        "money in a different currency must be an input error: {error}"
     );
     assert_eq!(
         fixture.data_snapshot().await,
@@ -1261,15 +1262,15 @@ async fn malformed_money_is_rejected_before_scripts_in_post_and_put() {
     fixture.rename().await;
     let inserted = fixture.insert("12.3455").await;
     let before = fixture.data_snapshot().await;
-    for invalid in [
-        text("not a decimal"),
-        text("NaN"),
-        text("1e2"),
-        Value {
-            kind: Some(Kind::Decimal((12.5).to_string())),
-        },
-    ] {
-        for column_index in [1, 2] {
+    for column_index in [1, 2] {
+        for invalid in [
+            crate::common::money_cell("not a decimal", CURRENCIES[column_index]),
+            crate::common::money_cell("NaN", CURRENCIES[column_index]),
+            crate::common::money_cell("1e2", CURRENCIES[column_index]),
+            Value {
+                kind: Some(Kind::Decimal("12.5".into())),
+            },
+        ] {
             let mut data = fixture.row("-12.3455");
             data.insert(fixture.aliases[column_index].clone(), invalid.clone());
             let error = post_table_data(
@@ -1291,7 +1292,7 @@ async fn malformed_money_is_rejected_before_scripts_in_post_and_put() {
             assert!(
                 error
                     .message()
-                    .contains(&format!("column '{}'", fixture.aliases[column_index]))
+                    .contains(&format!("'{}'", fixture.aliases[column_index]))
             );
             assert_eq!(fixture.data_snapshot().await, before);
             let error = put_table_data(
@@ -1315,7 +1316,7 @@ async fn malformed_money_is_rejected_before_scripts_in_post_and_put() {
             assert!(
                 error
                     .message()
-                    .contains(&format!("column '{}'", fixture.aliases[column_index]))
+                    .contains(&format!("'{}'", fixture.aliases[column_index]))
             );
             assert_eq!(fixture.data_snapshot().await, before);
         }
@@ -1415,8 +1416,8 @@ async fn tables_without_money_columns_keep_defaults_for_the_first_money_addition
                 id: inserted.inserted_id,
                 expected_revision: inserted.row_revision,
                 data: HashMap::from([
-                    ("Inherited".into(), text("12.3455")),
-                    ("Explicit".into(), text("12.3455")),
+                    ("Inherited".into(), crate::common::money_cell("12.3455", expected_currency)),
+                    ("Explicit".into(), crate::common::money_cell("12.3455", "KWD")),
                 ]),
             },
             &fixture.indexer,

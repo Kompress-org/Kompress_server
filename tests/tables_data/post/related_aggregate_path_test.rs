@@ -179,7 +179,7 @@ async fn add_line_named(
             profile_name: PROFILE.to_string(),
             table_name: "line".to_string(),
             data: HashMap::from([
-                (link_alias.to_string(), number_value(invoice)),
+                (link_alias.to_string(), crate::common::link_cell(invoice)),
                 ("amount".to_string(), number_value(amount)),
             ]),
         },
@@ -271,7 +271,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
             data: HashMap::from([
                 (
                     "selected_invoice".to_string(),
-                    number_value(invoices[0]),
+                    crate::common::link_cell(invoices[0]),
                 ),
                 ("amount".to_string(), number_value(5)),
                 ("total".to_string(), text_value("10")),
@@ -339,7 +339,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
             HashMap::from([
                 (
                     "customer.invoice".to_string(),
-                    number_value(invoices[1]),
+                    crate::common::link_cell(invoices[1]),
                 ),
                 ("total".to_string(), text_value("10")),
             ]),
@@ -351,7 +351,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
             HashMap::from([
                 (
                     "customer.invoice".to_string(),
-                    number_value(invoices[1]),
+                    crate::common::link_cell(invoices[1]),
                 ),
                 ("total".to_string(), text_value("32")),
             ]),

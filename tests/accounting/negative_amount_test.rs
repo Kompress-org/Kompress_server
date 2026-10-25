@@ -670,7 +670,7 @@ async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_ent
                     ("name".to_string(), text_value("NEG04")),
                     ("tax_point_date".to_string(), temporal_value("2026-01-15")),
                     ("account".to_string(), text_value(account)),
-                    (side.to_string(), text_value("-120.00")),
+                    (side.to_string(), money_value("-120.00")),
                 ]),
             },
             &indexer_tx,
@@ -1302,8 +1302,8 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
             profile_name: profile.clone(),
             table_name: "accounting_cash_rounding_accounts".into(),
             data: HashMap::from([
-                ("gain_account".into(), server::catalog::shared::cell::Cell::Integer(gain).to_proto()),
-                ("loss_account".into(), server::catalog::shared::cell::Cell::Integer(loss).to_proto()),
+                ("gain_account".into(), crate::common::link_cell(gain)),
+                ("loss_account".into(), crate::common::link_cell(loss)),
             ]),
         },
         &indexer,
@@ -1331,7 +1331,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
                 "payment_method_column_id".into(),
                 server::catalog::shared::cell::Cell::Integer(columns["Method"]).to_proto(),
             ),
-            ("increment".into(), text_value("0.05")),
+            ("increment".into(), crate::common::decimal_cell("0.05")),
             ("enabled".into(), bool_value(true)),
         ]),
     };
@@ -1348,7 +1348,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
     .unwrap_err();
     assert_eq!(denied.code(), Code::PermissionDenied);
     for (field, value) in [
-        ("increment", text_value("0.005")),
+        ("increment", crate::common::decimal_cell("0.005")),
         (
             "amount_paid_column_id",
             server::catalog::shared::cell::Cell::Integer(columns["Invoice total"]).to_proto(),
@@ -1418,7 +1418,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "invoices".into(),
-            data: HashMap::from([("Total renamed".into(), text_value("130.23"))]),
+            data: HashMap::from([("Total renamed".into(), money_value("130.23"))]),
         },
         &indexer,
     )
@@ -1434,9 +1434,9 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
             ("debit".into(), money_value("130.23")),
             (
                 "Invoice".into(),
-                server::catalog::shared::cell::Cell::Integer(invoice.inserted_id).to_proto(),
+                crate::common::link_cell(invoice.inserted_id),
             ),
-            ("Paid renamed".into(), text_value(paid)),
+            ("Paid renamed".into(), money_value(paid)),
             ("Method".into(), text_value(method)),
         ]),
     };

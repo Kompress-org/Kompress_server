@@ -109,20 +109,20 @@ async fn test_integer_boundary_values_comprehensive(#[future] integer_robustness
 
     // Test i32 boundaries on INTEGER columns
     let i32_boundary_tests = vec![
-        (2147483647.0, "i32::MAX"),
-        (-2147483648.0, "i32::MIN"),
-        (2147483646.0, "i32::MAX - 1"),
-        (-2147483647.0, "i32::MIN + 1"),
-        (0.0, "zero"),
-        (1.0, "one"),
-        (-1.0, "negative one"),
+        (2147483647, "i32::MAX"),
+        (-2147483648, "i32::MIN"),
+        (2147483646, "i32::MAX - 1"),
+        (-2147483647, "i32::MIN + 1"),
+        (0, "zero"),
+        (1, "one"),
+        (-1, "negative one"),
     ];
 
     for (value, description) in i32_boundary_tests {
         let mut data = HashMap::new();
         data.insert("name".into(), create_string_value(&format!("i32 test: {}", description)));
-        data.insert("value1".into(), create_number_value(value));
-        data.insert("value2".into(), create_number_value(value));
+        data.insert("value1".into(), create_bigint_value(value));
+        data.insert("value2".into(), create_bigint_value(value));
 
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
@@ -235,18 +235,18 @@ async fn test_integer_overflow_rejection_i32(#[future] integer_robustness_contex
 
     // Values that should be rejected for INTEGER columns
     let overflow_values = vec![
-        (2147483648.0, "i32::MAX + 1"),
-        (-2147483649.0, "i32::MIN - 1"),
-        (3000000000.0, "3 billion"),
-        (-3000000000.0, "negative 3 billion"),
-        (4294967296.0, "2^32"),
-        (9223372036854775807.0, "i64::MAX (should fail on i32)"),
+        (2147483648, "i32::MAX + 1"),
+        (-2147483649, "i32::MIN - 1"),
+        (3000000000, "3 billion"),
+        (-3000000000, "negative 3 billion"),
+        (4294967296, "2^32"),
+        (9223372036854775807, "i64::MAX (should fail on i32)"),
     ];
 
     for (value, description) in overflow_values {
         let mut data = HashMap::new();
         data.insert("name".into(), create_string_value(&format!("Overflow test: {}", description)));
-        data.insert("value1".into(), create_number_value(value));
+        data.insert("value1".into(), create_bigint_value(value));
 
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
@@ -305,9 +305,8 @@ async fn test_bigint_overflow_rejection_i64(#[future] integer_robustness_context
             // Check for either message format (the new robust check should catch these)
             let message = err.message();
             assert!(
-                message.contains("Integer value out of range for BIGINT column") ||
-                message.contains("Expected integer for column") ||
-                message.contains("but got a float"),
+                message.contains("requires an integer.") ||
+                message.contains("Invalid decimal string format"),
                 "Unexpected error message for {}: {}",
                 description,
                 message
@@ -383,19 +382,19 @@ async fn test_mixed_integer_types_in_same_table(#[future] integer_robustness_con
 
     // Test inserting different values into different integer types in the same table
     let test_cases = vec![
-        (42.0, 1000000000000_i64, "Small i32, large i64"),
-        (2147483647.0, 9223372036854774784_i64, "i32::MAX, near i64::MAX"),
-        (-2147483648.0, -9223372036854774784_i64, "i32::MIN, near i64::MIN"),
-        (0.0, 0_i64, "Both zero"),
-        (-1.0, -1_i64, "Both negative one"),
+        (42, 1000000000000_i64, "Small i32, large i64"),
+        (2147483647, 9223372036854774784_i64, "i32::MAX, near i64::MAX"),
+        (-2147483648, -9223372036854774784_i64, "i32::MIN, near i64::MIN"),
+        (0, 0_i64, "Both zero"),
+        (-1, -1_i64, "Both negative one"),
     ];
 
     for (i32_val, i64_val, description) in test_cases {
         let mut data = HashMap::new();
         data.insert("name".into(), create_string_value(&format!("Mixed test: {}", description)));
-        data.insert("small_int".into(), create_number_value(i32_val));
+        data.insert("small_int".into(), create_bigint_value(i32_val));
         data.insert("big_int".into(), create_bigint_value(i64_val));
-        data.insert("another_int".into(), create_number_value(i32_val));
+        data.insert("another_int".into(), create_bigint_value(i32_val));
         data.insert("another_bigint".into(), create_bigint_value(i64_val));
 
         let request = PostTableDataRequest {
@@ -504,7 +503,7 @@ async fn test_float_precision_edge_cases(#[future] integer_robustness_context: I
 
         if let Err(err) = result {
             assert_eq!(err.code(), tonic::Code::InvalidArgument);
-            assert!(err.message().contains("Expected integer for column") && err.message().contains("but got a float"));
+            assert!(err.message().contains("requires an integer."));
         }
     }
 }
@@ -583,10 +582,10 @@ async fn test_concurrent_mixed_integer_inserts(#[future] integer_robustness_cont
         tokio::spawn(async move {
             let mut data = HashMap::new();
             data.insert("name".into(), create_string_value(&format!("Concurrent test {}", i)));
-            data.insert("small_int".into(), create_number_value((i * 1000) as f64));
-            data.insert("big_int".into(), create_number_value((i as i64 * 1000000000000) as f64));
-            data.insert("another_int".into(), create_number_value((i * -100) as f64));
-            data.insert("another_bigint".into(), create_number_value((i as i64 * -1000000000000) as f64));
+            data.insert("small_int".into(), create_bigint_value((i * 1000) as i64));
+            data.insert("big_int".into(), create_bigint_value(i as i64 * 1000000000000));
+            data.insert("another_int".into(), create_bigint_value((i * -100) as i64));
+            data.insert("another_bigint".into(), create_bigint_value(i as i64 * -1000000000000));
 
             let request = PostTableDataRequest {
                 profile_name: context.profile_name.clone(),
@@ -628,10 +627,10 @@ async fn test_rapid_integer_inserts_stress(#[future] integer_robustness_context:
         
         // Alternate between different boundary values
         let small_val = match i % 4 {
-            0 => 2147483647.0,  // i32::MAX
-            1 => -2147483648.0, // i32::MIN
-            2 => 0.0,
-            _ => (i as f64) * 1000.0,
+            0 => 2147483647,  // i32::MAX
+            1 => -2147483648, // i32::MIN
+            2 => 0,
+            _ => (i as i64) * 1000,
         };
         
         let big_val = match i % 4 {
@@ -641,9 +640,9 @@ async fn test_rapid_integer_inserts_stress(#[future] integer_robustness_context:
             _ => i as i64 * 1000000000000_i64,
         };
         
-        data.insert("small_int".into(), create_number_value(small_val));
+        data.insert("small_int".into(), create_bigint_value(small_val));
         data.insert("big_int".into(), create_bigint_value(big_val));
-        data.insert("another_int".into(), create_number_value(small_val));
+        data.insert("another_int".into(), create_bigint_value(small_val));
         data.insert("another_bigint".into(), create_bigint_value(big_val));
 
         let request = PostTableDataRequest {

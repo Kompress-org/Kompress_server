@@ -271,7 +271,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
         data::PostTableDataRequest {
             profile_name: "first".into(),
             table_name: "orders".into(),
-            data: HashMap::from([("Company".into(), text(&first.id.to_string()))]),
+            data: HashMap::from([("Company".into(), crate::test_support::link_cell(first.id))]),
         },
         &indexer,
     )

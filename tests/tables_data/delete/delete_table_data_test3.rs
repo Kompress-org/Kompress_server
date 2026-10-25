@@ -571,7 +571,7 @@ async fn test_delete_maintains_foreign_key_constraints(
     product_data.insert("name".to_string(), string_to_proto_value("FK Test Product"));
     product_data.insert(
         context.category_table.to_string(),
-        Value { kind: Some(Kind::Integer(category_id)) },
+        crate::common::link_cell(category_id),
     );
     let product_req = PostTableDataRequest {
         profile_name: context.profile_name.clone(),

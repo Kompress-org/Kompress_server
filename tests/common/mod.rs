@@ -843,7 +843,7 @@ pub async fn close_balance_only_fixture(
                 PostTableDataRequest {
                     profile_name: profile,
                     table_name: "profit_loss_transfer_rules".into(),
-                    data: HashMap::from([("result_account".into(), server::catalog::shared::cell::Cell::Integer(result).to_proto())]),
+                    data: HashMap::from([("result_account".into(), link_cell(result))]),
                 },
                 &indexer,
             )
@@ -876,5 +876,24 @@ pub fn temporal_cell(value: impl ToString) -> ::common::proto::komp_ac::common::
 pub fn integer_cell(value: i64) -> ::common::proto::komp_ac::common::CellValue {
     ::common::proto::komp_ac::common::CellValue {
         kind: Some(::common::proto::komp_ac::common::cell_value::Kind::Integer(value)),
+    }
+}
+
+pub fn link_cell(id: i64) -> ::common::proto::komp_ac::common::CellValue {
+    ::common::proto::komp_ac::common::CellValue {
+        kind: Some(::common::proto::komp_ac::common::cell_value::Kind::Link(
+            ::common::proto::komp_ac::common::LinkValue { id, version: None },
+        )),
+    }
+}
+
+pub fn money_cell(amount: &str, currency: &str) -> ::common::proto::komp_ac::common::CellValue {
+    ::common::proto::komp_ac::common::CellValue {
+        kind: Some(::common::proto::komp_ac::common::cell_value::Kind::Money(
+            ::common::proto::komp_ac::common::Money {
+                amount: amount.into(),
+                currency: currency.into(),
+            },
+        )),
     }
 }

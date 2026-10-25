@@ -131,8 +131,8 @@ async fn carry(
     let transfer_id = transfer(pool, profile_name).await;
     let target_id = account_id(pool, profile_name, target).await;
     let mut data = vec![
-        ("transfer_id", text(&transfer_id.to_string())),
-        ("target_account", text(&target_id.to_string())),
+        ("transfer_id", crate::common::link_cell(transfer_id)),
+        ("target_account", crate::common::link_cell(target_id)),
     ];
     for (key, value) in [
         ("kind", "query"),
@@ -156,7 +156,7 @@ async fn carry(
             profile_name,
             CONDITIONS,
             vec![
-                ("line_id", text(&line_id.to_string())),
+                ("line_id", crate::common::link_cell(line_id)),
                 ("attribute", text(attribute)),
                 ("operator", text(operator)),
                 ("value", text(value)),
@@ -204,7 +204,7 @@ async fn carry_manual(
         vec![
             ("kind", text("manual")),
             ("take", text("fixed")),
-            ("take_amount", text(amount)),
+            ("take_amount", crate::common::decimal_cell(amount)),
         ],
         &[],
         target,
@@ -427,16 +427,14 @@ async fn set_manual_revaluation(pool: &DatabaseContext, profile_name: &str, acco
                 profile_name: profile_name.to_string(),
                 table_name: "currency_revaluation_rules".to_string(),
                 data: [
-                    ("account", account_id.to_string()),
-                    ("mode", "manual".to_string()),
+                    ("account", crate::common::link_cell(account_id)),
+                    ("mode", text("manual")),
                 ]
                 .into_iter()
                 .map(|(name, value)| {
                     (
                         name.to_string(),
-                        Value {
-                            kind: Some(Kind::Text(value)),
-                        },
+                        value,
                     )
                 })
                 .collect(),

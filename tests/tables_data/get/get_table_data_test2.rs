@@ -19,10 +19,6 @@ fn proto_string(s: &str) -> Value {
     Value { kind: Some(Kind::Text(s.to_string())) }
 }
 
-fn proto_number(n: f64) -> Value {
-    Value { kind: Some(Kind::Decimal((n).to_string())) }
-}
-
 fn proto_bigint(value: i64) -> Value {
     Value { kind: Some(Kind::Integer(value)) }
 }
@@ -276,7 +272,7 @@ async fn create_foreign_key_retrieval_setup(pool: &DatabaseContext, schema_name:
     let mut product_data = HashMap::new();
     product_data.insert("name".into(), proto_string("Gaming Laptop"));
     product_data.insert("price".into(), crate::common::decimal_cell("1299.99"));
-    product_data.insert(category_table.to_string(), proto_number(category_response.inserted_id as f64));
+    product_data.insert(category_table.to_string(), crate::common::link_cell(category_response.inserted_id));
 
     let product_request = PostTableDataRequest {
         profile_name: schema_name.into(),
@@ -290,8 +286,8 @@ async fn create_foreign_key_retrieval_setup(pool: &DatabaseContext, schema_name:
     let mut order_data = HashMap::new();
     order_data.insert("quantity".into(), crate::common::integer_cell(2));
     order_data.insert("notes".into(), proto_string("Express shipping requested"));
-    order_data.insert(product_table.to_string(), proto_number(product_response.inserted_id as f64));
-    order_data.insert(category_table.to_string(), proto_number(category_response.inserted_id as f64));
+    order_data.insert(product_table.to_string(), crate::common::link_cell(product_response.inserted_id));
+    order_data.insert(category_table.to_string(), crate::common::link_cell(category_response.inserted_id));
 
     let order_request = PostTableDataRequest {
         profile_name: schema_name.into(),

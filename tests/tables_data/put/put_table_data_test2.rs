@@ -486,7 +486,7 @@ async fn test_update_float_for_integer_field(
 
     if let Err(err) = result {
         assert_eq!(err.code(), tonic::Code::InvalidArgument);
-        assert!(err.message().contains("Expected integer for column 'my_bigint', but got a float"));
+        assert!(err.message().contains("Column 'my_bigint' requires an integer."));
     }
 }
 
@@ -618,13 +618,13 @@ async fn test_update_integer_boundary_values(
     let context = data_type_test_context.await;
 
     let boundary_values = vec![
-        (0.0, "zero"),
-        (1.0, "one"),
-        (-1.0, "negative one"),
-        (2147483647.0, "i32::MAX"),
-        (-2147483648.0, "i32::MIN"),
-        (2147483646.0, "i32::MAX - 1"),
-        (-2147483647.0, "i32::MIN + 1"),
+        (0, "zero"),
+        (1, "one"),
+        (-1, "negative one"),
+        (2147483647, "i32::MAX"),
+        (-2147483648, "i32::MIN"),
+        (2147483646, "i32::MAX - 1"),
+        (-2147483647, "i32::MIN + 1"),
     ];
 
     for (value, description) in boundary_values {
@@ -632,7 +632,7 @@ async fn test_update_integer_boundary_values(
 
         let mut data = HashMap::new();
         data.insert("my_text".into(), create_string_value(&format!("Boundary test: {}", description)));
-        data.insert("my_bigint".into(), create_number_value(value));
+        data.insert("my_bigint".into(), crate::common::integer_cell(value));
 
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
@@ -682,7 +682,7 @@ async fn test_update_bigint_number_value_range_rejection(
 
         if let Err(err) = result {
             assert_eq!(err.code(), tonic::Code::InvalidArgument);
-            assert!(err.message().contains("Integer value out of range for BIGINT column"));
+            assert!(err.message().contains("requires an integer."));
         }
     }
 }

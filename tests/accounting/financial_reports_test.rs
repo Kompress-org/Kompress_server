@@ -143,7 +143,7 @@ async fn setup_with_period_type(
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "profit_loss_transfer_rules".into(),
-            data: HashMap::from([("result_account".into(), text(&result_account.to_string()))]),
+            data: HashMap::from([("result_account".into(), crate::common::link_cell(result_account))]),
         },
         &indexer,
     )
@@ -1249,7 +1249,7 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
             table_name: "profit_loss_transfer_rules".into(),
             id: rule_id,
             expected_revision: rule.row_version,
-            data: HashMap::from([("result_account".into(), text(&destination.to_string()))]),
+            data: HashMap::from([("result_account".into(), crate::common::link_cell(destination))]),
         },
         &indexer,
     )
@@ -1352,7 +1352,7 @@ async fn profit_loss_rules_use_alias_resolution_and_validate_the_linked_account(
     )
     .await
     .unwrap();
-    let result_account = row.data["result_account"].clone();
+    let result_account = row.resolved_links["result_account"].id;
     server::tables_data::delete_table_data(
         &pool,
         DeleteTableDataRequest {
@@ -1394,11 +1394,11 @@ async fn profit_loss_rules_use_alias_resolution_and_validate_the_linked_account(
         data,
     };
     for data in [
-        HashMap::from([("result_account".into(), text(&result_account))]),
-        HashMap::from([("unknown".into(), text(&result_account))]),
+        HashMap::from([("result_account".into(), crate::common::link_cell(result_account))]),
+        HashMap::from([("unknown".into(), crate::common::link_cell(result_account))]),
         HashMap::from([
-            ("Destination".into(), text(&result_account)),
-            (" destination ".into(), text(&result_account)),
+            ("Destination".into(), crate::common::link_cell(result_account)),
+            (" destination ".into(), crate::common::link_cell(result_account)),
         ]),
     ] {
         assert!(
@@ -1414,7 +1414,7 @@ async fn profit_loss_rules_use_alias_resolution_and_validate_the_linked_account(
             &pool,
             request(HashMap::from([(
                 "Destination".into(),
-                text(&sales.to_string())
+                crate::common::link_cell(sales)
             )])),
             &indexer
         )
@@ -1425,7 +1425,7 @@ async fn profit_loss_rules_use_alias_resolution_and_validate_the_linked_account(
         &pool,
         request(HashMap::from([(
             "Destination".into(),
-            text(&result_account),
+            crate::common::link_cell(result_account),
         )])),
         &indexer,
     )
@@ -1436,7 +1436,7 @@ async fn profit_loss_rules_use_alias_resolution_and_validate_the_linked_account(
             &pool,
             request(HashMap::from([(
                 "Destination".into(),
-                text(&result_account)
+                crate::common::link_cell(result_account)
             )])),
             &indexer
         )
@@ -1769,9 +1769,9 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
     .await
     .unwrap();
     for data in [
-        HashMap::from([("account".into(), text("1"))]),
-        HashMap::from([("unknown".into(), text("1"))]),
-        HashMap::from([("1".into(), text("1")), (" 1 ".into(), text("1"))]),
+        HashMap::from([("account".into(), crate::common::link_cell(1))]),
+        HashMap::from([("unknown".into(), crate::common::link_cell(1))]),
+        HashMap::from([("1".into(), crate::common::link_cell(1)), (" 1 ".into(), crate::common::link_cell(1))]),
     ] {
         assert!(
             server::tables_data::post_table_data(
@@ -1795,7 +1795,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
             PostTableDataRequest {
                 profile_name: profile.clone(),
                 table_name: "accounting_closing_accounts".into(),
-                data: HashMap::from([("1".into(), text(&account.to_string()))]),
+                data: HashMap::from([("1".into(), crate::common::link_cell(account))]),
             },
             &indexer,
         )
@@ -1935,7 +1935,7 @@ async fn transfer_policy_defaults_to_off_and_ignores_old_permission_flags() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "accounting_closing_accounts".into(),
-            data: HashMap::from([("account".into(), text(&cash.to_string()))]),
+            data: HashMap::from([("account".into(), crate::common::link_cell(cash))]),
         },
         &indexer,
     )

@@ -52,7 +52,7 @@ fn linked_value(name: &str, link: &str, source: &str) -> ColumnDefinition {
 
 fn row_id(id: i64) -> Value {
     Value {
-        kind: Some(Kind::Integer(id)),
+        kind: Some(Kind::Link(common::proto::komp_ac::common::LinkValue { id, version: None })),
     }
 }
 
@@ -913,7 +913,7 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
             table_name: "copies".into(),
             data: HashMap::from([
                 ("source".into(), row_id(source.inserted_id)),
-                ("calculated".into(), text("13")),
+                ("calculated".into(), crate::common::decimal_cell("13")),
             ]),
         },
         &indexer,
@@ -993,7 +993,7 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
             table_name: "copies".into(),
             id: copy.inserted_id,
             expected_revision: copy.row_revision,
-            data: HashMap::from([("calculated".into(), text("13"))]),
+            data: HashMap::from([("calculated".into(), crate::common::decimal_cell("13"))]),
         },
         &indexer,
     )

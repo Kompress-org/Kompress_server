@@ -762,7 +762,7 @@ async fn exchange(pool: sqlx::PgPool) {
                 (
                     "Variant".to_string(),
                     Value {
-                        kind: Some(Kind::Integer(variant_row)),
+                        kind: Some(Kind::Link(common::proto::komp_ac::common::LinkValue { id: variant_row, version: None })),
                     },
                 ),
                 (
@@ -997,7 +997,7 @@ async fn starter(pool: sqlx::PgPool) {
                 (
                     "shop_variant_id".to_string(),
                     Value {
-                        kind: Some(Kind::Integer(variant_row)),
+                        kind: Some(Kind::Link(common::proto::komp_ac::common::LinkValue { id: variant_row, version: None })),
                     },
                 ),
                 (

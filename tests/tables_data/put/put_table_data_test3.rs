@@ -406,12 +406,12 @@ async fn create_initial_integer_row(context: &IntegerRobustnessTestContext, tabl
             initial_data.insert("another_bigint".to_string(), Value { kind: Some(Kind::Integer(2000000000000)) });
         },
         table if table.contains("bigint") => {
-            initial_data.insert("value1".to_string(), Value { kind: Some(Kind::Decimal((1000000000000.0).to_string())) });
-            initial_data.insert("value2".to_string(), Value { kind: Some(Kind::Decimal((2000000000000.0).to_string())) });
+            initial_data.insert("value1".to_string(), crate::common::integer_cell(1000000000000));
+            initial_data.insert("value2".to_string(), crate::common::integer_cell(2000000000000));
         },
         table if table.contains("integer") => {
-            initial_data.insert("value1".to_string(), Value { kind: Some(Kind::Decimal((100.0).to_string())) });
-            initial_data.insert("value2".to_string(), Value { kind: Some(Kind::Decimal((200.0).to_string())) });
+            initial_data.insert("value1".to_string(), crate::common::integer_cell(100));
+            initial_data.insert("value2".to_string(), crate::common::integer_cell(200));
         },
         _ => {}
     }
@@ -469,7 +469,7 @@ async fn test_update_valid_foreign_key_reference(
     let mut product_data = HashMap::new();
     product_data.insert("name".to_string(), string_to_proto_value("Laptop"));
     product_data.insert("price".to_string(), crate::common::decimal_cell("999.99"));
-    product_data.insert(context.category_table.to_string(), Value { kind: Some(Kind::Integer(category1_response.inserted_id)) });
+    product_data.insert(context.category_table.to_string(), crate::common::link_cell(category1_response.inserted_id));
 
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -481,7 +481,7 @@ async fn test_update_valid_foreign_key_reference(
     // Update product to reference category2
     let mut update_data = HashMap::new();
     update_data.insert("name".to_string(), string_to_proto_value("Programming Book"));
-    update_data.insert(context.category_table.to_string(), Value { kind: Some(Kind::Integer(category2_response.inserted_id)) });
+    update_data.insert(context.category_table.to_string(), crate::common::link_cell(category2_response.inserted_id));
 
     let update_request = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -542,7 +542,7 @@ async fn test_update_nonexistent_foreign_key_reference(
     let mut product_data = HashMap::new();
     product_data.insert("name".to_string(), string_to_proto_value("Laptop"));
     product_data.insert("price".to_string(), crate::common::decimal_cell("999.99"));
-    product_data.insert(context.category_table.to_string(), Value { kind: Some(Kind::Integer(category_response.inserted_id)) });
+    product_data.insert(context.category_table.to_string(), crate::common::link_cell(category_response.inserted_id));
 
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -553,7 +553,7 @@ async fn test_update_nonexistent_foreign_key_reference(
 
     // Try to update product to reference non-existent category
     let mut update_data = HashMap::new();
-    update_data.insert(context.category_table.to_string(), Value { kind: Some(Kind::Decimal((99999.0).to_string())) });
+    update_data.insert(context.category_table.to_string(), crate::common::link_cell(99999));
 
     let update_request = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -599,7 +599,7 @@ async fn test_update_optional_foreign_key_to_null(
     let mut product_data = HashMap::new();
     product_data.insert("name".to_string(), string_to_proto_value("Book"));
     product_data.insert("price".to_string(), crate::common::decimal_cell("29.99"));
-    product_data.insert(context.category_table.to_string(), Value { kind: Some(Kind::Integer(category_response.inserted_id)) });
+    product_data.insert(context.category_table.to_string(), crate::common::link_cell(category_response.inserted_id));
 
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -612,8 +612,8 @@ async fn test_update_optional_foreign_key_to_null(
     let mut order_data = HashMap::new();
     order_data.insert("quantity".to_string(), Value { kind: Some(Kind::Integer(2)) });
     order_data.insert("notes".to_string(), string_to_proto_value("Initial order"));
-    order_data.insert(context.product_table.to_string(), Value { kind: Some(Kind::Integer(product_response.inserted_id)) });
-    order_data.insert(context.category_table.to_string(), Value { kind: Some(Kind::Integer(category_response.inserted_id)) });
+    order_data.insert(context.product_table.to_string(), crate::common::link_cell(product_response.inserted_id));
+    order_data.insert(context.category_table.to_string(), crate::common::link_cell(category_response.inserted_id));
 
     let order_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -740,20 +740,20 @@ async fn test_update_integer_boundary_values_comprehensive(
     let mut revision = created.row_revision;
 
     let i32_boundary_tests = vec![
-        (2147483647.0, "i32::MAX"),
-        (-2147483648.0, "i32::MIN"),
-        (2147483646.0, "i32::MAX - 1"),
-        (-2147483647.0, "i32::MIN + 1"),
-        (0.0, "zero"),
-        (1.0, "one"),
-        (-1.0, "negative one"),
+        (2147483647, "i32::MAX"),
+        (-2147483648, "i32::MIN"),
+        (2147483646, "i32::MAX - 1"),
+        (-2147483647, "i32::MIN + 1"),
+        (0, "zero"),
+        (1, "one"),
+        (-1, "negative one"),
     ];
 
     for (value, description) in i32_boundary_tests {
         let mut update_data = HashMap::new();
         update_data.insert("name".to_string(), string_to_proto_value(&format!("i32 boundary test: {}", description)));
-        update_data.insert("value1".to_string(), Value { kind: Some(Kind::Decimal((value).to_string())) });
-        update_data.insert("value2".to_string(), Value { kind: Some(Kind::Decimal((value).to_string())) });
+        update_data.insert("value1".to_string(), crate::common::integer_cell(value));
+        update_data.insert("value2".to_string(), crate::common::integer_cell(value));
 
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
@@ -872,17 +872,17 @@ async fn test_update_integer_overflow_rejection_i32(
     let record_id = create_initial_integer_record(&context, &context.integer_only_table).await;
 
     let overflow_values = vec![
-        (2147483648.0, "i32::MAX + 1"),
-        (-2147483649.0, "i32::MIN - 1"),
-        (3000000000.0, "3 billion"),
-        (-3000000000.0, "negative 3 billion"),
-        (4294967296.0, "2^32"),
+        (2147483648, "i32::MAX + 1"),
+        (-2147483649, "i32::MIN - 1"),
+        (3000000000, "3 billion"),
+        (-3000000000, "negative 3 billion"),
+        (4294967296, "2^32"),
     ];
 
     for (value, description) in overflow_values {
         let mut update_data = HashMap::new();
         update_data.insert("name".to_string(), string_to_proto_value(&format!("Overflow test: {}", description)));
-        update_data.insert("value1".to_string(), Value { kind: Some(Kind::Decimal((value).to_string())) });
+        update_data.insert("value1".to_string(), crate::common::integer_cell(value));
 
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
@@ -939,7 +939,7 @@ async fn test_update_float_precision_edge_cases(
 
         if let Err(err) = result {
             assert_eq!(err.code(), tonic::Code::InvalidArgument);
-            assert!(err.message().contains("Expected integer for column") && err.message().contains("but got a float"));
+            assert!(err.message().contains("requires an integer."));
         }
     }
 }

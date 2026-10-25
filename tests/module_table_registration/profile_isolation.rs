@@ -676,15 +676,15 @@ async fn duplicate_foreign_labels_do_not_affect_own_links_scripts_projections_or
         .unwrap();
     }
     let second_before = fixture.snapshot("second").await;
-    let values = |reference: &str| {
+    let values = |reference| {
         HashMap::from([
             ("computed".into(), text("Owned input")),
-            ("Reference".into(), text(reference)),
+            ("Reference".into(), reference),
             ("Result".into(), text("Same label")),
         ])
     };
     let inserted = fixture
-        .insert("first", "entries", values("Same label"))
+        .insert("first", "entries", values(text("Same label")))
         .await
         .unwrap();
     let row = fixture
@@ -696,10 +696,10 @@ async fn duplicate_foreign_labels_do_not_affect_own_links_scripts_projections_or
     assert_eq!(row.data["Linked label"], "Same label");
     assert_eq!(row.resolved_links["Reference"].id, first.inserted_id);
     let first_before = fixture.snapshot("first").await;
-    for reference in [second.inserted_id.to_string(), "Foreign secret".into()] {
+    for reference in [crate::test_support::link_cell(second.inserted_id), text("Foreign secret")] {
         assert_eq!(
             fixture
-                .insert("first", "entries", values(&reference))
+                .insert("first", "entries", values(reference))
                 .await
                 .unwrap_err()
                 .code(),
@@ -716,7 +716,7 @@ async fn duplicate_foreign_labels_do_not_affect_own_links_scripts_projections_or
             "first",
             "entries",
             vec![data::TableDataImportRow {
-                data: values("Same label"),
+                data: values(text("Same label")),
                 reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key
                     as i32,
                 link_display_columns: vec!["Reference".into()],

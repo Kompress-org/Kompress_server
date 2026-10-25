@@ -769,8 +769,8 @@ async fn line(
     cost: &str,
 ) -> Result<i64, Status> {
     let mut fields = HashMap::from([
-        ("document".into(), integer(document)),
-        ("item".into(), integer(item.parse().unwrap())),
+        ("document".into(), Value { kind: Some(Kind::Link(common::proto::komp_ac::common::LinkValue { id: document, version: None })) }),
+        ("item".into(), Value { kind: Some(Kind::Link(common::proto::komp_ac::common::LinkValue { id: item.parse().unwrap(), version: None })) }),
         ("quantity".into(), decimal(quantity)),
         ("note".into(), text("line")),
     ]);

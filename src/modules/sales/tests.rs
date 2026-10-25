@@ -192,6 +192,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         kind: Some(value::Kind::Text(value.into())),
     };
     let integer = |value| Cell::Integer(value).to_proto();
+    let link = |id| Cell::Link { id, version: None }.to_proto();
     let money = |value| Cell::parse(value, &FieldType::Money, Some("EUR"), "Amount").unwrap().to_proto();
     let (sender, _receiver) = tokio::sync::mpsc::channel(64);
     let post = |table: &str, data: HashMap<String, Value>| PostTableDataRequest {
@@ -246,7 +247,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
             HashMap::from([
                 (
                     "Sales workflow".to_string(),
-                    integer(binding.inserted_id),
+                    link(binding.inserted_id),
                 ),
                 ("Document link".into(), integer(*parent)),
             ]),
@@ -351,7 +352,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     let mut invalid_inserts = vec![HashMap::from([("Amount".into(), money("100"))])];
     if calculated {
         invalid_inserts.push(HashMap::from([
-            ("Buyer".into(), integer(customer.inserted_id)),
+            ("Buyer".into(), link(customer.inserted_id)),
             ("Amount".into(), money("101")),
         ]));
     }
@@ -377,7 +378,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
             table_name: "quotes".into(),
             data: HashMap::from([
                 ("Price agreed".into(), text("100")),
-                ("Buyer".into(), integer(customer.inserted_id)),
+                ("Buyer".into(), link(customer.inserted_id)),
                 (
                     "Amount".into(),
                     money(if calculated { "100" } else { "101" }),
@@ -420,7 +421,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
             profile_name: "sales_rules".into(),
             table_name: "items".into(),
             data: HashMap::from([
-                ("Document".into(), integer(inserted.inserted_id)),
+                ("Document".into(), link(inserted.inserted_id)),
                 ("Description".into(), text("Agreed item")),
             ]),
         },

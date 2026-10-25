@@ -169,7 +169,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
             data: HashMap::from([
                 ("quantity".to_string(), number_value(2)),
                 ("total".to_string(), number_value(20)),
-                ("item".to_string(), number_value(item.inserted_id)),
+                ("item".to_string(), crate::common::link_cell(item.inserted_id)),
             ]),
         },
         &indexer_tx,

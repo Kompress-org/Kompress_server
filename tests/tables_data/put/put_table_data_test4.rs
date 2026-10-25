@@ -450,10 +450,8 @@ async fn test_update_bigint_overflow_rejection_comprehensive(
             assert_eq!(err.code(), tonic::Code::InvalidArgument);
             let message = err.message();
             assert!(
-                message.contains("Integer value out of range for BIGINT column") ||
-                message.contains("Expected integer for column") ||
-                message.contains("but got a float") ||
-                message.contains("Invalid number"),
+                message.contains("requires an integer.") ||
+                message.contains("Invalid decimal string format"),
                 "Unexpected error message for {}: {}",
                 description,
                 message
@@ -477,16 +475,16 @@ async fn test_update_wrong_type_for_mixed_integer_columns(
 
     // Try to put i64 values into i32 columns (should fail)
     let wrong_type_tests = vec![
-        ("small_int", 3000000000.0, "3 billion in i32 column"),
-        ("another_int", -3000000000.0, "negative 3 billion in i32 column"),
-        ("nullable_int", 2147483648.0, "i32::MAX + 1 in i32 column"),
-        ("small_int", 9223372036854775807.0, "i64::MAX in i32 column"),
+        ("small_int", 3000000000, "3 billion in i32 column"),
+        ("another_int", -3000000000, "negative 3 billion in i32 column"),
+        ("nullable_int", 2147483648, "i32::MAX + 1 in i32 column"),
+        ("small_int", 9223372036854775807, "i64::MAX in i32 column"),
     ];
 
     for (column_name, value, description) in wrong_type_tests {
         let mut update_data = HashMap::new();
         update_data.insert("name".to_string(), string_to_proto_value(&format!("Wrong type test: {}", description)));
-        update_data.insert(column_name.to_string(), Value { kind: Some(Kind::Decimal((value).to_string())) });
+        update_data.insert(column_name.to_string(), crate::common::integer_cell(value));
 
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
@@ -531,7 +529,7 @@ async fn test_update_wrong_type_for_mixed_integer_columns(
 
         if let Err(err) = result {
             assert_eq!(err.code(), tonic::Code::InvalidArgument);
-            assert!(err.message().contains("Expected integer for column") && err.message().contains("but got a float"));
+            assert!(err.message().contains("requires an integer."));
         }
     }
 }

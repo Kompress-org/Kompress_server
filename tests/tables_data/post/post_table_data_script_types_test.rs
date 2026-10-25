@@ -157,9 +157,7 @@ fn money_post_request(computed: &str) -> PostTableDataRequest {
         table_name: "invoices".to_string(),
         data: HashMap::from([(
             "computed".to_string(),
-            Value {
-                kind: Some(Kind::Text(computed.to_string())),
-            },
+            crate::common::money_cell(computed, "EUR"),
         )]),
     }
 }

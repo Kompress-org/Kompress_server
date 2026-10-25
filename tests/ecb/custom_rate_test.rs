@@ -164,7 +164,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "profit_loss_transfer_rules".into(),
-            data: HashMap::from([("result_account".into(), string_value(&result.to_string()))]),
+            data: HashMap::from([("result_account".into(), crate::common::link_cell(result))]),
         },
         &indexer,
     )
@@ -220,17 +220,16 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
             .find(|(segment, _)| segment == name)
             .unwrap()
             .1
-            .to_string()
     };
     let automatic = HashMap::from([
-        ("account".into(), string_value(&account_id("bank-czk"))),
+        ("account".into(), crate::common::link_cell(account_id("bank-czk"))),
         ("mode".into(), string_value("automatic")),
         (
             "adjustment_account".into(),
-            string_value(&account_id("valuation")),
+            crate::common::link_cell(account_id("valuation")),
         ),
-        ("gain_account".into(), string_value(&account_id("gain"))),
-        ("loss_account".into(), string_value(&account_id("loss"))),
+        ("gain_account".into(), crate::common::link_cell(account_id("gain"))),
+        ("loss_account".into(), crate::common::link_cell(account_id("loss"))),
         ("policy".into(), string_value("saved_custom")),
     ]);
     let mut incomplete = automatic.clone();
@@ -273,7 +272,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         .is_err()
     );
     let manual = HashMap::from([
-        ("account".into(), string_value(&account_id("funding-czk"))),
+        ("account".into(), crate::common::link_cell(account_id("funding-czk"))),
         ("mode".into(), string_value("manual")),
     ]);
     post_table_data(
@@ -1908,7 +1907,7 @@ async fn profit_loss_transfer_clears_and_reverses_foreign_income_at_recorded_boo
                 profile_name: profile.clone(),
                 table_name: "currency_revaluation_rules".into(),
                 data: HashMap::from([
-                    ("account".into(), string_value(&id(name).to_string())),
+                    ("account".into(), crate::common::link_cell(id(name))),
                     ("mode".into(), string_value("manual")),
                 ]),
             },
@@ -1924,7 +1923,7 @@ async fn profit_loss_transfer_clears_and_reverses_foreign_income_at_recorded_boo
             table_name: "profit_loss_transfer_rules".into(),
             data: HashMap::from([(
                 "result_account".into(),
-                string_value(&id("result").to_string()),
+                crate::common::link_cell(id("result")),
             )]),
         },
         &indexer,
@@ -2071,7 +2070,7 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
                 profile_name: profile.clone(),
                 table_name: "currency_revaluation_rules".into(),
                 data: HashMap::from([
-                    ("account".into(), string_value(&account.to_string())),
+                    ("account".into(), crate::common::link_cell(account)),
                     ("mode".into(), string_value("manual")),
                 ]),
             },
@@ -2171,7 +2170,7 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
             profile_name: second,
             table_name: "currency_revaluation_rules".into(),
             data: HashMap::from([
-                ("account".into(), string_value(&accounts[0].to_string())),
+                ("account".into(), crate::common::link_cell(accounts[0])),
                 ("mode".into(), string_value("manual")),
             ]),
         },

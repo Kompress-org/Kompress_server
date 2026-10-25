@@ -83,12 +83,6 @@ async fn linked_tables() -> LinkedTables {
     }
 }
 
-fn number(value: i64) -> Value {
-    Value {
-        kind: Some(Kind::Integer(value)),
-    }
-}
-
 fn text(value: &str) -> Value {
     Value {
         kind: Some(Kind::Text(value.to_string())),
@@ -103,7 +97,7 @@ async fn inserting_a_link_to_a_missing_row_names_the_alias() {
 
     let mut data = HashMap::new();
     data.insert("label".to_string(), text("a product"));
-    data.insert(LINK_ALIAS.to_string(), number(MISSING_ROW_ID));
+    data.insert(LINK_ALIAS.to_string(), crate::common::link_cell(MISSING_ROW_ID));
 
     let error = post_table_data(
         &context.pool,
@@ -160,7 +154,7 @@ async fn updating_a_link_to_a_missing_row_names_the_alias() {
     .expect("a product without a category must be insertable");
 
     let mut update = HashMap::new();
-    update.insert(LINK_ALIAS.to_string(), number(MISSING_ROW_ID));
+    update.insert(LINK_ALIAS.to_string(), crate::common::link_cell(MISSING_ROW_ID));
 
     let error = put_table_data(
         &context.pool,

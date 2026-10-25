@@ -77,7 +77,7 @@ async fn post_concurrent_deliveries(
                         data: HashMap::from([
                             ("quantity".to_string(), number_value(1)),
                             ("processed".to_string(), number_value(1)),
-                            ("product".to_string(), number_value(product_id)),
+                            ("product".to_string(), crate::common::link_cell(product_id)),
                         ]),
                     },
                     &indexer_tx,
@@ -634,7 +634,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                 ("processed".to_string(), number_value(5)),
                 (
                     "product".to_string(),
-                    number_value(first_product.inserted_id),
+                    crate::common::link_cell(first_product.inserted_id),
                 ),
             ]),
         },
@@ -727,7 +727,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             id: delivery.inserted_id,
             data: HashMap::from([(
                 "product".to_string(),
-                number_value(second_product.inserted_id),
+                crate::common::link_cell(second_product.inserted_id),
             )]),
             expected_revision: unchanged.row_revision,
         },
