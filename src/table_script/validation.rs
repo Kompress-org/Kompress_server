@@ -985,8 +985,8 @@ fn infer_call_type(
                     &[("v0", format!("{}", function))],
                 ));
             }
-            if argument_types.iter().any(|value| matches!(value, ScriptValueType::Other | ScriptValueType::Boolean)) {
-                return Err(format!("{function} requires decimal arguments; text and booleans are not decimals"));
+            if let Some(position) = argument_types.iter().position(|value| matches!(value, ScriptValueType::Other | ScriptValueType::Boolean)) {
+                return Err(format!("{function} requires decimal arguments; argument {} is not a decimal", position + 1));
             }
             if DECIMAL_COMPARISONS.contains(&function) {
                 Ok(ScriptValueType::Boolean)
@@ -1470,6 +1470,22 @@ mod tests {
         assert_eq!(
             result_type(r#"(decimal-format (decimal "1.234") 2)"#, &none),
             ScriptValueType::Decimal
+        );
+    }
+
+    #[test]
+    fn arithmetic_names_the_argument_that_is_not_a_decimal() {
+        let none = HashMap::new();
+        let error = |script: &str| {
+            infer_money_expression_type(&SteelParser::parse(script).unwrap()[0], &none).unwrap_err()
+        };
+        assert_eq!(
+            error("(decimal-add 1 (set-precision 2))"),
+            "decimal-add requires decimal arguments; argument 2 is not a decimal"
+        );
+        assert_eq!(
+            error(r#"(decimal-mul "1.5" 2)"#),
+            "decimal-mul requires decimal arguments; argument 1 is not a decimal"
         );
     }
 
