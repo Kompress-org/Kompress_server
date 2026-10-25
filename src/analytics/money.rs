@@ -281,10 +281,12 @@ mod tests {
         reject_mixed_currency_unions, result_currency,
     };
     use crate::analytics::error::AnalyticsError;
+    use crate::analytics::labelled_table::LabelledTable;
     use datafusion::arrow::array::{ArrayRef, Decimal128Array, Int64Array, StringArray};
     use datafusion::arrow::datatypes::{DataType, Field, Schema};
     use datafusion::arrow::record_batch::RecordBatch;
     use datafusion::arrow::util::display::array_value_to_string;
+    use datafusion::catalog::TableProvider;
     use datafusion::datasource::MemTable;
     use datafusion::prelude::SessionContext;
     use rusty_money::iso;
@@ -292,13 +294,14 @@ mod tests {
     use std::sync::Arc;
 
     /// Rows `10.50`, `20.75` and `0.50`, once as `amount` in `currency` and
-    /// once as `plain` numbers.
-    fn money_table(currency: &iso::Currency) -> Arc<MemTable> {
+    /// once as `plain` numbers. The currency is labelled the way the server
+    /// labels a money column.
+    fn money_table(currency: &iso::Currency) -> Arc<dyn TableProvider> {
         let decimal = |name: &str| Field::new(name, DataType::Decimal128(10, 2), true);
         let schema = Arc::new(Schema::new(vec![
             Field::new("id", DataType::Int64, false),
             Field::new("kind", DataType::Utf8, false),
-            decimal("amount").with_metadata(currency_label(currency)),
+            decimal("amount"),
             decimal("plain"),
         ]));
         let cents = || -> ArrayRef {
@@ -318,7 +321,9 @@ mod tests {
             ],
         )
         .unwrap();
-        Arc::new(MemTable::try_new(schema, vec![vec![batch]]).unwrap())
+        let table = Arc::new(MemTable::try_new(schema, vec![vec![batch]]).unwrap());
+        let labels = HashMap::from([("amount".to_string(), currency_label(currency))]);
+        Arc::new(LabelledTable::new(table, labels))
     }
 
     fn context() -> SessionContext {

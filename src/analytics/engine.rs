@@ -444,6 +444,26 @@ fn alias_view(
     provider: Arc<dyn TableProvider>,
     table: &AnalyticsTableMetadata,
 ) -> Result<Arc<dyn TableProvider>, AnalyticsError> {
+    // Money carries its currency as a label on its source field, so every
+    // plan over the view keeps it; see `analytics::money`.
+    let mut labels = HashMap::new();
+    for column in table.columns.iter().filter(|column| column.field_type.is_money()) {
+        let currency = column.currency.ok_or_else(|| {
+            AnalyticsError::Internal(format!(
+                "MONEY column '{}' of '{}' is missing its currency",
+                column.display_name, table.table_name
+            ))
+        })?;
+        labels.insert(
+            column.physical_name.clone(),
+            super::money::currency_label(currency),
+        );
+    }
+    let provider: Arc<dyn TableProvider> = if labels.is_empty() {
+        provider
+    } else {
+        Arc::new(super::labelled_table::LabelledTable::new(provider, labels))
+    };
     let provider_schema = provider.schema();
     let provider_names = provider_schema
         .fields()
@@ -494,22 +514,7 @@ fn alias_view(
         } else {
             stored
         };
-        // Money carries its currency as a field label; see `analytics::money`.
-        let public = if column.field_type.is_money() {
-            let currency = column.currency.ok_or_else(|| {
-                AnalyticsError::Internal(format!(
-                    "MONEY column '{}' of '{}' is missing its currency",
-                    column.display_name, table.table_name
-                ))
-            })?;
-            public.alias_with_metadata(
-                &column.display_name,
-                Some(super::money::currency_label(currency).into()),
-            )
-        } else {
-            public.alias(&column.display_name)
-        };
-        expressions.push(public);
+        expressions.push(public.alias(&column.display_name));
     }
     let storage = table
         .source
@@ -689,7 +694,9 @@ mod tests {
     use crate::analytics::catalog::{
         AnalyticsColumnMetadata, AnalyticsLinkMetadata, AnalyticsTableMetadata,
     };
-    use datafusion::arrow::array::{ArrayRef, BooleanArray, Int64Array, StringArray};
+    use datafusion::arrow::array::{
+        ArrayRef, BooleanArray, Decimal128Array, Int64Array, StringArray,
+    };
     use datafusion::arrow::datatypes::{DataType, Field, Schema};
     use datafusion::arrow::record_batch::RecordBatch;
     use datafusion::datasource::MemTable;
@@ -1051,6 +1058,60 @@ mod tests {
             .value(0);
         assert_eq!(total, 10);
         assert!(context.sql("SELECT \"1\" FROM invoices").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn view_labels_money_so_its_sum_keeps_the_currency() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("1", DataType::Decimal128(10, 2), true),
+        ]));
+        let amounts = Decimal128Array::from(vec![1050, 2075])
+            .with_precision_and_scale(10, 2)
+            .unwrap();
+        let columns = vec![
+            Arc::new(Int64Array::from(vec![1, 2])) as ArrayRef,
+            Arc::new(amounts) as ArrayRef,
+        ];
+        let batch = RecordBatch::try_new(Arc::clone(&schema), columns).unwrap();
+        let provider = Arc::new(MemTable::try_new(schema, vec![vec![batch]]).unwrap());
+        let table = AnalyticsTableMetadata {
+            id: 1,
+            table_name: "invoices".to_string(),
+            physical_schema: "billing".to_string(),
+            source: None,
+            columns: vec![AnalyticsColumnMetadata {
+                physical_name: "1".to_string(),
+                display_name: "amount".to_string(),
+                field_type: common::field_type::FieldType::Money,
+                rounding: common::money::MoneyRounding::None,
+                currency: Some(rusty_money::iso::EUR),
+                option_aliases: HashMap::new(),
+            }],
+            links: Vec::new(),
+        };
+        let context = SessionContext::new();
+        crate::analytics::money::register_currency_keeping_aggregates(&context).unwrap();
+        let view = alias_view(&context, provider, &table).unwrap();
+        context.register_table("invoices", view).unwrap();
+
+        let result = context
+            .sql("SELECT SUM(amount) AS total FROM invoices")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::analytics::money::currency_of(result[0].schema().field(0)),
+            Some("EUR")
+        );
+        let total = result[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<Decimal128Array>()
+            .unwrap();
+        assert_eq!(total.value_as_string(0), "31.25");
     }
 
     #[tokio::test]
