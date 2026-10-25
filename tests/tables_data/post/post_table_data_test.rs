@@ -712,7 +712,7 @@ async fn test_create_table_data_with_null_values(#[future] test_context: TestCon
             kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
         },
     ); // Explicit null
-    data.insert("ulica".into(), Value { kind: None }); // Another way to represent null
+    data.insert("ulica".into(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }); // Another way to represent null
 
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),

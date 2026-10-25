@@ -1247,7 +1247,7 @@ async fn unmapped_source_balances_report_value_left_behind() {
         ["602"],
         "the parent line reads 311/10, so only revenue is left behind"
     );
-    assert_eq!(left_behind_amount(&provisional, "602"), "-10000");
+    assert_eq!(left_behind_amount(&provisional, "602"), "-10000.00");
     assert!(
         provisional
             .issues
@@ -1272,7 +1272,7 @@ async fn unmapped_source_balances_report_value_left_behind() {
     .expect("January must close");
     let frozen = carry_forward(&pool, february.id).await;
     assert_eq!(left_behind(&frozen), ["602"]);
-    assert_eq!(left_behind_amount(&frozen, "602"), "-10000");
+    assert_eq!(left_behind_amount(&frozen, "602"), "-10000.00");
     assert_eq!(
         source(&frozen).status,
         i32::from(OpeningBalanceStatus::Final)
@@ -1758,7 +1758,7 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
     let provisional = carry_forward(&pool, february.id).await;
     assert_eq!(
         left_behind_amount(&provisional, "311"),
-        "3000",
+        "3000.00",
         "the parent's direct balance must not be hidden by its child"
     );
     assert_eq!(
@@ -1779,7 +1779,7 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
     let frozen = carry_forward(&pool, february.id).await;
     assert_eq!(
         left_behind_amount(&frozen, "311"),
-        "3000",
+        "3000.00",
         "the frozen parent's direct balance must remain visible"
     );
     assert_eq!(

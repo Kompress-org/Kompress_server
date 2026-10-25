@@ -45,7 +45,7 @@ async fn a_read_only_role_can_get_and_hydrate_table_scripts() {
                     boolean_ledger: 0,
                     rounding: 0,
                     name: "amount".to_string(),
-                    field_type: "NUMERIC(10, 2)".to_string(),
+                    field_type: "numeric".to_string(),
                     currency: String::new(),
                 },
                 ColumnDefinition {
@@ -55,7 +55,7 @@ async fn a_read_only_role_can_get_and_hydrate_table_scripts() {
                     boolean_ledger: 0,
                     rounding: 0,
                     name: "total".to_string(),
-                    field_type: "NUMERIC(10, 2)".to_string(),
+                    field_type: "numeric".to_string(),
                     currency: String::new(),
                 },
             ],

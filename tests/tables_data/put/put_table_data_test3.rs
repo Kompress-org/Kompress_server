@@ -690,7 +690,7 @@ async fn test_update_decimal_precision_comprehensive(
     for (i, (field, value_str, expected_decimal)) in decimal_test_cases.into_iter().enumerate() {
         let mut update_data = HashMap::new();
         update_data.insert("product_name".to_string(), string_to_proto_value(&format!("Precision Test {}", i)));
-        update_data.insert(field.to_string(), string_to_proto_value(value_str));
+        update_data.insert(field.to_string(), crate::common::decimal_cell(value_str));
 
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),

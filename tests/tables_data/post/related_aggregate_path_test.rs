@@ -307,10 +307,10 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
             table_name: "report".to_string(),
             row_id: report.inserted_id,
             row_data: HashMap::from([
-                ("customer.invoice".to_string(), server::catalog::shared::cell::Cell::Integer(invoices[1]).to_proto()),
-                ("sum".to_string(), server::catalog::shared::cell::Cell::Decimal("7".parse().unwrap()).to_proto()),
-                ("total".to_string(), server::catalog::shared::cell::Cell::Decimal("10".parse().unwrap()).to_proto()),
-                ("own_sum".to_string(), server::catalog::shared::cell::Cell::Decimal("5".parse().unwrap()).to_proto()),
+                ("customer.invoice".to_string(), crate::common::link_cell(invoices[1])),
+                ("sum".to_string(), number_value(7)),
+                ("total".to_string(), text_value("10")),
+                ("own_sum".to_string(), text_value("5")),
             ]),
         },
     )

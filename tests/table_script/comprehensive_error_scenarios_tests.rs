@@ -54,7 +54,9 @@ async fn create_test_table(
         .execute(pool)
         .await
         .expect("Failed to insert column mapping");
-        physical_column_defs.push(format!("\"{}\" {}", physical_name, column.field_type));
+        let field_type: common::field_type::FieldType = column.field_type.parse().unwrap();
+        let sql_type = server::table_definition::models::field_type_sql(&field_type).unwrap();
+        physical_column_defs.push(format!("\"{}\" {}", physical_name, sql_type));
     }
 
     // Physical table the column-data guard probes (system columns + user columns).
@@ -106,7 +108,7 @@ pub fn error_scenarios() -> Vec<(&'static str, &'static str, Vec<&'static str>, 
         (
             "timestamp_target",
             r#"(decimal-add 10 20)"#,
-            vec!["cannot", "create", "script", "timestamptz"],
+            vec!["cannot", "create", "script", "instant"],
             "TIMESTAMPTZ target column should be rejected",
         ),
         (
@@ -166,7 +168,7 @@ async fn test_comprehensive_error_scenarios(
             boolean_ledger: 0,
             rounding: 0,
             name: "valid_numeric".into(),
-            field_type: "NUMERIC(10, 2)".into(),
+            field_type: "numeric".into(),
             currency: String::new(),
         },
         ColumnDefinition {
@@ -176,7 +178,7 @@ async fn test_comprehensive_error_scenarios(
             boolean_ledger: 0,
             rounding: 0,
             name: "valid_integer".into(),
-            field_type: "INTEGER".into(),
+            field_type: "int".into(),
             currency: String::new(),
         },
         ColumnDefinition {
@@ -226,7 +228,7 @@ async fn test_comprehensive_error_scenarios(
             boolean_ledger: 0,
             rounding: 0,
             name: "timestamp_col".into(),
-            field_type: "TIMESTAMPTZ".into(),
+            field_type: "instant".into(),
             currency: String::new(),
         },
         ColumnDefinition {
@@ -256,7 +258,7 @@ async fn test_comprehensive_error_scenarios(
             boolean_ledger: 0,
             rounding: 0,
             name: "timestamp_target".into(),
-            field_type: "TIMESTAMPTZ".into(),
+            field_type: "instant".into(),
             currency: String::new(),
         },
     ];
@@ -304,7 +306,7 @@ async fn test_malformed_script_scenarios(#[case] script: &str, #[case] descripti
         boolean_ledger: 0,
         rounding: 0,
         name: "result".into(),
-        field_type: "NUMERIC(10, 2)".into(),
+        field_type: "numeric".into(),
         currency: String::new(),
     }];
     let table_id = create_test_table(&pool, schema_id, "malformed_test", columns).await;
@@ -339,7 +341,7 @@ async fn test_advanced_validation_scenarios(#[case] script: &str, #[case] descri
         boolean_ledger: 0,
         rounding: 0,
         name: "result".into(),
-        field_type: "NUMERIC(10, 2)".into(),
+        field_type: "numeric".into(),
         currency: String::new(),
     }];
     let table_id = create_test_table(&pool, schema_id, "advanced_test", columns).await;
@@ -429,7 +431,7 @@ async fn test_circular_dependency_is_recorded() {
             boolean_ledger: 0,
             rounding: 0,
             name: "value_b".into(),
-            field_type: "NUMERIC(10, 2)".into(),
+            field_type: "numeric".into(),
             currency: String::new(),
         },
         ColumnDefinition {
@@ -439,7 +441,7 @@ async fn test_circular_dependency_is_recorded() {
             boolean_ledger: 0,
             rounding: 0,
             name: "result_b".into(),
-            field_type: "NUMERIC(10, 2)".into(),
+            field_type: "numeric".into(),
             currency: String::new(),
         },
     ];
@@ -454,7 +456,7 @@ async fn test_circular_dependency_is_recorded() {
             boolean_ledger: 0,
             rounding: 0,
             name: "value_a".into(),
-            field_type: "NUMERIC(10, 2)".into(),
+            field_type: "numeric".into(),
             currency: String::new(),
         },
         ColumnDefinition {
@@ -464,7 +466,7 @@ async fn test_circular_dependency_is_recorded() {
             boolean_ledger: 0,
             rounding: 0,
             name: "result_a".into(),
-            field_type: "NUMERIC(10, 2)".into(),
+            field_type: "numeric".into(),
             currency: String::new(),
         },
     ];
@@ -522,7 +524,7 @@ async fn test_edge_case_identifiers(#[case] identifier: String, #[case] descript
         boolean_ledger: 0,
         rounding: 0,
         name: "result".into(),
-        field_type: "NUMERIC(10, 2)".into(),
+        field_type: "numeric".into(),
         currency: String::new(),
     }];
     let table_id = create_test_table(&pool, schema_id, "identifier_test", columns).await;
@@ -569,7 +571,7 @@ async fn test_sql_injection_prevention() {
         boolean_ledger: 0,
         rounding: 0,
         name: "result".into(),
-        field_type: "NUMERIC(10, 2)".into(),
+        field_type: "numeric".into(),
         currency: String::new(),
     }];
     let table_id = create_test_table(&pool, schema_id, "injection_test", columns).await;
@@ -629,7 +631,7 @@ async fn test_performance_with_deeply_nested_expressions() {
             boolean_ledger: 0,
             rounding: 0,
             name: "x".into(),
-            field_type: "NUMERIC(15, 8)".into(),
+            field_type: "numeric".into(),
             currency: String::new(),
         },
         ColumnDefinition {
@@ -639,7 +641,7 @@ async fn test_performance_with_deeply_nested_expressions() {
             boolean_ledger: 0,
             rounding: 0,
             name: "performance_result".into(),
-            field_type: "NUMERIC(25, 12)".into(),
+            field_type: "numeric".into(),
             currency: String::new(),
         },
     ];
@@ -697,7 +699,7 @@ async fn test_concurrent_script_creation() {
             boolean_ledger: 0,
             rounding: 0,
             name: "value".into(),
-            field_type: "NUMERIC(10, 2)".into(),
+            field_type: "numeric".into(),
             currency: String::new(),
         },
         ColumnDefinition {
@@ -707,7 +709,7 @@ async fn test_concurrent_script_creation() {
             boolean_ledger: 0,
             rounding: 0,
             name: "result1".into(),
-            field_type: "NUMERIC(10, 2)".into(),
+            field_type: "numeric".into(),
             currency: String::new(),
         },
         ColumnDefinition {
@@ -717,7 +719,7 @@ async fn test_concurrent_script_creation() {
             boolean_ledger: 0,
             rounding: 0,
             name: "result2".into(),
-            field_type: "NUMERIC(10, 2)".into(),
+            field_type: "numeric".into(),
             currency: String::new(),
         },
         ColumnDefinition {
@@ -727,7 +729,7 @@ async fn test_concurrent_script_creation() {
             boolean_ledger: 0,
             rounding: 0,
             name: "result3".into(),
-            field_type: "NUMERIC(10, 2)".into(),
+            field_type: "numeric".into(),
             currency: String::new(),
         },
     ];
@@ -811,7 +813,7 @@ async fn test_error_message_localization_and_clarity() {
             boolean_ledger: 0,
             rounding: 0,
             name: "result".into(),
-            field_type: "NUMERIC(10, 2)".into(),
+            field_type: "numeric".into(),
             currency: String::new(),
         },
     ];

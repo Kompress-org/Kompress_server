@@ -626,7 +626,7 @@ async fn test_update_ultra_high_precision_decimals(
     for (field, value_str, expected_decimal) in ultra_precision_tests {
         let mut update_data = HashMap::new();
         update_data.insert("product_name".to_string(), string_to_proto_value("Ultra precision test"));
-        update_data.insert(field.to_string(), string_to_proto_value(value_str));
+        update_data.insert(field.to_string(), crate::common::decimal_cell(value_str));
 
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),

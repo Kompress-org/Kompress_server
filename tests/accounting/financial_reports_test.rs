@@ -1576,7 +1576,7 @@ async fn all_zero_profit_loss_balances_record_a_run_without_empty_journals() {
     let run: (Option<i64>, serde_json::Value) = sqlx::query_as("SELECT journal_id, evidence FROM accounting_profit_loss_transfer_runs WHERE period_id = $1")
         .bind(annual.id).fetch_one(&pool).await.unwrap();
     assert!(run.0.is_none());
-    assert_eq!(run.1["balances"], serde_json::json!([]));
+    assert_eq!(run.1["sources"], serde_json::json!([]));
     reopen_accounting_period(
         &pool,
         ReopenAccountingPeriodRequest {

@@ -1340,7 +1340,7 @@ async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
                     boolean_ledger: 0,
                     rounding: 0,
                     name: "total".into(),
-                    field_type: "numeric".into(),
+                    field_type: "text".into(),
                     currency: String::new(),
                 },
                 ColumnDefinition {

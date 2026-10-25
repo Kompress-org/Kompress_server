@@ -53,7 +53,9 @@ async fn create_test_table(
         .execute(pool)
         .await
         .expect("Failed to insert column mapping");
-        physical_column_defs.push(format!("\"{}\" {}", physical_name, column.field_type));
+        let field_type: common::field_type::FieldType = column.field_type.parse().unwrap();
+        let sql_type = server::table_definition::models::field_type_sql(&field_type).unwrap();
+        physical_column_defs.push(format!("\"{}\" {}", physical_name, sql_type));
     }
 
     // Physical table the column-data guard probes (system columns + user columns).
@@ -270,7 +272,7 @@ async fn test_reject_timestamptz_target_column() {
                 boolean_ledger: 0,
                 rounding: 0,
                 name: "created_time".to_string(),
-                field_type: "TIMESTAMPTZ".to_string(),
+                field_type: "instant".to_string(),
                 currency: String::new(),
             },
         ],
@@ -290,7 +292,7 @@ async fn test_reject_timestamptz_target_column() {
     assert!(result.is_err());
     let error_msg = result.unwrap_err().to_string();
     assert!(
-        error_msg.contains("prohibited type") || error_msg.contains("TIMESTAMPTZ"),
+        error_msg.contains("prohibited type") || error_msg.contains("instant"),
         "Error should mention prohibited type or TIMESTAMPTZ: {}",
         error_msg
     );
@@ -325,7 +327,7 @@ async fn test_reject_text_in_mathematical_operations() {
                 boolean_ledger: 0,
                 rounding: 0,
                 name: "amount".to_string(),
-                field_type: "NUMERIC(10, 2)".to_string(),
+                field_type: "numeric".to_string(),
                 currency: String::new(),
             },
             ColumnDefinition {
@@ -335,7 +337,7 @@ async fn test_reject_text_in_mathematical_operations() {
                 boolean_ledger: 0,
                 rounding: 0,
                 name: "result".to_string(),
-                field_type: "NUMERIC(10, 2)".to_string(),
+                field_type: "numeric".to_string(),
                 currency: String::new(),
             },
         ],
@@ -392,7 +394,7 @@ async fn test_reject_boolean_in_mathematical_operations() {
                 boolean_ledger: 0,
                 rounding: 0,
                 name: "amount".to_string(),
-                field_type: "NUMERIC(10, 2)".to_string(),
+                field_type: "numeric".to_string(),
                 currency: String::new(),
             },
             ColumnDefinition {
@@ -402,7 +404,7 @@ async fn test_reject_boolean_in_mathematical_operations() {
                 boolean_ledger: 0,
                 rounding: 0,
                 name: "result".to_string(),
-                field_type: "NUMERIC(10, 2)".to_string(),
+                field_type: "numeric".to_string(),
                 currency: String::new(),
             },
         ],
@@ -459,7 +461,7 @@ async fn test_reject_bigint_in_mathematical_operations() {
                 boolean_ledger: 0,
                 rounding: 0,
                 name: "result".to_string(),
-                field_type: "NUMERIC(10, 2)".to_string(),
+                field_type: "numeric".to_string(),
                 currency: String::new(),
             },
         ],
@@ -516,7 +518,7 @@ async fn test_allow_valid_script_with_allowed_types() {
                 boolean_ledger: 0,
                 rounding: 0,
                 name: "count".to_string(),
-                field_type: "INTEGER".to_string(),
+                field_type: "int".to_string(),
                 currency: String::new(),
             },
             ColumnDefinition {
@@ -526,7 +528,7 @@ async fn test_allow_valid_script_with_allowed_types() {
                 boolean_ledger: 0,
                 rounding: 0,
                 name: "amount".to_string(),
-                field_type: "NUMERIC(10, 2)".to_string(),
+                field_type: "numeric".to_string(),
                 currency: String::new(),
             },
             ColumnDefinition {
@@ -582,7 +584,7 @@ async fn test_allow_integer_and_numeric_in_math_operations() {
                 boolean_ledger: 0,
                 rounding: 0,
                 name: "quantity".to_string(),
-                field_type: "INTEGER".to_string(),
+                field_type: "int".to_string(),
                 currency: String::new(),
             },
             ColumnDefinition {
@@ -592,7 +594,7 @@ async fn test_allow_integer_and_numeric_in_math_operations() {
                 boolean_ledger: 0,
                 rounding: 0,
                 name: "price".to_string(),
-                field_type: "NUMERIC(10, 2)".to_string(),
+                field_type: "numeric".to_string(),
                 currency: String::new(),
             },
             ColumnDefinition {
@@ -602,7 +604,7 @@ async fn test_allow_integer_and_numeric_in_math_operations() {
                 boolean_ledger: 0,
                 rounding: 0,
                 name: "total".to_string(),
-                field_type: "NUMERIC(12, 2)".to_string(),
+                field_type: "numeric".to_string(),
                 currency: String::new(),
             },
         ],
@@ -667,7 +669,7 @@ async fn test_script_without_table_links_should_fail() {
                 boolean_ledger: 0,
                 rounding: 0,
                 name: "value_a".to_string(),
-                field_type: "INTEGER".to_string(),
+                field_type: "int".to_string(),
                 currency: String::new(),
             },
             ColumnDefinition {
@@ -677,7 +679,7 @@ async fn test_script_without_table_links_should_fail() {
                 boolean_ledger: 0,
                 rounding: 0,
                 name: "result".to_string(),
-                field_type: "INTEGER".to_string(),
+                field_type: "int".to_string(),
                 currency: String::new(),
             },
         ],
@@ -695,7 +697,7 @@ async fn test_script_without_table_links_should_fail() {
             boolean_ledger: 0,
             rounding: 0,
             name: "value_b".to_string(),
-            field_type: "INTEGER".to_string(),
+            field_type: "int".to_string(),
             currency: String::new(),
         }],
     )
@@ -741,7 +743,7 @@ async fn test_script_with_table_links_should_succeed() {
                 boolean_ledger: 0,
                 rounding: 0,
                 name: "value_a".to_string(),
-                field_type: "INTEGER".to_string(),
+                field_type: "int".to_string(),
                 currency: String::new(),
             },
             ColumnDefinition {
@@ -751,7 +753,7 @@ async fn test_script_with_table_links_should_succeed() {
                 boolean_ledger: 0,
                 rounding: 0,
                 name: "result".to_string(),
-                field_type: "INTEGER".to_string(),
+                field_type: "int".to_string(),
                 currency: String::new(),
             },
         ],
@@ -769,7 +771,7 @@ async fn test_script_with_table_links_should_succeed() {
             boolean_ledger: 0,
             rounding: 0,
             name: "value_b".to_string(),
-            field_type: "INTEGER".to_string(),
+            field_type: "int".to_string(),
             currency: String::new(),
         }],
     )

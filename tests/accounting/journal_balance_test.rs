@@ -709,7 +709,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
                 ("name".to_string(), text_value("CZKREC")),
                 ("tax_point_date".to_string(), temporal_value("2026-07-06")),
                 ("account".to_string(), text_value(&account.account)),
-                ("debit".to_string(), money_value("2500")),
+                ("debit".to_string(), crate::common::money_cell("2500", "CZK")),
             ]),
         },
         server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
@@ -781,7 +781,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
                 ("name".to_string(), text_value("CZKREC2")),
                 ("tax_point_date".to_string(), temporal_value("2026-07-06")),
                 ("account".to_string(), text_value(&account.account)),
-                ("debit".to_string(), money_value("2500")),
+                ("debit".to_string(), crate::common::money_cell("2500", "CZK")),
             ]),
         },
         server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
@@ -901,7 +901,7 @@ async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
                 ("name".to_string(), text_value("MANUALFX")),
                 ("tax_point_date".to_string(), temporal_value("2026-08-13")),
                 ("account".to_string(), text_value(&account.account)),
-                ("debit".to_string(), money_value("2500")),
+                ("debit".to_string(), crate::common::money_cell("2500", "CZK")),
             ]),
         },
         server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
@@ -1069,7 +1069,7 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
     )
     .await
     .expect("rolled-back source row must remain readable");
-    assert_eq!(stored.data["debit"], "10");
+    assert_eq!(stored.data["debit"], "10.00");
     assert_eq!(stored.data["row_revision"], debit.row_revision.to_string());
     let remains_closed = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
         r#"SELECT closed_at IS NOT NULL FROM (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) WHERE id = $1"#
@@ -1417,7 +1417,7 @@ async fn accounting_money_columns_are_unconstrained_numeric() {
     .await
     .expect("accounting money metadata must be readable");
 
-    assert_eq!(metadata, vec!["NUMERIC"; 4]);
+    assert_eq!(metadata, vec!["numeric"; 4]);
 }
 
 #[tokio::test]

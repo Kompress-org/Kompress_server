@@ -717,7 +717,7 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
     .await
     .unwrap();
 
-    assert_eq!(response.original.as_ref().unwrap().amount, "100");
+    assert_eq!(response.original.as_ref().unwrap().amount, "100.00");
     assert_eq!(response.original.as_ref().unwrap().currency, "USD");
     assert_eq!(response.converted.as_ref().unwrap().amount, "50.00");
     assert_eq!(response.rate_date.as_deref(), Some("2026-07-03"));
@@ -923,7 +923,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     );
     assert_eq!(evidence.evidence_id, evidence_id);
     assert_eq!(evidence.row_revision, 7);
-    assert_eq!(evidence.original.as_ref().unwrap().amount, "100");
+    assert_eq!(evidence.original.as_ref().unwrap().amount, "100.00");
     assert_eq!(evidence.original.as_ref().unwrap().currency, "USD");
     assert_eq!(evidence.converted.as_ref().unwrap().amount, "50.00");
     assert_eq!(evidence.rate_date.as_deref(), Some("2026-07-03"));

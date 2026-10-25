@@ -167,12 +167,12 @@ async fn insert_parent(context: &LinkedTables, values: &[(&str, &str)]) -> i64 {
 async fn insert_child_link(
     context: &LinkedTables,
     label: &str,
-    link_value: &str,
+    link_value: Value,
 ) -> Result<String, tonic::Status> {
     let (indexer_tx, _indexer_rx) = mpsc::channel(16);
     let mut data = HashMap::new();
     data.insert("label".to_string(), text(label));
-    data.insert(LINK_ALIAS.to_string(), text(link_value));
+    data.insert(LINK_ALIAS.to_string(), link_value);
 
     let inserted = post_table_data(
         &context.pool,
@@ -205,7 +205,7 @@ async fn a_link_given_as_the_display_value_stores_that_rows_id() {
     let context = tables_displayed_by_name().await;
     let parent_id = insert_parent(&context, &[("name", "aaa")]).await;
 
-    let stored = insert_child_link(&context, "a product", "aaa")
+    let stored = insert_child_link(&context, "a product", text("aaa"))
         .await
         .expect("a link given by name must be accepted");
 
@@ -224,7 +224,7 @@ async fn an_id_is_still_an_id() {
     let context = tables_displayed_by_name().await;
     let parent_id = insert_parent(&context, &[("name", "aaa")]).await;
 
-    let stored = insert_child_link(&context, "a product", &parent_id.to_string())
+    let stored = insert_child_link(&context, "a product", crate::common::link_cell(parent_id))
         .await
         .expect("a link given by id must keep working");
 
@@ -241,7 +241,7 @@ async fn several_display_columns_join_with_single_spaces() {
     .await;
     let parent_id = insert_parent(&context, &[("name", "Acme s.r.o."), ("ico", "12313")]).await;
 
-    let stored = insert_child_link(&context, "a product", "Acme s.r.o. 12313")
+    let stored = insert_child_link(&context, "a product", text("Acme s.r.o. 12313"))
         .await
         .expect("the joined display value must be accepted");
 
@@ -260,7 +260,7 @@ async fn an_empty_display_column_drops_out_of_the_name() {
     .await;
     let parent_id = insert_parent(&context, &[("name", "Acme s.r.o.")]).await;
 
-    let stored = insert_child_link(&context, "a product", "Acme s.r.o.")
+    let stored = insert_child_link(&context, "a product", text("Acme s.r.o."))
         .await
         .expect("a row with one display value must be nameable by it");
 
@@ -273,7 +273,7 @@ async fn a_name_no_row_answers_to_is_refused() {
     let context = tables_displayed_by_name().await;
     insert_parent(&context, &[("name", "aaa")]).await;
 
-    let error = insert_child_link(&context, "a product", "bbb")
+    let error = insert_child_link(&context, "a product", text("bbb"))
         .await
         .expect_err("a name nothing answers to must be refused");
 
@@ -296,7 +296,7 @@ async fn a_name_two_rows_answer_to_is_refused() {
     insert_parent(&context, &[("name", "aaa")]).await;
     insert_parent(&context, &[("name", "aaa")]).await;
 
-    let error = insert_child_link(&context, "a product", "aaa")
+    let error = insert_child_link(&context, "a product", text("aaa"))
         .await
         .expect_err("an ambiguous name must be refused rather than resolved to the first row");
 
@@ -314,7 +314,7 @@ async fn a_target_with_no_display_columns_says_so() {
     let context = linked_tables(vec![column("name", "text")], Vec::new()).await;
     insert_parent(&context, &[("name", "aaa")]).await;
 
-    let error = insert_child_link(&context, "a product", "aaa")
+    let error = insert_child_link(&context, "a product", text("aaa"))
         .await
         .expect_err("a target that names no display columns cannot be linked to by name");
 
@@ -340,7 +340,7 @@ async fn a_deleted_row_cannot_be_linked_to_by_name() {
     .await
     .expect("the parent row must be markable as deleted");
 
-    let error = insert_child_link(&context, "a product", "aaa")
+    let error = insert_child_link(&context, "a product", text("aaa"))
         .await
         .expect_err("a deleted row must not answer to its name");
 
@@ -1016,7 +1016,6 @@ async fn staged_import_accepts_unspecified_optional_links_in_both_matching_modes
             Some(Value {
                 kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
             }),
-            Some(Value { kind: None }),
         ] {
             let mut data = HashMap::from([(
                 "label".to_string(),
@@ -1057,5 +1056,5 @@ async fn staged_import_accepts_unspecified_optional_links_in_both_matching_modes
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(committed.inserted_rows, 6);
+    assert_eq!(committed.inserted_rows, 4);
 }

@@ -73,7 +73,9 @@ impl TableScriptTestHelper {
             .execute(&self.pool)
             .await
             .expect("Failed to insert column mapping");
-            physical_column_defs.push(format!("\"{}\" {}", physical_name, column.field_type));
+            let field_type: common::field_type::FieldType = column.field_type.parse().unwrap();
+            let sql_type = server::table_definition::models::field_type_sql(&field_type).unwrap();
+            physical_column_defs.push(format!("\"{}\" {}", physical_name, sql_type));
         }
 
         // Physical table the column-data guard probes (system columns + user columns).
@@ -176,7 +178,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "integer_col".to_string(),
-                        field_type: "INTEGER".to_string(),
+                        field_type: "int".to_string(),
                         currency: String::new(),
                     },
                     ColumnDefinition {
@@ -186,7 +188,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "numeric_basic".to_string(),
-                        field_type: "NUMERIC(10, 2)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                     ColumnDefinition {
@@ -196,7 +198,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "numeric_high_precision".to_string(),
-                        field_type: "NUMERIC(28, 15)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                     ColumnDefinition {
@@ -206,7 +208,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "numeric_currency".to_string(),
-                        field_type: "NUMERIC(14, 4)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                     // Supported but not for math operations
@@ -258,7 +260,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "timestamp_col".to_string(),
-                        field_type: "TIMESTAMPTZ".to_string(),
+                        field_type: "instant".to_string(),
                         currency: String::new(),
                     },
                     // Result columns of various types
@@ -269,7 +271,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "result_integer".to_string(),
-                        field_type: "INTEGER".to_string(),
+                        field_type: "int".to_string(),
                         currency: String::new(),
                     },
                     ColumnDefinition {
@@ -279,7 +281,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "result_numeric".to_string(),
-                        field_type: "NUMERIC(15, 5)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                     ColumnDefinition {
@@ -366,7 +368,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "low_precision".to_string(),
-                        field_type: "NUMERIC(5, 2)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     }, // e.g., 999.99
                     ColumnDefinition {
@@ -376,7 +378,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "medium_precision".to_string(),
-                        field_type: "NUMERIC(10, 4)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     }, // e.g., 999999.9999
                     ColumnDefinition {
@@ -386,7 +388,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "high_precision".to_string(),
-                        field_type: "NUMERIC(28, 15)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     }, // Maximum PostgreSQL precision
                     ColumnDefinition {
@@ -396,7 +398,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "currency".to_string(),
-                        field_type: "NUMERIC(14, 4)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     }, // Standard currency precision
                     ColumnDefinition {
@@ -406,7 +408,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "percentage".to_string(),
-                        field_type: "NUMERIC(5, 4)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     }, // e.g., 0.9999 (99.99%)
                     ColumnDefinition {
@@ -416,7 +418,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "integer_val".to_string(),
-                        field_type: "INTEGER".to_string(),
+                        field_type: "int".to_string(),
                         currency: String::new(),
                     },
                     ColumnDefinition {
@@ -426,7 +428,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "result".to_string(),
-                        field_type: "NUMERIC(30, 15)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                 ],
@@ -484,7 +486,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "principal".to_string(),
-                        field_type: "NUMERIC(16, 2)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     }, // Principal amount
                     ColumnDefinition {
@@ -494,7 +496,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "annual_rate".to_string(),
-                        field_type: "NUMERIC(6, 5)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     }, // Interest rate (e.g., 0.05250)
                     ColumnDefinition {
@@ -504,7 +506,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "years".to_string(),
-                        field_type: "INTEGER".to_string(),
+                        field_type: "int".to_string(),
                         currency: String::new(),
                     }, // Time period
                     ColumnDefinition {
@@ -514,7 +516,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "compounding_periods".to_string(),
-                        field_type: "INTEGER".to_string(),
+                        field_type: "int".to_string(),
                         currency: String::new(),
                     }, // Compounding frequency
                     ColumnDefinition {
@@ -524,7 +526,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "fees".to_string(),
-                        field_type: "NUMERIC(10, 2)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     }, // Transaction fees
                     ColumnDefinition {
@@ -534,7 +536,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "compound_interest".to_string(),
-                        field_type: "NUMERIC(20, 8)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     }, // Result column
                 ],
@@ -581,7 +583,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "large_number".to_string(),
-                        field_type: "NUMERIC(30, 10)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                     ColumnDefinition {
@@ -591,7 +593,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "small_number".to_string(),
-                        field_type: "NUMERIC(30, 20)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                     ColumnDefinition {
@@ -601,7 +603,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "result".to_string(),
-                        field_type: "NUMERIC(35, 25)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                 ],
@@ -642,7 +644,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "value_a".to_string(),
-                        field_type: "NUMERIC(10, 2)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                     ColumnDefinition {
@@ -652,7 +654,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "result_a".to_string(),
-                        field_type: "NUMERIC(10, 2)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                 ],
@@ -671,7 +673,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "value_b".to_string(),
-                        field_type: "NUMERIC(10, 2)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                     ColumnDefinition {
@@ -681,7 +683,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "result_b".to_string(),
-                        field_type: "NUMERIC(10, 2)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                 ],
@@ -786,7 +788,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "source_value".to_string(),
-                        field_type: "NUMERIC(10, 2)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                     ColumnDefinition {
@@ -796,7 +798,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "result_column".to_string(),
-                        field_type: "NUMERIC(15, 5)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                 ],
@@ -861,7 +863,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "numeric_field".to_string(),
-                        field_type: "NUMERIC(10, 2)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                     ColumnDefinition {
@@ -960,7 +962,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "x".to_string(),
-                        field_type: "NUMERIC(15, 8)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                     ColumnDefinition {
@@ -970,7 +972,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "y".to_string(),
-                        field_type: "NUMERIC(15, 8)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                     ColumnDefinition {
@@ -980,7 +982,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "z".to_string(),
-                        field_type: "NUMERIC(15, 8)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                     ColumnDefinition {
@@ -990,7 +992,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "w".to_string(),
-                        field_type: "NUMERIC(15, 8)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                     ColumnDefinition {
@@ -1000,7 +1002,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "complex_result".to_string(),
-                        field_type: "NUMERIC(25, 12)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                 ],
@@ -1052,7 +1054,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "min_numeric".to_string(),
-                        field_type: "NUMERIC(1, 0)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     }, // Minimum: single digit, no decimal
                     ColumnDefinition {
@@ -1062,7 +1064,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "max_numeric".to_string(),
-                        field_type: "NUMERIC(1000, 999)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     }, // Maximum PostgreSQL allows
                     ColumnDefinition {
@@ -1072,7 +1074,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "zero_scale".to_string(),
-                        field_type: "NUMERIC(10, 0)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     }, // Integer-like numeric
                     ColumnDefinition {
@@ -1082,7 +1084,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "max_scale".to_string(),
-                        field_type: "NUMERIC(28, 28)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     }, // Maximum scale
                     ColumnDefinition {
@@ -1092,7 +1094,7 @@ mod integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "result".to_string(),
-                        field_type: "NUMERIC(1000, 999)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                 ],
@@ -1129,7 +1131,7 @@ mod integration_tests {
                     boolean_ledger: 0,
                     rounding: 0,
                     name: "zlava".to_string(),
-                    field_type: "NUMERIC(10, 2)".to_string(),
+                    field_type: "numeric".to_string(),
                     currency: String::new(),
                 }],
             )
@@ -1144,7 +1146,7 @@ mod integration_tests {
                     boolean_ledger: 0,
                     rounding: 0,
                     name: "total".to_string(),
-                    field_type: "NUMERIC(10, 2)".to_string(),
+                    field_type: "numeric".to_string(),
                     currency: String::new(),
                 }],
             )
@@ -1252,7 +1254,7 @@ mod integration_tests {
                     boolean_ledger: 0,
                     rounding: 0,
                     name: "zlava".to_string(),
-                    field_type: "NUMERIC(10, 2)".to_string(),
+                    field_type: "numeric".to_string(),
                     currency: String::new(),
                 }],
             )
@@ -1267,7 +1269,7 @@ mod integration_tests {
                     boolean_ledger: 0,
                     rounding: 0,
                     name: "total".to_string(),
-                    field_type: "NUMERIC(10, 2)".to_string(),
+                    field_type: "numeric".to_string(),
                     currency: String::new(),
                 }],
             )
@@ -1308,7 +1310,7 @@ mod integration_tests {
                     boolean_ledger: 0,
                     rounding: 0,
                     name: "mnozstvo".to_string(),
-                    field_type: "NUMERIC(10, 2)".to_string(),
+                    field_type: "numeric".to_string(),
                     currency: String::new(),
                 }],
             )
@@ -1323,7 +1325,7 @@ mod integration_tests {
                     boolean_ledger: 0,
                     rounding: 0,
                     name: "total".to_string(),
-                    field_type: "NUMERIC(10, 2)".to_string(),
+                    field_type: "numeric".to_string(),
                     currency: String::new(),
                 }],
             )
@@ -1406,7 +1408,7 @@ mod steel_decimal_integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "amount".to_string(),
-                        field_type: "NUMERIC(10, 2)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                     ColumnDefinition {
@@ -1416,7 +1418,7 @@ mod steel_decimal_integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "quantity".to_string(),
-                        field_type: "INTEGER".to_string(),
+                        field_type: "int".to_string(),
                         currency: String::new(),
                     },
                     ColumnDefinition {
@@ -1426,7 +1428,7 @@ mod steel_decimal_integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "tax_rate".to_string(),
-                        field_type: "NUMERIC(5, 4)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                     ColumnDefinition {
@@ -1436,7 +1438,7 @@ mod steel_decimal_integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "result".to_string(),
-                        field_type: "NUMERIC(15, 4)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     }, // Add a result column
                 ],
@@ -1530,7 +1532,7 @@ mod steel_decimal_integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "precise_value".to_string(),
-                        field_type: "NUMERIC(20, 12)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                     ColumnDefinition {
@@ -1540,7 +1542,7 @@ mod steel_decimal_integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "multiplier".to_string(),
-                        field_type: "NUMERIC(20, 12)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     },
                     ColumnDefinition {
@@ -1550,7 +1552,7 @@ mod steel_decimal_integration_tests {
                         boolean_ledger: 0,
                         rounding: 0,
                         name: "result".to_string(),
-                        field_type: "NUMERIC(25, 15)".to_string(),
+                        field_type: "numeric".to_string(),
                         currency: String::new(),
                     }, // Add result column
                 ],

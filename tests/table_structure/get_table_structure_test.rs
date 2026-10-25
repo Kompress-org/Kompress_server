@@ -181,7 +181,6 @@ async fn import_descriptor_is_the_complete_public_write_contract() {
         customer.accepted_kinds,
         vec![
             CellKind::Link as i32,
-            CellKind::Integer as i32,
             CellKind::Text as i32,
         ]
     );

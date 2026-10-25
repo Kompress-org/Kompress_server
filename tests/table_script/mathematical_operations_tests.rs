@@ -65,7 +65,9 @@ async fn create_test_table(
         .execute(pool)
         .await
         .expect("Failed to insert column mapping");
-        physical_column_defs.push(format!("\"{}\" {}", physical_name, column.field_type));
+        let field_type: common::field_type::FieldType = column.field_type.parse().unwrap();
+        let sql_type = server::table_definition::models::field_type_sql(&field_type).unwrap();
+        physical_column_defs.push(format!("\"{}\" {}", physical_name, sql_type));
     }
 
     // Physical table the column-data guard probes (system columns + user columns).
@@ -126,15 +128,15 @@ pub fn steel_decimal_operations() -> Vec<(&'static str, &'static str, &'static s
 #[once]
 pub fn precision_scenarios() -> Vec<(&'static str, &'static str, &'static str)> {
     vec![
-        ("NUMERIC(5, 2)", "999.99", "Low precision"),
-        ("NUMERIC(10, 4)", "999999.9999", "Medium precision"),
+        ("numeric", "999.99", "Low precision"),
+        ("numeric", "999999.9999", "Medium precision"),
         (
-            "NUMERIC(28, 15)",
+            "numeric",
             "9999999999999.999999999999999",
             "High precision",
         ),
-        ("NUMERIC(14, 4)", "9999999999.9999", "Currency precision"),
-        ("NUMERIC(5, 4)", "9.9999", "Percentage precision"),
+        ("numeric", "9999999999.9999", "Currency precision"),
+        ("numeric", "9.9999", "Percentage precision"),
     ]
 }
 
@@ -160,7 +162,7 @@ async fn test_steel_decimal_literal_operations(
         boolean_ledger: 0,
         rounding: 0,
         name: "result".to_string(),
-        field_type: "NUMERIC(30, 15)".to_string(),
+        field_type: "numeric".to_string(),
         currency: String::new(),
     }];
     let table_id = create_test_table(&pool, schema_id, "literal_test", columns).await;
@@ -184,13 +186,13 @@ async fn test_steel_decimal_literal_operations(
 }
 
 #[rstest]
-#[case::integer_basic("INTEGER", "decimal-add")]
-#[case::integer_multiplication("INTEGER", "decimal-mul")]
-#[case::integer_sqrt("INTEGER", "decimal-sqrt")]
-#[case::numeric_basic("NUMERIC(10, 2)", "decimal-add")]
-#[case::numeric_division("NUMERIC(15, 6)", "decimal-div")]
-#[case::numeric_power("NUMERIC(8, 4)", "decimal-pow")]
-#[case::high_precision("NUMERIC(28, 15)", "decimal-mul")]
+#[case::integer_basic("int", "decimal-add")]
+#[case::integer_multiplication("int", "decimal-mul")]
+#[case::integer_sqrt("int", "decimal-sqrt")]
+#[case::numeric_basic("numeric", "decimal-add")]
+#[case::numeric_division("numeric", "decimal-div")]
+#[case::numeric_power("numeric", "decimal-pow")]
+#[case::high_precision("numeric", "decimal-mul")]
 #[tokio::test]
 #[parallel(db)]
 async fn test_steel_decimal_column_operations(#[case] column_type: &str, #[case] operation: &str) {
@@ -215,7 +217,7 @@ async fn test_steel_decimal_column_operations(#[case] column_type: &str, #[case]
             boolean_ledger: 0,
             rounding: 0,
             name: "result".to_string(),
-            field_type: "NUMERIC(30, 15)".to_string(),
+            field_type: "numeric".to_string(),
             currency: String::new(),
         },
     ];
@@ -270,7 +272,7 @@ async fn test_complex_financial_calculation(
             boolean_ledger: 0,
             rounding: 0,
             name: "principal".to_string(),
-            field_type: "NUMERIC(16, 2)".to_string(),
+            field_type: "numeric".to_string(),
             currency: String::new(),
         }, // Principal amount
         ColumnDefinition {
@@ -280,7 +282,7 @@ async fn test_complex_financial_calculation(
             boolean_ledger: 0,
             rounding: 0,
             name: "annual_rate".to_string(),
-            field_type: "NUMERIC(6, 5)".to_string(),
+            field_type: "numeric".to_string(),
             currency: String::new(),
         }, // Interest rate
         ColumnDefinition {
@@ -290,7 +292,7 @@ async fn test_complex_financial_calculation(
             boolean_ledger: 0,
             rounding: 0,
             name: "years".to_string(),
-            field_type: "INTEGER".to_string(),
+            field_type: "int".to_string(),
             currency: String::new(),
         }, // Time period
         ColumnDefinition {
@@ -300,7 +302,7 @@ async fn test_complex_financial_calculation(
             boolean_ledger: 0,
             rounding: 0,
             name: "compounding_periods".to_string(),
-            field_type: "INTEGER".to_string(),
+            field_type: "int".to_string(),
             currency: String::new(),
         }, // Compounding frequency
         ColumnDefinition {
@@ -310,7 +312,7 @@ async fn test_complex_financial_calculation(
             boolean_ledger: 0,
             rounding: 0,
             name: "compound_interest".to_string(),
-            field_type: "NUMERIC(20, 8)".to_string(),
+            field_type: "numeric".to_string(),
             currency: String::new(),
         }, // Result
     ];
@@ -357,7 +359,7 @@ async fn test_scientific_precision_calculations() {
             boolean_ledger: 0,
             rounding: 0,
             name: "measurement_a".to_string(),
-            field_type: "NUMERIC(25, 15)".to_string(),
+            field_type: "numeric".to_string(),
             currency: String::new(),
         },
         ColumnDefinition {
@@ -367,7 +369,7 @@ async fn test_scientific_precision_calculations() {
             boolean_ledger: 0,
             rounding: 0,
             name: "measurement_b".to_string(),
-            field_type: "NUMERIC(25, 15)".to_string(),
+            field_type: "numeric".to_string(),
             currency: String::new(),
         },
         ColumnDefinition {
@@ -377,7 +379,7 @@ async fn test_scientific_precision_calculations() {
             boolean_ledger: 0,
             rounding: 0,
             name: "coefficient".to_string(),
-            field_type: "NUMERIC(10, 8)".to_string(),
+            field_type: "numeric".to_string(),
             currency: String::new(),
         },
         ColumnDefinition {
@@ -387,7 +389,7 @@ async fn test_scientific_precision_calculations() {
             boolean_ledger: 0,
             rounding: 0,
             name: "scientific_result".to_string(),
-            field_type: "NUMERIC(30, 18)".to_string(),
+            field_type: "numeric".to_string(),
             currency: String::new(),
         },
     ];
@@ -418,10 +420,10 @@ async fn test_scientific_precision_calculations() {
 }
 
 #[rstest]
-#[case::min_precision("NUMERIC(1, 0)", "Minimum precision")]
-#[case::max_scale("NUMERIC(10, 10)", "Maximum relative scale")]
-#[case::currency_standard("NUMERIC(14, 4)", "Standard currency precision")]
-#[case::percentage_precision("NUMERIC(5, 4)", "Percentage precision")]
+#[case::min_precision("numeric", "Minimum precision")]
+#[case::max_scale("numeric", "Maximum relative scale")]
+#[case::currency_standard("numeric", "Standard currency precision")]
+#[case::percentage_precision("numeric", "Percentage precision")]
 #[tokio::test]
 #[parallel(db)]
 async fn test_precision_boundary_conditions(#[case] numeric_type: &str, #[case] description: &str) {
@@ -446,7 +448,7 @@ async fn test_precision_boundary_conditions(#[case] numeric_type: &str, #[case] 
             boolean_ledger: 0,
             rounding: 0,
             name: "result".to_string(),
-            field_type: "NUMERIC(30, 15)".to_string(),
+            field_type: "numeric".to_string(),
             currency: String::new(),
         },
     ];
@@ -484,7 +486,7 @@ async fn test_mixed_integer_and_numeric_operations() {
             boolean_ledger: 0,
             rounding: 0,
             name: "integer_quantity".to_string(),
-            field_type: "INTEGER".to_string(),
+            field_type: "int".to_string(),
             currency: String::new(),
         },
         ColumnDefinition {
@@ -494,7 +496,7 @@ async fn test_mixed_integer_and_numeric_operations() {
             boolean_ledger: 0,
             rounding: 0,
             name: "numeric_price".to_string(),
-            field_type: "NUMERIC(10, 4)".to_string(),
+            field_type: "numeric".to_string(),
             currency: String::new(),
         },
         ColumnDefinition {
@@ -504,7 +506,7 @@ async fn test_mixed_integer_and_numeric_operations() {
             boolean_ledger: 0,
             rounding: 0,
             name: "numeric_tax_rate".to_string(),
-            field_type: "NUMERIC(5, 4)".to_string(),
+            field_type: "numeric".to_string(),
             currency: String::new(),
         },
         ColumnDefinition {
@@ -514,7 +516,7 @@ async fn test_mixed_integer_and_numeric_operations() {
             boolean_ledger: 0,
             rounding: 0,
             name: "total_with_tax".to_string(),
-            field_type: "NUMERIC(15, 4)".to_string(),
+            field_type: "numeric".to_string(),
             currency: String::new(),
         },
     ];
@@ -565,7 +567,7 @@ async fn test_mathematical_edge_cases(
             boolean_ledger: 0,
             rounding: 0,
             name: "test_value".to_string(),
-            field_type: "NUMERIC(15, 6)".to_string(),
+            field_type: "numeric".to_string(),
             currency: String::new(),
         },
         ColumnDefinition {
@@ -575,7 +577,7 @@ async fn test_mathematical_edge_cases(
             boolean_ledger: 0,
             rounding: 0,
             name: "result".to_string(),
-            field_type: "NUMERIC(20, 8)".to_string(),
+            field_type: "numeric".to_string(),
             currency: String::new(),
         },
     ];
@@ -640,7 +642,7 @@ async fn test_comparison_operations_with_valid_types() {
             boolean_ledger: 0,
             rounding: 0,
             name: "value_a".to_string(),
-            field_type: "NUMERIC(10, 2)".to_string(),
+            field_type: "numeric".to_string(),
             currency: String::new(),
         },
         ColumnDefinition {
@@ -650,7 +652,7 @@ async fn test_comparison_operations_with_valid_types() {
             boolean_ledger: 0,
             rounding: 0,
             name: "value_b".to_string(),
-            field_type: "INTEGER".to_string(),
+            field_type: "int".to_string(),
             currency: String::new(),
         },
         ColumnDefinition {
@@ -706,7 +708,7 @@ async fn test_nested_mathematical_expressions() {
             boolean_ledger: 0,
             rounding: 0,
             name: "x".to_string(),
-            field_type: "NUMERIC(15, 8)".to_string(),
+            field_type: "numeric".to_string(),
             currency: String::new(),
         },
         ColumnDefinition {
@@ -716,7 +718,7 @@ async fn test_nested_mathematical_expressions() {
             boolean_ledger: 0,
             rounding: 0,
             name: "y".to_string(),
-            field_type: "NUMERIC(15, 8)".to_string(),
+            field_type: "numeric".to_string(),
             currency: String::new(),
         },
         ColumnDefinition {
@@ -726,7 +728,7 @@ async fn test_nested_mathematical_expressions() {
             boolean_ledger: 0,
             rounding: 0,
             name: "z".to_string(),
-            field_type: "INTEGER".to_string(),
+            field_type: "int".to_string(),
             currency: String::new(),
         },
         ColumnDefinition {
@@ -736,7 +738,7 @@ async fn test_nested_mathematical_expressions() {
             boolean_ledger: 0,
             rounding: 0,
             name: "nested_result".to_string(),
-            field_type: "NUMERIC(25, 12)".to_string(),
+            field_type: "numeric".to_string(),
             currency: String::new(),
         },
     ];
