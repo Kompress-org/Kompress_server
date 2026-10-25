@@ -49,7 +49,7 @@ mod tests {
         let analyzer = DependencyAnalyzer::new(1);
         let dependencies = analyzer
             .analyze_script_dependencies(
-                r#"(+ (steel_related_aggregate "sum" "c" "amount" "m") (steel_related_count_rows "c" "m") (steel_related_exists "d" "m"))"#,
+                r#"(decimal-add (steel_related_aggregate "sum" "c" "amount" "m") (steel_related_count_rows "c" "m") (steel_related_exists "d" "m"))"#,
             )
             .expect("aggregate dependencies should parse");
 

@@ -339,7 +339,7 @@ async fn test_prohibited_target_column_types(
     let table_id = create_test_table(&pool, schema_id, "prohibited_target_table", columns).await;
 
     // Try to create script targeting prohibited column type
-    let script = r#"(+ 10 20)"#;
+    let script = r#"(decimal-add 10 20)"#;
 
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
@@ -384,7 +384,7 @@ async fn test_system_column_restrictions(#[case] target_column: &str, #[case] de
     }];
     let table_id = create_test_table(&pool, schema_id, "system_test_table", columns).await;
 
-    let script = r#"(+ 10 20)"#;
+    let script = r#"(decimal-add 10 20)"#;
 
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
@@ -624,10 +624,10 @@ async fn test_complex_mathematical_expressions() {
 
     // Complex compound interest calculation - all using allowed types
     let complex_script = r#"
-        (*
+        (decimal-mul
             (steel_get_column "financial_table" "principal")
-            (pow
-                (+ 1 (steel_get_column "financial_table" "rate"))
+            (decimal-pow
+                (decimal-add 1 (steel_get_column "financial_table" "rate"))
                 (steel_get_column "financial_table" "years")))
     "#;
 
@@ -676,7 +676,7 @@ async fn test_nonexistent_column_reference() {
 
     let table_id = create_test_table(&pool, schema_id, "simple_table", columns).await;
 
-    let script = r#"(+ (steel_get_column "simple_table" "nonexistent_column") 10)"#;
+    let script = r#"(decimal-add (steel_get_column "simple_table" "nonexistent_column") 10)"#;
 
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
@@ -732,7 +732,7 @@ async fn test_nonexistent_table_reference() {
 
     let table_id = create_test_table(&pool, schema_id, "existing_table", columns).await;
 
-    let script = r#"(+ (steel_get_column "nonexistent_table" "amount") 10)"#;
+    let script = r#"(decimal-add (steel_get_column "nonexistent_table" "amount") 10)"#;
 
     let request = PostTableScriptRequest {
         table_definition_id: table_id,

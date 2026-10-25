@@ -299,26 +299,26 @@ mod integration_tests {
         // Test matrix: [source_type, operation, expected_result]
         let test_matrix = vec![
             // Valid mathematical operations
-            ("integer_col", "+", "result_numeric", true),
-            ("numeric_basic", "*", "result_numeric", true),
-            ("numeric_high_precision", "/", "result_numeric", true),
-            ("integer_col", "sqrt", "result_numeric", true),
+            ("integer_col", "decimal-add", "result_numeric", true),
+            ("numeric_basic", "decimal-mul", "result_numeric", true),
+            ("numeric_high_precision", "decimal-div", "result_numeric", true),
+            ("integer_col", "decimal-sqrt", "result_numeric", true),
             // Invalid mathematical operations - prohibited types in math
-            ("text_col", "+", "result_numeric", false),
-            ("boolean_col", "*", "result_numeric", false),
-            ("bigint_col", "/", "result_numeric", false),
-            ("date_col", "-", "result_numeric", false),
-            ("timestamp_col", "+", "result_numeric", false),
+            ("text_col", "decimal-add", "result_numeric", false),
+            ("boolean_col", "decimal-mul", "result_numeric", false),
+            ("bigint_col", "decimal-div", "result_numeric", false),
+            ("date_col", "decimal-sub", "result_numeric", false),
+            ("timestamp_col", "decimal-add", "result_numeric", false),
             // Invalid target columns - prohibited types as targets
-            ("integer_col", "+", "bigint_col", false),
-            ("numeric_basic", "*", "date_col", false),
-            ("integer_col", "/", "timestamp_col", false),
+            ("integer_col", "decimal-add", "bigint_col", false),
+            ("numeric_basic", "decimal-mul", "date_col", false),
+            ("integer_col", "decimal-div", "timestamp_col", false),
         ];
 
         for (source_col, operation, target_col, should_succeed) in test_matrix {
             let script = match operation {
-                "sqrt" => format!(
-                    r#"(sqrt (steel_get_column "comprehensive_table" "{}"))"#,
+                "decimal-sqrt" => format!(
+                    r#"(decimal-sqrt (steel_get_column "comprehensive_table" "{}"))"#,
                     source_col
                 ),
                 _ => format!(
@@ -436,23 +436,23 @@ mod integration_tests {
         // Test that steel_decimal can handle various precision levels
         let precision_tests = vec![
             (
-                r#"(+ (steel_get_column "precision_table" "low_precision") 0.01)"#,
+                r#"(decimal-add (steel_get_column "precision_table" "low_precision") (decimal "0.01"))"#,
                 "Low precision addition",
             ),
             (
-                r#"(* (steel_get_column "precision_table" "currency") 1.0001)"#,
+                r#"(decimal-mul (steel_get_column "precision_table" "currency") (decimal "1.0001"))"#,
                 "Currency calculation with high precision multiplier",
             ),
             (
-                r#"(/ (steel_get_column "precision_table" "high_precision") 3)"#,
+                r#"(decimal-div (steel_get_column "precision_table" "high_precision") 3)"#,
                 "High precision division",
             ),
             (
-                r#"(pow (steel_get_column "precision_table" "percentage") 2)"#,
+                r#"(decimal-pow (steel_get_column "precision_table" "percentage") 2)"#,
                 "Percentage squared",
             ),
             (
-                r#"(sqrt (steel_get_column "precision_table" "medium_precision"))"#,
+                r#"(decimal-sqrt (steel_get_column "precision_table" "medium_precision"))"#,
                 "Square root of medium precision number",
             ),
         ];
@@ -543,16 +543,16 @@ mod integration_tests {
 
         // Complex compound interest calculation
         let compound_interest_script = r#"
-            (-
-                (*
+            (decimal-sub
+                (decimal-mul
                     (steel_get_column "financial_instruments" "principal")
-                    (pow
-                        (+ 1
-                           (/ (steel_get_column "financial_instruments" "annual_rate")
+                    (decimal-pow
+                        (decimal-add 1
+                           (decimal-div (steel_get_column "financial_instruments" "annual_rate")
                               (steel_get_column "financial_instruments" "compounding_periods")))
-                        (* (steel_get_column "financial_instruments" "years")
+                        (decimal-mul (steel_get_column "financial_instruments" "years")
                            (steel_get_column "financial_instruments" "compounding_periods"))))
-                (+ (steel_get_column "financial_instruments" "principal")
+                (decimal-add (steel_get_column "financial_instruments" "principal")
                    (steel_get_column "financial_instruments" "fees")))
         "#;
 
@@ -608,17 +608,18 @@ mod integration_tests {
             )
             .await;
 
-        // Test that steel_decimal can handle scientific notation in scripts
+        // A decimal too small to write out is still exact text: a float such
+        // as 1.5e-10 is refused.
         let scientific_script = r#"
-            (+
+            (decimal-add
                 (steel_get_column "scientific_data" "large_number")
-                (* 1.5e-10 (steel_get_column "scientific_data" "small_number")))
+                (decimal-mul (decimal "0.00000000015") (steel_get_column "scientific_data" "small_number")))
         "#;
 
         let result = helper
             .create_script(table_id, "result", scientific_script)
             .await;
-        assert!(result.is_ok(), "Scientific notation should be supported");
+        assert!(result.is_ok(), "A small decimal written as text should be supported");
     }
 
     #[tokio::test]
@@ -712,7 +713,7 @@ mod integration_tests {
         helper.link_tables(table_b_id, table_a_id, "table_a").await;
 
         // Create first script: table_a.result_a depends on table_b.value_b
-        let script_a = r#"(+ (steel_get_column "table_b" "value_b") 10)"#;
+        let script_a = r#"(decimal-add (steel_get_column "table_b" "value_b") 10)"#;
         println!("Testing cross-table script: {}", script_a);
 
         let result_a: Result<TableScriptResponse, tonic::Status> =
@@ -751,7 +752,7 @@ mod integration_tests {
 
         // Create a circular dependency: table_b.result_b depends on table_a.result_a.
         // Dependency cycles are retained as metadata and do not block script creation.
-        let script_b = r#"(* (steel_get_column "table_a" "result_a") 2)"#;
+        let script_b = r#"(decimal-mul (steel_get_column "table_a" "result_a") 2)"#;
         println!("Testing circular dependency script: {}", script_b);
 
         let result_b: Result<TableScriptResponse, tonic::Status> =
@@ -803,7 +804,7 @@ mod integration_tests {
             .await;
 
         // Script that references its own target column - this should be rejected
-        let self_referencing_script = r#"(+ (steel_get_column "self_ref_table" "source_value") (steel_get_column "self_ref_table" "result_column"))"#;
+        let self_referencing_script = r#"(decimal-add (steel_get_column "self_ref_table" "source_value") (steel_get_column "self_ref_table" "result_column"))"#;
 
         println!(
             "Testing self-referencing script: {}",
@@ -891,7 +892,7 @@ mod integration_tests {
         let error_scenarios = vec![
             (
                 "bigint_field",
-                "(+ 10 20)",
+                "(decimal-add 10 20)",
                 vec![
                     "cannot create script",
                     "BIGINT",
@@ -901,25 +902,25 @@ mod integration_tests {
             ),
             (
                 "numeric_field",
-                r#"(+ (steel_get_column "error_test_table" "text_field") 10)"#,
+                r#"(decimal-add (steel_get_column "error_test_table" "text_field") 10)"#,
                 vec!["mathematical", "TEXT", "operations"],
                 "TEXT in math operations should give clear error",
             ),
             (
                 "numeric_field",
-                r#"(* (steel_get_column "error_test_table" "boolean_field") 5)"#,
+                r#"(decimal-mul (steel_get_column "error_test_table" "boolean_field") 5)"#,
                 vec!["mathematical", "BOOLEAN", "operations"],
                 "BOOLEAN in math operations should give clear error",
             ),
             (
                 "numeric_field",
-                r#"(+ (steel_get_column "nonexistent_table" "field") 10)"#,
+                r#"(decimal-add (steel_get_column "nonexistent_table" "field") 10)"#,
                 vec!["table", "neither a link", "nonexistent_table"],
                 "Nonexistent table should give clear error",
             ),
             (
                 "numeric_field",
-                r#"(+ (steel_get_column "error_test_table" "nonexistent_field") 10)"#,
+                r#"(decimal-add (steel_get_column "error_test_table" "nonexistent_field") 10)"#,
                 vec!["column", "has no column", "nonexistent_field"],
                 "Nonexistent column should give clear error",
             ),
@@ -1008,16 +1009,16 @@ mod integration_tests {
 
         // Create a deeply nested mathematical expression
         let complex_script = r#"
-            (+
-                (*
-                    (pow (steel_get_column "performance_table" "x") 3)
-                    (sqrt (steel_get_column "performance_table" "y")))
-                (-
-                    (/
-                        (+ (steel_get_column "performance_table" "z") 100)
-                        (max (steel_get_column "performance_table" "w") 1))
-                    (* 0.5
-                       (abs (- (steel_get_column "performance_table" "x")
+            (decimal-add
+                (decimal-mul
+                    (decimal-pow (steel_get_column "performance_table" "x") 3)
+                    (decimal-sqrt (steel_get_column "performance_table" "y")))
+                (decimal-sub
+                    (decimal-div
+                        (decimal-add (steel_get_column "performance_table" "z") 100)
+                        (decimal-max (steel_get_column "performance_table" "w") 1))
+                    (decimal-mul (decimal "0.5")
+                       (decimal-abs (decimal-sub (steel_get_column "performance_table" "x")
                                (steel_get_column "performance_table" "y"))))))
         "#;
 
@@ -1099,7 +1100,7 @@ mod integration_tests {
             .await;
 
         let boundary_script = r#"
-            (+
+            (decimal-add
                 (steel_get_column "boundary_table" "min_numeric")
                 (steel_get_column "boundary_table" "zero_scale"))
         "#;
@@ -1180,7 +1181,7 @@ mod integration_tests {
             .create_script(
                 faktura_id,
                 "total",
-                r#"(* (steel_get_column "dodavatel" "zlava") 2)"#,
+                r#"(decimal-mul (steel_get_column "dodavatel" "zlava") 2)"#,
             )
             .await
             .expect("an alias names exactly one link");
@@ -1204,7 +1205,7 @@ mod integration_tests {
             .create_script(
                 faktura_id,
                 "total",
-                r#"(* (steel_get_column "adresar" "zlava") 2)"#,
+                r#"(decimal-mul (steel_get_column "adresar" "zlava") 2)"#,
             )
             .await
             .expect_err("a table reached twice cannot be named by its table name");
@@ -1229,7 +1230,7 @@ mod integration_tests {
             .create_script(
                 faktura_id,
                 "total",
-                "(* (steel_get_column \"odberatel\" \"zlava\") 2) ; (steel_get_column \"duch\" \"neexistuje\")",
+                "(decimal-mul (steel_get_column \"odberatel\" \"zlava\") 2) ; (steel_get_column \"duch\" \"neexistuje\")",
             )
             .await
             .expect("a name written in a comment names nothing and must not be looked up");
@@ -1279,7 +1280,7 @@ mod integration_tests {
             .create_script(
                 faktura_id,
                 "total",
-                r#"(* (steel_get_column "adresar" "zlava") 2)"#,
+                r#"(decimal-mul (steel_get_column "adresar" "zlava") 2)"#,
             )
             .await
             .expect_err("a table name never names a link, however few links there are");
@@ -1332,7 +1333,7 @@ mod integration_tests {
             .create_script(
                 faktura_id,
                 "total",
-                r#"(* (steel_get_column "sklad" "mnozstvo") 2)"#,
+                r#"(decimal-mul (steel_get_column "sklad" "mnozstvo") 2)"#,
             )
             .await
             .expect_err("a script cannot reach a table it has no link to");
@@ -1451,14 +1452,14 @@ mod steel_decimal_integration_tests {
 
         // Script with current-table column access
         let script = r#"
-            (+
-                (* (steel_get_column "test_execution_table" "amount") (steel_get_column "test_execution_table" "quantity"))
-                (* (steel_get_column "test_execution_table" "amount") (steel_get_column "test_execution_table" "tax_rate")))
+            (decimal-add
+                (decimal-mul (steel_get_column "test_execution_table" "amount") (steel_get_column "test_execution_table" "quantity"))
+                (decimal-mul (steel_get_column "test_execution_table" "amount") (steel_get_column "test_execution_table" "tax_rate")))
         "#;
 
         println!("Script with current-table columns: {}", script);
 
-        // STEP 1: Create the script via post_table_script (this transforms it)
+        // STEP 1: Create the script via post_table_script
         let script_creation_result = helper.create_script(table_id, "result", script).await;
         assert!(
             script_creation_result.is_ok(),
@@ -1467,7 +1468,7 @@ mod steel_decimal_integration_tests {
         let script_response = script_creation_result.unwrap();
         println!("✓ Script created with ID: {}", script_response.id);
 
-        // STEP 2: Load the transformed script from the database
+        // STEP 2: Load the stored script from the database
         let script_record = sqlx::query!(
             "SELECT script FROM table_scripts WHERE id = $1",
             script_response.id
@@ -1476,12 +1477,12 @@ mod steel_decimal_integration_tests {
         .await
         .expect("Should be able to load the created script");
 
-        let transformed_script = script_record.script;
-        println!("Transformed script: {}", transformed_script);
+        let stored_script = script_record.script;
+        println!("Stored script: {}", stored_script);
 
-        // STEP 3: Execute the transformed script
+        // STEP 3: Execute the stored script
         let result = execute_script(
-            transformed_script, // ✅ Now using the transformed script
+            stored_script,
             script_context(
                 "test_execution_table",
                 row_data_by_real_names(&helper, "test_execution_table", row_data).await,
@@ -1563,11 +1564,11 @@ mod steel_decimal_integration_tests {
         row_data.insert("multiplier".to_string(), "2.718281828459045".to_string());
 
         // Script with current-table column access
-        let script = r#"(* (steel_get_column "precision_test_table" "precise_value") (steel_get_column "precision_test_table" "multiplier"))"#;
+        let script = r#"(decimal-mul (steel_get_column "precision_test_table" "precise_value") (steel_get_column "precision_test_table" "multiplier"))"#;
 
         println!("Precision script with current-table columns: {}", script);
 
-        // STEP 1: Create the script via post_table_script (this transforms it)
+        // STEP 1: Create the script via post_table_script
         let script_creation_result = helper.create_script(table_id, "result", script).await;
         assert!(
             script_creation_result.is_ok(),
@@ -1576,7 +1577,7 @@ mod steel_decimal_integration_tests {
         let script_response = script_creation_result.unwrap();
         println!("✓ Precision script created with ID: {}", script_response.id);
 
-        // STEP 2: Load the transformed script from the database
+        // STEP 2: Load the stored script from the database
         let script_record = sqlx::query!(
             "SELECT script FROM table_scripts WHERE id = $1",
             script_response.id
@@ -1585,12 +1586,12 @@ mod steel_decimal_integration_tests {
         .await
         .expect("Should be able to load the created script");
 
-        let transformed_script = script_record.script;
-        println!("Transformed precision script: {}", transformed_script);
+        let stored_script = script_record.script;
+        println!("Stored precision script: {}", stored_script);
 
-        // STEP 3: Execute the transformed script
+        // STEP 3: Execute the stored script
         let result = execute_script(
-            transformed_script, // ✅ Now using the transformed script
+            stored_script,
             script_context(
                 "precision_test_table",
                 row_data_by_real_names(&helper, "precision_test_table", row_data).await,

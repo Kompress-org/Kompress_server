@@ -115,9 +115,7 @@ pub(crate) async fn store_table_script(
             &[("detail0", format!("{}", error))],
         )
     })?;
-    let parsed_script = steel_decimal::SteelDecimal::new().transform(&request.script)
-        .map_err(Status::invalid_argument)?;
-    validate_script_before_storage(&parsed_script)?;
+    validate_script_before_storage(&request.script)?;
 
     // Validate the target column and get its type (includes prohibited type check)
     let column_type = validate_target_column(
@@ -221,11 +219,7 @@ pub(crate) async fn store_table_script(
     )
     .await?;
 
-    let stored_script = if policy == ScriptWritePolicy::RestoreMissing {
-        request.script.clone()
-    } else {
-        parsed_script
-    };
+    let stored_script = request.script.clone();
     let stored_target_column = request.target_column.clone();
 
     // Dependencies are read off the stored script, so they record real names
@@ -406,7 +400,7 @@ mod tests {
     #[test]
     fn accepts_normal_math_table_script_shape() {
         let result = validate_script_is_read_only(
-            r#"(+ (steel_get_column "orders" "amount") (steel_get_column "orders" "tax"))"#,
+            r#"(decimal-add (steel_get_column "orders" "amount") (steel_get_column "orders" "tax"))"#,
         );
 
         assert!(result.is_ok());

@@ -3011,7 +3011,7 @@ mod tests {
         migrated.scripts = vec![ScriptContract {
             target_column: "6".into(),
             target_column_type: FieldType::Numeric,
-            script: "(* 2 source_book_balance)".into(),
+            script: "(decimal-mul 2 source_book_balance)".into(),
             description: Some("doubled".into()),
         }];
         let expected = blueprint(vec![migrated]);
@@ -3115,7 +3115,7 @@ mod tests {
         actual.scripts.push(ScriptContract {
             target_column: "total".into(),
             target_column_type: FieldType::Money,
-            script: "(+ 1 1)".into(),
+            script: "(decimal-add 1 1)".into(),
             description: None,
         });
         let detail = contract_difference(&expected, &actual);

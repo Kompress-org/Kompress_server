@@ -38,7 +38,7 @@ async fn discover_steel_decimal_output(
         .collect();
     let context = SteelContext::new(column_values, HashMap::new(), present_variables, None);
 
-    let script_result = execution::execute_script(steel_decimal::SteelDecimal::new().transform(script)?, context)
+    let script_result = execution::execute_script(script.to_string(), context)
         .await
         .map_err(|e| format!("Script execution failed: {}", e))?;
 
@@ -166,7 +166,7 @@ async fn test_basic_arithmetic_validation_success(pool: sqlx::PgPool) {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
         script:
-            r#"(* (steel_get_column "invoice" "price") (steel_get_column "invoice" "quantity"))"#
+            r#"(decimal-mul (steel_get_column "invoice" "price") (steel_get_column "invoice" "quantity"))"#
                 .to_string(),
         description: "Total = Price × Quantity".to_string(),
     };
@@ -219,7 +219,7 @@ async fn test_basic_arithmetic_validation_failure(pool: sqlx::PgPool) {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
         script:
-            r#"(* (steel_get_column "invoice" "price") (steel_get_column "invoice" "quantity"))"#
+            r#"(decimal-mul (steel_get_column "invoice" "price") (steel_get_column "invoice" "quantity"))"#
                 .to_string(),
         description: "Total = Price × Quantity".to_string(),
     };
@@ -287,7 +287,7 @@ async fn test_division_with_precision(pool: sqlx::PgPool) {
     let script_request = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "percentage".to_string(),
-        script: r#"(* (/ (steel_get_column "calculation" "total") (steel_get_column "calculation" "price")) 100.0)"#.to_string(),
+        script: r#"(decimal-mul (decimal-div (steel_get_column "calculation" "total") (steel_get_column "calculation" "price")) (decimal "100.0"))"#.to_string(),
         description: "Percentage = (Total / Price) × 100".to_string(),
     };
 
@@ -338,7 +338,7 @@ async fn test_complex_formula_validation(pool: sqlx::PgPool) {
     let script_request = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
-        script: r#"(+ (* (steel_get_column "order" "price") (steel_get_column "order" "quantity")) (* (* (steel_get_column "order" "price") (steel_get_column "order" "quantity")) 0.08))"#.to_string(),
+        script: r#"(decimal-add (decimal-mul (steel_get_column "order" "price") (steel_get_column "order" "quantity")) (decimal-mul (decimal-mul (steel_get_column "order" "price") (steel_get_column "order" "quantity")) (decimal "0.08")))"#.to_string(),
         description: "Total with 8% tax".to_string(),
     };
 
@@ -387,7 +387,7 @@ async fn test_steel_decimal_function_calls_directly(pool: sqlx::PgPool) {
     let script_request = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
-        script: r#"(decimal-add (decimal-mul (steel_get_column "test" "price") (steel_get_column "test" "quantity")) 5.00)"#.to_string(),
+        script: r#"(decimal-add (decimal-mul (steel_get_column "test" "price") (steel_get_column "test" "quantity")) (decimal "5.00"))"#.to_string(),
         description: "Direct steel decimal functions".to_string(),
     };
 
@@ -430,42 +430,18 @@ async fn test_steel_decimal_function_calls_directly(pool: sqlx::PgPool) {
 async fn test_scientific_notation_is_rejected(pool: sqlx::PgPool) {
     let pool = DatabaseContext::uncached(pool);
     let table_def_id = setup_test_schema(&pool, "test_scientific", "scientific").await;
-    let indexer_tx = create_indexer_channel().await;
 
     // Create script using scientific notation
     let script_request = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
-        script: r#"(+ (steel_get_column "scientific" "price") 1e2)"#.to_string(), // Add 100 (1e2) to price
+        script: r#"(decimal-add (steel_get_column "scientific" "price") 1e2)"#.to_string(), // Add 100 (1e2) to price
         description: "Scientific notation test".to_string(),
     };
 
-    post_table_script(&pool, script_request).await.unwrap();
-
-    // Script decimals use the canonical spelling only, so 1e2 is refused.
-    let mut data = HashMap::new();
-    data.insert(
-        "price".to_string(),
-        ProtoValue {
-            kind: Some(Kind::Decimal("25.50".to_string())),
-        },
-    );
-    data.insert(
-        "total".to_string(),
-        ProtoValue {
-            kind: Some(Kind::Decimal("125.5".to_string())), // Steel decimal normalizes to "125.5"
-        },
-    );
-
-    let data_request = PostTableDataRequest {
-        profile_name: "test_scientific".to_string(),
-        table_name: "scientific".to_string(),
-        data,
-    };
-
-    let error = post_table_data(&pool, data_request, &indexer_tx)
-        .await
-        .unwrap_err();
+    // 1e2 is a float, so the script itself is refused: a script writes
+    // (decimal "100") for an exact decimal.
+    let error = post_table_script(&pool, script_request).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
 }
 
@@ -543,7 +519,7 @@ async fn test_advanced_math_functions(pool: sqlx::PgPool) {
     let sqrt_script = PostTableScriptRequest {
         table_definition_id: table_row.id,
         target_column: "square_root".to_string(),
-        script: r#"(sqrt (steel_get_column "calculations" "input"))"#.to_string(),
+        script: r#"(decimal-sqrt (steel_get_column "calculations" "input"))"#.to_string(),
         description: "Square root validation".to_string(),
     };
 
@@ -553,7 +529,7 @@ async fn test_advanced_math_functions(pool: sqlx::PgPool) {
     let power_script = PostTableScriptRequest {
         table_definition_id: table_row.id,
         target_column: "power_result".to_string(),
-        script: r#"(^ (steel_get_column "calculations" "input") 2.0)"#.to_string(),
+        script: r#"(decimal-pow (steel_get_column "calculations" "input") (decimal "2.0"))"#.to_string(),
         description: "Power function validation".to_string(),
     };
 
@@ -684,7 +660,7 @@ async fn test_financial_calculations(pool: sqlx::PgPool) {
     let compound_script = PostTableScriptRequest {
         table_definition_id: table_row.id,
         target_column: "compound_result".to_string(),
-        script: r#"(* (steel_get_column "finance" "principal") (^ (+ 1.0 (steel_get_column "finance" "rate")) (steel_get_column "finance" "time")))"#.to_string(),
+        script: r#"(decimal-mul (steel_get_column "finance" "principal") (decimal-pow (decimal-add (decimal "1.0") (steel_get_column "finance" "rate")) (steel_get_column "finance" "time")))"#.to_string(),
         description: "Compound interest calculation".to_string(),
     };
 
@@ -695,7 +671,7 @@ async fn test_financial_calculations(pool: sqlx::PgPool) {
         table_definition_id: table_row.id,
         target_column: "percentage_result".to_string(),
         script:
-            r#"(* (steel_get_column "finance" "principal") (steel_get_column "finance" "rate"))"#
+            r#"(decimal-mul (steel_get_column "finance" "principal") (steel_get_column "finance" "rate"))"#
                 .to_string(),
         description: "Percentage calculation".to_string(),
     };
@@ -757,7 +733,7 @@ async fn test_precision_handling(pool: sqlx::PgPool) {
     let script_request = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
-        script: "(/ 1.0 3.0)".to_string(), // 1/3 should be handled with proper precision
+        script: r#"(decimal-div (decimal "1.0") (decimal "3.0"))"#.to_string(), // 1/3 should be handled with proper precision
         description: "Precision test".to_string(),
     };
 
@@ -795,14 +771,14 @@ async fn test_multiple_script_validations(pool: sqlx::PgPool) {
     let script1 = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
-        script: r#"(* (steel_get_column "multi_validation" "price") (steel_get_column "multi_validation" "quantity"))"#.to_string(),
+        script: r#"(decimal-mul (steel_get_column "multi_validation" "price") (steel_get_column "multi_validation" "quantity"))"#.to_string(),
         description: "Basic multiplication".to_string(),
     };
 
     let script2 = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "percentage".to_string(),
-        script: r#"(/ (steel_get_column "multi_validation" "total") (steel_get_column "multi_validation" "price"))"#.to_string(),
+        script: r#"(decimal-div (steel_get_column "multi_validation" "total") (steel_get_column "multi_validation" "price"))"#.to_string(),
         description: "Percentage calculation".to_string(),
     };
 
@@ -858,7 +834,7 @@ async fn test_steel_script_error_handling(pool: sqlx::PgPool) {
     let script_request = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
-        script: r#"(/ (steel_get_column "error_test" "price") 0.0)"#.to_string(), // Division by zero
+        script: r#"(decimal-div (steel_get_column "error_test" "price") (decimal "0.0"))"#.to_string(), // Division by zero
         description: "Error test".to_string(),
     };
 
@@ -902,7 +878,7 @@ async fn test_decimal_overflow_protection(pool: sqlx::PgPool) {
     let script_request = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
-        script: r#"(^ (steel_get_column "overflow_test" "price") 100.0)"#.to_string(), // Large power operation
+        script: r#"(decimal-pow (steel_get_column "overflow_test" "price") (decimal "100.0"))"#.to_string(), // Large power operation
         description: "Overflow test".to_string(),
     };
 

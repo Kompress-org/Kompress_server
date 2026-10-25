@@ -142,7 +142,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
         PostTableScriptRequest {
             table_definition_id: table_id(&pool, profile, "invoice_line").await,
             target_column: "total".to_string(),
-            script: r#"(* (steel_get_column "item" "price") (steel_get_column "invoice_line" "quantity"))"#.to_string(),
+            script: r#"(decimal-mul (steel_get_column "item" "price") (steel_get_column "invoice_line" "quantity"))"#.to_string(),
             description: "Price multiplied by quantity".to_string(),
         },
     )

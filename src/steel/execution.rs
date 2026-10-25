@@ -93,7 +93,7 @@ fn run_script(
             let precision = Precision::of(vm).map_err(ExecutionError::RuntimeError)?;
             let results = results
                 .into_iter()
-                .map(|result| precision.apply(result))
+                .map(|result| common::steel::round_result(precision, result))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(ExecutionError::RuntimeError)?;
             let ledger_effects = context
@@ -343,8 +343,7 @@ mod tests {
         let mut vm = get_fresh_engine().expect("engine should initialize");
         let result = vm
             .compile_and_run_raw_program(
-                steel_decimal::SteelDecimal::new().transform(r#"(decimal-add 1.5 2.5)"#)
-                    .unwrap(),
+                r#"(decimal-add (decimal "1.5") (decimal "2.5"))"#.to_string(),
             )
             .expect("decimal math should run with no request context");
         // The exact formatting isn't the point - the engine simply has the
@@ -384,8 +383,7 @@ mod tests {
         let mut vm = get_fresh_engine().expect("engine should initialize");
         let results = vm
             .compile_and_run_raw_program(
-                steel_decimal::SteelDecimal::new().transform(r#"(money-mul (money-add (money-new "EUR" 10) (money-new "EUR" 2.5)) 2)"#)
-                    .unwrap(),
+                r#"(money-mul (money-add (money-new "EUR" 10) (money-new "EUR" (decimal "2.5"))) 2)"#.to_string(),
             )
             .expect("money math should execute");
 
@@ -405,8 +403,7 @@ mod tests {
         let mut vm = get_fresh_engine().expect("engine should initialize");
         assert!(
             vm.compile_and_run_raw_program(
-                steel_decimal::SteelDecimal::new().transform(r#"(decimal-add (money-new "EUR" 10) 1)"#)
-                    .unwrap(),
+                r#"(decimal-add (money-new "EUR" 10) 1)"#.to_string(),
             )
             .is_err()
         );
@@ -417,8 +414,7 @@ mod tests {
         let mut vm = get_fresh_engine().expect("engine should initialize");
         let results = vm
             .compile_and_run_raw_program(
-                steel_decimal::SteelDecimal::new().transform(r#"(decimal-add (money-amount (money-new "EUR" 10) "EUR") 2.5)"#)
-                    .unwrap(),
+                r#"(decimal-add (money-amount (money-new "EUR" 10) "EUR") (decimal "2.5"))"#.to_string(),
             )
             .expect("money amount should feed decimal arithmetic");
 
@@ -627,7 +623,7 @@ mod tests {
     #[tokio::test]
     async fn quantity_subtract_records_server_effect() {
         let result = execute_script(
-            steel_decimal::SteelDecimal::new().transform(r#"(quantity-subtract "product" "stock" 5)"#).unwrap(),
+            r#"(quantity-subtract "product" "stock" 5)"#.to_string(),
             SteelContext::default(),
         )
         .await
@@ -693,7 +689,7 @@ mod regression_tests {
     use crate::steel::sandbox::safety::validate_script_is_read_only;
 
     fn run(vm: &mut Engine, src: &str) -> Result<Vec<SteelVal>, String> {
-        vm.compile_and_run_raw_program(steel_decimal::SteelDecimal::new().transform(src).unwrap())
+        vm.compile_and_run_raw_program(src.to_string())
             .map_err(|e| e.to_string())
     }
 
@@ -701,7 +697,7 @@ mod regression_tests {
     fn precision_set_by_one_run_does_not_reach_the_next_on_the_same_engine() {
         validate_script_is_read_only(r#"(set-precision 2)"#)
             .expect("precision control is allowed inside a single script");
-        let script = |source: &str| steel_decimal::SteelDecimal::new().transform(source).unwrap();
+        let script = |source: &str| source.to_string();
 
         let mut vm = get_fresh_engine().expect("engine");
         let first = run_script(
@@ -734,8 +730,7 @@ mod regression_tests {
     }
 
     fn pooled(script: &str) -> Result<Vec<String>, ExecutionError> {
-        let script = steel_decimal::SteelDecimal::new().transform(script)
-            .map_err(ExecutionError::RuntimeError)?;
+        let script = script.to_string();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("runtime");
@@ -784,9 +779,7 @@ mod regression_tests {
                 );
                 tokio::spawn(async move {
                     let value = execute_script_with_reused_engine(
-                        steel_decimal::SteelDecimal::new().transform(
-                            r#"(decimal-add (steel_get_column "test_table" "value") 1000)"#,
-                        ).unwrap(),
+                        r#"(decimal-add (steel_get_column "test_table" "value") 1000)"#.to_string(),
                         context,
                     )
                     .await
@@ -821,8 +814,8 @@ mod regression_tests {
     fn money_script_rounding_is_selected_at_the_target_boundary() {
         use common::proto::komp_ac::table_definition::MoneyRounding;
         let mut vm = get_fresh_engine().unwrap();
-        let script = r#"(money-div (money-new "EUR" 0.03) 2.0000000000000000000000000001)"#;
-        let results = vm.compile_and_run_raw_program(steel_decimal::SteelDecimal::new().transform(script).unwrap()).unwrap();
+        let script = r#"(money-div (money-new "EUR" (decimal "0.03")) (decimal "2.0000000000000000000000000001"))"#;
+        let results = vm.compile_and_run_raw_program(script.to_string()).unwrap();
         assert_eq!(
             texts(process_results(
                 results,
@@ -833,7 +826,7 @@ mod regression_tests {
             .unwrap().values),
             vec!["0.015".to_string()]
         );
-        let results = vm.compile_and_run_raw_program(steel_decimal::SteelDecimal::new().transform(script).unwrap()).unwrap();
+        let results = vm.compile_and_run_raw_program(script.to_string()).unwrap();
         let rounded = process_results(
             results,
             Some("EUR"),
@@ -847,8 +840,7 @@ mod regression_tests {
         );
         let results = vm
             .compile_and_run_raw_program(
-                steel_decimal::SteelDecimal::new().transform(r#"(money-mul (money-div (money-new "EUR" 10) 3) 3)"#)
-                    .unwrap(),
+                r#"(money-mul (money-div (money-new "EUR" 10) 3) 3)"#.to_string(),
             )
             .unwrap();
         let exact = process_results(

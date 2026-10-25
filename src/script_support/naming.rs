@@ -482,7 +482,7 @@ mod tests {
         for written in [
             r#"(steel_get_column "dodavatel" "meno")"#,
             r#"(steel_get_column "faktura" "total")"#,
-            r#"(* (steel_get_column "odberatel" "zlava") (steel_get_column "faktura" "total"))"#,
+            r#"(decimal-mul (steel_get_column "odberatel" "zlava") (steel_get_column "faktura" "total"))"#,
             r#"(steel_related_aggregate "sum" "adresar" "zlava" "adresar")"#,
             r#"(quantity-add "odberatel" "zlava" 1)"#,
         ] {
@@ -620,13 +620,13 @@ mod tests {
     /// not a plain list, and a walk that only knew about lists would miss this.
     #[test]
     fn a_call_nested_in_a_branch_is_still_rewritten() {
-        let script = r#"(if (> (steel_get_column "faktura" "total") 0) (steel_get_column "dodavatel" "meno") "")"#;
+        let script = r#"(if (decimal-gt (steel_get_column "faktura" "total") 0) (steel_get_column "dodavatel" "meno") "")"#;
 
         let stored = naming().to_stored(script).expect("both calls resolve");
 
         assert_eq!(
             stored,
-            r#"(if (> (steel_get_column "faktura" "3") 0) (steel_get_column "2" "1") "")"#
+            r#"(if (decimal-gt (steel_get_column "faktura" "3") 0) (steel_get_column "2" "1") "")"#
         );
     }
 }

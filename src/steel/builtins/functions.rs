@@ -216,7 +216,6 @@ impl ScriptLedgerEffects {
 }
 
 pub use common::steel::ScriptValue;
-use steel_decimal::ScriptDecimal;
 
 impl SteelContext {
     pub fn new(
@@ -257,9 +256,9 @@ impl SteelContext {
         let amount = if let Ok(money) = ScriptMoney::from_steelval(value) {
             ScriptLedgerAmount::Money(*money.inner())
         } else {
-            let decimal = ScriptDecimal::from_steelval(value)
+            let quantity = common::steel::money::script_number(value)
                 .map_err(|_| "Quantity ledger amount must be decimal or money".to_string())?;
-            ScriptLedgerAmount::Quantity(decimal.get())
+            ScriptLedgerAmount::Quantity(quantity)
         };
         if !amount.is_positive() {
             return Err("Quantity ledger amount must be greater than zero".to_string());
@@ -388,6 +387,7 @@ impl SteelContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use steel_decimal::ScriptDecimal;
 
     #[test]
     fn money_quantity_effect_keeps_its_money_value() {
@@ -421,7 +421,7 @@ mod tests {
         assert!(context.ledger_effects().unwrap().quantity.is_empty());
     }
     #[test]
-    fn quantity_effects_require_typed_decimal_values() {
+    fn quantity_effects_take_decimals_and_whole_numbers() {
         let context = SteelContext::default();
         let value = ScriptDecimal::new(Decimal::new(125, 2)).into_steelval().unwrap();
         context.record_quantity_effect(
@@ -429,11 +429,15 @@ mod tests {
         ).unwrap();
         assert_eq!(context.ledger_effects().unwrap().quantity[0].amount,
             ScriptLedgerAmount::Quantity(Decimal::new(125, 2)));
-        for value in [SteelVal::StringV("2".into()), SteelVal::IntV(2)] {
-            assert!(context.record_quantity_effect(
-                QuantityLedgerOperation::Add, "products".to_string(), "stock".to_string(), &value,
-            ).is_err());
-        }
+        // A whole number such as `5` is a Steel integer; decimal text is no number.
+        context.record_quantity_effect(
+            QuantityLedgerOperation::Add, "products".to_string(), "stock".to_string(), &SteelVal::IntV(2),
+        ).unwrap();
+        assert_eq!(context.ledger_effects().unwrap().quantity[1].amount,
+            ScriptLedgerAmount::Quantity(Decimal::from(2)));
+        assert!(context.record_quantity_effect(
+            QuantityLedgerOperation::Add, "products".to_string(), "stock".to_string(), &SteelVal::StringV("2".into()),
+        ).is_err());
     }
 
 }

@@ -112,7 +112,7 @@ fn fill(template: &Template, inputs: &[(&str, &str)]) -> Result<Filled, tonic::S
 
 #[test]
 fn scripts_read_inputs_and_reject_other_data_access() {
-    let script = AmountScript::parse("(money-mul $base 0.2)").unwrap();
+    let script = AmountScript::parse(r#"(money-mul $base (decimal "0.2"))"#).unwrap();
     assert_eq!(
         script.inputs().map(InputKey::as_str).collect::<Vec<_>>(),
         ["base"]
@@ -129,6 +129,7 @@ fn scripts_read_inputs_and_reject_other_data_access() {
         );
     }
     assert!(AmountScript::parse("(money-mul $Base 2)").is_err());
+    assert!(AmountScript::parse("(money-mul $base 0.2)").is_err(), "a float literal is refused");
 }
 
 #[tokio::test]

@@ -96,28 +96,28 @@ async fn get_test_schema_id(pool: &DatabaseContext) -> i64 {
         .expect("Failed to get isolated test profile ID")
 }
 
-/// Test fixture providing all mathematical operations that should work with steel_decimal
+/// Test fixture providing the decimal functions scripts calculate with
 #[fixture]
 #[once]
 pub fn steel_decimal_operations() -> Vec<(&'static str, &'static str, &'static str)> {
     vec![
         // Basic arithmetic
-        ("+", "addition", "binary"),
-        ("-", "subtraction", "binary"),
-        ("*", "multiplication", "binary"),
-        ("/", "division", "binary"),
+        ("decimal-add", "addition", "binary"),
+        ("decimal-sub", "subtraction", "binary"),
+        ("decimal-mul", "multiplication", "binary"),
+        ("decimal-div", "division", "binary"),
         // Advanced math
-        ("sqrt", "square_root", "unary"),
-        ("abs", "absolute_value", "unary"),
-        ("min", "minimum", "binary"),
-        ("max", "maximum", "binary"),
-        ("pow", "power", "binary"),
+        ("decimal-sqrt", "square_root", "unary"),
+        ("decimal-abs", "absolute_value", "unary"),
+        ("decimal-min", "minimum", "binary"),
+        ("decimal-max", "maximum", "binary"),
+        ("decimal-pow", "power", "binary"),
         // Comparison operations
-        (">", "greater_than", "binary"),
-        ("<", "less_than", "binary"),
-        ("=", "equals", "binary"),
-        (">=", "greater_equal", "binary"),
-        ("<=", "less_equal", "binary"),
+        ("decimal-gt", "greater_than", "binary"),
+        ("decimal-lt", "less_than", "binary"),
+        ("decimal-eq", "equals", "binary"),
+        ("decimal-gte", "greater_equal", "binary"),
+        ("decimal-lte", "less_equal", "binary"),
     ]
 }
 
@@ -139,10 +139,10 @@ pub fn precision_scenarios() -> Vec<(&'static str, &'static str, &'static str)> 
 }
 
 #[rstest]
-#[case::basic_addition("+", "10", "20")]
-#[case::decimal_multiplication("*", "100.50", "2.5")]
-#[case::high_precision_division("/", "123.456789012345", "3")]
-#[case::scientific_notation("+", "1.5e-10", "2.3e-8")]
+#[case::basic_addition("decimal-add", "10", "20")]
+#[case::decimal_multiplication("decimal-mul", "100.50", "2.5")]
+#[case::high_precision_division("decimal-div", "123.456789012345", "3")]
+#[case::small_decimals("decimal-add", "0.00000000015", "0.000000023")]
 #[tokio::test]
 #[parallel(db)]
 async fn test_steel_decimal_literal_operations(
@@ -165,7 +165,7 @@ async fn test_steel_decimal_literal_operations(
     }];
     let table_id = create_test_table(&pool, schema_id, "literal_test", columns).await;
 
-    let script = format!(r#"({} {} {})"#, operation, value1, value2);
+    let script = format!(r#"({} (decimal "{}") (decimal "{}"))"#, operation, value1, value2);
 
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
@@ -177,19 +177,20 @@ async fn test_steel_decimal_literal_operations(
     let result = post_table_script(&pool, request).await;
     assert!(
         result.is_ok(),
-        "Steel decimal {} with literals should succeed",
-        operation
+        "Steel decimal {} with literals should succeed: {:?}",
+        operation,
+        result.err()
     );
 }
 
 #[rstest]
-#[case::integer_basic("INTEGER", "+")]
-#[case::integer_multiplication("INTEGER", "*")]
-#[case::integer_sqrt("INTEGER", "sqrt")]
-#[case::numeric_basic("NUMERIC(10, 2)", "+")]
-#[case::numeric_division("NUMERIC(15, 6)", "/")]
-#[case::numeric_power("NUMERIC(8, 4)", "pow")]
-#[case::high_precision("NUMERIC(28, 15)", "*")]
+#[case::integer_basic("INTEGER", "decimal-add")]
+#[case::integer_multiplication("INTEGER", "decimal-mul")]
+#[case::integer_sqrt("INTEGER", "decimal-sqrt")]
+#[case::numeric_basic("NUMERIC(10, 2)", "decimal-add")]
+#[case::numeric_division("NUMERIC(15, 6)", "decimal-div")]
+#[case::numeric_power("NUMERIC(8, 4)", "decimal-pow")]
+#[case::high_precision("NUMERIC(28, 15)", "decimal-mul")]
 #[tokio::test]
 #[parallel(db)]
 async fn test_steel_decimal_column_operations(#[case] column_type: &str, #[case] operation: &str) {
@@ -221,7 +222,7 @@ async fn test_steel_decimal_column_operations(#[case] column_type: &str, #[case]
     let table_id = create_test_table(&pool, schema_id, "column_test", columns).await;
 
     let script = match operation {
-        "sqrt" | "abs" => {
+        "decimal-sqrt" | "decimal-abs" => {
             format!(
                 r#"({} (steel_get_column "column_test" "test_value"))"#,
                 operation
@@ -318,13 +319,13 @@ async fn test_complex_financial_calculation(
 
     // Complex compound interest formula: P * (1 + r/n)^(n*t)
     let compound_script = r#"
-        (*
+        (decimal-mul
             (steel_get_column "financial_calc" "principal")
-            (pow
-                (+ 1
-                   (/ (steel_get_column "financial_calc" "annual_rate")
+            (decimal-pow
+                (decimal-add 1
+                   (decimal-div (steel_get_column "financial_calc" "annual_rate")
                       (steel_get_column "financial_calc" "compounding_periods")))
-                (* (steel_get_column "financial_calc" "years")
+                (decimal-mul (steel_get_column "financial_calc" "years")
                    (steel_get_column "financial_calc" "compounding_periods"))))
     "#;
 
@@ -395,10 +396,10 @@ async fn test_scientific_precision_calculations() {
 
     // Complex scientific calculation with high precision
     let scientific_script = r#"
-        (+
-            (sqrt (pow (steel_get_column "scientific_data" "measurement_a") 2))
-            (* (steel_get_column "scientific_data" "coefficient")
-               (abs (- (steel_get_column "scientific_data" "measurement_b")
+        (decimal-add
+            (decimal-sqrt (decimal-pow (steel_get_column "scientific_data" "measurement_a") 2))
+            (decimal-mul (steel_get_column "scientific_data" "coefficient")
+               (decimal-abs (decimal-sub (steel_get_column "scientific_data" "measurement_b")
                        (steel_get_column "scientific_data" "measurement_a")))))
     "#;
 
@@ -452,7 +453,7 @@ async fn test_precision_boundary_conditions(#[case] numeric_type: &str, #[case] 
 
     let table_id = create_test_table(&pool, schema_id, "boundary_test", columns).await;
 
-    let script = r#"(+ (steel_get_column "boundary_test" "boundary_value") 0.00001)"#;
+    let script = r#"(decimal-add (steel_get_column "boundary_test" "boundary_value") (decimal "0.00001"))"#;
 
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
@@ -522,10 +523,10 @@ async fn test_mixed_integer_and_numeric_operations() {
 
     // Calculate total with tax: (quantity * price) * (1 + tax_rate)
     let mixed_script = r#"
-        (*
-            (* (steel_get_column "mixed_types_calc" "integer_quantity")
+        (decimal-mul
+            (decimal-mul (steel_get_column "mixed_types_calc" "integer_quantity")
                (steel_get_column "mixed_types_calc" "numeric_price"))
-            (+ 1 (steel_get_column "mixed_types_calc" "numeric_tax_rate")))
+            (decimal-add 1 (steel_get_column "mixed_types_calc" "numeric_tax_rate")))
     "#;
 
     let request = PostTableScriptRequest {
@@ -543,9 +544,9 @@ async fn test_mixed_integer_and_numeric_operations() {
 }
 
 #[rstest]
-#[case::zero_division("/", "0", "Division by zero should be handled")]
-#[case::negative_sqrt("sqrt", "-1", "Square root of negative should be handled")]
-#[case::large_power("pow", "999999999", "Very large power should be handled")]
+#[case::zero_division("decimal-div", "0", "Division by zero should be handled")]
+#[case::negative_sqrt("decimal-sqrt", "-1", "Square root of negative should be handled")]
+#[case::large_power("decimal-pow", "999999999", "Very large power should be handled")]
 #[tokio::test]
 #[parallel(db)]
 async fn test_mathematical_edge_cases(
@@ -582,14 +583,14 @@ async fn test_mathematical_edge_cases(
     let table_id = create_test_table(&pool, schema_id, "edge_case_test", columns).await;
 
     let script = match operation {
-        "sqrt" => {
-            format!(r#"(sqrt {})"#, problematic_value)
+        "decimal-sqrt" => {
+            format!(r#"(decimal-sqrt {})"#, problematic_value)
         }
-        "/" => {
-            format!(r#"(/ 10 {})"#, problematic_value)
+        "decimal-div" => {
+            format!(r#"(decimal-div 10 {})"#, problematic_value)
         }
-        "pow" => {
-            format!(r#"(pow 2 {})"#, problematic_value)
+        "decimal-pow" => {
+            format!(r#"(decimal-pow 2 {})"#, problematic_value)
         }
         _ => {
             format!(r#"({} 10 {})"#, operation, problematic_value)
@@ -744,14 +745,14 @@ async fn test_nested_mathematical_expressions() {
 
     // Deeply nested expression: sqrt((x^2 + y^2) / z) + abs(x - y)
     let nested_script = r#"
-        (+
-            (sqrt
-                (/
-                    (+ (pow (steel_get_column "nested_calc" "x") 2)
-                       (pow (steel_get_column "nested_calc" "y") 2))
+        (decimal-add
+            (decimal-sqrt
+                (decimal-div
+                    (decimal-add (decimal-pow (steel_get_column "nested_calc" "x") 2)
+                       (decimal-pow (steel_get_column "nested_calc" "y") 2))
                     (steel_get_column "nested_calc" "z")))
-            (abs
-                (- (steel_get_column "nested_calc" "x")
+            (decimal-abs
+                (decimal-sub (steel_get_column "nested_calc" "x")
                    (steel_get_column "nested_calc" "y"))))
     "#;
 
