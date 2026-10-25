@@ -134,7 +134,7 @@ async fn a_wrong_item_receipt_moves_between_pools_in_one_correction(pool: PgPool
     .await
     .unwrap();
     assert_eq!(corrected.physical[0].quantity, "10");
-    assert_eq!(corrected.remaining.unwrap().carrying, "50");
+    assert_eq!(corrected.remaining.unwrap().carrying, "50.00");
     let retained: i64 = sqlx::query_scalar("SELECT count(*) FROM inventory_events WHERE id = $1")
         .bind(event.0)
         .fetch_one(&pool)

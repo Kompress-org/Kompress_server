@@ -193,14 +193,14 @@ async fn public_stock_flow_creates_previews_posts_and_explains_corrected_and_rec
         },
     )
     .await;
-    assert_eq!(original.pools[0].after.as_ref().unwrap().carrying, "20");
+    assert_eq!(original.pools[0].after.as_ref().unwrap().carrying, "20.00");
     assert_eq!(
         original.pools[0].movements[0]
             .after
             .as_ref()
             .unwrap()
             .carrying,
-        "30"
+        "30.00"
     );
     let receipt = &original.pools[0].events[0].event_id;
     let corrected = accept(
@@ -232,7 +232,7 @@ async fn public_stock_flow_creates_previews_posts_and_explains_corrected_and_rec
         },
     )
     .await;
-    assert_eq!(corrected.pools[0].after.as_ref().unwrap().carrying, "24");
+    assert_eq!(corrected.pools[0].after.as_ref().unwrap().carrying, "24.00");
     let query = wire::PositionRequest {
         profile_name: actor.profile_name.into(),
         pool_id: stock.id.clone(),
@@ -240,7 +240,7 @@ async fn public_stock_flow_creates_previews_posts_and_explains_corrected_and_rec
         cutoff: None,
     };
     let current = api::position(&pool, &actor, query.clone()).await.unwrap();
-    assert_eq!(current.remaining.as_ref().unwrap().carrying, "24");
+    assert_eq!(current.remaining.as_ref().unwrap().carrying, "24.00");
     assert_eq!(current.physical[0].quantity, "4");
     assert_eq!(
         current.movements[1].allocations[0]
@@ -248,7 +248,7 @@ async fn public_stock_flow_creates_previews_posts_and_explains_corrected_and_rec
             .as_ref()
             .unwrap()
             .carrying,
-        "36"
+        "36.00"
     );
     let recorded = api::position(
         &pool,
@@ -260,7 +260,7 @@ async fn public_stock_flow_creates_previews_posts_and_explains_corrected_and_rec
     )
     .await
     .unwrap();
-    assert_eq!(recorded.remaining.as_ref().unwrap().carrying, "20");
+    assert_eq!(recorded.remaining.as_ref().unwrap().carrying, "20.00");
     let workspace = api::workspace(&pool, &actor).await.unwrap();
     assert_eq!(workspace.pools.len(), 1);
     assert_eq!(workspace.operations.len(), 2);

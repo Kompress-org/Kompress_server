@@ -64,6 +64,10 @@ async fn check_catalog(pool: &PgPool, module_id: &str, profile: &str) -> Vec<(i6
     tables
 }
 
+/// Modules that refuse to activate until the profile has an accounting
+/// currency; every other module must activate without one.
+const NEEDS_ACCOUNTING_CURRENCY: [&str; 1] = ["single_entry_accounting"];
+
 async fn check_module(pool: PgPool, module_id: &str) {
     crate::db::migrate(&pool)
         .await
@@ -97,7 +101,11 @@ async fn check_module(pool: PgPool, module_id: &str) {
             &db,
             SetModuleConfigurationRequest {
                 data_access_updates: Vec::new(),
-                accounting_currency: String::new(),
+                accounting_currency: if NEEDS_ACCOUNTING_CURRENCY.contains(&module_id) {
+                    "EUR".into()
+                } else {
+                    String::new()
+                },
                 scope: Some(ModuleScope {
                     target: Some(module_scope::Target::ProfileName(profile.to_string())),
                 }),
@@ -167,7 +175,10 @@ module_storage_contract_tests!(
     bank_reconciliation,
     inventory_valuation,
     sales,
-    posting_templates
+    posting_templates,
+    xml,
+    einvoicing,
+    legal_archive
 );
 #[cfg(feature = "custom_eshop")]
 module_storage_contract_tests!(
@@ -184,7 +195,10 @@ module_storage_contract_tests!(
     bank_reconciliation,
     inventory_valuation,
     sales,
-    posting_templates
+    posting_templates,
+    xml,
+    einvoicing,
+    legal_archive
 );
 
 #[sqlx::test(migrations = false)]

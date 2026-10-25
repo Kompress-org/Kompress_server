@@ -637,6 +637,10 @@ async fn accounting_activation_registers_empty_profile_scoped_catalogs(pool: sql
         assert_eq!(
             tables,
             [
+                "accounting_carry_forward_allocations",
+                "accounting_carry_forward_conditions",
+                "accounting_carry_forward_lines",
+                "accounting_carry_forward_transfers",
                 "accounting_cash_rounding_accounts",
                 "accounting_cash_rounding_rules",
                 "accounting_closing_accounts",
@@ -1280,6 +1284,27 @@ async fn existing_profile_currency_is_initialized_through_module_settings(pool: 
             code
         );
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn single_entry_accounting_requires_the_profile_currency(pool: sqlx::PgPool) {
+    setup(&pool).await;
+    let db = DatabaseContext::uncached(pool.clone());
+    let error = set_configuration(&db, request("first", &["single_entry_accounting"]))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert!(for_profile(&pool, "first").await.unwrap().ids().is_empty());
+    let registered: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM table_storage_bindings binding
+         JOIN table_definitions definition ON definition.id = binding.table_definition_id
+         JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE profile.name = 'first' AND binding.owner_module = 'single_entry_accounting'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(registered, 0);
 }
 
 #[sqlx::test(migrations = false)]

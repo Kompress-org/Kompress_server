@@ -2922,7 +2922,7 @@ mod tests {
         assert!(
             error
                 .message()
-                .contains("supported versions are 1 through 3")
+                .contains(&format!("supported versions are 1 through {VERSION}"))
         );
     }
 

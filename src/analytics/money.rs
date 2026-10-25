@@ -478,7 +478,7 @@ mod tests {
         assert_eq!(
             currencies(
                 &context,
-                "SELECT -amount, CAST(amount AS DECIMAL(20, 4)), CAST(-amount AS DECIMAL(10, 0)) FROM eur"
+                "SELECT -amount AS negated, CAST(amount AS DECIMAL(20, 4)), CAST(-amount AS DECIMAL(10, 0)) FROM eur"
             )
             .await,
             [eur(), eur(), eur()]
@@ -486,7 +486,7 @@ mod tests {
         assert_eq!(
             currencies(
                 &context,
-                "SELECT CAST(amount AS BIGINT), CAST(amount AS DOUBLE), CAST(amount AS VARCHAR) FROM eur"
+                "SELECT CAST(amount AS BIGINT) AS whole, CAST(amount AS DOUBLE) AS float, CAST(amount AS VARCHAR) AS text FROM eur"
             )
             .await,
             [None, None, None]

@@ -154,6 +154,7 @@ fn owned_blueprints_preserve_module_dispatch_after_registry_is_dropped() {
             &["sales_bindings"][..],
             &["pricing"][..],
             &["accounting_currency"][..],
+            &["single_entry_accounting"][..],
             &[
                 "enabled_rate_sources",
                 "foreign_currency_sources",
@@ -161,6 +162,8 @@ fn owned_blueprints_preserve_module_dispatch_after_registry_is_dropped() {
             ][..],
             &["documents_typst"][..],
             &["documents_text"][..],
+            &["xml_mappings"][..],
+            &["einvoicing"][..],
         ]
     );
 }

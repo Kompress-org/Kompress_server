@@ -263,7 +263,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
                 common::proto::komp_ac::table_script::PostTableScriptRequest {
                     table_definition_id: *document,
                     target_column: "Total".into(),
-                    script: format!("(money-new \"EUR\" \"{amount}\")"),
+                    script: format!("(money-new \"EUR\" (decimal \"{amount}\"))"),
                     description: String::new(),
                 },
             )

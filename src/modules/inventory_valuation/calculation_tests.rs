@@ -132,7 +132,7 @@ async fn staged_calculation_is_durable_idempotent_and_does_not_publish_stock(poo
     assert_eq!(retry.impact["accounting_effects"][0]["kind"], "receipt");
     assert_eq!(
         retry.impact["accounting_effects"][0]["carrying_delta"]["amount"],
-        "50"
+        "50.00"
     );
     assert_eq!(
         retry.snapshot.saved_projection(),
@@ -447,7 +447,7 @@ async fn historical_reads_select_original_or_latest_without_overwriting_prior_re
     .await
     .unwrap();
     assert_eq!(latest.previous_id, Some(original.id));
-    assert_eq!(latest.impact["remaining_carrying_delta"]["amount"], "10");
+    assert_eq!(latest.impact["remaining_carrying_delta"]["amount"], "10.00");
     assert_eq!(latest.impact["physical"], json!([]));
     tx.commit().await.unwrap();
     activate_fixture(&pool, &latest).await;

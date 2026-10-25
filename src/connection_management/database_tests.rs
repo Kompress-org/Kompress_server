@@ -243,7 +243,10 @@ async fn refresh_slides_unused_expiry_without_resetting_user_idle_time() {
     assert!(issued.persistent);
     assert_eq!(issued.idle_timeout_seconds, Some(1800));
     let id = Uuid::parse_str(&issued.session_id).unwrap();
+    // PostgreSQL keeps timestamps to the microsecond.
     let activity = sessions::now()
+        .round(jiff::Unit::Microsecond)
+        .unwrap()
         .checked_sub(jiff::SignedDuration::from_secs(60))
         .unwrap();
     let previous_expiry = at(&issued.session_expires_at)

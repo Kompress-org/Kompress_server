@@ -101,11 +101,11 @@ fn retained_backdating_results_keep_both_allocations_and_costs() {
     );
     assert_eq!(
         corrected.saved_projection()["value_effects"][1]["carrying"]["amount"],
-        "-25"
+        "-25.00"
     );
     assert_ne!(original.input_fingerprint(), corrected.input_fingerprint());
     let impact = impact_projection(&super::impact::compare(&before, &after).unwrap());
-    assert_eq!(impact["movements"][0]["carrying_delta"]["amount"], "-10");
+    assert_eq!(impact["movements"][0]["carrying_delta"]["amount"], "-10.00");
     assert_eq!(
         original.saved_projection()["outgoing"][0]["allocations"][0]["receipt"],
         1
@@ -271,7 +271,7 @@ fn remaining_and_consumed_adjustment_components_survive_storage() {
     assert_eq!(projection(&result), projection(&restored));
     assert_eq!(
         snapshot.saved_projection()["outgoing"][0]["allocations"][0]["adjustments"][0]["delta"]["amount"],
-        "-10"
+        "-10.00"
     );
     assert_eq!(*restored.acquisition.amount(), dec!(49));
     assert_eq!(*restored.carrying.amount(), dec!(35));
