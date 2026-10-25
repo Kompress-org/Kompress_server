@@ -1242,6 +1242,7 @@ server-690affce408e = A pénzcélnak money-* függvénnyel vagy pénzoszloppal l
 server-58b70d15fc48 = Pénzösszegeremény csak pénz típusú céloszlopban tárolható
 server-script-number-target = Szám típusú céloszlop csak számot kaphat, szöveget vagy igen/nem értéket nem
 server-script-boolean-target = Igen/nem típusú céloszlop csak igen/nem értéket kaphat
+server-script-no-value = A csak beállítást módosító szkript, például a set-precision, nem ad tárolható értéket
 server-97f62201ac22 = A tábla megváltozott az importleíró előkészítése közben; kérje le újra
 server-c2ea18da1cfa = Legalább egy táblanevet meg kell adni
 server-774f49d5d32c = A mezőellenőrzés frissítési maszkja nem módosíthatja a data_key értékét

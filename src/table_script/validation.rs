@@ -718,6 +718,8 @@ enum ScriptValueType {
     Decimal,
     Boolean,
     Other,
+    /// What only changes a setting and gives no value, like `set-precision`
+    Nothing,
     Unknown,
 }
 
@@ -925,7 +927,7 @@ fn infer_call_type(
         "decimal?" | "money?" => Ok(ScriptValueType::Boolean),
         // The precision setting: setting or clearing it gives no value, and
         // reading it gives its places, or #f when it is not set.
-        "set-precision" | "clear-precision" => Ok(ScriptValueType::Other),
+        "set-precision" | "clear-precision" => Ok(ScriptValueType::Nothing),
         "get-precision" => Ok(ScriptValueType::Unknown),
         "money-new" => {
             if list.args.len() != 3 {
@@ -985,7 +987,7 @@ fn infer_call_type(
                     &[("v0", format!("{}", function))],
                 ));
             }
-            if let Some(position) = argument_types.iter().position(|value| matches!(value, ScriptValueType::Other | ScriptValueType::Boolean)) {
+            if let Some(position) = argument_types.iter().position(|value| matches!(value, ScriptValueType::Other | ScriptValueType::Nothing | ScriptValueType::Boolean)) {
                 return Err(format!("{function} requires decimal arguments; argument {} is not a decimal", position + 1));
             }
             if DECIMAL_COMPARISONS.contains(&function) {
@@ -1186,6 +1188,12 @@ fn check_result_type(
     target_currency: Option<&str>,
     result_type: ScriptValueType,
 ) -> Result<(), Status> {
+    if result_type == ScriptValueType::Nothing {
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-script-no-value",
+        ));
+    }
     if target_type.is_money() {
         let expected_currency = target_currency.ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-1b89171a7198")
@@ -1463,8 +1471,15 @@ mod tests {
     #[test]
     fn only_decimal_format_of_the_precision_functions_gives_a_decimal() {
         let none = HashMap::new();
-        assert_eq!(result_type("(set-precision 2)", &none), ScriptValueType::Other);
-        assert_eq!(result_type("(clear-precision)", &none), ScriptValueType::Other);
+        assert_eq!(result_type("(set-precision 2)", &none), ScriptValueType::Nothing);
+        assert_eq!(result_type("(clear-precision)", &none), ScriptValueType::Nothing);
+        for target in [FieldType::Text, FieldType::Numeric, FieldType::Boolean] {
+            assert!(check_result_type(&target, None, result_type("(set-precision 2)", &none)).is_err());
+        }
+        assert_eq!(
+            result_type("(begin (set-precision 2) (decimal-div 10 3))", &none),
+            ScriptValueType::Unknown
+        );
         assert_eq!(result_type("(get-precision)", &none), ScriptValueType::Unknown);
         assert!(check_result_type(&FieldType::Boolean, None, result_type("(get-precision)", &none)).is_ok());
         assert_eq!(

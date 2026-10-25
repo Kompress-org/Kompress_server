@@ -1242,6 +1242,7 @@ server-690affce408e = Peněžní cíl musí vrátit hodnotu vytvořenou funkcí 
 server-58b70d15fc48 = Peněžní výsledek lze uložit pouze do peněžního cílového sloupce
 server-script-number-target = Číselný cílový sloupec musí dostat číslo, ne text ani hodnotu ano/ne
 server-script-boolean-target = Cílový sloupec ano/ne musí dostat hodnotu ano/ne
+server-script-no-value = Skript, který jen mění nastavení, například set-precision, nedává hodnotu k uložení
 server-97f62201ac22 = Tabulka se během přípravy popisu importu změnila; vyžádejte jej znovu
 server-c2ea18da1cfa = Musí být zadán alespoň jeden název tabulky
 server-774f49d5d32c = Maska aktualizace validace pole nemůže změnit data_key

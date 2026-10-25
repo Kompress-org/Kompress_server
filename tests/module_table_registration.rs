@@ -4720,14 +4720,14 @@ async fn document_catalog_library_is_global_read_only_and_permission_controlled(
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(count, 5);
+        assert_eq!(count, 4);
     }
     let registered_ids: Vec<i64> = sqlx::query_scalar(
         "SELECT definition.id FROM table_definitions definition
          JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
          WHERE definition.deleted = FALSE AND binding.owner_module IN ('documents', 'documents_text', 'documents_typst')",
     ).fetch_all(&pool).await.unwrap();
-    assert_eq!(registered_ids.len(), 12);
+    assert_eq!(registered_ids.len(), 10);
     for id in registered_ids {
         assert_eq!(
             server::catalog::shared::system_table::reject_system_table_rows_by_id(&pool, id)

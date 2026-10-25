@@ -1242,6 +1242,7 @@ server-690affce408e = Money target must return a value created by a money-* func
 server-58b70d15fc48 = A money result can only be stored in a money target column
 server-script-number-target = A number target column must receive a number, not text or a yes/no value
 server-script-boolean-target = A yes/no target column must receive a yes/no value
+server-script-no-value = A script that only changes a setting, like set-precision, gives no value to store
 server-97f62201ac22 = Table changed while its import descriptor was being prepared; request it again
 server-c2ea18da1cfa = At least one table name must be provided
 server-774f49d5d32c = Field validation update mask cannot change data_key
