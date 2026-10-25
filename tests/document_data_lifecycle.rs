@@ -1,6 +1,7 @@
 #[path = "common/mod.rs"]
 mod test_support;
 
+use common::proto::komp_ac::common::{CellValue, LinkValue, cell_value::Kind};
 use common::proto::komp_ac::table_definition::{
     ApplyInvoiceTemplateTableRequest, ColumnDefinition, GeneratedColumnAlias,
     InvoiceTemplateFieldBinding, InvoiceTemplateTableDefinition, PostTableDefinitionRequest,
@@ -1909,7 +1910,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
         &pool,
         "global",
         &shared_table,
-        &[("Company Name", "Shared customer")],
+        &[("Company Name", Kind::Text("Shared customer".into()))],
     )
     .await;
     let template_name = format!("doc_template_{}", uuid::Uuid::new_v4().simple());
@@ -1986,8 +1987,8 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
             &profile,
             "invoices",
             &[
-                ("Invoice No", "D-001"),
-                ("Buyer", &shared.record_id.to_string()),
+                ("Invoice No", Kind::Text("D-001".into())),
+                ("Buyer", Kind::Link(LinkValue { id: shared.record_id, version: None })),
             ],
         )
         .await;
@@ -2035,7 +2036,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
             &pool,
             &profile,
             "archive_references",
-            &[("Final document", &run_id.to_string())],
+            &[("Final document", Kind::Link(LinkValue { id: run_id, version: None }))],
         )
         .await;
         let reference = server::tables_data::get_table_data(
@@ -2155,10 +2156,8 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
                         table_name: "archive_references".into(),
                         data: std::collections::HashMap::from([(
                             "Final document".into(),
-                            common::proto::komp_ac::common::CellValue {
-                                kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text(
-                                    run_id.to_string()
-                                )),
+                            CellValue {
+                                kind: Some(Kind::Link(LinkValue { id: run_id, version: None })),
                             }
                         )]),
                     },
@@ -2250,7 +2249,7 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
         )
         .await
         .unwrap();
-        let source = insert_source_row(&pool, profile, "invoices", &[(&alias, "123")]).await;
+        let source = insert_source_row(&pool, profile, "invoices", &[(&alias, Kind::Text("123".into()))]).await;
         drafts.push(
             generate_document(
                 &pool,
@@ -2505,7 +2504,7 @@ async fn insert_source_row(
     pool: &server::db::DatabaseContext,
     profile: &str,
     table: &str,
-    values: &[(&str, &str)],
+    values: &[(&str, Kind)],
 ) -> common::proto::komp_ac::document_data::SourceRecord {
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
     let inserted = server::tables_data::post_table_data(
@@ -2518,8 +2517,8 @@ async fn insert_source_row(
                 .map(|(name, value)| {
                     (
                         (*name).into(),
-                        common::proto::komp_ac::common::CellValue {
-                            kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text((*value).into())),
+                        CellValue {
+                            kind: Some(value.clone()),
                         },
                     )
                 })

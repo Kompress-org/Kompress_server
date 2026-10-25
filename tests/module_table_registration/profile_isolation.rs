@@ -1398,7 +1398,7 @@ async fn analytics_rows(
             row.values
                 .into_iter()
                 .map(|value| match value.kind.unwrap() {
-                    Kind::Text(value) => value,
+                    Kind::StringValue(value) => value,
                     Kind::Int64Value(value) => value.to_string(),
                     Kind::Uint64Value(value) => value.to_string(),
                     other => panic!("Unexpected analytics value: {other:?}"),

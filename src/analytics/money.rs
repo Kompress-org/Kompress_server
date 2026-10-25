@@ -15,7 +15,7 @@ use std::sync::Arc;
 use common::iso_money::require_iso_currency_code;
 use datafusion::arrow::datatypes::{DataType, Field, FieldRef};
 use datafusion::common::tree_node::TreeNodeRecursion;
-use datafusion::common::{Result, ScalarValue};
+use datafusion::common::{DataFusionError, Result, ScalarValue};
 use datafusion::execution::FunctionRegistry;
 use datafusion::logical_expr::expr::{
     AggregateFunction, AggregateFunctionParams, WindowFunctionParams,
@@ -147,6 +147,7 @@ impl AggregateUDFImpl for KeepsCurrency {
         let Some(currency) = arg_fields.first().and_then(|arg| currency_of(arg)) else {
             return Ok(field);
         };
+        let currency = require_iso_currency_code(currency).map_err(DataFusionError::Internal)?;
         let mut metadata = field.metadata().clone();
         metadata.extend(currency_label(currency));
         Ok(Arc::new(field.as_ref().clone().with_metadata(metadata)))
