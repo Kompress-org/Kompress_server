@@ -1,6 +1,7 @@
 pub mod accounting;
 pub mod bank_reconciliation;
 pub mod companies;
+pub mod company_directory;
 pub mod companies_sk_cz;
 pub mod documents_text;
 pub mod documents_typst;

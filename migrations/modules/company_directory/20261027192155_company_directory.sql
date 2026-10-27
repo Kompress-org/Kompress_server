@@ -1,0 +1,28 @@
+CREATE TABLE company_directory (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
+    source INTEGER DEFAULT 2,
+    source_id TEXT DEFAULT '',
+    name TEXT NOT NULL,
+    registration_number TEXT DEFAULT '',
+    country_code TEXT NOT NULL,
+    address TEXT DEFAULT '',
+    street TEXT DEFAULT '',
+    postal_code TEXT DEFAULT '',
+    city TEXT DEFAULT '',
+    vat_id TEXT DEFAULT '',
+    legal_form TEXT DEFAULT '',
+    status INTEGER DEFAULT 0,
+    established_on DATE,
+    terminated_on DATE,
+    headquarters_address TEXT DEFAULT '',
+    registration_authority TEXT DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    content_hash TEXT NOT NULL DEFAULT ''
+);
+
+-- Database uniqueness arbitrates concurrent SelectCompany requests; manual rows are independent.
+CREATE UNIQUE INDEX company_directory_snapshot ON company_directory (schema_id, source, source_id, content_hash)
+    WHERE source <> 2;
+
+CREATE INDEX company_directory_profile ON company_directory (schema_id);

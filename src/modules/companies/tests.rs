@@ -48,14 +48,14 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
     )
     .await
     .unwrap();
-    crate::table_definition::grpc::TableDefinitionService::new(db)
+    crate::table_definition::grpc::TableDefinitionService::new(db.clone())
         .set_module_configuration(authenticated(
             actor,
             td::SetModuleConfigurationRequest {
                 scope: Some(td::ModuleScope {
                     target: Some(td::module_scope::Target::ProfileName("company_test".into())),
                 }),
-                enabled_modules: vec!["companies".into(), "companies_sk_cz".into()],
+                enabled_modules: vec!["company_directory".into(), "companies".into(), "companies_sk_cz".into()],
                 ..Default::default()
             },
         ))
@@ -100,6 +100,24 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
         .into_inner();
     assert!(response.id > 0);
     assert!(!response.preview_changed);
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(16);
+    let rows = crate::tables_data::grpc::TablesDataService {
+        db_pool: db.clone(), indexer_tx: indexer,
+    };
+    use common::proto::komp_ac::tables_data::{self as data, tables_data_server::TablesData};
+    let revision: i64 = sqlx::query_scalar("SELECT row_revision FROM company_directory WHERE id = $1")
+        .bind(response.id).fetch_one(&pool).await.unwrap();
+    assert_eq!(rows.put_table_data(authenticated(actor, data::PutTableDataRequest {
+        profile_name: "company_test".into(), table_name: "company_directory".into(),
+        id: response.id, expected_revision: revision,
+        data: std::collections::HashMap::from([("name".into(), common::proto::komp_ac::common::CellValue {
+            kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text("Edited snapshot".into())),
+        })]),
+    })).await.unwrap_err().code(), tonic::Code::PermissionDenied);
+    assert_eq!(rows.delete_table_data(authenticated(actor, data::DeleteTableDataRequest {
+        profile_name: "company_test".into(), table_name: "company_directory".into(),
+        record_id: response.id, expected_revision: revision,
+    })).await.unwrap_err().code(), tonic::Code::PermissionDenied);
     let stored: serde_json::Value = sqlx::query_scalar(
         "SELECT payload FROM skcz_registry WHERE source = 1 AND source_id = '123'",
     )
@@ -116,6 +134,9 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
             .id,
         response.id
     );
+    let unchanged_revision: i64 = sqlx::query_scalar("SELECT row_revision FROM company_directory WHERE id = $1")
+        .bind(response.id).fetch_one(&pool).await.unwrap();
+    assert_eq!(unchanged_revision, revision);
     for (directory, source, id, country) in [
         (
             CompanyDirectory::SkCz,
@@ -170,7 +191,7 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
         assert!(result.id > 0);
         let stored: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT payload FROM {} WHERE source = $1 AND source_id = $2",
-            directory.registry_table()
+            registry_table(source).unwrap()
         )))
         .bind(source as i32)
         .bind(id)

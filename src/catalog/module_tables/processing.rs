@@ -113,12 +113,14 @@ mod configuration_tests {
                         display_name: "Label".into(),
                         required: false,
                         logical_type: None,
+                        hidden_from_forms: false,
                     },
                     ColumnDefaults {
                         physical_name: "number".into(),
                         display_name: "title".into(),
                         required: false,
                         logical_type: None,
+                        hidden_from_forms: false,
                     },
                 ],
                 row_display_columns: vec!["title".into()],
@@ -305,6 +307,7 @@ mod configuration_tests {
             display_name: "title (2)".into(),
             required: false,
             logical_type: None,
+            hidden_from_forms: false,
         });
         let saved = vec![ColumnSettings {
             physical_name: "title".into(),

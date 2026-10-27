@@ -2597,3 +2597,10 @@ server-cell-invalid-money = Invalid money for column '{ $v0 }': { $v1 }
 server-cell-invalid-text = Invalid input for column '{ $v0 }': { $v1 }
 server-cell-kind-missing = Column '{ $v0 }' requires a value kind.
 server-cell-money-currency = Money for column '{ $v0 }' must be in { $v1 }, but received { $v2 }.
+
+server-company-directory-immutable = Registry company snapshots and source identities cannot be edited
+server-company-directory-invalid-status = Invalid company status
+server-company-source-invalid = Choose a valid company source
+server-company-source-mismatch = The linked company does not belong to the selected source
+server-company-source-disabled = The provider module for the selected company source is not enabled in this profile
+server-company-source-invalid-link = The linked company does not exist in this profile or has an invalid source

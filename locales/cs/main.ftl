@@ -2597,3 +2597,10 @@ server-cell-invalid-money = Neplatná peněžní hodnota pro sloupec „{ $v0 }�
 server-cell-invalid-text = Neplatný vstup pro sloupec „{ $v0 }“: { $v1 }
 server-cell-kind-missing = Sloupec „{ $v0 }“ vyžaduje druh hodnoty.
 server-cell-money-currency = Peněžní hodnota pro sloupec „{ $v0 }“ musí být v měně { $v1 }, ale má měnu { $v2 }.
+
+server-company-directory-immutable = Snímky registrových firem a identity zdrojů nelze upravovat
+server-company-directory-invalid-status = Neplatný stav firmy
+server-company-source-invalid = Vyberte platný zdroj firmy
+server-company-source-mismatch = Propojená firma nepatří do vybraného zdroje
+server-company-source-disabled = Modul poskytovatele vybraného zdroje firem není v tomto profilu zapnutý
+server-company-source-invalid-link = Propojená firma v tomto profilu neexistuje nebo má neplatný zdroj

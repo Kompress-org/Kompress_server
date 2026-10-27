@@ -10,6 +10,7 @@ use crate::table_definition::managed_table::ManagedColumnDefinition;
 use crate::modules::accounting::capability::AccountingCapability;
 use crate::modules::bank_reconciliation::BankReconciliationCapability;
 use crate::modules::companies::CompaniesCapability;
+use crate::modules::company_directory::CompanyDirectoryCapability;
 use crate::modules::documents_text::TextCapability;
 use crate::modules::documents_typst::TypstCapability;
 use crate::modules::einvoicing::EinvoicingCapability;
@@ -110,6 +111,10 @@ pub(crate) enum ModuleDefinition {
         CompaniesCapability,
         Option<<CompaniesCapability as Capability>::DefinitionState>,
     ),
+    CompanyDirectory(
+        CompanyDirectoryCapability,
+        Option<<CompanyDirectoryCapability as Capability>::DefinitionState>,
+    ),
     InventoryValuation(
         InventoryValuationCapability,
         Option<<InventoryValuationCapability as Capability>::DefinitionState>,
@@ -137,6 +142,7 @@ impl std::fmt::Debug for ModuleDefinition {
             Self::SingleEntryAccounting(_, _) => formatter.write_str("SingleEntryAccounting"),
             Self::Sales(_, _) => formatter.write_str("Sales"),
             Self::Companies(_, _) => formatter.write_str("Companies"),
+            Self::CompanyDirectory(_, _) => formatter.write_str("CompanyDirectory"),
             Self::InventoryValuation(_, _) => formatter.write_str("InventoryValuation"),
             Self::Pricing(_, _) => formatter.write_str("Pricing"),
         }
@@ -200,6 +206,10 @@ pub(crate) enum ModuleWriteState {
         CompaniesCapability,
         Option<<CompaniesCapability as Capability>::WriteState>,
     ),
+    CompanyDirectory(
+        CompanyDirectoryCapability,
+        Option<<CompanyDirectoryCapability as Capability>::WriteState>,
+    ),
     InventoryValuation(
         InventoryValuationCapability,
         Option<<InventoryValuationCapability as Capability>::WriteState>,
@@ -227,6 +237,7 @@ impl std::fmt::Debug for ModuleWriteState {
             Self::SingleEntryAccounting(_, _) => formatter.write_str("SingleEntryAccounting"),
             Self::Sales(_, _) => formatter.write_str("Sales"),
             Self::Companies(_, _) => formatter.write_str("Companies"),
+            Self::CompanyDirectory(_, _) => formatter.write_str("CompanyDirectory"),
             Self::InventoryValuation(_, _) => formatter.write_str("InventoryValuation"),
             Self::Pricing(_, _) => formatter.write_str("Pricing"),
         }
@@ -284,6 +295,10 @@ pub(crate) enum ModuleWriteOutput {
         CompaniesCapability,
         <CompaniesCapability as Capability>::WriteOutput,
     ),
+    CompanyDirectory(
+        CompanyDirectoryCapability,
+        <CompanyDirectoryCapability as Capability>::WriteOutput,
+    ),
     InventoryValuation(
         InventoryValuationCapability,
         <InventoryValuationCapability as Capability>::WriteOutput,
@@ -311,6 +326,7 @@ impl std::fmt::Debug for ModuleWriteOutput {
             Self::SingleEntryAccounting(_, _) => formatter.write_str("SingleEntryAccounting"),
             Self::Sales(_, _) => formatter.write_str("Sales"),
             Self::Companies(_, _) => formatter.write_str("Companies"),
+            Self::CompanyDirectory(_, _) => formatter.write_str("CompanyDirectory"),
             Self::InventoryValuation(_, _) => formatter.write_str("InventoryValuation"),
             Self::Pricing(_, _) => formatter.write_str("Pricing"),
         }
@@ -334,6 +350,7 @@ impl ModuleDefinition {
             Self::SingleEntryAccounting(module, _) => module.id(),
             Self::Sales(module, _) => module.id(),
             Self::Companies(module, _) => module.id(),
+            Self::CompanyDirectory(module, _) => module.id(),
             Self::InventoryValuation(module, _) => module.id(),
             Self::Pricing(module, _) => module.id(),
         }
@@ -383,6 +400,9 @@ impl ModuleDefinition {
             Self::Companies(module, state) => {
                 Capability::definition_column_names(module, state.as_ref(), names)
             }
+            Self::CompanyDirectory(module, state) => {
+                Capability::definition_column_names(module, state.as_ref(), names)
+            }
             Self::InventoryValuation(module, state) => {
                 Capability::definition_column_names(module, state.as_ref(), names)
             }
@@ -428,6 +448,9 @@ impl ModuleDefinition {
             }
             Self::Sales(module, state) => Capability::column_policy(module, column, state.as_ref()),
             Self::Companies(module, state) => {
+                Capability::column_policy(module, column, state.as_ref())
+            }
+            Self::CompanyDirectory(module, state) => {
                 Capability::column_policy(module, column, state.as_ref())
             }
             Self::InventoryValuation(module, state) => {
@@ -489,6 +512,9 @@ impl ModuleDefinition {
             Self::Companies(module, state) => {
                 Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
             }
+            Self::CompanyDirectory(module, state) => {
+                Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
+            }
             Self::InventoryValuation(module, state) => {
                 Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
             }
@@ -538,6 +564,9 @@ impl ModuleWriteState {
             Self::Companies(module, state) => {
                 Capability::storage_error(module, error, state.as_ref())
             }
+            Self::CompanyDirectory(module, state) => {
+                Capability::storage_error(module, error, state.as_ref())
+            }
             Self::InventoryValuation(module, state) => {
                 Capability::storage_error(module, error, state.as_ref())
             }
@@ -585,6 +614,9 @@ impl ModuleWriteOutput {
             }
             Self::Sales(module, state) => Capability::decorate_response(module, state, response),
             Self::Companies(module, state) => {
+                Capability::decorate_response(module, state, response)
+            }
+            Self::CompanyDirectory(module, state) => {
                 Capability::decorate_response(module, state, response)
             }
             Self::InventoryValuation(module, state) => {

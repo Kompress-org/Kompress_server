@@ -19,6 +19,7 @@ pub struct ColumnDefaults {
     pub physical_name: String,
     pub display_name: String,
     pub required: bool,
+    pub hidden_from_forms: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub logical_type: Option<common::field_type::FieldType>,
 }
@@ -74,6 +75,11 @@ impl TableSpec {
                     tonic::Code::InvalidArgument,
                     "server-9fd64a1919ff",
                 ));
+            }
+            if column.hidden_from_forms
+                && (column.required || self.defaults.row_display_columns.contains(&column.physical_name))
+            {
+                return Err(Status::invalid_argument("Hidden columns cannot be required or row display columns"));
             }
             if let Some(logical_type) = &column.logical_type {
                 let storage = self

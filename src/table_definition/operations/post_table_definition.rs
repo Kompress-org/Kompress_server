@@ -452,7 +452,11 @@ fn prepare_table_definition_with_scope(
             generated_role: generated_role.map(str::to_owned),
             hidden_from_forms: false,
             invoice_template_managed: false,
-            option_aliases: Vec::new(),
+            option_aliases: if field_type == common::field_type::FieldType::CompanySource {
+                crate::modules::company_directory::source_aliases()
+            } else {
+                Vec::new()
+            },
             physical_name,
             field_type: field_type.clone(),
             rounding,
@@ -965,6 +969,32 @@ mod tests {
         assert_eq!(prepared.stored_columns[0].name, display_name);
         assert_eq!(prepared.indexes, [display_name]);
         assert_eq!(prepared.row_display_columns, [display_name]);
+    }
+
+    #[test]
+    fn company_link_creation_generates_an_editable_renamable_source() {
+        let request = TableDefinitionRequest {
+            profile_name: "source_test".into(), table_name: "parties".into(),
+            columns: vec![ColumnDeclaration::new("Company", FieldType::Link("company_directory".into()))],
+            generated_aliases: vec![common::proto::komp_ac::table_definition::GeneratedColumnAlias {
+                generated_name: "Company source".into(), alias: "Search in".into(),
+            }],
+            ..Default::default()
+        };
+        let prepared = prepare_table_definition(request.clone()).unwrap();
+        assert_eq!(prepared.sql_columns.len(), 2);
+        let source = &prepared.sql_columns[1];
+        assert_eq!(source.field_type, FieldType::CompanySource);
+        assert_eq!(source.display_name, "Search in");
+        assert_eq!(source.generated_from_physical_column.as_deref(), Some("1"));
+        assert_eq!(source.generated_role.as_deref(), Some("source"));
+        assert!(!source.required);
+        assert_eq!(source.option_aliases, crate::modules::company_directory::source_aliases());
+        let behavior = crate::table_definition::models::column_semantics(&source.field_type, Some("Renamed company"));
+        assert!(behavior.generated && behavior.renameable && !behavior.read_only);
+        assert_eq!(behavior.generated_from, "Renamed company");
+        let disabled = crate::capabilities::registry().selected(&[]).unwrap();
+        assert!(super::prepare_table_definition(request, &disabled).is_err());
     }
 
     #[test]

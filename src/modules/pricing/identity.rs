@@ -1,4 +1,5 @@
-use common::proto::komp_ac::companies::{CompanyDirectory, CompanySource};
+use common::company_registry::{DIRECTORY_TABLE, registry_table};
+use common::proto::komp_ac::companies::CompanySource;
 use sqlx::{PgConnection, Row};
 use tonic::Status;
 
@@ -11,31 +12,27 @@ pub(super) async fn canonical(
     identity: RecordIdentity,
 ) -> Result<RecordIdentity, Status> {
     let table = table_source::load(&mut *connection, identity.table_id).await?;
-    let Some(directory) = CompanyDirectory::from_selections_table(&table.relation) else {
+    if table.relation != DIRECTORY_TABLE {
         return Ok(identity);
-    };
+    }
     let company = records::read(&mut *connection, identity.table_id, identity.row_id, None).await?;
-    let source = records::text(&company, "source")?
-        .parse::<i32>()
-        .ok()
-        .and_then(|value| CompanySource::try_from(value).ok())
-        .filter(|source| directory.allows(*source))
-        .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-2cecf8170908"))?;
-    let source_id = records::text(&company, "source_id")?;
-    let target_name = if source == CompanySource::Manual {
-        directory.manual_table()
+    let source_text = records::text(&company, "source")?;
+    let source = if source_text.is_empty() {
+        Some(CompanySource::Manual)
     } else {
-        directory.registry_table()
-    };
+        source_text.parse::<i32>().ok().and_then(|value| CompanySource::try_from(value).ok())
+    }
+    .filter(|source| *source != CompanySource::Unspecified)
+    .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-2cecf8170908"))?;
+    if source == CompanySource::Manual {
+        return Ok(identity);
+    }
+    let source_id = records::text(&company, "source_id")?;
+    let target_name = registry_table(source)
+        .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-2cecf8170908"))?;
     let target =
         table_resolution::resolve_visible_table(&mut *connection, &table.schema, target_name)
             .await?;
-    if source == CompanySource::Manual {
-        let row_id = source_id
-            .parse::<i64>()
-            .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-5aea7c966a1b"))?;
-        return RecordIdentity::new(target.table_definition_id, row_id);
-    }
     let storage = table_source::load(&mut *connection, target.table_definition_id).await?;
     let query = format!(
         "SELECT id FROM {} registry WHERE source = $1 AND source_id = $2",

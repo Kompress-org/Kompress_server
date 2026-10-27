@@ -438,7 +438,7 @@ pub async fn get_profile_details(
                             ))
                         })?;
                     Ok((
-                        column_name,
+                        column_name.clone(),
                         ColumnBehavior {
                             generated: semantics.generated,
                             read_only: semantics.read_only,
@@ -446,6 +446,15 @@ pub async fn get_profile_details(
                             renameable: semantics.renameable,
                             column_id,
                             hidden_from_forms,
+                            company_source_options: if columns.iter().any(|column|
+                                column.name == column_name && column.field_type == common::field_type::FieldType::CompanySource)
+                            {
+                                crate::modules::company_directory::source_options(
+                                    option_alias_overrides_by_column.get(&column_id),
+                                )
+                            } else {
+                                Vec::new()
+                            },
                             option_value_aliases: option_values_by_column
                                 .remove(&column_id)
                                 .map(|values| {

@@ -6,6 +6,7 @@ use super::*;
 use crate::modules::accounting::capability::AccountingCapability;
 use crate::modules::bank_reconciliation::BankReconciliationCapability;
 use crate::modules::companies::CompaniesCapability;
+use crate::modules::company_directory::CompanyDirectoryCapability;
 use crate::modules::documents_text::TextCapability;
 use crate::modules::documents_typst::TypstCapability;
 use crate::modules::einvoicing::EinvoicingCapability;
@@ -31,6 +32,7 @@ pub(crate) enum ModuleIndexProjection {
     BankReconciliation(<BankReconciliationCapability as Capability>::IndexProjection),
     SingleEntryAccounting(<SingleEntryAccountingCapability as Capability>::IndexProjection),
     Companies(<CompaniesCapability as Capability>::IndexProjection),
+    CompanyDirectory(<CompanyDirectoryCapability as Capability>::IndexProjection),
     InventoryValuation(<InventoryValuationCapability as Capability>::IndexProjection),
     Pricing(<PricingCapability as Capability>::IndexProjection),
 }
@@ -54,6 +56,7 @@ impl IndexProjection for ModuleIndexProjection {
             Self::BankReconciliation(module) => IndexProjection::apply(module, row_id, row),
             Self::SingleEntryAccounting(module) => IndexProjection::apply(module, row_id, row),
             Self::Companies(module) => IndexProjection::apply(module, row_id, row),
+            Self::CompanyDirectory(module) => IndexProjection::apply(module, row_id, row),
             Self::InventoryValuation(module) => IndexProjection::apply(module, row_id, row),
             Self::Pricing(module) => IndexProjection::apply(module, row_id, row),
         }
@@ -73,6 +76,7 @@ pub(crate) enum ModulePublicProjection {
     BankReconciliation(<BankReconciliationCapability as Capability>::PublicProjection),
     SingleEntryAccounting(<SingleEntryAccountingCapability as Capability>::PublicProjection),
     Companies(<CompaniesCapability as Capability>::PublicProjection),
+    CompanyDirectory(<CompanyDirectoryCapability as Capability>::PublicProjection),
     InventoryValuation(<InventoryValuationCapability as Capability>::PublicProjection),
     Pricing(<PricingCapability as Capability>::PublicProjection),
 }
@@ -92,6 +96,7 @@ impl PublicProjection for ModulePublicProjection {
             Self::BankReconciliation(module) => PublicProjection::apply(module, row_id, output),
             Self::SingleEntryAccounting(module) => PublicProjection::apply(module, row_id, output),
             Self::Companies(module) => PublicProjection::apply(module, row_id, output),
+            Self::CompanyDirectory(module) => PublicProjection::apply(module, row_id, output),
             Self::InventoryValuation(module) => PublicProjection::apply(module, row_id, output),
             Self::Pricing(module) => PublicProjection::apply(module, row_id, output),
         }
@@ -110,6 +115,7 @@ impl PublicProjection for ModulePublicProjection {
             Self::BankReconciliation(module) => module.row_display_columns(columns),
             Self::SingleEntryAccounting(module) => module.row_display_columns(columns),
             Self::Companies(module) => module.row_display_columns(columns),
+            Self::CompanyDirectory(module) => module.row_display_columns(columns),
             Self::InventoryValuation(module) => module.row_display_columns(columns),
             Self::Pricing(module) => module.row_display_columns(columns),
         }

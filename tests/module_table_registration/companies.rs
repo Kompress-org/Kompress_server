@@ -4,7 +4,7 @@ use server::modules::companies::grpc::CompaniesService;
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn company_directories_enable_independently_and_keep_manual_rows_separate(pool: PgPool) {
+async fn company_sources_follow_modules_enabled_later_and_manual_scope_is_separate(pool: PgPool) {
     let (db, actor) = setup(&pool).await;
     server::table_definition::post_table_definition(
         &db,
@@ -18,63 +18,62 @@ async fn company_directories_enable_independently_and_keep_manual_rows_separate(
             }],
             ..Default::default()
         },
-    )
-    .await
-    .unwrap();
-    set_modules(&db, actor, "directories", &["companies_sk_cz"])
+    ).await.unwrap();
+    set_modules(&db, actor, "directories", &["companies"])
+        .await.unwrap();
+    let disabled_service = CompaniesService::new(pool.clone()).unwrap();
+    assert_eq!(disabled_service.list_company_sources(request(actor, ListCompanySourcesRequest {
+        profile_name: "directories".into(),
+    })).await.unwrap_err().code(), Code::FailedPrecondition);
+    set_modules(&db, actor, "directories", &["company_directory"])
         .await
         .unwrap();
     let service = CompaniesService::new(pool.clone()).unwrap();
+    let list = || ListCompanySourcesRequest { profile_name: "directories".into() };
+    assert_eq!(
+        service.list_company_sources(request(actor, list())).await.unwrap().into_inner().directories,
+        vec![CompanyDirectory::Manual as i32]
+    );
+    assert_eq!(
+        service.list_company_sources(Request::new(list())).await.unwrap_err().code(),
+        Code::Unauthenticated
+    );
+    set_modules(&db, actor, "directories", &["company_directory", "companies"])
+        .await
+        .unwrap();
+    assert_eq!(
+        service.list_company_sources(request(actor, list())).await.unwrap().into_inner().directories,
+        vec![CompanyDirectory::International as i32, CompanyDirectory::Manual as i32]
+    );
     let search = |directory: CompanyDirectory| SearchCompaniesRequest {
         profile_name: "directories".into(),
         query: "Shared".into(),
         registry_lookup: RegistryLookup::SavedOnly.into(),
         directory: directory.into(),
     };
-    assert!(
-        service
-            .search_companies(request(actor, search(CompanyDirectory::SkCz)))
-            .await
-            .is_ok()
+    assert_eq!(
+        service.search_companies(request(actor, search(CompanyDirectory::SkCz))).await.unwrap_err().code(),
+        Code::FailedPrecondition
     );
-    assert!(
-        service
-            .search_companies(request(actor, search(CompanyDirectory::International)))
-            .await
-            .is_err()
-    );
-    set_modules(&db, actor, "directories", &["companies"])
+    set_modules(&db, actor, "directories", &["company_directory", "companies", "companies_sk_cz"])
         .await
         .unwrap();
-    assert!(
-        service
-            .search_companies(request(actor, search(CompanyDirectory::International)))
-            .await
-            .is_ok()
+    assert_eq!(
+        service.list_company_sources(request(actor, list())).await.unwrap().into_inner().directories,
+        vec![CompanyDirectory::SkCz as i32, CompanyDirectory::International as i32, CompanyDirectory::Manual as i32]
     );
-    assert!(
-        service
-            .search_companies(request(actor, search(CompanyDirectory::SkCz)))
-            .await
-            .is_err()
-    );
-    set_modules(&db, actor, "directories", &["companies", "companies_sk_cz"])
-        .await
-        .unwrap();
-
     let (indexer, _receiver) = tokio::sync::mpsc::channel(16);
-    for (directory, country) in [
-        (CompanyDirectory::SkCz, "CZ"),
-        (CompanyDirectory::International, "DE"),
-    ] {
+    for country in ["CZ", "DE"] {
         server::tables_data::post_table_data(
             &db,
             data::PostTableDataRequest {
                 profile_name: "directories".into(),
-                table_name: directory.manual_table().into(),
+                table_name: "company_directory".into(),
                 data: HashMap::from([
                     ("name".into(), text("Shared name")),
                     ("country_code".into(), text(country)),
+                    ("source".into(), crate::test_support::integer_cell(CompanySource::Gleif as i64)),
+                    ("source_id".into(), text("spoofed")),
                 ]),
             },
             &indexer,
@@ -82,44 +81,78 @@ async fn company_directories_enable_independently_and_keep_manual_rows_separate(
         .await
         .unwrap();
     }
-    for (directory, country) in [
-        (CompanyDirectory::SkCz, "CZ"),
-        (CompanyDirectory::International, "DE"),
-    ] {
-        let found = service
-            .search_companies(request(actor, search(directory)))
-            .await
-            .unwrap()
-            .into_inner();
-        assert_eq!(found.suggestions.len(), 1);
-        let row = &found.suggestions[0];
-        assert_eq!(row.details.as_ref().unwrap().country_code, country);
-        let selection = service
-            .select_company(request(
-                actor,
-                SelectCompanyRequest {
-                    profile_name: "directories".into(),
-                    directory: directory.into(),
-                    key: row.key.clone(),
-                    preview: row.details.clone(),
-                },
-            ))
-            .await
-            .unwrap()
-            .into_inner();
-        assert!(selection.id > 0);
-        assert_eq!(selection.details.as_ref().unwrap().country_code, country);
+    sqlx::query("UPDATE company_directory SET registration_number = NULL, address = NULL, street = NULL,
+            postal_code = NULL, city = NULL, vat_id = NULL, legal_form = NULL, status = NULL,
+            headquarters_address = NULL, registration_authority = NULL")
+        .execute(&pool).await.unwrap();
+    let found = service.search_companies(request(actor, search(CompanyDirectory::Manual)))
+        .await.unwrap().into_inner();
+    assert_eq!(found.suggestions.len(), 2);
+    for row in found.suggestions {
+        let details = row.details.as_ref().unwrap();
+        assert!(details.address.is_empty());
+        assert!(details.registration_number.is_empty());
+        assert_eq!(details.status, CompanyStatus::default() as i32);
+        assert_eq!(row.key.as_ref().unwrap().source, CompanySource::Manual as i32);
+        let selection = service.select_company(request(actor, SelectCompanyRequest {
+            profile_name: "directories".into(), directory: CompanyDirectory::Manual.into(),
+            key: row.key.clone(), preview: row.details,
+        })).await.unwrap().into_inner();
+        assert_eq!(selection.id.to_string(), row.key.unwrap().id);
     }
+    for directory in [CompanyDirectory::SkCz, CompanyDirectory::International] {
+        assert!(service.search_companies(request(actor, search(directory)))
+            .await.unwrap().into_inner().suggestions.is_empty());
+    }
+    let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer.clone() };
+    let manual_id: i64 = sqlx::query_scalar("SELECT id FROM company_directory WHERE source = $1 ORDER BY id LIMIT 1")
+        .bind(CompanySource::Manual as i32).fetch_one(&pool).await.unwrap();
+    let manual_revision: i64 = sqlx::query_scalar("SELECT row_revision FROM company_directory WHERE id = $1")
+        .bind(manual_id).fetch_one(&pool).await.unwrap();
+    let update = |data| data::PutTableDataRequest {
+        profile_name: "directories".into(), table_name: "company_directory".into(),
+        id: manual_id, expected_revision: manual_revision, data,
+    };
+    assert_eq!(rows.put_table_data(request(actor, update(HashMap::from([
+        ("source".into(), crate::test_support::integer_cell(CompanySource::Gleif as i64)),
+    ])))).await.unwrap_err().code(), Code::PermissionDenied);
+    assert_eq!(rows.put_table_data(request(actor, update(HashMap::from([
+        ("source_id".into(), text("changed")),
+    ])))).await.unwrap_err().code(), Code::PermissionDenied);
+    for (column, value) in [("name", ""), ("name", "bad\nname"), ("country_code", "sk")] {
+        assert_eq!(rows.put_table_data(request(actor, update(HashMap::from([
+            (column.into(), text(value)),
+        ])))).await.unwrap_err().code(), Code::InvalidArgument);
+    }
+    let updated = rows.put_table_data(request(actor, update(HashMap::from([
+        ("address".into(), text("Updated manual address")),
+        ("source".into(), crate::test_support::integer_cell(CompanySource::Manual as i64)),
+        ("source_id".into(), text("")),
+    ])))).await.unwrap().into_inner();
+    rows.delete_table_data(request(actor, data::DeleteTableDataRequest {
+        profile_name: "directories".into(), table_name: "company_directory".into(),
+        record_id: manual_id, expected_revision: updated.row_revision,
+    })).await.unwrap();
+    assert_eq!(service.search_companies(request(actor, search(CompanyDirectory::Manual)))
+        .await.unwrap().into_inner().suggestions.len(), 1);
+    set_modules(&db, actor, "directories", &["company_directory", "companies_sk_cz"])
+        .await.unwrap();
+    assert_eq!(
+        service.list_company_sources(request(actor, list())).await.unwrap().into_inner().directories,
+        vec![CompanyDirectory::SkCz as i32, CompanyDirectory::Manual as i32]
+    );
+    assert_eq!(service.search_companies(request(actor, search(CompanyDirectory::International)))
+        .await.unwrap_err().code(), Code::FailedPrecondition);
 }
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_details(
+async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_rows(
     pool: PgPool,
 ) {
     let (db, actor) = setup(&pool).await;
     for profile in ["first", "second"] {
-        set_modules(&db, actor, profile, &["companies"])
+        set_modules(&db, actor, profile, &["company_directory"])
             .await
             .unwrap();
     }
@@ -128,7 +161,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
         &db,
         data::PostTableDataRequest {
             profile_name: "first".into(),
-            table_name: "manual_firms".into(),
+            table_name: "company_directory".into(),
             data: HashMap::from([
                 ("name".into(), text("Manual company")),
                 ("registration_number".into(), text("00123456")),
@@ -146,7 +179,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
         profile_name: profile.into(),
         query: "Manual".into(),
         registry_lookup: RegistryLookup::SavedOnly.into(),
-        directory: CompanyDirectory::International.into(),
+        directory: CompanyDirectory::Manual.into(),
     };
     assert_eq!(
         service
@@ -174,7 +207,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
     let suggestion = found.suggestions[0].clone();
     assert_eq!(suggestion.key.as_ref().unwrap().id, id.to_string());
     let mut selection = SelectCompanyRequest {
-        directory: CompanyDirectory::International.into(),
+        directory: CompanyDirectory::Manual.into(),
         profile_name: "first".into(),
         key: suggestion.key,
         preview: suggestion.details,
@@ -215,7 +248,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
         Code::NotFound
     );
     selection.profile_name = "first".into();
-    sqlx::query("UPDATE manual_firms SET address = 'New address' WHERE id = $1")
+    sqlx::query("UPDATE company_directory SET address = 'New address' WHERE id = $1")
         .bind(id)
         .execute(&pool)
         .await
@@ -232,14 +265,15 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
         .await
         .unwrap()
         .into_inner();
-    assert_ne!(first.id, second.id);
+    assert_eq!(first.id, id);
+    assert_eq!(first.id, second.id);
     let previous: String =
-        sqlx::query_scalar("SELECT address FROM companies WHERE id = $1")
+        sqlx::query_scalar("SELECT address FROM company_directory WHERE id = $1")
             .bind(first.id)
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(previous, "Original address");
+    assert_eq!(previous, "New address");
 
     server::table_definition::post_table_definition(
         &db,
@@ -249,7 +283,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
             columns: vec![
                 td::ColumnDefinition {
                     name: "Company".into(),
-                    field_type: "link(companies)".into(),
+                    field_type: "link(company_directory)".into(),
                     ..Default::default()
                 },
                 td::ColumnDefinition {
@@ -257,6 +291,30 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
                     linked_value: Some(td::LinkedValueDefinition {
                         link_column: "Company".into(),
                         source_column: "name".into(),
+                    }),
+                    ..Default::default()
+                },
+                td::ColumnDefinition {
+                    name: "Company registration".into(),
+                    linked_value: Some(td::LinkedValueDefinition {
+                        link_column: "Company".into(),
+                        source_column: "registration_number".into(),
+                    }),
+                    ..Default::default()
+                },
+                td::ColumnDefinition {
+                    name: "Company country".into(),
+                    linked_value: Some(td::LinkedValueDefinition {
+                        link_column: "Company".into(),
+                        source_column: "country_code".into(),
+                    }),
+                    ..Default::default()
+                },
+                td::ColumnDefinition {
+                    name: "Company address".into(),
+                    linked_value: Some(td::LinkedValueDefinition {
+                        link_column: "Company".into(),
+                        source_column: "address".into(),
                     }),
                     ..Default::default()
                 },
@@ -294,6 +352,9 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
         .unwrap()
         .into_inner();
     assert_eq!(order.data["Company name"], "Manual company");
+    assert_eq!(order.data["Company registration"], "00123456");
+    assert_eq!(order.data["Company country"], "SK");
+    assert_eq!(order.data["Company address"], "New address");
     server::tables_data::post_table_data(
         &db,
         data::PostTableDataRequest {
@@ -315,7 +376,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
             &db,
             data::PostTableDataRequest {
                 profile_name: "first".into(),
-                table_name: "companies".into(),
+                table_name: "company_directory".into(),
                 data: HashMap::new(),
             },
             &indexer

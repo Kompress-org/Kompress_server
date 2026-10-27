@@ -34,6 +34,7 @@ pub struct ExposedTable {
     readable_names: Option<Vec<String>>,
     logical_types: Vec<(String, FieldType)>,
     display_columns: Vec<String>,
+    hidden_from_forms: Vec<String>,
     row_scope: RowScope,
     row_writes: super::table_spec::RowWritePolicy,
     links: Vec<super::table_spec::LinkSpec>,
@@ -58,6 +59,7 @@ impl ExposedTable {
             readable_names: None,
             logical_types: Vec::new(),
             display_columns: Vec::new(),
+            hidden_from_forms: Vec::new(),
             row_scope: RowScope::All,
             row_writes: super::table_spec::RowWritePolicy::Module,
             links: Vec::new(),
@@ -154,6 +156,11 @@ impl ExposedTable {
 
     pub fn display_columns(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.display_columns = names.into_iter().map(Into::into).collect();
+        self
+    }
+
+    pub fn hidden_from_forms(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.hidden_from_forms = names.into_iter().map(Into::into).collect();
         self
     }
 
@@ -301,6 +308,9 @@ impl ExposedTable {
                 not_null: column.required,
             });
         }
+        if self.hidden_from_forms.iter().any(|name| !columns.iter().any(|column| &column.physical_name == name)) {
+            return Err(Status::invalid_argument("Unknown hidden form column"));
+        }
         let mut defaults = columns
             .iter()
             .map(|column| ColumnDefaults {
@@ -310,6 +320,7 @@ impl ExposedTable {
                     None => column.physical_name.clone(),
                 },
                 required: column.not_null,
+                hidden_from_forms: self.hidden_from_forms.contains(&column.physical_name),
                 logical_type: None,
             })
             .collect::<Vec<_>>();
@@ -452,6 +463,25 @@ mod tests {
                 required: *required,
             })
             .collect()
+    }
+
+    #[test]
+    fn hidden_form_defaults_preserve_exposure_and_reject_required_or_unknown_columns() {
+        let columns = stored(&[
+            ("id", "int8", true),
+            ("name", "text", true),
+            ("source", "int4", false),
+        ]);
+        let table = ExposedTable::profile("directory").hidden_from_forms(["source"]);
+        let spec = table.resolve_columns("billing", &columns).unwrap();
+        assert_eq!(spec.storage.columns.len(), 2);
+        assert!(spec.defaults.columns[1].hidden_from_forms);
+        assert!(!spec.defaults.columns[1].required);
+        assert!(ExposedTable::profile("directory").hidden_from_forms(["name"])
+            .resolve_columns("billing", &columns).is_err());
+        assert!(ExposedTable::profile("directory").hidden_from_forms(["missing"])
+            .resolve_columns("billing", &columns).is_err());
+        assert!(table.display_by("source").resolve_columns("billing", &columns).is_err());
     }
 
     #[test]

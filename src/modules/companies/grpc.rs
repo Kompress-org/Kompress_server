@@ -2,7 +2,10 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::company_registry::{RegistryClient, RegistryRecord, merge_suggestions, validate_key};
+use common::company_registry::{
+    DIRECTORY_MODULE, DIRECTORY_TABLE, RegistryClient, RegistryRecord, merge_suggestions,
+    registry_table, validate_key,
+};
 use common::proto::komp_ac::companies::{companies_server::Companies, *};
 use jiff_sqlx::ToSqlx;
 use sqlx::{PgPool, Row};
@@ -34,7 +37,7 @@ impl CompaniesService {
     async fn enabled(&self, profile: &str, directory: CompanyDirectory) -> Result<(), Status> {
         crate::capabilities::runtime::selection::for_profile(&self.pool, profile)
             .await?
-            .require_modules(&[directory.module()])
+            .require_modules(required_modules(directory))
     }
 
     async fn detail(&self, key: &CompanyKey) -> Result<RegistryRecord, Status> {
@@ -71,6 +74,22 @@ impl CompaniesService {
 
 #[tonic::async_trait]
 impl Companies for CompaniesService {
+    async fn list_company_sources(
+        &self,
+        request: Request<ListCompanySourcesRequest>,
+    ) -> Result<Response<ListCompanySourcesResponse>, Status> {
+        let profile = &request.get_ref().profile_name;
+        rbac::authorize(&self.pool, &request, &table_object(profile, DIRECTORY_TABLE), action::READ).await?;
+        let enabled = crate::capabilities::runtime::selection::for_profile(&self.pool, profile).await?;
+        enabled.require_modules(&[DIRECTORY_MODULE])?;
+        let directories = [CompanyDirectory::SkCz, CompanyDirectory::International, CompanyDirectory::Manual]
+            .into_iter()
+            .filter(|directory| required_modules(*directory).iter().all(|module| enabled.contains(module)))
+            .map(i32::from)
+            .collect();
+        Ok(Response::new(ListCompanySourcesResponse { directories }))
+    }
+
     async fn search_companies(
         &self,
         request: Request<SearchCompaniesRequest>,
@@ -81,24 +100,13 @@ impl Companies for CompaniesService {
         rbac::authorize(
             &self.pool,
             &request,
-            &table_object(profile, directory.selections_table()),
+            &table_object(profile, DIRECTORY_TABLE),
             action::READ,
         )
         .await?;
-        rbac::authorize(
-            &self.pool,
-            &request,
-            &table_object(profile, directory.manual_table()),
-            action::READ,
-        )
-        .await?;
-        rbac::authorize(
-            &self.pool,
-            &request,
-            &table_object("global", directory.registry_table()),
-            action::READ,
-        )
-        .await?;
+        if let Some(table) = scope_registry_table(directory) {
+            rbac::authorize(&self.pool, &request, &table_object("global", table), action::READ).await?;
+        }
         self.enabled(profile, directory).await?;
         let input = request.into_inner();
         let mode = RegistryLookup::try_from(input.registry_lookup)
@@ -122,32 +130,41 @@ impl Companies for CompaniesService {
                 .replace('%', "\\%")
                 .replace('_', "\\_")
         );
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT id::TEXT AS source_id, name, COALESCE(registration_number, '') AS registration_number, country_code,
-                    COALESCE(address, '') AS address, '' AS street, '' AS postal_code, '' AS city, '' AS vat_id,
-                    '' AS legal_form, 0 AS status, NULL::DATE AS established_on, NULL::DATE AS terminated_on,
-                    '' AS headquarters_address, '' AS registration_authority, $3::INTEGER AS source
-             FROM {manual} WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)
-               AND deleted = FALSE AND (name ILIKE $2 OR registration_number ILIKE $2)
-             UNION ALL
-             SELECT source_id, name, registration_number, country_code, address, street, postal_code, city, vat_id,
-                    legal_form, status, established_on, terminated_on, headquarters_address, registration_authority, source
-             FROM {registry} WHERE name ILIKE $2 OR registration_number ILIKE $2 OR source_id ILIKE $2
-             ORDER BY name, source, source_id LIMIT 20",
-            manual = directory.manual_table(), registry = directory.registry_table(),
-        )))
-        .bind(&input.profile_name)
-        .bind(pattern)
-        .bind(CompanySource::Manual as i32)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db)?;
+        let rows = if directory == CompanyDirectory::Manual {
+            sqlx::query(
+                "SELECT id::TEXT AS source_id, name, registration_number, country_code, address,
+                        street, postal_code, city, vat_id, legal_form, status, established_on, terminated_on,
+                        headquarters_address, registration_authority, source
+                 FROM company_directory WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)
+                   AND COALESCE(source, 2) = $3 AND deleted = FALSE AND (name ILIKE $2 OR registration_number ILIKE $2)
+                 ORDER BY name, id LIMIT 20",
+            )
+            .bind(&input.profile_name)
+            .bind(&pattern)
+            .bind(CompanySource::Manual as i32)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?
+        } else {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT source_id, name, registration_number, country_code, address, street, postal_code, city, vat_id,
+                        legal_form, status, established_on, terminated_on, headquarters_address, registration_authority, source
+                 FROM {} WHERE source = ANY($2) AND (name ILIKE $1 OR registration_number ILIKE $1 OR source_id ILIKE $1)
+                 ORDER BY name, source, source_id LIMIT 20",
+                scope_registry_table(directory).expect("validated registry scope"),
+            )))
+            .bind(&pattern)
+            .bind(scope_sources(directory))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?
+        };
         let mut suggestions = rows
             .iter()
             .map(|row| {
                 Ok(CompanySuggestion {
                     key: Some(CompanyKey {
-                        source: row.try_get("source").map_err(db)?,
+                        source: row.try_get::<Option<i32>, _>("source").map_err(db)?.unwrap_or(CompanySource::Manual as i32),
                         id: row.try_get("source_id").map_err(db)?,
                     }),
                     details: Some(details(row)?),
@@ -155,7 +172,7 @@ impl Companies for CompaniesService {
             })
             .collect::<Result<Vec<_>, Status>>()?;
         let mut registry_unavailable = false;
-        if mode == RegistryLookup::Fallback {
+        if mode == RegistryLookup::Fallback && directory != CompanyDirectory::Manual {
             let remote = match self.requests.try_acquire() {
                 Ok(_permit) => self.registry.search(directory, query).await,
                 Err(_) => Err("Company lookup is busy".into()),
@@ -197,14 +214,14 @@ impl Companies for CompaniesService {
         rbac::authorize(
             &self.pool,
             &request,
-            &table_object(&input.profile_name, directory.selections_table()),
+            &table_object(&input.profile_name, DIRECTORY_TABLE),
             action::READ,
         )
         .await?;
         let source_object = match source {
-            CompanySource::Manual => table_object(&input.profile_name, directory.manual_table()),
+            CompanySource::Manual => table_object(&input.profile_name, DIRECTORY_TABLE),
             CompanySource::SlovakRpo | CompanySource::CzechAres | CompanySource::Gleif => {
-                table_object("global", directory.registry_table())
+                table_object("global", registry_table(source).expect("validated registry source"))
             }
             CompanySource::Unspecified => unreachable!(),
         };
@@ -218,7 +235,7 @@ impl Companies for CompaniesService {
         let mut tx = self.pool.begin().await.map_err(db)?;
         crate::capabilities::runtime::selection::for_profile_on(&mut tx, &input.profile_name)
             .await?
-            .require_modules(&[directory.module()])?;
+            .require_modules(required_modules(directory))?;
         let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
             .bind(&input.profile_name)
             .fetch_one(&mut *tx)
@@ -227,13 +244,12 @@ impl Companies for CompaniesService {
         let company = if let Some(record) = &remote {
             record.details.clone()
         } else {
-            let row = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT name, COALESCE(registration_number, '') AS registration_number, country_code,
-                    COALESCE(address, '') AS address,
-                    '' AS street, '' AS postal_code, '' AS city, '' AS vat_id, '' AS legal_form, 0 AS status,
-                    NULL::DATE AS established_on, NULL::DATE AS terminated_on, '' AS headquarters_address,
-                    '' AS registration_authority FROM {}
-                WHERE id = $1 AND schema_id = $2 AND deleted = FALSE FOR SHARE", directory.manual_table())))
-                .bind(key.id.parse::<i64>().map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-986a41607fba"))?).bind(schema_id).fetch_optional(&mut *tx).await.map_err(db)?
+            let row = sqlx::query("SELECT name, registration_number, country_code, address,
+                    street, postal_code, city, vat_id, legal_form, status, established_on, terminated_on,
+                    headquarters_address, registration_authority FROM company_directory
+                WHERE id = $1 AND schema_id = $2 AND COALESCE(source, 2) = $3 AND deleted = FALSE FOR SHARE")
+                .bind(key.id.parse::<i64>().map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-986a41607fba"))?)
+                .bind(schema_id).bind(CompanySource::Manual as i32).fetch_optional(&mut *tx).await.map_err(db)?
                 .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-6b6e54318c85"))?;
             details(&row)?
         };
@@ -242,6 +258,14 @@ impl Companies for CompaniesService {
                 id: 0,
                 details: Some(company),
                 preview_changed: true,
+            }));
+        }
+        if source == CompanySource::Manual {
+            tx.commit().await.map_err(db)?;
+            return Ok(Response::new(SelectCompanyResponse {
+                id: key.id.parse::<i64>().map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-986a41607fba"))?,
+                details: Some(company),
+                preview_changed: false,
             }));
         }
         let status = CompanyStatus::try_from(company.status)
@@ -259,7 +283,7 @@ impl Companies for CompaniesService {
                     legal_form = EXCLUDED.legal_form, status = EXCLUDED.status, established_on = EXCLUDED.established_on,
                     terminated_on = EXCLUDED.terminated_on, headquarters_address = EXCLUDED.headquarters_address,
                     registration_authority = EXCLUDED.registration_authority, payload = EXCLUDED.payload, fetched_at = now()",
-                directory.registry_table(),
+                registry_table(source).expect("validated registry source"),
             ))).bind(source as i32).bind(&record.key.id).bind(&company.name).bind(&company.registration_number).bind(&company.country_code)
                 .bind(&company.address).bind(&company.street).bind(&company.postal_code).bind(&company.city).bind(&company.vat_id)
                 .bind(&company.legal_form).bind(status).bind(established_on).bind(terminated_on)
@@ -285,16 +309,25 @@ impl Companies for CompaniesService {
             ])
             .map_err(crate::error::internal)?,
         );
-        let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        let inserted: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "INSERT INTO {} (schema_id, source, source_id, name, registration_number, country_code, address, street, postal_code,
                 city, vat_id, legal_form, status, established_on, terminated_on, headquarters_address, registration_authority, content_hash)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
-             ON CONFLICT (schema_id, source, source_id, content_hash) DO UPDATE SET content_hash = EXCLUDED.content_hash RETURNING id",
-            directory.selections_table(),
+             ON CONFLICT (schema_id, source, source_id, content_hash) WHERE source <> 2 DO NOTHING RETURNING id",
+            DIRECTORY_TABLE,
         ))).bind(schema_id).bind(source as i32).bind(&key.id).bind(&company.name).bind(&company.registration_number)
             .bind(&company.country_code).bind(&company.address).bind(&company.street).bind(&company.postal_code).bind(&company.city)
             .bind(&company.vat_id).bind(&company.legal_form).bind(status).bind(established_on).bind(terminated_on)
-            .bind(&company.headquarters_address).bind(&company.registration_authority).bind(hash).fetch_one(&mut *tx).await.map_err(db)?;
+            .bind(&company.headquarters_address).bind(&company.registration_authority).bind(&hash).fetch_optional(&mut *tx).await.map_err(db)?;
+        // A concurrent selector can win the unique index. Read again in a new statement
+        // so its committed snapshot is visible without updating an immutable row.
+        let id = if let Some(id) = inserted {
+            id
+        } else {
+            sqlx::query_scalar("SELECT id FROM company_directory WHERE schema_id = $1 AND source = $2 AND source_id = $3 AND content_hash = $4")
+                .bind(schema_id).bind(source as i32).bind(&key.id).bind(&hash)
+                .fetch_one(&mut *tx).await.map_err(db)?
+        };
         tx.commit().await.map_err(db)?;
         Ok(Response::new(SelectCompanyResponse {
             id,
@@ -304,22 +337,49 @@ impl Companies for CompaniesService {
     }
 }
 
+fn required_modules(directory: CompanyDirectory) -> &'static [&'static str] {
+    match directory {
+        CompanyDirectory::SkCz => &[DIRECTORY_MODULE, "companies_sk_cz"],
+        CompanyDirectory::International => &[DIRECTORY_MODULE, "companies"],
+        CompanyDirectory::Manual => &[DIRECTORY_MODULE],
+        CompanyDirectory::Unspecified => unreachable!("scope validated at boundary"),
+    }
+}
+
+fn scope_registry_table(directory: CompanyDirectory) -> Option<&'static str> {
+    match directory {
+        CompanyDirectory::SkCz => registry_table(CompanySource::SlovakRpo),
+        CompanyDirectory::International => registry_table(CompanySource::Gleif),
+        CompanyDirectory::Manual => None,
+        CompanyDirectory::Unspecified => unreachable!("scope validated at boundary"),
+    }
+}
+
+fn scope_sources(directory: CompanyDirectory) -> Vec<i32> {
+    match directory {
+        CompanyDirectory::SkCz => vec![CompanySource::SlovakRpo as i32, CompanySource::CzechAres as i32],
+        CompanyDirectory::International => vec![CompanySource::Gleif as i32],
+        CompanyDirectory::Manual => vec![CompanySource::Manual as i32],
+        CompanyDirectory::Unspecified => unreachable!("scope validated at boundary"),
+    }
+}
+
 fn details(row: &sqlx::postgres::PgRow) -> Result<CompanyDetails, Status> {
     Ok(CompanyDetails {
         name: row.try_get("name").map_err(db)?,
-        registration_number: row.try_get("registration_number").map_err(db)?,
+        registration_number: row.try_get::<Option<String>, _>("registration_number").map_err(db)?.unwrap_or_default(),
         country_code: row.try_get("country_code").map_err(db)?,
-        address: row.try_get("address").map_err(db)?,
-        street: row.try_get("street").map_err(db)?,
-        postal_code: row.try_get("postal_code").map_err(db)?,
-        city: row.try_get("city").map_err(db)?,
-        vat_id: row.try_get("vat_id").map_err(db)?,
-        legal_form: row.try_get("legal_form").map_err(db)?,
-        status: row.try_get("status").map_err(db)?,
+        address: row.try_get::<Option<String>, _>("address").map_err(db)?.unwrap_or_default(),
+        street: row.try_get::<Option<String>, _>("street").map_err(db)?.unwrap_or_default(),
+        postal_code: row.try_get::<Option<String>, _>("postal_code").map_err(db)?.unwrap_or_default(),
+        city: row.try_get::<Option<String>, _>("city").map_err(db)?.unwrap_or_default(),
+        vat_id: row.try_get::<Option<String>, _>("vat_id").map_err(db)?.unwrap_or_default(),
+        legal_form: row.try_get::<Option<String>, _>("legal_form").map_err(db)?.unwrap_or_default(),
+        status: row.try_get::<Option<i32>, _>("status").map_err(db)?.unwrap_or_default(),
         established_on: date_text(row.try_get("established_on").map_err(db)?),
         terminated_on: date_text(row.try_get("terminated_on").map_err(db)?),
-        headquarters_address: row.try_get("headquarters_address").map_err(db)?,
-        registration_authority: row.try_get("registration_authority").map_err(db)?,
+        headquarters_address: row.try_get::<Option<String>, _>("headquarters_address").map_err(db)?.unwrap_or_default(),
+        registration_authority: row.try_get::<Option<String>, _>("registration_authority").map_err(db)?.unwrap_or_default(),
     })
 }
 

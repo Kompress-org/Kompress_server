@@ -172,6 +172,7 @@ module_storage_contract_tests!(
     financial_reports_basic,
     companies,
     companies_sk_cz,
+    company_directory,
     pricing,
     bank_reconciliation,
     inventory_valuation,
@@ -192,6 +193,7 @@ module_storage_contract_tests!(
     financial_reports_basic,
     companies,
     companies_sk_cz,
+    company_directory,
     pricing,
     bank_reconciliation,
     inventory_valuation,
@@ -311,4 +313,32 @@ async fn accounting_currency_is_set_once_and_never_replaced(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(stored.as_deref(), Some("EUR"));
+}
+
+#[sqlx::test(migrations = false)]
+async fn company_directory_export_matches_demo3_blueprint(pool: PgPool) {
+    check_module(pool.clone(), "company_directory").await;
+    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'contract_first'")
+        .fetch_one(&pool).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let configurations = crate::catalog::module_tables::processing::export_configurations(&mut tx, schema_id)
+        .await.unwrap();
+    let exported = configurations.iter().find(|table| table.table == "company_directory").unwrap();
+    let blueprint_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../profile_export1/company_lookup_demo/company_lookup_demo3.komp-ac-profile.json");
+    let blueprint: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(blueprint_path).unwrap(),
+    ).unwrap();
+    let expected = blueprint["module_tables"].as_array().unwrap().iter()
+        .find(|table| table["table"] == "company_directory").unwrap();
+    assert_eq!(&serde_json::to_value(exported).unwrap(), expected);
+    let columns: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT column_name, is_nullable = 'NO' FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'company_directory'
+         AND column_name IN ('name', 'country_code', 'source', 'source_id', 'status', 'street', 'vat_id')",
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(columns.len(), 7);
+    for (name, required) in columns {
+        assert_eq!(required, matches!(name.as_str(), "name" | "country_code"), "{name}");
+    }
 }

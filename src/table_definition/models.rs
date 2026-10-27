@@ -246,10 +246,11 @@ pub struct ColumnSemantics {
 }
 
 pub fn column_semantics(field_type: &FieldType, generated_from: Option<&str>) -> ColumnSemantics {
-    let generated = field_type.is_generated_phone() || field_type.is_generated_iban();
+    let generated = field_type.is_generated_phone() || field_type.is_generated_iban()
+        || *field_type == FieldType::CompanySource;
     // A phone extension is typed by the user; every other companion is
     // derived from its parent's value.
-    let read_only = generated && *field_type != FieldType::PhoneExtension;
+    let read_only = generated && !matches!(field_type, FieldType::PhoneExtension | FieldType::CompanySource);
     ColumnSemantics {
         generated,
         read_only,
@@ -264,6 +265,7 @@ pub fn column_semantics(field_type: &FieldType, generated_from: Option<&str>) ->
 /// companion it is; the role does, and it is stored next to the column.
 /// Everything that has to find a companion asks for a role, never for a name.
 pub mod companion_role {
+    pub const SOURCE: &str = "source";
     pub const EXTENSION: &str = "extension";
     pub const TYPE: &str = "type";
     pub const COUNTRY: &str = "country";
@@ -497,6 +499,11 @@ pub(crate) fn expand_generated_columns_with_modules(
         let companions = match field_type {
             FieldType::Phone => Some(phone_companion_fields(&source_name).to_vec()),
             FieldType::Iban => Some(iban_companion_fields(&source_name).to_vec()),
+            FieldType::Link(ref target)
+                if common::alias::canonical_table_name(target) == common::company_registry::DIRECTORY_TABLE =>
+            {
+                Some(vec![(format!("{source_name} source"), FieldType::CompanySource, companion_role::SOURCE)])
+            }
             _ => None,
         };
         let Some(companions) = companions else {

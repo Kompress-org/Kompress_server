@@ -658,6 +658,10 @@ async fn post_table_data_attempt(
     }
     let tx = transaction.as_mut();
 
+    crate::modules::company_directory::enrich_company_sources(
+        &mut *tx, table_def.id, schema_id, &logical_types, &companions, &mut data, None,
+    ).await?;
+
     let capability_state = crate::capabilities::registry()
         .prepare_write(
             &mut *tx,
@@ -866,6 +870,10 @@ async fn post_table_data_attempt(
     let mut columns_list = Vec::new();
     let mut placeholders = Vec::new();
     let mut param_idx = 1;
+
+    crate::modules::company_directory::enrich_company_sources(
+        &mut *tx, table_def.id, schema_id, &logical_types, &companions, &mut data, None,
+    ).await?;
 
     crate::capabilities::registry()
         .row(

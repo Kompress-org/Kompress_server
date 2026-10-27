@@ -495,6 +495,13 @@ async fn put_table_data_attempt_with_transaction(
     required_columns.insert("id".to_string());
     required_columns.insert("deleted".to_string());
     required_columns.insert("row_revision".to_string());
+    for (name, field_type) in &logical_types {
+        if crate::modules::company_directory::is_company_link(field_type)
+            || *field_type == FieldType::CompanySource
+        {
+            required_columns.insert(name.clone());
+        }
+    }
     for script_record in &scripts {
         required_columns.insert(script_record.target_column.clone());
     }
@@ -697,6 +704,11 @@ async fn put_table_data_attempt_with_transaction(
         )));
     }
 
+    crate::modules::company_directory::enrich_company_sources(
+        &mut tx, table_def.id, schema_id, &logical_types, &companions,
+        &mut data, Some(&current_row_data),
+    ).await?;
+
     // Create final context by merging current data with updates
     let mut final_context_data = current_row_data.clone();
     final_context_data.extend(data.iter().map(|(key, value)| (key.clone(), value.clone())));
@@ -852,6 +864,11 @@ async fn put_table_data_attempt_with_transaction(
             }
         }
     }
+
+    crate::modules::company_directory::enrich_company_sources(
+        &mut tx, table_def.id, schema_id, &logical_types, &companions,
+        &mut data, Some(&current_row_data),
+    ).await?;
 
     crate::capabilities::registry()
         .row(

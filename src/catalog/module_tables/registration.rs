@@ -287,13 +287,14 @@ async fn register_storage(
         for (index, column) in configuration.columns.iter().enumerate() {
             // Physical identity keeps grants, projections and dependencies attached.
             sqlx::query(
-                "INSERT INTO table_definition_columns (table_definition_id, ordinal, physical_name, display_name, canonical_display_name, field_type, rounding)
-                 VALUES ($1, $2, $3, $4, $5, $6, 'none')
+                "INSERT INTO table_definition_columns (table_definition_id, ordinal, physical_name, display_name, canonical_display_name, field_type, rounding, hidden_from_forms)
+                 VALUES ($1, $2, $3, $4, $5, $6, 'none', $7)
                  ON CONFLICT (table_definition_id, physical_name) DO UPDATE
                  SET ordinal = EXCLUDED.ordinal, display_name = EXCLUDED.display_name, canonical_display_name = EXCLUDED.canonical_display_name, field_type = EXCLUDED.field_type",
             ).bind(id).bind(i32::try_from(index + 1).map_err(crate::error::internal)?)
                 .bind(&column.storage.physical_name).bind(&column.display_name)
                 .bind(common::alias::canonical_alias(&column.display_name)).bind(super::processing::field_type(spec, &column.storage)?.to_string())
+                .bind(spec.defaults.columns.iter().any(|default| default.physical_name == column.storage.physical_name && default.hidden_from_forms))
                 .execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
         id
@@ -321,7 +322,7 @@ async fn register_storage(
                     boolean_ledger: 0,
                     generated_from_physical_column: None,
                     generated_role: None,
-                    hidden_from_forms: false,
+                    hidden_from_forms: spec.defaults.columns.iter().any(|default| default.physical_name == column.storage.physical_name && default.hidden_from_forms),
                     invoice_template_managed: false,
                     option_aliases: Vec::new(),
                 }))

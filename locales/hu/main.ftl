@@ -2597,3 +2597,10 @@ server-cell-invalid-money = Érvénytelen pénzérték a(z) „{ $v0 }” oszlop
 server-cell-invalid-text = Érvénytelen bemenet a(z) „{ $v0 }” oszlophoz: { $v1 }
 server-cell-kind-missing = A(z) „{ $v0 }” oszlop értékfajtát vár.
 server-cell-money-currency = A(z) „{ $v0 }” oszlop pénzértékének pénzneme { $v1 } kell legyen, de { $v2 } érkezett.
+
+server-company-directory-immutable = A nyilvántartási cégek pillanatképei és forrásazonosítói nem szerkeszthetők
+server-company-directory-invalid-status = Érvénytelen cégállapot
+server-company-source-invalid = Válasszon érvényes cégforrást
+server-company-source-mismatch = A kapcsolt cég nem a kiválasztott forráshoz tartozik
+server-company-source-disabled = A kiválasztott cégforrás szolgáltatói modulja nincs engedélyezve ebben a profilban
+server-company-source-invalid-link = A kapcsolt cég nem létezik ebben a profilban, vagy érvénytelen a forrása

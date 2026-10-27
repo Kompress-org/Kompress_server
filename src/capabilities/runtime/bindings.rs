@@ -10,6 +10,7 @@ use crate::catalog::shared::row_data::ColumnNames;
 use crate::modules::accounting::capability::AccountingCapability;
 use crate::modules::bank_reconciliation::BankReconciliationCapability;
 use crate::modules::companies::CompaniesCapability;
+use crate::modules::company_directory::CompanyDirectoryCapability;
 use crate::modules::documents_text::TextCapability;
 use crate::modules::documents_typst::TypstCapability;
 use crate::modules::einvoicing::EinvoicingCapability;
@@ -124,6 +125,7 @@ pub(crate) enum ModuleValueBinding {
     BankReconciliation(<BankReconciliationCapability as Capability>::ValueBinding),
     SingleEntryAccounting(<SingleEntryAccountingCapability as Capability>::ValueBinding),
     Companies(<CompaniesCapability as Capability>::ValueBinding),
+    CompanyDirectory(<CompanyDirectoryCapability as Capability>::ValueBinding),
     InventoryValuation(<InventoryValuationCapability as Capability>::ValueBinding),
     Pricing(<PricingCapability as Capability>::ValueBinding),
 }
@@ -143,6 +145,7 @@ impl ModuleValueBinding {
             Self::BankReconciliation(module) => ValueBinding::add_input_names(module, names),
             Self::SingleEntryAccounting(module) => ValueBinding::add_input_names(module, names),
             Self::Companies(module) => ValueBinding::add_input_names(module, names),
+            Self::CompanyDirectory(module) => ValueBinding::add_input_names(module, names),
             Self::InventoryValuation(module) => ValueBinding::add_input_names(module, names),
             Self::Pricing(module) => ValueBinding::add_input_names(module, names),
         }
@@ -162,6 +165,7 @@ impl ModuleValueBinding {
             Self::BankReconciliation(module) => ValueBinding::import_binding(module),
             Self::SingleEntryAccounting(module) => ValueBinding::import_binding(module),
             Self::Companies(module) => ValueBinding::import_binding(module),
+            Self::CompanyDirectory(module) => ValueBinding::import_binding(module),
             Self::InventoryValuation(module) => ValueBinding::import_binding(module),
             Self::Pricing(module) => ValueBinding::import_binding(module),
         }
@@ -181,6 +185,7 @@ impl ModuleValueBinding {
             Self::BankReconciliation(module) => ValueBinding::expose_name(module, name),
             Self::SingleEntryAccounting(module) => ValueBinding::expose_name(module, name),
             Self::Companies(module) => ValueBinding::expose_name(module, name),
+            Self::CompanyDirectory(module) => ValueBinding::expose_name(module, name),
             Self::InventoryValuation(module) => ValueBinding::expose_name(module, name),
             Self::Pricing(module) => ValueBinding::expose_name(module, name),
         }
@@ -228,6 +233,9 @@ impl ModuleValueBinding {
                 ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
             }
             Self::Companies(module) => {
+                ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
+            }
+            Self::CompanyDirectory(module) => {
                 ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
             }
             Self::InventoryValuation(module) => {
@@ -280,6 +288,9 @@ impl ModuleValueBinding {
                 ValueBinding::expose_search_output(module, pool, profile_name, data).await
             }
             Self::Companies(module) => {
+                ValueBinding::expose_search_output(module, pool, profile_name, data).await
+            }
+            Self::CompanyDirectory(module) => {
                 ValueBinding::expose_search_output(module, pool, profile_name, data).await
             }
             Self::InventoryValuation(module) => {
@@ -422,6 +433,17 @@ impl ModuleValueBinding {
                 .await
             }
             Self::Companies(module) => {
+                ValueBinding::decorate_read_response(
+                    module,
+                    pool,
+                    profile_name,
+                    table_definition_id,
+                    record_id,
+                    response,
+                )
+                .await
+            }
+            Self::CompanyDirectory(module) => {
                 ValueBinding::decorate_read_response(
                     module,
                     pool,
