@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use common::company_registry::{RegistryClient, RegistryRecord, merge_suggestions, validate_key};
 use common::proto::komp_ac::companies::{companies_server::Companies, *};
+use jiff_sqlx::ToSqlx;
 use sqlx::{PgPool, Row};
 use tonic::{Request, Response, Status};
 
@@ -123,11 +124,14 @@ impl Companies for CompaniesService {
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT id::TEXT AS source_id, name, COALESCE(registration_number, '') AS registration_number, country_code,
-                    COALESCE(address, '') AS address, $3::INTEGER AS source
+                    COALESCE(address, '') AS address, '' AS street, '' AS postal_code, '' AS city, '' AS vat_id,
+                    '' AS legal_form, 0 AS status, NULL::DATE AS established_on, NULL::DATE AS terminated_on,
+                    '' AS headquarters_address, '' AS registration_authority, $3::INTEGER AS source
              FROM {manual} WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)
                AND deleted = FALSE AND (name ILIKE $2 OR registration_number ILIKE $2)
              UNION ALL
-             SELECT source_id, name, registration_number, country_code, address, source
+             SELECT source_id, name, registration_number, country_code, address, street, postal_code, city, vat_id,
+                    legal_form, status, established_on, terminated_on, headquarters_address, registration_authority, source
              FROM {registry} WHERE name ILIKE $2 OR registration_number ILIKE $2 OR source_id ILIKE $2
              ORDER BY name, source, source_id LIMIT 20",
             manual = directory.manual_table(), registry = directory.registry_table(),
@@ -224,7 +228,10 @@ impl Companies for CompaniesService {
             record.details.clone()
         } else {
             let row = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT name, COALESCE(registration_number, '') AS registration_number, country_code,
-                    COALESCE(address, '') AS address FROM {}
+                    COALESCE(address, '') AS address,
+                    '' AS street, '' AS postal_code, '' AS city, '' AS vat_id, '' AS legal_form, 0 AS status,
+                    NULL::DATE AS established_on, NULL::DATE AS terminated_on, '' AS headquarters_address,
+                    '' AS registration_authority FROM {}
                 WHERE id = $1 AND schema_id = $2 AND deleted = FALSE FOR SHARE", directory.manual_table())))
                 .bind(key.id.parse::<i64>().map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-986a41607fba"))?).bind(schema_id).fetch_optional(&mut *tx).await.map_err(db)?
                 .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-6b6e54318c85"))?;
@@ -237,15 +244,27 @@ impl Companies for CompaniesService {
                 preview_changed: true,
             }));
         }
+        let status = CompanyStatus::try_from(company.status)
+            .map_err(|error| Status::invalid_argument(error.to_string()))? as i32;
+        let established_on = date_param(&company.established_on)?;
+        let terminated_on = date_param(&company.terminated_on)?;
         if let Some(record) = remote {
             sqlx::query(sqlx::AssertSqlSafe(format!(
-                "INSERT INTO {} (source, source_id, name, registration_number, country_code, address, payload)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)
+                "INSERT INTO {} (source, source_id, name, registration_number, country_code, address, street, postal_code, city,
+                    vat_id, legal_form, status, established_on, terminated_on, headquarters_address, registration_authority, payload)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
                  ON CONFLICT (source, source_id) DO UPDATE SET name = EXCLUDED.name, registration_number = EXCLUDED.registration_number,
-                    country_code = EXCLUDED.country_code, address = EXCLUDED.address, payload = EXCLUDED.payload, fetched_at = now()",
+                    country_code = EXCLUDED.country_code, address = EXCLUDED.address, street = EXCLUDED.street,
+                    postal_code = EXCLUDED.postal_code, city = EXCLUDED.city, vat_id = EXCLUDED.vat_id,
+                    legal_form = EXCLUDED.legal_form, status = EXCLUDED.status, established_on = EXCLUDED.established_on,
+                    terminated_on = EXCLUDED.terminated_on, headquarters_address = EXCLUDED.headquarters_address,
+                    registration_authority = EXCLUDED.registration_authority, payload = EXCLUDED.payload, fetched_at = now()",
                 directory.registry_table(),
             ))).bind(source as i32).bind(&record.key.id).bind(&company.name).bind(&company.registration_number).bind(&company.country_code)
-                .bind(&company.address).bind(record.payload).execute(&mut *tx).await.map_err(db)?;
+                .bind(&company.address).bind(&company.street).bind(&company.postal_code).bind(&company.city).bind(&company.vat_id)
+                .bind(&company.legal_form).bind(status).bind(established_on).bind(terminated_on)
+                .bind(&company.headquarters_address).bind(&company.registration_authority).bind(record.payload)
+                .execute(&mut *tx).await.map_err(db)?;
         }
         let hash = crate::digest::sha256_hex(
             &serde_json::to_vec(&[
@@ -253,16 +272,29 @@ impl Companies for CompaniesService {
                 &company.registration_number,
                 &company.country_code,
                 &company.address,
+                &company.street,
+                &company.postal_code,
+                &company.city,
+                &company.vat_id,
+                &company.legal_form,
+                &company.status.to_string(),
+                &company.established_on,
+                &company.terminated_on,
+                &company.headquarters_address,
+                &company.registration_authority,
             ])
             .map_err(crate::error::internal)?,
         );
         let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {} (schema_id, source, source_id, name, registration_number, country_code, address, content_hash)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            "INSERT INTO {} (schema_id, source, source_id, name, registration_number, country_code, address, street, postal_code,
+                city, vat_id, legal_form, status, established_on, terminated_on, headquarters_address, registration_authority, content_hash)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
              ON CONFLICT (schema_id, source, source_id, content_hash) DO UPDATE SET content_hash = EXCLUDED.content_hash RETURNING id",
             directory.selections_table(),
         ))).bind(schema_id).bind(source as i32).bind(&key.id).bind(&company.name).bind(&company.registration_number)
-            .bind(&company.country_code).bind(&company.address).bind(hash).fetch_one(&mut *tx).await.map_err(db)?;
+            .bind(&company.country_code).bind(&company.address).bind(&company.street).bind(&company.postal_code).bind(&company.city)
+            .bind(&company.vat_id).bind(&company.legal_form).bind(status).bind(established_on).bind(terminated_on)
+            .bind(&company.headquarters_address).bind(&company.registration_authority).bind(hash).fetch_one(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
         Ok(Response::new(SelectCompanyResponse {
             id,
@@ -278,7 +310,30 @@ fn details(row: &sqlx::postgres::PgRow) -> Result<CompanyDetails, Status> {
         registration_number: row.try_get("registration_number").map_err(db)?,
         country_code: row.try_get("country_code").map_err(db)?,
         address: row.try_get("address").map_err(db)?,
+        street: row.try_get("street").map_err(db)?,
+        postal_code: row.try_get("postal_code").map_err(db)?,
+        city: row.try_get("city").map_err(db)?,
+        vat_id: row.try_get("vat_id").map_err(db)?,
+        legal_form: row.try_get("legal_form").map_err(db)?,
+        status: row.try_get("status").map_err(db)?,
+        established_on: date_text(row.try_get("established_on").map_err(db)?),
+        terminated_on: date_text(row.try_get("terminated_on").map_err(db)?),
+        headquarters_address: row.try_get("headquarters_address").map_err(db)?,
+        registration_authority: row.try_get("registration_authority").map_err(db)?,
     })
+}
+
+fn date_text(date: Option<jiff_sqlx::Date>) -> String {
+    date.map(|date| date.to_jiff().to_string()).unwrap_or_default()
+}
+
+fn date_param(text: &str) -> Result<Option<jiff_sqlx::Date>, Status> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    text.parse::<jiff::civil::Date>()
+        .map(|date| Some(date.to_sqlx()))
+        .map_err(|error| Status::invalid_argument(error.to_string()))
 }
 
 fn db(error: sqlx::Error) -> Status {

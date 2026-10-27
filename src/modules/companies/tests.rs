@@ -140,6 +140,14 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
                 registration_number: "00000123".into(),
                 country_code: country.into(),
                 address: "Address".into(),
+                street: "Street 1".into(),
+                postal_code: "11000".into(),
+                city: "Town".into(),
+                vat_id: "VAT123".into(),
+                legal_form: "121".into(),
+                status: CompanyStatus::Active.into(),
+                established_on: "2003-08-26".into(),
+                ..Default::default()
             },
             payload: serde_json::json!({"provider_record": id}),
         };
