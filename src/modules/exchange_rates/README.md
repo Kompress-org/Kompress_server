@@ -44,7 +44,7 @@ messages are preserved from before the directory reorganization.
 
 `settings.rs` prepares profile source configuration for profile creation and
 blueprints. `currency_sources.rs` validates ordinary record writes to
-`currency_rate_sources`: the source must be registered and publish a direct quote
+`rate_sources`: the source must be registered and publish a direct quote
 for the profile's accounting currency, and every currency with active sources keeps
 exactly one default. The first source of a currency becomes its default, marking
 another source as default releases the previous one, and the default cannot be
@@ -67,9 +67,9 @@ request endpoints.
 
 | Category | Tables |
 | --- | --- |
-| Migration-backed editable exposure | `custom_exchange_rates`, `currency_rate_sources`, shared storage scoped to each profile |
-| Shared migrations with profile-scoped, read-only catalog exposure | `currency_conversions`, `currency_conversion_metadata` |
-| Shared migrations with global read-only catalog exposure | `official_direct_rate_observations`, `exchange_rate_import_batches` |
+| Migration-backed editable exposure | `custom_rates`, `rate_sources`, shared storage scoped to each profile |
+| Shared migrations with profile-scoped, read-only catalog exposure | `conversions`, `rate_evidence` |
+| Shared migrations with global read-only catalog exposure | `official_rates`, `rate_imports` |
 | Internal migrations only | `exchange_rate_coverage` |
 
 `application/tables.rs` declares the exposed columns. Startup registers the global

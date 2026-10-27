@@ -122,7 +122,7 @@ async fn creating_an_ordinary_profile_table_does_not_enable_accounting() {
            FROM pg_class relation
            JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
            WHERE namespace.nspname = $1
-             AND relation.relname IN ('ledger_accounts', 'custom_exchange_rates',
+             AND relation.relname IN ('ledger_accounts', 'custom_rates',
                  'general_ledger', 'journal_lines', 'quantity_ledger')
            ORDER BY relation.relname"#,
     )
@@ -211,7 +211,7 @@ async fn managed_accounting_table_names_are_reserved() {
 
     for (table_name, expected_code) in [
         ("ledger_accounts", Code::InvalidArgument),
-        ("custom_exchange_rates", Code::FailedPrecondition),
+        ("custom_rates", Code::FailedPrecondition),
         ("general_ledger", Code::InvalidArgument),
         ("journal_lines", Code::InvalidArgument),
         ("quantity_ledger", Code::InvalidArgument),

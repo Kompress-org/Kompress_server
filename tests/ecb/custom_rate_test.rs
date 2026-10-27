@@ -163,7 +163,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         &pool,
         PostTableDataRequest {
             profile_name: profile_name.clone(),
-            table_name: "profit_loss_transfer_rules".into(),
+            table_name: "pl_rules".into(),
             data: HashMap::from([("result_account".into(), crate::common::link_cell(result))]),
         },
         &indexer,
@@ -239,7 +239,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
             &pool,
             PostTableDataRequest {
                 profile_name: profile_name.clone(),
-                table_name: "currency_revaluation_rules".into(),
+                table_name: "fx_rules".into(),
                 data: incomplete
             },
             &indexer
@@ -251,7 +251,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         &pool,
         PostTableDataRequest {
             profile_name: profile_name.clone(),
-            table_name: "currency_revaluation_rules".into(),
+            table_name: "fx_rules".into(),
             data: automatic.clone(),
         },
         &indexer,
@@ -263,7 +263,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
             &pool,
             PostTableDataRequest {
                 profile_name: profile_name.clone(),
-                table_name: "currency_revaluation_rules".into(),
+                table_name: "fx_rules".into(),
                 data: automatic
             },
             &indexer
@@ -279,7 +279,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         &pool,
         PostTableDataRequest {
             profile_name: profile_name.clone(),
-            table_name: "currency_revaluation_rules".into(),
+            table_name: "fx_rules".into(),
             data: manual,
         },
         &indexer,
@@ -290,7 +290,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         &pool,
         common::proto::komp_ac::tables_data::DeleteTableDataRequest {
             profile_name: profile_name.clone(),
-            table_name: "currency_revaluation_rules".into(),
+            table_name: "fx_rules".into(),
             record_id: rule.inserted_id,
             expected_revision: rule.row_revision,
         },
@@ -374,7 +374,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
     .unwrap_err();
     assert_eq!(missing_preview.code(), tonic::Code::FailedPrecondition);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounting_revaluation_runs")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM fx_runs")
             .fetch_one(&pool)
             .await
             .unwrap(),
@@ -382,7 +382,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
     );
     sqlx::query("CREATE FUNCTION reject_revaluation_snapshot() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'snapshot failure'; END; $$")
         .execute(&pool).await.unwrap();
-    sqlx::query("CREATE TRIGGER reject_revaluation_snapshot BEFORE INSERT ON accounting_period_balances FOR EACH ROW EXECUTE FUNCTION reject_revaluation_snapshot()")
+    sqlx::query("CREATE TRIGGER reject_revaluation_snapshot BEFORE INSERT ON period_balances FOR EACH ROW EXECUTE FUNCTION reject_revaluation_snapshot()")
         .execute(&pool).await.unwrap();
     assert!(
         close_accounting_period(
@@ -397,13 +397,13 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         .is_err()
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounting_revaluation_runs")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM fx_runs")
             .fetch_one(&pool)
             .await
             .unwrap(),
         0
     );
-    sqlx::query("DROP TRIGGER reject_revaluation_snapshot ON accounting_period_balances")
+    sqlx::query("DROP TRIGGER reject_revaluation_snapshot ON period_balances")
         .execute(&pool)
         .await
         .unwrap();
@@ -445,13 +445,13 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
     .await
     .unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounting_revaluation_runs")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM fx_runs")
             .fetch_one(&pool)
             .await
             .unwrap(),
         1
     );
-    let journal_id: i64 = sqlx::query_scalar("SELECT journal_id FROM accounting_revaluation_runs WHERE period_id = $1 AND reversed_at IS NULL")
+    let journal_id: i64 = sqlx::query_scalar("SELECT journal_id FROM fx_runs WHERE period_id = $1 AND reversed_at IS NULL")
         .bind(period.id).fetch_one(&pool).await.unwrap();
     let frozen = list_period_balances(
         &pool,
@@ -522,7 +522,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
     .unwrap();
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM accounting_revaluation_runs WHERE reversed_at IS NULL"
+            "SELECT COUNT(*) FROM fx_runs WHERE reversed_at IS NULL"
         )
         .fetch_one(&pool)
         .await
@@ -539,7 +539,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
     .await
     .unwrap();
     let reversal: i64 = sqlx::query_scalar(
-        "SELECT reversal_journal_id FROM accounting_revaluation_runs WHERE period_id = $1",
+        "SELECT reversal_journal_id FROM fx_runs WHERE period_id = $1",
     )
     .bind(period.id)
     .fetch_one(&pool)
@@ -688,7 +688,7 @@ async fn migration_backed_custom_rate_columns_drive_profile_scoped_lookup() {
            JOIN schemas profile ON profile.id = definition.schema_id
            JOIN table_definition_columns column_definition
              ON column_definition.table_definition_id = definition.id
-           WHERE profile.name = $1 AND definition.table_name = 'custom_exchange_rates'
+           WHERE profile.name = $1 AND definition.table_name = 'custom_rates'
            GROUP BY definition.table_kind"#,
     )
     .bind(&profile_name)
@@ -710,14 +710,14 @@ async fn migration_backed_custom_rate_columns_drive_profile_scoped_lookup() {
 
     let table_id: i64 = sqlx::query_scalar(
         "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
-         WHERE profile.name = $1 AND definition.table_name = 'custom_exchange_rates'",
+         WHERE profile.name = $1 AND definition.table_name = 'custom_rates'",
     ).bind(&profile_name).fetch_one(&pool).await.unwrap();
     let source = server::catalog::shared::table_source::load(&*pool, table_id)
         .await
         .unwrap();
     let storage = source.storage.as_ref().unwrap();
     assert_ne!(storage.schema, profile_name);
-    assert_eq!(storage.relation, "custom_exchange_rates");
+    assert_eq!(storage.relation, "custom_rates");
     assert_eq!(
         storage.row_scope,
         server::catalog::module_tables::table_spec::RowScope::Profile {
@@ -733,7 +733,7 @@ async fn migration_backed_custom_rate_columns_drive_profile_scoped_lookup() {
         server::catalog::module_tables::table_spec::RowWritePolicy::Catalog
     );
     let local_storage: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = $1 AND tablename = 'custom_exchange_rates')",
+        "SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = $1 AND tablename = 'custom_rates')",
     ).bind(&profile_name).fetch_one(&pool).await.unwrap();
     assert!(!local_storage);
     let second_profile = format!("{profile_name}_other");
@@ -761,7 +761,7 @@ async fn migration_backed_custom_rate_columns_drive_profile_scoped_lookup() {
         dec!(50)
     );
     let queued: Vec<String> = sqlx::query_scalar(
-        "SELECT profile_name FROM search_index_outbox WHERE table_name = 'custom_exchange_rates' AND row_id = $1",
+        "SELECT profile_name FROM search_index_outbox WHERE table_name = 'custom_rates' AND row_id = $1",
     ).bind(other_rate.inserted_id).fetch_all(&pool).await.unwrap();
     assert_eq!(queued, vec![second_profile]);
     let visible: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -823,7 +823,7 @@ async fn disabled_module_keeps_custom_rates_readable_but_rejects_writes() {
         &pool,
         common::proto::komp_ac::tables_data::GetTableDataRequest {
             profile_name: profile_name.clone(),
-            table_name: "custom_exchange_rates".into(),
+            table_name: "custom_rates".into(),
             id: rate.inserted_id,
         },
     )
@@ -840,7 +840,7 @@ async fn disabled_module_keeps_custom_rates_readable_but_rejects_writes() {
         &pool,
         PutTableDataRequest {
             profile_name: profile_name.clone(),
-            table_name: "custom_exchange_rates".into(),
+            table_name: "custom_rates".into(),
             id: rate.inserted_id,
             data: HashMap::from([("note".into(), string_value("changed"))]),
             expected_revision: rate.row_revision,
@@ -855,7 +855,7 @@ async fn disabled_module_keeps_custom_rates_readable_but_rejects_writes() {
         &pool,
         DeleteTableDataRequest {
             profile_name: profile_name.clone(),
-            table_name: "custom_exchange_rates".into(),
+            table_name: "custom_rates".into(),
             record_id: rate.inserted_id,
             expected_revision: rate.row_revision,
         },
@@ -916,7 +916,7 @@ async fn post_custom_rate(
         pool,
         PostTableDataRequest {
             profile_name: profile_name.to_string(),
-            table_name: "custom_exchange_rates".to_string(),
+            table_name: "custom_rates".to_string(),
             data,
         },
         &indexer_tx,
@@ -950,7 +950,7 @@ async fn update_custom_rate(
         pool,
         PutTableDataRequest {
             profile_name: profile_name.to_string(),
-            table_name: "custom_exchange_rates".to_string(),
+            table_name: "custom_rates".to_string(),
             id: rate_id,
             data: HashMap::from([
                 (
@@ -979,7 +979,7 @@ async fn delete_custom_rate(
         pool,
         DeleteTableDataRequest {
             profile_name: profile_name.to_string(),
-            table_name: "custom_exchange_rates".to_string(),
+            table_name: "custom_rates".to_string(),
             record_id: rate_id,
             expected_revision,
         },
@@ -1004,7 +1004,7 @@ async fn import_ecb_rate(
     assert!(marker.is_ascii_hexdigit() && !marker.is_ascii_uppercase());
     let payload_hash = marker.to_string().repeat(64);
     let batch_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO exchange_rate_import_batches (source_id, requested_from, requested_through, endpoint)
+        r#"INSERT INTO rate_imports (source_id, requested_from, requested_through, endpoint)
            VALUES ('ecb', $1, $1, 'test')
            RETURNING id"#,
     )
@@ -1013,7 +1013,7 @@ async fn import_ecb_rate(
     .await
     .unwrap();
     sqlx::query(
-        r#"INSERT INTO official_direct_rate_observations (
+        r#"INSERT INTO official_rates (
                source_id, rate_date, accounting_currency, accounting_units,
                foreign_currency, foreign_units, source_record_key,
                source_payload_hash, observation_hash, import_batch_id
@@ -1030,7 +1030,7 @@ async fn import_ecb_rate(
     .await
     .unwrap();
     sqlx::query(
-        r#"UPDATE exchange_rate_import_batches
+        r#"UPDATE rate_imports
            SET status = 'succeeded',
                completed_at = CURRENT_TIMESTAMP,
                verified_through_date = requested_through,
@@ -1306,7 +1306,7 @@ async fn a_profile_without_the_rate_table_is_reported_rather_than_converted() {
     let removed = sqlx::query(
         "UPDATE table_definitions SET deleted = TRUE
          WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)
-           AND table_name = 'custom_exchange_rates' AND deleted = FALSE",
+           AND table_name = 'custom_rates' AND deleted = FALSE",
     )
     .bind(&profile_name)
     .execute(&pool)
@@ -1428,7 +1428,7 @@ async fn composite_unique_rate_key_allows_deleted_duplicates_and_guards_restorat
     .await;
     let definition_id: i64 = sqlx::query_scalar(
         "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
-         WHERE profile.name = $1 AND definition.table_name = 'custom_exchange_rates'",
+         WHERE profile.name = $1 AND definition.table_name = 'custom_rates'",
     ).bind(&profile_name).fetch_one(&pool).await.unwrap();
     let table = server::catalog::shared::table_source::load(&*pool, definition_id)
         .await
@@ -1475,7 +1475,7 @@ async fn updating_a_rate_into_an_active_duplicate_is_refused() {
         &pool,
         PutTableDataRequest {
             profile_name,
-            table_name: "custom_exchange_rates".to_string(),
+            table_name: "custom_rates".to_string(),
             id: monday.inserted_id,
             data: HashMap::from([(
                 "rate_date".to_string(),
@@ -1724,8 +1724,8 @@ async fn posted_line(
 
     let determination_method = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
         r#"SELECT metadata.method
-        FROM (SELECT * FROM public.currency_conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) conversion
-        JOIN (SELECT * FROM public.currency_conversion_metadata WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) metadata
+        FROM (SELECT * FROM public.conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) conversion
+        JOIN (SELECT * FROM public.rate_evidence WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) metadata
             ON metadata.id = conversion.metadata_id
         WHERE conversion.id = $1"#,
     )))
@@ -1905,7 +1905,7 @@ async fn profit_loss_transfer_clears_and_reverses_foreign_income_at_recorded_boo
             &pool,
             PostTableDataRequest {
                 profile_name: profile.clone(),
-                table_name: "currency_revaluation_rules".into(),
+                table_name: "fx_rules".into(),
                 data: HashMap::from([
                     ("account".into(), crate::common::link_cell(id(name))),
                     ("mode".into(), string_value("manual")),
@@ -1920,7 +1920,7 @@ async fn profit_loss_transfer_clears_and_reverses_foreign_income_at_recorded_boo
         &pool,
         PostTableDataRequest {
             profile_name: profile.clone(),
-            table_name: "profit_loss_transfer_rules".into(),
+            table_name: "pl_rules".into(),
             data: HashMap::from([(
                 "result_account".into(),
                 crate::common::link_cell(id("result")),
@@ -2068,7 +2068,7 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
             &pool,
             PostTableDataRequest {
                 profile_name: profile.clone(),
-                table_name: "currency_revaluation_rules".into(),
+                table_name: "fx_rules".into(),
                 data: HashMap::from([
                     ("account".into(), crate::common::link_cell(account)),
                     ("mode".into(), string_value("manual")),
@@ -2082,7 +2082,7 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
             &pool,
             PutTableDataRequest {
                 profile_name: profile.clone(),
-                table_name: "currency_revaluation_rules".into(),
+                table_name: "fx_rules".into(),
                 id: rule.inserted_id,
                 expected_revision: rule.row_revision,
                 data: HashMap::from([("reason".into(), string_value("Reviewed manually"))]),
@@ -2095,13 +2095,13 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
 
         let table_id: i64 = sqlx::query_scalar(
             "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
-             WHERE profile.name = $1 AND definition.table_name = 'currency_revaluation_rules'",
+             WHERE profile.name = $1 AND definition.table_name = 'fx_rules'",
         ).bind(profile).fetch_one(&pool).await.unwrap();
         let descriptor = server::table_structure::get_table_import_descriptor(
             &pool,
             common::proto::komp_ac::table_structure::GetTableImportDescriptorRequest {
                 profile_name: profile.clone(),
-                table_name: "currency_revaluation_rules".into(),
+                table_name: "fx_rules".into(),
             },
         )
         .await
@@ -2132,7 +2132,7 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
             .unwrap();
         let storage = source.storage.as_ref().unwrap();
         assert_ne!(&storage.schema, profile);
-        assert_eq!(storage.relation, "currency_revaluation_rules");
+        assert_eq!(storage.relation, "fx_rules");
         assert_eq!(
             storage.row_scope,
             RowScope::Profile {
@@ -2152,7 +2152,7 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
         assert_eq!(visible, vec![account]);
         let queued: Vec<String> = sqlx::query_scalar(
             "SELECT profile_name FROM search_index_outbox
-             WHERE table_name = 'currency_revaluation_rules' AND row_id = $1",
+             WHERE table_name = 'fx_rules' AND row_id = $1",
         )
         .bind(rule.inserted_id)
         .fetch_all(&pool)
@@ -2160,7 +2160,7 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
         .unwrap();
         assert_eq!(queued, vec![profile.clone()]);
         let local_storage: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = $1 AND tablename = 'currency_revaluation_rules')",
+            "SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = $1 AND tablename = 'fx_rules')",
         ).bind(profile).fetch_one(&pool).await.unwrap();
         assert!(!local_storage);
     }
@@ -2168,7 +2168,7 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
         &pool,
         PostTableDataRequest {
             profile_name: second,
-            table_name: "currency_revaluation_rules".into(),
+            table_name: "fx_rules".into(),
             data: HashMap::from([
                 ("account".into(), crate::common::link_cell(accounts[0])),
                 ("mode".into(), string_value("manual")),

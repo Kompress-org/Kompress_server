@@ -280,10 +280,10 @@ async fn valued(
         return Ok(true);
     }
     let valuation = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT posting.exchange_rate, posting.exchange_rate_evidence FROM single_entry_postings posting
+        "SELECT posting.exchange_rate, posting.exchange_rate_evidence FROM se_postings posting
          WHERE posting.schema_id = $1 AND posting.period_id = $2 AND posting.kind = 'revaluation'
-           AND EXISTS (SELECT 1 FROM single_entry_posting_lines line WHERE line.schema_id = posting.schema_id AND line.posting_id = posting.id AND line.{column} = $3)
-           AND NOT EXISTS (SELECT 1 FROM single_entry_postings reversal WHERE reversal.schema_id = posting.schema_id AND reversal.reverses_posting_id = posting.id AND reversal.booked_on <= $4)
+           AND EXISTS (SELECT 1 FROM se_posting_lines line WHERE line.schema_id = posting.schema_id AND line.posting_id = posting.id AND line.{column} = $3)
+           AND NOT EXISTS (SELECT 1 FROM se_postings reversal WHERE reversal.schema_id = posting.schema_id AND reversal.reverses_posting_id = posting.id AND reversal.booked_on <= $4)
          ORDER BY posting.id DESC LIMIT 1",
     )))
     .bind(schema).bind(period).bind(id).bind(ends_on.to_sqlx()).fetch_optional(connection).await.map_err(crate::error::internal)?;
@@ -426,8 +426,8 @@ pub(super) async fn checklist(
         }
     }
     let transit: Vec<String> = sqlx::query_scalar(
-        "SELECT line.transfer_reference FROM single_entry_posting_lines line
-         JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
+        "SELECT line.transfer_reference FROM se_posting_lines line
+         JOIN se_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
          WHERE line.schema_id = $1 AND line.transfer_reference IS NOT NULL AND posting.booked_on <= $2
          GROUP BY line.transfer_reference HAVING SUM(line.amount_accounting) <> 0
          ORDER BY line.transfer_reference",
@@ -495,7 +495,7 @@ pub(super) async fn close(
     let period =
         storage::period(connection, schema, model::id(&request.period_id, "period")?).await?;
     if period.state == api::PeriodState::Closed {
-        let original: Option<String> = sqlx::query_scalar("SELECT statement_fingerprint FROM single_entry_periods WHERE schema_id = $1 AND id = $2")
+        let original: Option<String> = sqlx::query_scalar("SELECT statement_fingerprint FROM se_periods WHERE schema_id = $1 AND id = $2")
             .bind(schema).bind(period.id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         preview_matches(
             &request.expected_fingerprint,
@@ -519,7 +519,7 @@ pub(super) async fn close(
         .ok_or_else(|| Status::data_loss("The statement has no accounting period"))?;
     result_period.state = api::PeriodState::Closed as i32;
     result_period.closed_at = closed_at.to_string();
-    sqlx::query("UPDATE single_entry_periods SET state = 'closed', closed_at = $3, closed_by = $4, statements = $5, statement_fingerprint = $6 WHERE schema_id = $1 AND id = $2")
+    sqlx::query("UPDATE se_periods SET state = 'closed', closed_at = $3, closed_by = $4, statements = $5, statement_fingerprint = $6 WHERE schema_id = $1 AND id = $2")
         .bind(schema).bind(period.id).bind(closed_at.to_sqlx()).bind(actor).bind(serde_json::to_value(&result).map_err(crate::error::internal)?)
         .bind(&request.expected_fingerprint).execute(connection).await.map_err(crate::error::internal)?;
     Ok(result)
@@ -544,7 +544,7 @@ pub(super) async fn reopen(
         ));
     }
     let reason = model::text(&request.reason, "reason for reopening", true, 4096)?;
-    let later: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_periods WHERE schema_id = $1 AND starts_on > $2)")
+    let later: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM se_periods WHERE schema_id = $1 AND starts_on > $2)")
         .bind(schema).bind(period.starts_on.to_sqlx()).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if later {
         return Err(Status::failed_precondition(
@@ -552,7 +552,7 @@ pub(super) async fn reopen(
         ));
     }
     let fingerprint: String = sqlx::query_scalar(
-        "SELECT statement_fingerprint FROM single_entry_periods WHERE schema_id = $1 AND id = $2",
+        "SELECT statement_fingerprint FROM se_periods WHERE schema_id = $1 AND id = $2",
     )
     .bind(schema)
     .bind(id)
@@ -561,9 +561,9 @@ pub(super) async fn reopen(
     .map_err(crate::error::internal)?;
     preview_matches(&request.expected_fingerprint, &fingerprint)?;
     sqlx::query("INSERT INTO single_entry_period_history (schema_id, period_id, statements, statement_fingerprint, reason, reopened_by)
-        SELECT schema_id, id, statements, statement_fingerprint, $3, $4 FROM single_entry_periods WHERE schema_id = $1 AND id = $2")
+        SELECT schema_id, id, statements, statement_fingerprint, $3, $4 FROM se_periods WHERE schema_id = $1 AND id = $2")
         .bind(schema).bind(id).bind(reason).bind(actor).execute(&mut *connection).await.map_err(crate::error::internal)?;
-    sqlx::query("UPDATE single_entry_periods SET state = 'open', closed_at = NULL, closed_by = NULL, statements = NULL, statement_fingerprint = NULL WHERE schema_id = $1 AND id = $2")
+    sqlx::query("UPDATE se_periods SET state = 'open', closed_at = NULL, closed_by = NULL, statements = NULL, statement_fingerprint = NULL WHERE schema_id = $1 AND id = $2")
         .bind(schema).bind(id).execute(&mut *connection).await.map_err(crate::error::internal)?;
     storage::periods(connection, schema)
         .await?

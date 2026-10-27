@@ -48,7 +48,7 @@ impl PortableBinding {
 
 fn decode(settings: &BlueprintSettings) -> Result<Vec<PortableBinding>, Status> {
     let bindings: Vec<PortableBinding> = settings
-        .get("sales_bindings")
+        .get("sales_rules")
         .map(|value| {
             serde_json::from_value(value.clone()).map_err(|error| {
                 crate::i18n::status_args(
@@ -225,7 +225,7 @@ async fn apply(
 impl ProfileBlueprint for SalesBlueprint {
     type ImportOperation = SalesOperation;
     fn fields(&self) -> &'static [&'static str] {
-        &["sales_bindings"]
+        &["sales_rules"]
     }
     fn validate(&self, settings: &BlueprintSettings) -> Result<(), Status> {
         decode(settings).map(|_| ())
@@ -371,7 +371,7 @@ impl ProfileBlueprint for SalesBlueprint {
         ids: &[i64],
     ) -> Result<BlueprintSettings, Status> {
         Ok(BlueprintSettings::from([(
-            "sales_bindings".into(),
+            "sales_rules".into(),
             serde_json::to_value(capture(tx, schema, ids).await?)
                 .map_err(crate::error::internal)?,
         )]))
@@ -527,7 +527,7 @@ mod tests {
     fn legacy_bindings_preserve_contents_and_explain_the_required_mapping() {
         let value = json!([{"table":"quotes","state_column":"state","kind":"Quote","lines":[]}]);
         let bindings = decode(&BlueprintSettings::from([(
-            "sales_bindings".into(),
+            "sales_rules".into(),
             value.clone(),
         )]))
         .unwrap();
@@ -544,7 +544,7 @@ mod tests {
             "customer_column": "Client", "total_column": "Agreed amount",
             "lines": [{"table": "Offer positions", "parent_column": "Belongs to"}]
         }]);
-        let settings = BlueprintSettings::from([("sales_bindings".into(), value.clone())]);
+        let settings = BlueprintSettings::from([("sales_rules".into(), value.clone())]);
         assert_eq!(
             serde_json::to_value(decode(&settings).unwrap()).unwrap(),
             value
@@ -560,7 +560,7 @@ mod tests {
         ] {
             assert!(
                 decode(&BlueprintSettings::from([(
-                    "sales_bindings".into(),
+                    "sales_rules".into(),
                     invalid
                 )]))
                 .is_err()

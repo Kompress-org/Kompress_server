@@ -43,8 +43,8 @@ async fn previous(
 ) -> Result<Option<PreviousDecision>, Status> {
     let row = sqlx::query(
         "SELECT decision.id, decision.accepted_amount, decision.currency, decision.evidence
-         FROM pricing_decisions decision
-         JOIN pricing_bindings binding ON binding.id = decision.binding_id AND binding.schema_id = decision.schema_id
+         FROM price_choices decision
+         JOIN price_links binding ON binding.id = decision.binding_id AND binding.schema_id = decision.schema_id
          WHERE decision.schema_id = $1 AND decision.sale_table_id = $2 AND decision.sale_row_id = $3
            AND binding.price_column_id = $4
          ORDER BY decision.sale_revision DESC, decision.id DESC LIMIT 1",
@@ -92,7 +92,7 @@ pub(super) async fn row(
     let schema = context.table.schema_id;
     let table = context.table.table_definition_id;
     let binding_ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM pricing_bindings WHERE schema_id = $1 AND sale_table_id = $2 AND enabled = TRUE AND deleted = FALSE ORDER BY id",
+        "SELECT id FROM price_links WHERE schema_id = $1 AND sale_table_id = $2 AND enabled = TRUE AND deleted = FALSE ORDER BY id",
     ).bind(schema).bind(table).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     if let Some(options) = context.options {
         if options
@@ -267,7 +267,7 @@ pub(super) async fn row(
             conversion,
         };
         sqlx::query(
-            "INSERT INTO pricing_decisions
+            "INSERT INTO price_choices
                  (schema_id, binding_id, sale_table_id, sale_row_id, sale_revision, list_revision_id,
                   origin, suggested_amount, accepted_amount, currency, reason, evidence, selected_by)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",

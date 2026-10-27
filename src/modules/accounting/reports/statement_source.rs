@@ -111,7 +111,7 @@ pub(crate) async fn load_reporting_input_on(
 ) -> Result<ReportingInput, Status> {
     let belongs: bool = sqlx::query_scalar(
         r#"SELECT EXISTS (
-               SELECT 1 FROM accounting_periods period
+               SELECT 1 FROM periods period
                JOIN schemas profile ON profile.id = period.schema_id
                WHERE period.id = $1 AND profile.name = $2
            )"#,
@@ -271,7 +271,7 @@ async fn generated_transfers(
     let start = parse_accounting_date(&snapshot.period.period_start, "period_start")?;
     let end = parse_accounting_date(&snapshot.period.period_end, "period_end")?;
     let rows: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT journal.id, account.full_path FROM accounting_profit_loss_transfer_runs run
+        "SELECT journal.id, account.full_path FROM pl_transfers run
          JOIN {} journal ON journal.id = run.journal_id OR journal.id = run.reversal_journal_id
          JOIN {} account ON account.id = (run.evidence->>'result_account')::bigint
          WHERE run.schema_id = $1 AND journal.closed_at IS NOT NULL
@@ -381,7 +381,7 @@ async fn load_closing_activity(
     }
     let revaluation: bool = sqlx::query_scalar(
         r#"SELECT EXISTS (
-               SELECT 1 FROM accounting_revaluation_runs run
+               SELECT 1 FROM fx_runs run
                JOIN schemas profile ON profile.id = run.schema_id
                WHERE profile.name = $1
                  AND (run.journal_id = ANY($2) OR run.reversal_journal_id = ANY($2))
@@ -530,10 +530,10 @@ pub(crate) async fn lock_report_period_on(
     )
     .await?;
     let ids: Vec<i64> = sqlx::query_scalar(
-        r#"SELECT period.id FROM accounting_periods period
+        r#"SELECT period.id FROM periods period
            JOIN schemas profile ON profile.id = period.schema_id
-           JOIN accounting_periods first ON first.id = $3 AND first.schema_id = profile.id
-           JOIN accounting_periods last ON last.id = $1 AND last.schema_id = profile.id
+           JOIN periods first ON first.id = $3 AND first.schema_id = profile.id
+           JOIN periods last ON last.id = $1 AND last.schema_id = profile.id
            WHERE profile.name = $2 AND period.period_start >= first.period_start
              AND period.period_end <= last.period_end
              AND first.financial_year_id IS NOT DISTINCT FROM last.financial_year_id
@@ -574,7 +574,7 @@ pub(crate) async fn current_report_period_on(
     .await?;
     let exists: bool = sqlx::query_scalar(
         r#"SELECT EXISTS (
-               SELECT 1 FROM accounting_periods period
+               SELECT 1 FROM periods period
                JOIN schemas profile ON profile.id = period.schema_id
                WHERE period.id = $1 AND profile.name = $2
            )"#,

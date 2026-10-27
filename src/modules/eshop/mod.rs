@@ -105,7 +105,7 @@ impl Capability for EshopCapability {
             return Ok(None);
         };
         let resource: Option<String> = sqlx::query_scalar(
-            "SELECT resource FROM eshop_bindings WHERE schema_id = $1 AND table_id = $2 AND enabled AND NOT deleted",
+            "SELECT resource FROM shop_links WHERE schema_id = $1 AND table_id = $2 AND enabled AND NOT deleted",
         )
         .bind(context.table.schema_id)
         .bind(context.table.table_definition_id)
@@ -132,7 +132,7 @@ impl Capability for EshopCapability {
         table: i64,
     ) -> Result<Vec<(i64, ColumnRestrictions)>, Status> {
         let columns: Vec<i64> = sqlx::query_scalar(
-            "SELECT DISTINCT f.column_id FROM eshop_binding_fields f JOIN eshop_bindings b ON b.id = f.binding_id
+            "SELECT DISTINCT f.column_id FROM shop_fields f JOIN shop_links b ON b.id = f.binding_id
              WHERE b.table_id = $1 AND NOT f.deleted AND NOT b.deleted",
         )
         .bind(table)

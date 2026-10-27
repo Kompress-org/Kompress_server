@@ -1,4 +1,4 @@
-CREATE TABLE single_entry_periods (
+CREATE TABLE se_periods (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     starts_on DATE NOT NULL,
@@ -17,7 +17,7 @@ CREATE TABLE single_entry_periods (
 -- definition. A detail line has a `section` and collects the items assigned
 -- to it; a total has none and adds or subtracts its parts. Sections, parts and
 -- archiving are checked in Rust.
-CREATE TABLE single_entry_form_lines (
+CREATE TABLE se_form_lines (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     statement TEXT NOT NULL,
@@ -31,35 +31,35 @@ CREATE TABLE single_entry_form_lines (
 );
 
 -- A form row places one current line, also under concurrent writers.
-CREATE UNIQUE INDEX single_entry_form_lines_row ON single_entry_form_lines (schema_id, statement, form_row) WHERE NOT archived;
+CREATE UNIQUE INDEX single_entry_form_lines_row ON se_form_lines (schema_id, statement, form_row) WHERE NOT archived;
 
-CREATE TRIGGER single_entry_form_lines_bump_revision BEFORE UPDATE ON single_entry_form_lines
+CREATE TRIGGER single_entry_form_lines_bump_revision BEFORE UPDATE ON se_form_lines
 FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision();
 
-CREATE TABLE single_entry_form_line_parts (
+CREATE TABLE se_form_parts (
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     line_id BIGINT NOT NULL,
     part_id BIGINT NOT NULL,
     subtract BOOLEAN NOT NULL,
     PRIMARY KEY (schema_id, line_id, part_id),
-    FOREIGN KEY (schema_id, line_id) REFERENCES single_entry_form_lines(schema_id, id),
-    FOREIGN KEY (schema_id, part_id) REFERENCES single_entry_form_lines(schema_id, id)
+    FOREIGN KEY (schema_id, line_id) REFERENCES se_form_lines(schema_id, id),
+    FOREIGN KEY (schema_id, part_id) REFERENCES se_form_lines(schema_id, id)
 );
 
-CREATE TABLE single_entry_form_line_history (
+CREATE TABLE se_form_history (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     line_id BIGINT NOT NULL,
     snapshot JSONB NOT NULL,
     changed_by UUID NOT NULL REFERENCES users(id),
     changed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (schema_id, line_id) REFERENCES single_entry_form_lines(schema_id, id)
+    FOREIGN KEY (schema_id, line_id) REFERENCES se_form_lines(schema_id, id)
 );
 
 -- The profile's income and expense categories, the counterpart of double-entry
 -- revenue and expense accounts. `line_id` is the statement line the category
 -- feeds; none keeps it outside the tax base.
-CREATE TABLE single_entry_categories (
+CREATE TABLE se_categories (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     name TEXT NOT NULL,
@@ -71,27 +71,27 @@ CREATE TABLE single_entry_categories (
     -- Names identify categories to people, also under concurrent writers.
     UNIQUE (schema_id, name),
     UNIQUE (schema_id, id),
-    FOREIGN KEY (schema_id, line_id) REFERENCES single_entry_form_lines(schema_id, id)
+    FOREIGN KEY (schema_id, line_id) REFERENCES se_form_lines(schema_id, id)
 );
 
-CREATE TRIGGER single_entry_categories_bump_revision BEFORE UPDATE ON single_entry_categories
+CREATE TRIGGER single_entry_categories_bump_revision BEFORE UPDATE ON se_categories
 FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision();
 
-CREATE TABLE single_entry_category_history (
+CREATE TABLE se_category_history (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     category_id BIGINT NOT NULL,
     snapshot JSONB NOT NULL,
     changed_by UUID NOT NULL REFERENCES users(id),
     changed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (schema_id, category_id) REFERENCES single_entry_categories(schema_id, id)
+    FOREIGN KEY (schema_id, category_id) REFERENCES se_categories(schema_id, id)
 );
 
 -- The profile's classes of register items, receivables and payables, the
 -- balance-side counterpart of the double-entry account catalogue. `book` is
 -- the book whose items a class groups; `line_id` is the statement line they
 -- feed unless an obligation names its own.
-CREATE TABLE single_entry_book_classes (
+CREATE TABLE se_book_classes (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     name TEXT NOT NULL,
@@ -103,23 +103,23 @@ CREATE TABLE single_entry_book_classes (
     -- Names identify classes to people, also under concurrent writers.
     UNIQUE (schema_id, name),
     UNIQUE (schema_id, id),
-    FOREIGN KEY (schema_id, line_id) REFERENCES single_entry_form_lines(schema_id, id)
+    FOREIGN KEY (schema_id, line_id) REFERENCES se_form_lines(schema_id, id)
 );
 
-CREATE TRIGGER single_entry_book_classes_bump_revision BEFORE UPDATE ON single_entry_book_classes
+CREATE TRIGGER single_entry_book_classes_bump_revision BEFORE UPDATE ON se_book_classes
 FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision();
 
-CREATE TABLE single_entry_book_class_history (
+CREATE TABLE se_class_history (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     class_id BIGINT NOT NULL,
     snapshot JSONB NOT NULL,
     changed_by UUID NOT NULL REFERENCES users(id),
     changed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (schema_id, class_id) REFERENCES single_entry_book_classes(schema_id, id)
+    FOREIGN KEY (schema_id, class_id) REFERENCES se_book_classes(schema_id, id)
 );
 
-CREATE TABLE single_entry_cash_accounts (
+CREATE TABLE se_cash_accounts (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     name TEXT NOT NULL,
@@ -131,11 +131,11 @@ CREATE TABLE single_entry_cash_accounts (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (schema_id, name),
     UNIQUE (schema_id, id),
-    FOREIGN KEY (schema_id, line_id) REFERENCES single_entry_form_lines(schema_id, id),
-    FOREIGN KEY (schema_id, overdraft_line_id) REFERENCES single_entry_form_lines(schema_id, id)
+    FOREIGN KEY (schema_id, line_id) REFERENCES se_form_lines(schema_id, id),
+    FOREIGN KEY (schema_id, overdraft_line_id) REFERENCES se_form_lines(schema_id, id)
 );
 
-CREATE TABLE single_entry_obligations (
+CREATE TABLE se_obligations (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     kind TEXT NOT NULL,
@@ -155,8 +155,8 @@ CREATE TABLE single_entry_obligations (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (schema_id, id),
     UNIQUE (schema_id, source_table_id, source_record_id),
-    FOREIGN KEY (schema_id, class_id) REFERENCES single_entry_book_classes(schema_id, id),
-    FOREIGN KEY (schema_id, line_id) REFERENCES single_entry_form_lines(schema_id, id)
+    FOREIGN KEY (schema_id, class_id) REFERENCES se_book_classes(schema_id, id),
+    FOREIGN KEY (schema_id, line_id) REFERENCES se_form_lines(schema_id, id)
 );
 
 CREATE TABLE single_entry_obligation_revisions (
@@ -167,11 +167,11 @@ CREATE TABLE single_entry_obligation_revisions (
     snapshot JSONB NOT NULL,
     changed_by UUID NOT NULL REFERENCES users(id),
     changed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (schema_id, obligation_id) REFERENCES single_entry_obligations(schema_id, id),
+    FOREIGN KEY (schema_id, obligation_id) REFERENCES se_obligations(schema_id, id),
     UNIQUE (obligation_id, revision)
 );
 
-CREATE TABLE single_entry_register_items (
+CREATE TABLE se_stock (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     class_id BIGINT NOT NULL,
@@ -182,7 +182,7 @@ CREATE TABLE single_entry_register_items (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (schema_id, reference),
     UNIQUE (schema_id, id),
-    FOREIGN KEY (schema_id, class_id) REFERENCES single_entry_book_classes(schema_id, id)
+    FOREIGN KEY (schema_id, class_id) REFERENCES se_book_classes(schema_id, id)
 );
 
 CREATE TABLE single_entry_requests (

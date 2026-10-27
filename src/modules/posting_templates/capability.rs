@@ -111,7 +111,7 @@ impl Capability for PostingTemplatesCapability {
         };
         if phase == DefinitionPhase::BeforeDelete {
             let used: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM posting_templates WHERE target_table_id = $1 AND deleted = FALSE)",
+                "SELECT EXISTS (SELECT 1 FROM post_templates WHERE target_table_id = $1 AND deleted = FALSE)",
             )
             .bind(table_id)
             .fetch_one(&mut **tx)
@@ -159,8 +159,8 @@ async fn referenced_columns(
     sqlx::query_scalar(
         "SELECT column_meta.id FROM table_definition_columns column_meta
          WHERE column_meta.table_definition_id = $1
-           AND (EXISTS (SELECT 1 FROM posting_template_inputs input WHERE input.target_column_id = column_meta.id)
-                OR EXISTS (SELECT 1 FROM posting_template_values value WHERE value.column_id = column_meta.id))
+           AND (EXISTS (SELECT 1 FROM post_inputs input WHERE input.target_column_id = column_meta.id)
+                OR EXISTS (SELECT 1 FROM post_values value WHERE value.column_id = column_meta.id))
          ORDER BY column_meta.id",
     )
     .bind(table_id)

@@ -48,7 +48,7 @@ pub(super) async fn row<O>(
     }
     for template_id in templates {
         let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM posting_templates WHERE schema_id = $1 AND id = $2 AND deleted = FALSE)",
+            "SELECT EXISTS (SELECT 1 FROM post_templates WHERE schema_id = $1 AND id = $2 AND deleted = FALSE)",
         )
         .bind(schema)
         .bind(template_id)

@@ -1,4 +1,4 @@
-CREATE TABLE currency_revaluation_rules (
+CREATE TABLE fx_rules (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     account BIGINT NOT NULL,
@@ -21,10 +21,10 @@ CREATE TABLE currency_revaluation_rules (
 );
 
 CREATE INDEX currency_revaluation_rules_account
-    ON currency_revaluation_rules (schema_id, account) WHERE deleted = FALSE;
+    ON fx_rules (schema_id, account) WHERE deleted = FALSE;
 CREATE INDEX currency_revaluation_rules_adjustment_account
-    ON currency_revaluation_rules (schema_id, adjustment_account) WHERE deleted = FALSE;
+    ON fx_rules (schema_id, adjustment_account) WHERE deleted = FALSE;
 CREATE INDEX currency_revaluation_rules_gain_account
-    ON currency_revaluation_rules (schema_id, gain_account) WHERE deleted = FALSE;
+    ON fx_rules (schema_id, gain_account) WHERE deleted = FALSE;
 CREATE INDEX currency_revaluation_rules_loss_account
-    ON currency_revaluation_rules (schema_id, loss_account) WHERE deleted = FALSE;
+    ON fx_rules (schema_id, loss_account) WHERE deleted = FALSE;

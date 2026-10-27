@@ -103,7 +103,7 @@ pub async fn ecb_pipeline_status(
     let all_enabled_currency_coverage_complete = sqlx::query_scalar::<_, bool>(
         r#"SELECT NOT EXISTS (
                SELECT 1
-               FROM currency_rate_sources enabled
+               FROM rate_sources enabled
                JOIN schemas profile ON profile.id = enabled.schema_id
                LEFT JOIN exchange_rate_coverage coverage
                  ON coverage.source_id = enabled.source_id
@@ -195,7 +195,7 @@ async fn load_batches(
         r#"SELECT id, status, requested_from, requested_through, endpoint,
                   started_at, completed_at, verified_through_date,
                   observation_count, inserted_observation_count, error_message
-           FROM exchange_rate_import_batches
+           FROM rate_imports
            WHERE source_id = $2
            ORDER BY started_at DESC, id DESC
            LIMIT $1"#,
@@ -240,7 +240,7 @@ async fn load_covered_currencies(
 ) -> Result<Vec<String>, ExchangeRateError> {
     sqlx::query_scalar::<_, String>(
         r#"SELECT DISTINCT foreign_currency
-           FROM official_direct_rate_observations
+           FROM official_rates
            WHERE source_id = $1 AND accounting_currency = $2 AND rate_date = $3
            ORDER BY foreign_currency"#,
     )

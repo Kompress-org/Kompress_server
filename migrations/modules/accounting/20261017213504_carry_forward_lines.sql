@@ -2,10 +2,10 @@
 -- predecessor year's account balances. Its conditions pick the accounts, the
 -- line says how much of them it takes and which account of the new year
 -- receives it. Field shapes per kind are checked in Rust when rows are written.
-CREATE TABLE accounting_carry_forward_lines (
+CREATE TABLE carryover_lines (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    transfer_id BIGINT NOT NULL REFERENCES accounting_carry_forward_transfers(id),
+    transfer_id BIGINT NOT NULL REFERENCES carryovers(id),
     transfer_version BIGINT NOT NULL DEFAULT 1,
     label TEXT,
     kind TEXT NOT NULL DEFAULT 'query',
@@ -29,12 +29,12 @@ CREATE TABLE accounting_carry_forward_lines (
 );
 
 CREATE INDEX accounting_carry_forward_lines_transfer
-    ON accounting_carry_forward_lines (schema_id, transfer_id);
+    ON carryover_lines (schema_id, transfer_id);
 
-CREATE TABLE accounting_carry_forward_conditions (
+CREATE TABLE carryover_conditions (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    line_id BIGINT NOT NULL REFERENCES accounting_carry_forward_lines(id),
+    line_id BIGINT NOT NULL REFERENCES carryover_lines(id),
     line_version BIGINT NOT NULL DEFAULT 1,
     attribute TEXT NOT NULL DEFAULT 'account',
     operator TEXT NOT NULL DEFAULT 'under',
@@ -46,16 +46,16 @@ CREATE TABLE accounting_carry_forward_conditions (
 );
 
 CREATE INDEX accounting_carry_forward_conditions_line
-    ON accounting_carry_forward_conditions (schema_id, line_id);
+    ON carryover_conditions (schema_id, line_id);
 
 -- Written by the server when the predecessor year closes: which part of which
 -- predecessor account each line carried to which account. Accounts are kept as
 -- paths so the trail stays readable after either account tree changes.
-CREATE TABLE accounting_carry_forward_allocations (
+CREATE TABLE carryover_allocations (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    transfer_id BIGINT NOT NULL REFERENCES accounting_carry_forward_transfers(id),
-    line_id BIGINT NOT NULL REFERENCES accounting_carry_forward_lines(id),
+    transfer_id BIGINT NOT NULL REFERENCES carryovers(id),
+    line_id BIGINT NOT NULL REFERENCES carryover_lines(id),
     -- NULL for a typed amount.
     source_account TEXT,
     source_amount NUMERIC,
@@ -68,4 +68,4 @@ CREATE TABLE accounting_carry_forward_allocations (
 );
 
 CREATE INDEX accounting_carry_forward_allocations_transfer
-    ON accounting_carry_forward_allocations (schema_id, transfer_id);
+    ON carryover_allocations (schema_id, transfer_id);

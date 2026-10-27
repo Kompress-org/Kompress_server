@@ -337,7 +337,7 @@ async fn profile_deletion_is_rejected_when_accounting_periods_exist() {
         .await
         .expect("profile should exist");
     sqlx::query(
-        r#"INSERT INTO accounting_periods
+        r#"INSERT INTO periods
            (schema_id, period_start, period_end, period_type)
            VALUES ($1, DATE '2030-01-01', DATE '2030-12-31', 'year')"#,
     )
@@ -356,7 +356,7 @@ async fn profile_deletion_is_rejected_when_accounting_periods_exist() {
     .expect_err("accounting data must block profile deletion");
 
     assert_eq!(error.code(), Code::FailedPrecondition);
-    assert!(error.message().contains("accounting_periods"));
+    assert!(error.message().contains("periods"));
     assert!(account_catalogue_exists(&pool, &profile_name).await);
 }
 

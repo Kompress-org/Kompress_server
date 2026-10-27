@@ -50,15 +50,15 @@ mod tests {
     async fn startup_migrates_available_modules_without_enabling_them(pool: PgPool) {
         crate::db::migrate(&pool).await.unwrap();
         let installed_without_activation: bool = sqlx::query_scalar(
-            "SELECT to_regclass('exchange_rate_import_batches') IS NOT NULL
-                AND to_regclass('document_runs') IS NOT NULL
+            "SELECT to_regclass('rate_imports') IS NOT NULL
+                AND to_regclass('doc_runs') IS NOT NULL
                 AND to_regclass('public._sqlx_migrations_exchange_rates') IS NOT NULL
                 AND NOT EXISTS (SELECT 1 FROM profile_modules)
                 AND (SELECT count(*) FROM table_storage_bindings) = 6
                 AND (SELECT count(*) FROM table_definitions definition
                      JOIN schemas profile ON profile.id = definition.schema_id
                      WHERE profile.name = 'global' AND definition.is_global = TRUE
-                       AND definition.table_name IN ('document_templates', 'document_template_versions')
+                       AND definition.table_name IN ('doc_templates', 'doc_versions')
                        AND definition.deleted = FALSE) = 2",
         )
         .fetch_one(&pool)
@@ -79,13 +79,13 @@ mod tests {
         .unwrap();
         crate::db::migrate(&pool).await.unwrap();
         let installed: bool = sqlx::query_scalar(
-            "SELECT to_regclass('exchange_rate_import_batches') IS NOT NULL
+            "SELECT to_regclass('rate_imports') IS NOT NULL
                 AND to_regclass('public._sqlx_migrations_exchange_rates') IS NOT NULL
-                AND to_regclass('public.currency_conversions') IS NOT NULL
-                AND to_regclass('company.currency_conversions') IS NULL
+                AND to_regclass('public.conversions') IS NOT NULL
+                AND to_regclass('company.conversions') IS NULL
                 AND EXISTS (SELECT 1 FROM table_definitions definition JOIN schemas profile
                     ON profile.id = definition.schema_id WHERE profile.name = 'company'
-                    AND definition.table_name = 'currency_conversions' AND definition.deleted = FALSE)",
+                    AND definition.table_name = 'conversions' AND definition.deleted = FALSE)",
         )
         .fetch_one(&pool)
         .await
@@ -149,7 +149,7 @@ mod tests {
                 .unwrap();
         assert_eq!(retained_core_versions, core_versions);
         let installed: bool =
-            sqlx::query_scalar("SELECT to_regclass('exchange_rate_import_batches') IS NOT NULL")
+            sqlx::query_scalar("SELECT to_regclass('rate_imports') IS NOT NULL")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
@@ -200,7 +200,7 @@ mod tests {
     async fn accounting_storage_is_installed_only_by_its_module(pool: PgPool) {
         crate::db::MIGRATOR.run(&pool).await.unwrap();
         let absent: bool = sqlx::query_scalar(
-            "SELECT to_regclass('accounting_periods') IS NULL
+            "SELECT to_regclass('periods') IS NULL
                 AND to_regclass('profile_account_definitions') IS NULL
                 AND to_regclass('journal_line_corrections') IS NULL
                 AND to_regclass('public._sqlx_migrations_accounting') IS NULL
@@ -255,12 +255,12 @@ mod tests {
         migrate_modules(&pool, &modules).await.unwrap();
         migrate_modules(&pool, &modules).await.unwrap();
         let installed: bool = sqlx::query_scalar(
-            "SELECT to_regclass('accounting_periods') IS NOT NULL
-                AND to_regclass('accounting_revaluation_runs') IS NOT NULL
+            "SELECT to_regclass('periods') IS NOT NULL
+                AND to_regclass('fx_runs') IS NOT NULL
                 AND to_regclass('profile_account_definitions') IS NOT NULL
                 AND to_regclass('journal_line_corrections') IS NOT NULL
                 AND to_regprocedure('enforce_journal_entry_closed_state()') IS NOT NULL
-                AND to_regclass('exchange_rate_import_batches') IS NULL",
+                AND to_regclass('rate_imports') IS NULL",
         )
         .fetch_one(&pool)
         .await

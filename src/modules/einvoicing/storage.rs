@@ -561,7 +561,7 @@ pub(crate) async fn keep_received(
     received: NewReceived<'_>,
 ) -> Result<(), Status> {
     sqlx::query(
-        "INSERT INTO einvoicing_received (schema_id, channel_id, provider_document_id, metadata, xml, xml_sha256, archive_requested)
+        "INSERT INTO e_inbox (schema_id, channel_id, provider_document_id, metadata, xml, xml_sha256, archive_requested)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (channel_id, provider_document_id) DO NOTHING",
     )
@@ -595,7 +595,7 @@ pub(crate) async fn received_progress(
     provider_document_id: &str,
 ) -> Result<Progress, Status> {
     let row: Option<(i64, bool)> = sqlx::query_as(
-        "SELECT id, settled_at IS NOT NULL FROM einvoicing_received WHERE channel_id = $1 AND provider_document_id = $2",
+        "SELECT id, settled_at IS NOT NULL FROM e_inbox WHERE channel_id = $1 AND provider_document_id = $2",
     )
     .bind(channel_id)
     .bind(provider_document_id)
@@ -626,7 +626,7 @@ pub(crate) async fn claim_received(
     archive: bool,
 ) -> Result<Option<Claimed>, Status> {
     let row = sqlx::query(
-        "SELECT provider_document_id, metadata, xml, archive_requested FROM einvoicing_received
+        "SELECT provider_document_id, metadata, xml, archive_requested FROM e_inbox
          WHERE id = $1 AND settled_at IS NULL FOR UPDATE SKIP LOCKED",
     )
     .bind(id)
@@ -657,7 +657,7 @@ pub(crate) async fn settle_received(
     settled: Settled<'_>,
 ) -> Result<(), Status> {
     sqlx::query(
-        "UPDATE einvoicing_received
+        "UPDATE e_inbox
          SET import_id = $2, record_id = $3, import_error = $4, archive_id = $5,
              settled_at = CURRENT_TIMESTAMP
          WHERE id = $1",
@@ -715,7 +715,7 @@ pub(crate) async fn received_page(
     limit: i64,
 ) -> Result<Vec<api::ReceivedDocument>, Status> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {RECEIVED_COLUMNS} FROM einvoicing_received
+        "SELECT {RECEIVED_COLUMNS} FROM e_inbox
          WHERE channel_id = $1 AND ($2::BIGINT IS NULL OR id < $2)
          ORDER BY id DESC LIMIT $3"
     )))
@@ -738,7 +738,7 @@ pub(crate) async fn received_with_xml(
     id: i64,
 ) -> Result<Option<(api::ReceivedDocument, String)>, Status> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {RECEIVED_COLUMNS}, xml FROM einvoicing_received WHERE channel_id = $1 AND id = $2"
+        "SELECT {RECEIVED_COLUMNS}, xml FROM e_inbox WHERE channel_id = $1 AND id = $2"
     )))
     .bind(channel.id)
     .bind(id)

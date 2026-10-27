@@ -41,8 +41,8 @@ async fn load(
 ) -> Result<Vec<Binding>, Status> {
     let rows = sqlx::query(
         "SELECT b.id, b.table_id, b.kind, b.state_column_id, b.customer_column_id, b.total_column_id,
-                ARRAY(SELECT l.link_column_id FROM sales_line_bindings l WHERE l.binding_id = b.id AND NOT l.deleted ORDER BY l.link_column_id) AS links
-         FROM sales_bindings b WHERE b.schema_id = $1 AND NOT b.deleted AND ($2::BIGINT IS NULL OR b.id = $2) ORDER BY b.table_id")
+                ARRAY(SELECT l.link_column_id FROM sales_line_rules l WHERE l.binding_id = b.id AND NOT l.deleted ORDER BY l.link_column_id) AS links
+         FROM sales_rules b WHERE b.schema_id = $1 AND NOT b.deleted AND ($2::BIGINT IS NULL OR b.id = $2) ORDER BY b.table_id")
         .bind(schema).bind(id).fetch_all(connection).await.map_err(crate::error::internal)?;
     rows.into_iter()
         .map(|row| {
@@ -191,7 +191,7 @@ pub(super) async fn validate_binding(
         ));
     }
     let is_line: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM sales_line_bindings l JOIN table_definition_columns c ON c.id = l.link_column_id WHERE l.schema_id = $1 AND NOT l.deleted AND c.table_definition_id = $2)")
+        "SELECT EXISTS (SELECT 1 FROM sales_line_rules l JOIN table_definition_columns c ON c.id = l.link_column_id WHERE l.schema_id = $1 AND NOT l.deleted AND c.table_definition_id = $2)")
         .bind(schema).bind(table).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if is_line {
         return Err(crate::i18n::status(
@@ -224,7 +224,7 @@ pub(super) async fn validate_binding(
         }
         // A line table belongs to one binding through one parent link.
         let owners: Vec<i64> = sqlx::query_scalar(
-            "SELECT l.binding_id FROM sales_line_bindings l JOIN table_definition_columns c ON c.id = l.link_column_id
+            "SELECT l.binding_id FROM sales_line_rules l JOIN table_definition_columns c ON c.id = l.link_column_id
              WHERE l.schema_id = $1 AND NOT l.deleted AND c.table_definition_id = $2 AND l.link_column_id <> $3")
             .bind(schema).bind(line_table).bind(link).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
         if owners.contains(&binding.id) {
@@ -234,7 +234,7 @@ pub(super) async fn validate_binding(
             ));
         }
         let document: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM sales_bindings WHERE schema_id = $1 AND table_id = $2 AND NOT deleted)",
+            "SELECT EXISTS (SELECT 1 FROM sales_rules WHERE schema_id = $1 AND table_id = $2 AND NOT deleted)",
         )
         .bind(schema)
         .bind(line_table)
@@ -332,13 +332,13 @@ pub(super) async fn insert(
     binding: &Binding,
 ) -> Result<i64, Status> {
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO sales_bindings (schema_id, name, table_id, kind, state_column_id, customer_column_id, total_column_id)
+        "INSERT INTO sales_rules (schema_id, name, table_id, kind, state_column_id, customer_column_id, total_column_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id")
         .bind(schema).bind(name).bind(binding.table_id).bind(super::model::stored_kind(binding.kind)?)
         .bind(binding.state_column_id).bind(binding.customer_column_id).bind(binding.total_column_id)
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     for link in &binding.line_link_column_ids {
-        sqlx::query("INSERT INTO sales_line_bindings (schema_id, binding_id, link_column_id) VALUES ($1, $2, $3)")
+        sqlx::query("INSERT INTO sales_line_rules (schema_id, binding_id, link_column_id) VALUES ($1, $2, $3)")
             .bind(schema).bind(id).bind(link).execute(&mut *connection).await.map_err(crate::error::internal)?;
     }
     Ok(id)

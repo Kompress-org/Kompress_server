@@ -91,7 +91,7 @@ impl Binding {
             "SELECT name, row_revision, source_id, policy_id, policy_version, default_list_id,
                     sale_table_id, item_column_id, customer_link_column_id, customer_column_id,
                     quantity_column_id, date_link_column_id, date_column_id, price_column_id
-             FROM pricing_bindings WHERE schema_id = $1 AND id = $2 AND deleted = FALSE",
+             FROM price_links WHERE schema_id = $1 AND id = $2 AND deleted = FALSE",
         )
         .bind(schema_id)
         .bind(id)

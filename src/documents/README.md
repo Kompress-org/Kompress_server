@@ -13,13 +13,13 @@ selectable module. Different profiles can use different providers concurrently.
 
 ## Storage and lifecycle
 
-Global `document_templates` and `document_template_versions` contain the shared,
+Global `doc_templates` and `doc_versions` contain the shared,
 immutable template library. Names are unique within a format; registering changed
 source or a different renderer version appends a version. Repeating the latest
 identical registration reuses it.
 
-Shared `enabled_document_templates`, `document_template_bindings`,
-`document_runs`, and `document_snapshots` store rows owned by `schema_id`. The
+Shared `active_templates`, `doc_bindings`,
+`doc_runs`, and `doc_snapshots` store rows owned by `schema_id`. The
 server resolves the requested profile once and binds that ID for reads, inserts,
 updates, locks, and joins. Row IDs are globally unique within each physical table.
 Runs are indexed by profile and update order; snapshots by profile, run, and
@@ -55,8 +55,8 @@ Blueprint import rejects an incompatible document provider in the destination.
 
 ## Catalog access
 
-Activation registers `enabled_document_templates`, `document_runs`,
-`document_snapshots`, `document_template_bindings`, and `document_archive` as ordinary readable system
+Activation registers `active_templates`, `doc_runs`,
+`doc_snapshots`, `doc_bindings`, and `document_archive` as ordinary readable system
 tables. They use the shared [module storage registration API](../catalog/README.md).
 Each provider declares its tables through `Capability::tables`; the framework
 registers them after shared migrations. Every declaration explicitly selects metadata
@@ -74,10 +74,10 @@ table. Snapshot data, source references, template source, and rendered output
 are excluded. Use the document RPCs for those payloads; their source-table
 authorization checks still apply.
 
-The shared template library also registers `document_templates` and
-`document_template_versions` once in the global catalog at startup, even before
+The shared template library also registers `doc_templates` and
+`doc_versions` once in the global catalog at startup, even before
 any profile enables a provider. Both providers share these entries. Grants use
-`data:global/document_templates` and `data:global/document_template_versions`
+`data:global/doc_templates` and `data:global/doc_versions`
 with action `read`; profile grants do not grant access to the global library.
 The library exposes names, format, input-table name, authors, timestamps, version
 numbers, renderer versions, and hashes. Template source stays in the dedicated

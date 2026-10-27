@@ -55,7 +55,7 @@ async fn settings_preserve_order_defaults_coverage_and_profile_isolation(pool: P
     let books = profile(&pool, "books", Some("EUR"), true).await;
     let other = profile(&pool, "other", Some("GBP"), true).await;
     sqlx::query(
-        "INSERT INTO currency_rate_sources (schema_id, foreign_currency, source_id, is_default)
+        "INSERT INTO rate_sources (schema_id, foreign_currency, source_id, is_default)
          VALUES ($1, 'USD', 'zulu', TRUE), ($1, 'JPY', 'alpha', TRUE), ($1, 'USD', 'alpha', FALSE),
                 ($1, 'CHF', 'alpha', TRUE), ($2, 'USD', 'other', TRUE)",
     )
@@ -65,7 +65,7 @@ async fn settings_preserve_order_defaults_coverage_and_profile_isolation(pool: P
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO currency_rate_sources
+        "INSERT INTO rate_sources
              (schema_id, foreign_currency, source_id, is_default, deleted)
          VALUES ($1, 'USD', 'removed', FALSE, TRUE), ($1, 'GBP', 'removed', TRUE, TRUE)",
     )
@@ -202,7 +202,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CurrencyQueries {
         }
         let mut statement = Statement::default();
         event.record(&mut statement);
-        if statement.0.contains("currency_rate_sources") {
+        if statement.0.contains("rate_sources") {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -213,7 +213,7 @@ async fn currency_query_count_is_constant_as_the_profile_grows(pool: PgPool) {
     setup(&pool).await;
     let books = profile(&pool, "books", Some("EUR"), true).await;
     sqlx::query(
-        "INSERT INTO currency_rate_sources (schema_id, foreign_currency, source_id, is_default)
+        "INSERT INTO rate_sources (schema_id, foreign_currency, source_id, is_default)
          VALUES ($1, 'USD', 'alpha', TRUE)",
     )
     .bind(books)
@@ -235,7 +235,7 @@ async fn currency_query_count_is_constant_as_the_profile_grows(pool: PgPool) {
     for expected_count in [1, 21] {
         if expected_count > 1 {
             sqlx::query(
-                "INSERT INTO currency_rate_sources (schema_id, foreign_currency, source_id, is_default)
+                "INSERT INTO rate_sources (schema_id, foreign_currency, source_id, is_default)
                  SELECT $1, currency, 'alpha', TRUE FROM unnest(ARRAY[
                      'AUD', 'CAD', 'CHF', 'CNY', 'CZK', 'DKK', 'GBP', 'HKD', 'HUF', 'IDR',
                      'ILS', 'INR', 'ISK', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'NZD', 'PLN'

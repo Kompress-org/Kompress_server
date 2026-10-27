@@ -1,4 +1,4 @@
-CREATE TABLE bank_bindings (
+CREATE TABLE bank_links (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
@@ -17,7 +17,7 @@ CREATE TABLE bank_bindings (
 CREATE TABLE bank_imports (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    binding_id BIGINT NOT NULL REFERENCES bank_bindings(id),
+    binding_id BIGINT NOT NULL REFERENCES bank_links(id),
     binding_revision BIGINT NOT NULL,
     token UUID NOT NULL UNIQUE,
     actor UUID NOT NULL,
@@ -36,7 +36,7 @@ CREATE UNIQUE INDEX bank_imports_actor_preview ON bank_imports (schema_id, bindi
 CREATE TABLE bank_statements (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    binding_id BIGINT NOT NULL REFERENCES bank_bindings(id),
+    binding_id BIGINT NOT NULL REFERENCES bank_links(id),
     import_id BIGINT NOT NULL REFERENCES bank_imports(id),
     bank_reference TEXT NOT NULL,
     from_date DATE NOT NULL,
@@ -50,7 +50,7 @@ CREATE TABLE bank_statements (
 CREATE TABLE bank_entries (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    binding_id BIGINT NOT NULL REFERENCES bank_bindings(id),
+    binding_id BIGINT NOT NULL REFERENCES bank_links(id),
     bank_reference TEXT,
     fingerprint TEXT NOT NULL,
     entry BYTEA NOT NULL,
@@ -99,7 +99,7 @@ CREATE INDEX bank_allocations_record ON bank_allocations (schema_id, table_id, r
 CREATE TABLE bank_audit_events (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    binding_id BIGINT NOT NULL REFERENCES bank_bindings(id) ON DELETE CASCADE,
+    binding_id BIGINT NOT NULL REFERENCES bank_links(id) ON DELETE CASCADE,
     entry_id BIGINT REFERENCES bank_entries(id),
     match_id BIGINT REFERENCES bank_matches(id),
     actor UUID NOT NULL,
@@ -109,21 +109,21 @@ CREATE TABLE bank_audit_events (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE bank_reconciliation_runs (
+CREATE TABLE bank_runs (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    binding_id BIGINT NOT NULL REFERENCES bank_bindings(id),
+    binding_id BIGINT NOT NULL REFERENCES bank_links(id),
     report BYTEA NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     actor UUID NOT NULL
 );
 
-CREATE INDEX bank_bindings_account ON bank_bindings (schema_id, account_table_id, account_row_id);
+CREATE INDEX bank_bindings_account ON bank_links (schema_id, account_table_id, account_row_id);
 
-CREATE TABLE bank_binding_sources (
+CREATE TABLE bank_sources (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    binding_id BIGINT NOT NULL REFERENCES bank_bindings(id) ON DELETE CASCADE,
+    binding_id BIGINT NOT NULL REFERENCES bank_links(id) ON DELETE CASCADE,
     binding_version BIGINT NOT NULL DEFAULT 1,
     kind TEXT NOT NULL,
     table_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
@@ -138,13 +138,13 @@ CREATE TABLE bank_binding_sources (
     deleted BOOLEAN NOT NULL DEFAULT FALSE
 );
 
-CREATE INDEX bank_binding_sources_binding ON bank_binding_sources (schema_id, binding_id);
-CREATE INDEX bank_binding_sources_table ON bank_binding_sources (table_id);
+CREATE INDEX bank_binding_sources_binding ON bank_sources (schema_id, binding_id);
+CREATE INDEX bank_binding_sources_table ON bank_sources (table_id);
 
 -- IBAN and currency are read from the bound account record when a binding is
 -- written. The unique key keeps one binding per bank account across concurrent writes.
 CREATE TABLE bank_binding_accounts (
-    binding_id BIGINT PRIMARY KEY REFERENCES bank_bindings(id) ON DELETE CASCADE,
+    binding_id BIGINT PRIMARY KEY REFERENCES bank_links(id) ON DELETE CASCADE,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     iban TEXT NOT NULL,
     currency TEXT NOT NULL,

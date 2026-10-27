@@ -508,9 +508,9 @@ pub(super) async fn capture(
         return Ok(result);
     };
     let source_ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM pricing_sources WHERE schema_id = $1 AND deleted = FALSE
+        "SELECT id FROM sources WHERE schema_id = $1 AND deleted = FALSE
            AND (entry_table_id = ANY($2) OR assignment_table_id = ANY($2)
-                OR id IN (SELECT source_id FROM pricing_bindings WHERE schema_id = $1 AND sale_table_id = ANY($2) AND deleted = FALSE)) ORDER BY name, id",
+                OR id IN (SELECT source_id FROM price_links WHERE schema_id = $1 AND sale_table_id = ANY($2) AND deleted = FALSE)) ORDER BY name, id",
     ).bind(schema).bind(selected_tables).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     for id in &source_ids {
         let row = records::read(&mut **tx, source_table, *id, None).await?;
@@ -548,7 +548,7 @@ pub(super) async fn capture(
         table_ids.get(tables::POLICIES),
         table_ids.get(tables::BINDINGS),
     ) {
-        let policies: Vec<(i64, i64)> = sqlx::query_as("SELECT id, version FROM pricing_policies WHERE schema_id = $1 AND deleted = FALSE ORDER BY name, id")
+        let policies: Vec<(i64, i64)> = sqlx::query_as("SELECT id, version FROM price_rules WHERE schema_id = $1 AND deleted = FALSE ORDER BY name, id")
             .bind(schema).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         for (id, version) in policies {
             let row = records::read(&mut **tx, policy_table, id, Some(version)).await?;
@@ -560,7 +560,7 @@ pub(super) async fn capture(
             });
             policy_keys.insert((id, version), key);
         }
-        let binding_ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM pricing_bindings WHERE schema_id = $1 AND sale_table_id = ANY($2) AND deleted = FALSE ORDER BY name, id")
+        let binding_ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM price_links WHERE schema_id = $1 AND sale_table_id = ANY($2) AND deleted = FALSE ORDER BY name, id")
             .bind(schema).bind(selected_tables).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         for id in binding_ids {
             let row = records::read(&mut **tx, binding_table, id, None).await?;
@@ -609,9 +609,9 @@ pub(super) async fn ensure_empty(
     schema: i64,
 ) -> Result<(), Status> {
     let occupied: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM pricing_sources WHERE schema_id = $1 AND deleted = FALSE)
-             OR EXISTS (SELECT 1 FROM pricing_policies WHERE schema_id = $1 AND deleted = FALSE)
-             OR EXISTS (SELECT 1 FROM pricing_bindings WHERE schema_id = $1 AND deleted = FALSE)",
+        "SELECT EXISTS (SELECT 1 FROM sources WHERE schema_id = $1 AND deleted = FALSE)
+             OR EXISTS (SELECT 1 FROM price_rules WHERE schema_id = $1 AND deleted = FALSE)
+             OR EXISTS (SELECT 1 FROM price_links WHERE schema_id = $1 AND deleted = FALSE)",
     )
     .bind(schema)
     .fetch_one(&mut **tx)
@@ -641,7 +641,7 @@ pub(super) async fn apply(
     let mut policies = HashMap::new();
     for policy in &configuration.policies {
         let value = policy.policy;
-        let id: i64 = sqlx::query_scalar("INSERT INTO pricing_policies (schema_id, name, selection_strategy, missing_price, manual_price, require_manual_reason, rounding) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id")
+        let id: i64 = sqlx::query_scalar("INSERT INTO price_rules (schema_id, name, selection_strategy, missing_price, manual_price, require_manual_reason, rounding) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id")
             .bind(schema).bind(&policy.name).bind(value.selection.as_str()).bind(value.missing.as_str()).bind(value.manual.as_str()).bind(value.require_manual_reason).bind(value.rounding.as_storage_str())
             .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         policies.insert(policy.key, id);
@@ -658,7 +658,7 @@ pub(super) async fn apply(
             columns.insert(*role, column.resolve(&mut **tx, profile).await?);
         }
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO pricing_sources (schema_id, name, entry_table_id, assignment_table_id,
+            "INSERT INTO sources (schema_id, name, entry_table_id, assignment_table_id,
                  list_column_id, item_column_id, quantity_column_id, price_column_id, customer_column_id,
                  valid_from_column_id, valid_until_column_id, assignment_customer_column_id,
                  assignment_list_column_id, assignment_from_column_id, assignment_until_column_id)
@@ -703,7 +703,7 @@ pub(super) async fn apply(
             columns.insert(*role, column.resolve(&mut **tx, profile).await?);
         }
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO pricing_bindings (schema_id, name, source_id, policy_id, default_list_id, default_list_version,
+            "INSERT INTO price_links (schema_id, name, source_id, policy_id, default_list_id, default_list_version,
                  sale_table_id, item_column_id, quantity_column_id, price_column_id, customer_link_column_id,
                  customer_column_id, date_link_column_id, date_column_id, enabled)
              VALUES ($1, $2, $3, $4, $5, CASE WHEN $5::BIGINT IS NULL THEN NULL ELSE 1 END, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id",

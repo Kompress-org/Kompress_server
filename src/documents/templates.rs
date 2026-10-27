@@ -101,7 +101,7 @@ pub(crate) async fn register_on(
         .execute(&mut *connection)
         .await?;
     let existing: Option<(i64, String)> = sqlx::query_as(
-        "SELECT id, input_table_name FROM document_templates WHERE canonical_template_name = lower(btrim($1)) AND format = $2",
+        "SELECT id, input_table_name FROM doc_templates WHERE canonical_template_name = lower(btrim($1)) AND format = $2",
     ).bind(name).bind(input.format).fetch_optional(&mut *connection).await?;
     let template_id = match existing {
         Some((id, input_table)) => {
@@ -109,12 +109,12 @@ pub(crate) async fn register_on(
             id
         }
         None => sqlx::query_scalar::<_, i64>(
-            "INSERT INTO document_templates (template_name, input_table_name, format, created_by) VALUES ($1, $2, $3, $4) RETURNING id",
+            "INSERT INTO doc_templates (template_name, input_table_name, format, created_by) VALUES ($1, $2, $3, $4) RETURNING id",
         ).bind(name).bind(&table).bind(input.format).bind(input.created_by).fetch_one(&mut *connection).await?,
     };
     let hash = crate::digest::sha256_hex(input.source_code.as_bytes());
     let latest: Option<(i64, i32, String, String, String)> = sqlx::query_as(
-        "SELECT id, version, source_sha256, source_code, renderer_version FROM document_template_versions WHERE template_id = $1 ORDER BY version DESC LIMIT 1",
+        "SELECT id, version, source_sha256, source_code, renderer_version FROM doc_versions WHERE template_id = $1 ORDER BY version DESC LIMIT 1",
     ).bind(template_id).fetch_optional(&mut *connection).await?;
     if let Some((id, _, stored_hash, source, renderer)) = &latest {
         if *stored_hash == hash
@@ -132,7 +132,7 @@ pub(crate) async fn register_on(
         .checked_add(1)
         .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-feb008e4324e"))?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO document_template_versions (template_id, version, source_code, source_sha256, renderer_version, created_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+        "INSERT INTO doc_versions (template_id, version, source_code, source_sha256, renderer_version, created_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
     ).bind(template_id).bind(version).bind(input.source_code).bind(hash).bind(input.renderer_version).bind(input.created_by)
         .fetch_one(&mut *connection).await?;
     get_on(connection, id)
@@ -146,8 +146,8 @@ pub(crate) async fn get_on(
 ) -> Result<Option<DocumentTemplateVersionRow>> {
     let row = sqlx::query(
         r#"SELECT version_row.*, template.template_name, template.input_table_name, template.format
-           FROM document_template_versions version_row
-           JOIN document_templates template ON template.id = version_row.template_id
+           FROM doc_versions version_row
+           JOIN doc_templates template ON template.id = version_row.template_id
            WHERE version_row.id = $1"#,
     )
     .bind(id)
@@ -186,9 +186,9 @@ pub async fn list_document_templates(
     require_available(&mut tx, format).await?;
     let rows = sqlx::query(
         r#"SELECT version_row.*, template.template_name, template.input_table_name, template.format
-           FROM document_templates template
+           FROM doc_templates template
            JOIN LATERAL (
-               SELECT * FROM document_template_versions candidate
+               SELECT * FROM doc_versions candidate
                WHERE candidate.template_id = template.id ORDER BY candidate.version DESC LIMIT 1
            ) version_row ON TRUE
            WHERE template.format = $1 AND ($2 = '' OR template.template_name ILIKE '%' || $2 || '%')
@@ -212,9 +212,9 @@ pub async fn list_enabled_document_templates(
     let context = super::repo::profile_context(&mut tx, profile).await?;
     let rows = sqlx::query(
         r#"SELECT version_row.*, template.template_name, template.input_table_name, template.format
-           FROM enabled_document_templates enabled
-           JOIN document_templates template ON template.id = enabled.template_id
-           JOIN document_template_versions version_row ON version_row.id = enabled.applied_template_version_id
+           FROM active_templates enabled
+           JOIN doc_templates template ON template.id = enabled.template_id
+           JOIN doc_versions version_row ON version_row.id = enabled.applied_template_version_id
            WHERE enabled.schema_id = $2 AND template.format = $1 ORDER BY template.template_name"#,
     ).bind(context.format).bind(context.schema_id).fetch_all(&mut *tx).await?;
     let versions = rows.into_iter().map(decode).collect::<Result<_>>()?;
@@ -234,7 +234,7 @@ pub async fn list_document_template_field_bindings(
                   COALESCE(source_table.table_name, '') AS source_table,
                   COALESCE(source_column.display_name, '') AS source_column,
                   COALESCE(source_profile.name, '') AS source_profile, binding.source_table_definition_id
-           FROM document_template_bindings binding
+           FROM doc_bindings binding
            JOIN table_definition_columns invoice_column ON invoice_column.id = binding.column_definition_id
            LEFT JOIN table_definitions source_table ON source_table.id = binding.source_table_definition_id
            LEFT JOIN schemas source_profile ON source_profile.id = source_table.schema_id

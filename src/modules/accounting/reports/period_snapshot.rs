@@ -101,7 +101,7 @@ pub(crate) async fn load_period_snapshot_on(
     })?;
     let currency = sqlx::query_scalar::<_, Option<String>>(
         r#"SELECT schema_meta.accounting_currency
-           FROM accounting_periods period
+           FROM periods period
            JOIN schemas schema_meta ON schema_meta.id = period.schema_id
            WHERE period.id = $1"#,
     )
@@ -163,7 +163,7 @@ async fn load_frozen_balances(
     let rows = sqlx::query(
         r#"SELECT account_segments, currency, opening_balance,
                   period_debit, period_credit, closing_balance
-           FROM accounting_period_balances
+           FROM period_balances
            WHERE period_id = $1
            ORDER BY account_segments, currency"#,
     )
@@ -204,10 +204,10 @@ pub(crate) async fn load_period_range_on(
 ) -> Result<(PeriodSnapshot, Vec<AccountingPeriod>), Status> {
     let first_id = if first_id == 0 { last_id } else { first_id };
     let ids: Vec<i64> = sqlx::query_scalar(
-        r#"SELECT period.id FROM accounting_periods period
+        r#"SELECT period.id FROM periods period
            JOIN schemas profile ON profile.id = period.schema_id
-           JOIN accounting_periods first ON first.id = $2 AND first.schema_id = profile.id
-           JOIN accounting_periods last ON last.id = $3 AND last.schema_id = profile.id
+           JOIN periods first ON first.id = $2 AND first.schema_id = profile.id
+           JOIN periods last ON last.id = $3 AND last.schema_id = profile.id
            WHERE profile.name = $1 AND period.period_start >= first.period_start
              AND period.period_end <= last.period_end
              AND first.financial_year_id IS NOT DISTINCT FROM last.financial_year_id

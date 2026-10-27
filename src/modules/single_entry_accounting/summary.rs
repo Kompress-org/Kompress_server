@@ -140,11 +140,11 @@ pub(super) async fn summary(
                 COALESCE(account.currency, obligation.currency, $4), line.amount, line.amount_accounting, COALESCE(line.quantity, 0),
                 posting.booked_on < $2 OR posting.kind = 'opening'
                     OR (original.kind IS NOT DISTINCT FROM 'opening' AND original.period_id = posting.period_id)
-         FROM single_entry_posting_lines line
-         JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
-         LEFT JOIN single_entry_cash_accounts account ON account.schema_id = line.schema_id AND account.id = line.cash_account_id
-         LEFT JOIN single_entry_obligations obligation ON obligation.schema_id = line.schema_id AND obligation.id = line.obligation_id
-         LEFT JOIN single_entry_postings original ON original.schema_id = posting.schema_id AND original.id = posting.reverses_posting_id
+         FROM se_posting_lines line
+         JOIN se_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
+         LEFT JOIN se_cash_accounts account ON account.schema_id = line.schema_id AND account.id = line.cash_account_id
+         LEFT JOIN se_obligations obligation ON obligation.schema_id = line.schema_id AND obligation.id = line.obligation_id
+         LEFT JOIN se_postings original ON original.schema_id = posting.schema_id AND original.id = posting.reverses_posting_id
          WHERE line.schema_id = $1 AND line.category_id IS NULL AND posting.booked_on <= $3",
     ).bind(schema).bind(period.starts_on.to_sqlx()).bind(period.ends_on.to_sqlx()).bind(&accounting).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     let mut cash: BTreeMap<i64, Item> = BTreeMap::new();
@@ -185,7 +185,7 @@ pub(super) async fn summary(
     }
 
     let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM single_entry_cash_accounts WHERE schema_id = $1 ORDER BY name, id",
+        "SELECT id FROM se_cash_accounts WHERE schema_id = $1 ORDER BY name, id",
     )
     .bind(schema)
     .fetch_all(&mut *connection)
@@ -224,7 +224,7 @@ pub(super) async fn summary(
     // Items settled before the period carry nothing into it.
     let classes = storage::book_classes(connection, schema).await?;
     let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM single_entry_obligations WHERE schema_id = $1 ORDER BY issued_on, id",
+        "SELECT id FROM se_obligations WHERE schema_id = $1 ORDER BY issued_on, id",
     )
     .bind(schema)
     .fetch_all(&mut *connection)
@@ -258,7 +258,7 @@ pub(super) async fn summary(
         lines.push(line(base, item, false)?);
     }
 
-    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM single_entry_register_items WHERE schema_id = $1 ORDER BY class_id, reference, id")
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM se_stock WHERE schema_id = $1 ORDER BY class_id, reference, id")
         .bind(schema).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     for id in ids {
         let Some(item) = registers

@@ -34,8 +34,8 @@ impl AccountingRelations {
             profile_name,
             general_ledger: format!(
                 "(SELECT ledger.*,
-                         (SELECT period_start FROM {schema}.accounting_periods WHERE id = ledger.accounting_period_id) AS period_start,
-                         (SELECT period_end FROM {schema}.accounting_periods WHERE id = ledger.accounting_period_id) AS period_end
+                         (SELECT period_start FROM {schema}.periods WHERE id = ledger.accounting_period_id) AS period_start,
+                         (SELECT period_end FROM {schema}.periods WHERE id = ledger.accounting_period_id) AS period_end
                   FROM {general_ledger_storage} ledger WHERE ledger.schema_id = {schema_id})"
             ),
             journal_lines: format!("(SELECT * FROM {journal_lines_storage} WHERE schema_id = {schema_id})"),

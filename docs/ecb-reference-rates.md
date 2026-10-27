@@ -68,8 +68,8 @@ and publication rules. Existing complete shared coverage makes a binding
 available immediately; otherwise posting refuses to use it until coverage is
 complete.
 
-`exchange_rate_import_batches` is the provider-neutral immutable audit record
-for synchronization attempts. `official_direct_rate_observations` stores
+`rate_imports` is the provider-neutral immutable audit record
+for synchronization attempts. `official_rates` stores
 normalized, immutable two-sided quotes. Identical observations are skipped;
 an official correction appends a new observation and never changes evidence
 that already references an older one.

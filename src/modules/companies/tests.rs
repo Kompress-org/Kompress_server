@@ -87,7 +87,7 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
     assert!(response.preview_changed);
     assert_eq!(response.id, 0);
     assert_eq!(response.details, Some(record.details.clone()));
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sk_cz_registry_companies")
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM skcz_registry")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -101,7 +101,7 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
     assert!(response.id > 0);
     assert!(!response.preview_changed);
     let stored: serde_json::Value = sqlx::query_scalar(
-        "SELECT payload FROM sk_cz_registry_companies WHERE source = 1 AND source_id = '123'",
+        "SELECT payload FROM skcz_registry WHERE source = 1 AND source_id = '123'",
     )
     .fetch_one(&pool)
     .await

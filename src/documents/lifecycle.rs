@@ -5,15 +5,15 @@ use super::DocumentFormat;
 use crate::capabilities::contracts::{ModuleContext, ProfileCopyContext, ProfileCopyPhase};
 
 pub(crate) const PROFILE_TABLES: &[&str] = &[
-    "enabled_document_templates",
-    "document_template_bindings",
-    "document_runs",
-    "document_snapshots",
+    "active_templates",
+    "doc_bindings",
+    "doc_runs",
+    "doc_snapshots",
 ];
 
 pub(crate) fn validate_table_name(name: &str) -> Result<(), Status> {
     if PROFILE_TABLES.contains(&common::alias::canonical_table_name(name).as_str())
-        || ["document_templates", "document_template_versions"]
+        || ["doc_templates", "doc_versions"]
             .contains(&common::alias::canonical_table_name(name).as_str())
     {
         return Err(crate::i18n::status(
@@ -106,7 +106,7 @@ pub(crate) async fn copy(
     format
         .require_on(&mut **tx, context.target_profile_name)
         .await?;
-    let rows = sqlx::query("SELECT template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id FROM enabled_document_templates WHERE schema_id = $1")
+    let rows = sqlx::query("SELECT template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id FROM active_templates WHERE schema_id = $1")
         .bind(context.source_schema_id)
         .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     for row in rows {

@@ -282,7 +282,7 @@ fn scope_requires_an_explicit_valid_target() {
 async fn document_modules_are_opt_in_profile_alternatives_and_share_migrations(pool: sqlx::PgPool) {
     setup(&pool).await;
     let db = DatabaseContext::uncached(pool.clone());
-    let absent: bool = sqlx::query_scalar("SELECT to_regclass('document_templates') IS NULL AND to_regclass('first.document_runs') IS NULL")
+    let absent: bool = sqlx::query_scalar("SELECT to_regclass('doc_templates') IS NULL AND to_regclass('first.doc_runs') IS NULL")
         .fetch_one(&pool).await.unwrap();
     assert!(absent);
     assert!(
@@ -306,7 +306,7 @@ async fn document_modules_are_opt_in_profile_alternatives_and_share_migrations(p
         .await
         .unwrap();
     let second_absent: bool =
-        sqlx::query_scalar("SELECT to_regclass('second.document_runs') IS NULL")
+        sqlx::query_scalar("SELECT to_regclass('second.doc_runs') IS NULL")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -319,9 +319,9 @@ async fn document_modules_are_opt_in_profile_alternatives_and_share_migrations(p
         "SELECT to_regclass('public._sqlx_migrations_documents') IS NOT NULL
             AND to_regclass('public._sqlx_migrations_documents_typst') IS NULL
             AND to_regclass('public._sqlx_migrations_documents_text') IS NULL
-            AND to_regclass('document_runs') IS NOT NULL
-            AND to_regclass('first.document_runs') IS NULL
-            AND to_regclass('second.document_runs') IS NULL",
+            AND to_regclass('doc_runs') IS NOT NULL
+            AND to_regclass('first.doc_runs') IS NULL
+            AND to_regclass('second.doc_runs') IS NULL",
     )
     .fetch_one(&pool)
     .await
@@ -337,7 +337,7 @@ async fn document_modules_are_opt_in_profile_alternatives_and_share_migrations(p
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO document_runs (schema_id) SELECT id FROM schemas WHERE name = 'first'",
+        "INSERT INTO doc_runs (schema_id) SELECT id FROM schemas WHERE name = 'first'",
     )
     .execute(&pool)
     .await
@@ -489,7 +489,7 @@ async fn conversion_module_cannot_be_disabled_while_currency_sources_remain(pool
     setup(&pool).await;
     let db = DatabaseContext::new(pool.clone());
     let installed: bool =
-        sqlx::query_scalar("SELECT to_regclass('exchange_rate_import_batches') IS NOT NULL")
+        sqlx::query_scalar("SELECT to_regclass('rate_imports') IS NOT NULL")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -498,19 +498,19 @@ async fn conversion_module_cannot_be_disabled_while_currency_sources_remain(pool
         .await
         .unwrap();
     let installed: bool = sqlx::query_scalar(
-        r#"SELECT to_regclass('exchange_rate_import_batches') IS NOT NULL
+        r#"SELECT to_regclass('rate_imports') IS NOT NULL
             AND to_regclass('public._sqlx_migrations_exchange_rates') IS NOT NULL
-            AND to_regclass('public.currency_conversions') IS NOT NULL
-            AND to_regclass('first.currency_conversions') IS NULL
-            AND to_regclass('public.currency_conversion_metadata') IS NOT NULL
-            AND to_regclass('first.currency_conversion_metadata') IS NULL"#,
+            AND to_regclass('public.conversions') IS NOT NULL
+            AND to_regclass('first.conversions') IS NULL
+            AND to_regclass('public.rate_evidence') IS NOT NULL
+            AND to_regclass('first.rate_evidence') IS NULL"#,
     )
     .fetch_one(&pool)
     .await
     .unwrap();
     assert!(installed);
     sqlx::query(
-        "INSERT INTO currency_rate_sources (schema_id, foreign_currency, source_id, is_default)
+        "INSERT INTO rate_sources (schema_id, foreign_currency, source_id, is_default)
         VALUES (2, 'USD', 'ecb', TRUE)",
     )
     .execute(&pool)
@@ -524,12 +524,12 @@ async fn conversion_module_cannot_be_disabled_while_currency_sources_remain(pool
         tonic::Code::FailedPrecondition
     );
     let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM currency_rate_sources WHERE schema_id = 2")
+        sqlx::query_scalar("SELECT COUNT(*) FROM rate_sources WHERE schema_id = 2")
             .fetch_one(&pool)
             .await
             .unwrap();
     assert_eq!(count, 1);
-    sqlx::query("DELETE FROM currency_rate_sources WHERE schema_id = 2")
+    sqlx::query("DELETE FROM rate_sources WHERE schema_id = 2")
         .execute(&pool)
         .await
         .unwrap();
@@ -576,7 +576,7 @@ async fn migration_failure_leaves_module_selection_unchanged(pool: sqlx::PgPool)
     assert_eq!(error.code(), tonic::Code::Internal);
     assert!(for_profile(&pool, "first").await.unwrap().ids().is_empty());
     let absent: bool =
-        sqlx::query_scalar("SELECT to_regclass('first.currency_conversions') IS NULL")
+        sqlx::query_scalar("SELECT to_regclass('first.conversions') IS NULL")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -591,7 +591,7 @@ async fn activation_failure_keeps_completed_migrations_but_rolls_back_selection(
     sqlx::query(
         "INSERT INTO table_definitions
             (id, schema_id, table_name, table_kind, columns, indexes, deleted)
-        VALUES (10, 2, 'currency_conversions', 'system', '[]', '[]', TRUE)",
+        VALUES (10, 2, 'conversions', 'system', '[]', '[]', TRUE)",
     )
     .execute(&pool)
     .await
@@ -603,7 +603,7 @@ async fn activation_failure_keeps_completed_migrations_but_rolls_back_selection(
     assert_eq!(error.code(), tonic::Code::AlreadyExists);
     assert!(for_profile(&pool, "first").await.unwrap().ids().is_empty());
     let installed: bool = sqlx::query_scalar(
-        "SELECT to_regclass('exchange_rate_import_batches') IS NOT NULL
+        "SELECT to_regclass('rate_imports') IS NOT NULL
             AND to_regclass('public._sqlx_migrations_exchange_rates') IS NOT NULL",
     )
     .fetch_one(&pool)
@@ -637,28 +637,28 @@ async fn accounting_activation_registers_empty_profile_scoped_catalogs(pool: sql
         assert_eq!(
             tables,
             [
-                "accounting_carry_forward_allocations",
-                "accounting_carry_forward_conditions",
-                "accounting_carry_forward_lines",
-                "accounting_carry_forward_transfers",
-                "accounting_cash_rounding_accounts",
-                "accounting_cash_rounding_rules",
-                "accounting_closing_accounts",
-                "accounting_period_balances",
-                "accounting_period_denomination_balances",
-                "accounting_periods",
-                "accounting_profile_approvals",
-                "accounting_profit_loss_transfer_runs",
-                "accounting_revaluation_runs",
-                "accounting_transfer_policy",
-                "accounting_transfer_policy_history",
-                "accounting_transfer_settings",
-                "currency_revaluation_rules",
+                "carryover_allocations",
+                "carryover_conditions",
+                "carryover_lines",
+                "carryovers",
+                "rounding_accounts",
+                "rounding_rules",
+                "closing_accounts",
+                "period_balances",
+                "denomination_balances",
+                "periods",
+                "book_approvals",
+                "pl_transfers",
+                "fx_runs",
+                "transfer_policy",
+                "transfer_policy_history",
+                "transfer_settings",
+                "fx_rules",
                 "general_ledger",
                 "journal_line_corrections",
                 "journal_lines",
                 "ledger_accounts",
-                "profit_loss_transfer_rules",
+                "pl_rules",
             ]
         );
         set_configuration(&db, request(profile, &[])).await.unwrap();
@@ -1506,7 +1506,7 @@ async fn blueprint_module_operations_restore_rates_and_reject_stale_plans(pool: 
     configuration.accounting_currency = "EUR".into();
     set_configuration(&db, configuration).await.unwrap();
     sqlx::query(
-        "INSERT INTO currency_rate_sources (schema_id, foreign_currency, source_id, is_default)
+        "INSERT INTO rate_sources (schema_id, foreign_currency, source_id, is_default)
         SELECT id, 'USD', 'ecb', TRUE FROM schemas WHERE name = 'first'",
     )
     .execute(&pool)
@@ -1578,14 +1578,14 @@ async fn blueprint_module_operations_restore_rates_and_reject_stale_plans(pool: 
         .retain(|table| {
             !matches!(
                 table["table"].as_str(),
-                Some("accounting_transfer_settings" | "accounting_closing_accounts")
+                Some("transfer_settings" | "closing_accounts")
             )
         });
     let historical_policy = legacy["module_tables"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|table| table["table"] == "accounting_transfer_policy")
+        .find(|table| table["table"] == "transfer_policy")
         .unwrap()
         .clone();
     let legacy_json = serde_json::to_string(&legacy).unwrap();
@@ -1628,7 +1628,7 @@ async fn blueprint_module_operations_restore_rates_and_reject_stale_plans(pool: 
             .as_array()
             .unwrap()
             .iter()
-            .find(|table| table["table"] == "accounting_transfer_policy")
+            .find(|table| table["table"] == "transfer_policy")
             .unwrap(),
         &historical_policy
     );
@@ -1689,7 +1689,7 @@ async fn blueprint_module_operations_restore_rates_and_reject_stale_plans(pool: 
         .fetch_one(&pool).await.unwrap();
     assert!(coverage);
     let defaults: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM currency_rate_sources defaults JOIN schemas profile ON profile.id = defaults.schema_id WHERE profile.name = 'imported' AND defaults.foreign_currency = 'USD' AND defaults.source_id = 'ecb' AND defaults.is_default AND defaults.deleted = FALSE",
+        "SELECT COUNT(*) FROM rate_sources defaults JOIN schemas profile ON profile.id = defaults.schema_id WHERE profile.name = 'imported' AND defaults.foreign_currency = 'USD' AND defaults.source_id = 'ecb' AND defaults.is_default AND defaults.deleted = FALSE",
     ).fetch_one(&pool).await.unwrap();
     assert_eq!(defaults, 1);
     let source: serde_json::Value = serde_json::from_str(

@@ -20,7 +20,7 @@ pub(super) async fn load(
 ) -> Result<BTreeMap<EventId, api::MovementEvidence>, Status> {
     let ids: Vec<i64> = events.iter().map(|event| event.id.0).collect();
     let rows = sqlx::query(
-        "SELECT id, operation_id, external_identity, source_snapshot FROM inventory_events
+        "SELECT id, operation_id, external_identity, source_snapshot FROM stock_moves
          WHERE schema_id = $1 AND pool_id = $2 AND id = ANY($3)",
     )
     .bind(schema)

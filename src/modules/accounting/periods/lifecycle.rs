@@ -38,7 +38,7 @@ pub async fn configure_accounting_period(
     lock_schema_periods_exclusive(&mut tx, relations.schema_id()).await?;
     ensure_profile_unapproved(&mut tx, relations.schema_id(), "configured").await?;
     let existing = sqlx::query_as::<_, (i64, jiff_sqlx::Date, jiff_sqlx::Date, Option<i64>, String, PeriodStatus)>(
-        "SELECT id, period_start, period_end, previous_period_id, period_type, status FROM accounting_periods WHERE schema_id = $1 AND financial_year_id IS NULL FOR UPDATE",
+        "SELECT id, period_start, period_end, previous_period_id, period_type, status FROM periods WHERE schema_id = $1 AND financial_year_id IS NULL FOR UPDATE",
     )
     .bind(relations.schema_id())
     .fetch_all(&mut *tx)
@@ -61,8 +61,8 @@ pub async fn configure_accounting_period(
             return load_period(db_pool, *id).await;
         }
         let has_dependents = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE previous_period_id = $1 OR financial_year_id = $1)
-                 OR EXISTS (SELECT 1 FROM accounting_carry_forward_transfers WHERE source_period_id = $1 AND deleted = FALSE)",
+            "SELECT EXISTS (SELECT 1 FROM periods WHERE previous_period_id = $1 OR financial_year_id = $1)
+                 OR EXISTS (SELECT 1 FROM carryovers WHERE source_period_id = $1 AND deleted = FALSE)",
         )
         .bind(id).fetch_one(&mut *tx).await.map_err(period_row_error)?;
         let has_journals = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
@@ -88,8 +88,8 @@ pub async fn configure_accounting_period(
         }
         let previous = sqlx::query_as::<_, (i64, jiff_sqlx::Date, bool)>(
             "SELECT schema_id, period_end,
-                    EXISTS (SELECT 1 FROM accounting_periods successor WHERE successor.previous_period_id = accounting_periods.id AND successor.financial_year_id IS NULL AND ($2::BIGINT IS NULL OR successor.id <> $2))
-             FROM accounting_periods WHERE id = $1 AND financial_year_id IS NULL FOR UPDATE",
+                    EXISTS (SELECT 1 FROM periods successor WHERE successor.previous_period_id = periods.id AND successor.financial_year_id IS NULL AND ($2::BIGINT IS NULL OR successor.id <> $2))
+             FROM periods WHERE id = $1 AND financial_year_id IS NULL FOR UPDATE",
         )
         .bind(previous_period_id).bind(existing_id)
         .fetch_optional(&mut *tx).await.map_err(period_row_error)?
@@ -132,7 +132,7 @@ pub async fn configure_accounting_period(
         ));
     }
     if let Some(id) = existing_id {
-        sqlx::query("UPDATE accounting_periods SET period_start = $2, period_end = $3, previous_period_id = $4, period_type = $5, updated_at = CURRENT_TIMESTAMP WHERE id = $1")
+        sqlx::query("UPDATE periods SET period_start = $2, period_end = $3, previous_period_id = $4, period_type = $5, updated_at = CURRENT_TIMESTAMP WHERE id = $1")
             .bind(id).bind(period_start.to_sqlx()).bind(period_end.to_sqlx())
             .bind(request.previous_period_id).bind(period_type_code(period_type))
             .execute(&mut *tx).await.map_err(period_row_error)?;
@@ -141,7 +141,7 @@ pub async fn configure_accounting_period(
     }
 
     let period_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO accounting_periods (
+        r#"INSERT INTO periods (
                schema_id, period_start, period_end, previous_period_id, period_type
            ) VALUES ($1, $2, $3, $4, $5)
            RETURNING id"#,
@@ -202,7 +202,7 @@ pub(super) async fn close_period_in_transaction(
 ) -> Result<(), Status> {
     let period = sqlx::query(
         r#"SELECT id, schema_id, period_start, period_end, status, previous_period_id, financial_year_id
-           FROM accounting_periods
+           FROM periods
            WHERE id = $1
            FOR UPDATE"#,
     )
@@ -217,7 +217,7 @@ pub(super) async fn close_period_in_transaction(
         .map_err(period_row_error)?;
     if let Some(year_id) = financial_year_id {
         let annual_status: PeriodStatus =
-            sqlx::query_scalar("SELECT status FROM accounting_periods WHERE id = $1")
+            sqlx::query_scalar("SELECT status FROM periods WHERE id = $1")
                 .bind(year_id)
                 .fetch_one(&mut **tx)
                 .await
@@ -249,7 +249,7 @@ pub(super) async fn close_period_in_transaction(
     if let Some(previous_period_id) = previous_period_id {
         let previous = sqlx::query_as::<_, (jiff_sqlx::Date, PeriodStatus)>(
             r#"SELECT period_end, status
-               FROM accounting_periods
+               FROM periods
                WHERE id = $1
                FOR SHARE"#,
         )
@@ -326,7 +326,7 @@ pub(super) async fn close_period_in_transaction(
     }
 
     sqlx::query(
-        r#"DELETE FROM accounting_period_balances
+        r#"DELETE FROM period_balances
            WHERE period_id = $1"#,
     )
     .bind(request.period_id)
@@ -336,7 +336,7 @@ pub(super) async fn close_period_in_transaction(
         crate::error::internal(format!("Failed to clear previous period balances: {error}"))
     })?;
     sqlx::query(
-        r#"DELETE FROM accounting_period_denomination_balances
+        r#"DELETE FROM denomination_balances
            WHERE period_id = $1"#,
     )
     .bind(request.period_id)
@@ -412,7 +412,7 @@ pub(super) async fn close_period_in_transaction(
     .await?;
 
     sqlx::query(
-        r#"UPDATE accounting_periods
+        r#"UPDATE periods
            SET status = 'closed',
                closed_at = CURRENT_TIMESTAMP,
                closed_by = $2,
@@ -452,7 +452,7 @@ pub async fn reopen_accounting_period(
     super::closing::ensure_reopen_allowed(&mut tx, request.period_id).await?;
     let period = sqlx::query_as::<_, (PeriodStatus,)>(
         r#"SELECT status
-           FROM accounting_periods
+           FROM periods
            WHERE id = $1
            FOR UPDATE"#,
     )
@@ -479,11 +479,11 @@ pub async fn reopen_accounting_period(
     let later_non_open = sqlx::query_as::<_, (i64, PeriodStatus)>(
         r#"WITH RECURSIVE successors AS (
                SELECT id, status
-               FROM accounting_periods
+               FROM periods
                WHERE previous_period_id = $1
                UNION ALL
                SELECT period.id, period.status
-               FROM accounting_periods period
+               FROM periods period
                JOIN successors previous ON period.previous_period_id = previous.id
            )
            SELECT id, status
@@ -508,7 +508,7 @@ pub async fn reopen_accounting_period(
     }
 
     sqlx::query(
-        r#"DELETE FROM accounting_period_balances
+        r#"DELETE FROM period_balances
            WHERE period_id = $1"#,
     )
     .bind(request.period_id)
@@ -518,7 +518,7 @@ pub async fn reopen_accounting_period(
         crate::error::internal(format!("Failed to invalidate period balances: {error}"))
     })?;
     sqlx::query(
-        r#"DELETE FROM accounting_period_denomination_balances
+        r#"DELETE FROM denomination_balances
            WHERE period_id = $1"#,
     )
     .bind(request.period_id)
@@ -530,7 +530,7 @@ pub async fn reopen_accounting_period(
         ))
     })?;
     sqlx::query(
-        r#"UPDATE accounting_periods
+        r#"UPDATE periods
            SET status = 'open',
                closed_at = NULL,
                closed_by = NULL,
@@ -596,7 +596,7 @@ pub async fn approve_profile(
 
     let periods = sqlx::query_as::<_, (i64, PeriodStatus)>(
         r#"SELECT id, status
-           FROM accounting_periods
+           FROM periods
            WHERE schema_id = $1
            ORDER BY period_start, id
            FOR UPDATE"#,
@@ -626,7 +626,7 @@ pub async fn approve_profile(
     }
 
     sqlx::query(
-        r#"INSERT INTO accounting_profile_approvals (schema_id, approved_by_user_id)
+        r#"INSERT INTO book_approvals (schema_id, approved_by_user_id)
            VALUES ($1, $2)"#,
     )
     .bind(relations.schema_id())
@@ -679,7 +679,7 @@ async fn load_profile_approval(
 ) -> Result<Option<(jiff_sqlx::Timestamp, Uuid)>, Status> {
     sqlx::query_as::<_, (jiff_sqlx::Timestamp, Uuid)>(
         r#"SELECT approved_at, approved_by_user_id
-           FROM accounting_profile_approvals
+           FROM book_approvals
            WHERE schema_id = $1"#,
     )
     .bind(schema_id)
@@ -729,7 +729,7 @@ pub async fn list_accounting_periods(
                   COALESCE(period.previous_period_id, 0) AS previous_period_id,
                   period.closed_at,
                   period.closed_by AS closed_by_user_id
-           FROM accounting_periods period
+           FROM periods period
            JOIN schemas schema_meta ON schema_meta.id = period.schema_id
            WHERE period.schema_id = $1 AND period.financial_year_id IS NULL
            ORDER BY period.period_start, period.id"#,
@@ -756,7 +756,7 @@ pub async fn list_period_balances(
     crate::modules::accounting::require_enabled_anywhere(db_pool).await?;
     let period_snapshot_state = sqlx::query_as::<_, (PeriodStatus, bool)>(
         r#"SELECT status, denomination_balances_frozen
-           FROM accounting_periods
+           FROM periods
            WHERE id = $1"#,
     )
     .bind(request.period_id)
@@ -783,7 +783,7 @@ pub async fn list_period_balances(
     let rows = sqlx::query(
         r#"SELECT period_id, account_segments, currency,
                   opening_balance, period_debit, period_credit, closing_balance
-           FROM accounting_period_balances
+           FROM period_balances
            WHERE period_id = $1
            ORDER BY account_segments, currency"#,
     )
@@ -813,7 +813,7 @@ pub async fn list_period_balances(
         r#"SELECT period_id, account_segments, denomination_currency,
                   opening_quantity, period_debit_quantity,
                   period_credit_quantity, closing_quantity
-           FROM accounting_period_denomination_balances
+           FROM denomination_balances
            WHERE period_id = $1
            ORDER BY account_segments, denomination_currency"#,
     )
@@ -905,7 +905,7 @@ async fn ensure_profile_date_mutable(
     lock_schema_periods_shared(tx, schema_id).await?;
     ensure_profile_unapproved(tx, schema_id, "changed").await?;
     let periods = sqlx::query_as::<_, (jiff_sqlx::Date, jiff_sqlx::Date, PeriodStatus)>(
-        "SELECT period_start, period_end, status FROM accounting_periods WHERE schema_id = $1 AND financial_year_id IS NULL",
+        "SELECT period_start, period_end, status FROM periods WHERE schema_id = $1 AND financial_year_id IS NULL",
     )
     .bind(schema_id).fetch_all(&mut **tx).await.map_err(period_row_error)?;
     let [(start, end, status)] = periods.as_slice() else {
@@ -917,7 +917,7 @@ async fn ensure_profile_date_mutable(
     };
     validate_profile_date(date, start.to_jiff(), end.to_jiff(), *status)?;
     let closed = sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM accounting_periods
+        "SELECT id FROM periods
          WHERE schema_id = $1 AND financial_year_id IS NOT NULL AND status = 'closed' AND $2 <= period_end
          ORDER BY period_end DESC LIMIT 1",
     )
@@ -947,9 +947,9 @@ pub(super) async fn lookup_accounting_period(
     date: Date,
 ) -> Result<i64, Status> {
     sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM accounting_periods
+        "SELECT id FROM periods
          WHERE schema_id = $1 AND $2 BETWEEN period_start AND period_end
-           AND (financial_year_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM accounting_periods child WHERE child.schema_id = $1 AND child.financial_year_id IS NOT NULL))
+           AND (financial_year_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM periods child WHERE child.schema_id = $1 AND child.financial_year_id IS NOT NULL))
          ORDER BY (financial_year_id IS NOT NULL) DESC LIMIT 1",
     )
     .bind(schema_id).bind(date.to_sqlx()).fetch_optional(&mut **tx).await.map_err(period_row_error)?
@@ -970,7 +970,7 @@ pub(crate) async fn ensure_journal_period_mutable(
         (i64, jiff_sqlx::Date, jiff_sqlx::Date, PeriodStatus),
     >(sqlx::AssertSqlSafe(format!(
         "SELECT period.id, period.period_start, period.period_end, period.status
-         FROM {} journal JOIN accounting_periods period ON period.id = journal.accounting_period_id
+         FROM {} journal JOIN periods period ON period.id = journal.accounting_period_id
          WHERE journal.id = $1",
         relations.general_ledger()
     )))
@@ -1093,7 +1093,7 @@ async fn period_schema_id(
     tx: &mut Transaction<'_, Postgres>,
     period_id: i64,
 ) -> Result<i64, Status> {
-    sqlx::query_scalar::<_, i64>("SELECT schema_id FROM accounting_periods WHERE id = $1")
+    sqlx::query_scalar::<_, i64>("SELECT schema_id FROM periods WHERE id = $1")
         .bind(period_id)
         .fetch_optional(&mut **tx)
         .await
@@ -1153,7 +1153,7 @@ pub(crate) async fn load_period<'e>(
                   COALESCE(period.previous_period_id, 0) AS previous_period_id,
                   period.closed_at,
                   period.closed_by AS closed_by_user_id
-           FROM accounting_periods period
+           FROM periods period
            JOIN schemas schema_meta ON schema_meta.id = period.schema_id
            WHERE period.id = $1"#,
     )
@@ -1313,22 +1313,22 @@ mod tests {
             .fetch_one(&pool).await.unwrap();
         let second: i64 = sqlx::query_scalar("INSERT INTO schemas (name, accounting_currency) VALUES ('february_books', 'EUR') RETURNING id")
             .fetch_one(&pool).await.unwrap();
-        let january: i64 = sqlx::query_scalar("INSERT INTO accounting_periods (schema_id, period_start, period_end, period_type) VALUES ($1, '2001-01-01', '2001-01-31', 'month') RETURNING id")
+        let january: i64 = sqlx::query_scalar("INSERT INTO periods (schema_id, period_start, period_end, period_type) VALUES ($1, '2001-01-01', '2001-01-31', 'month') RETURNING id")
             .bind(first).fetch_one(&pool).await.unwrap();
-        let error = sqlx::query("INSERT INTO accounting_periods (schema_id, period_start, period_end, period_type, previous_period_id) VALUES ($1, '2001-02-01', '2001-02-28', 'month', $2)")
+        let error = sqlx::query("INSERT INTO periods (schema_id, period_start, period_end, period_type, previous_period_id) VALUES ($1, '2001-02-01', '2001-02-28', 'month', $2)")
             .bind(first).bind(january).execute(&pool).await.unwrap_err();
         assert_eq!(
             error.as_database_error().unwrap().constraint(),
             Some("accounting_periods_one_financial_year_per_profile")
         );
-        sqlx::query("INSERT INTO accounting_periods (schema_id, period_start, period_end, period_type, previous_period_id) VALUES ($1, '2001-02-01', '2001-02-28', 'month', $2)")
+        sqlx::query("INSERT INTO periods (schema_id, period_start, period_end, period_type, previous_period_id) VALUES ($1, '2001-02-01', '2001-02-28', 'month', $2)")
             .bind(second).bind(january).execute(&pool).await.unwrap();
-        let open: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounting_periods WHERE schema_id IN ($1, $2) AND status = 'open'")
+        let open: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM periods WHERE schema_id IN ($1, $2) AND status = 'open'")
             .bind(first).bind(second).fetch_one(&pool).await.unwrap();
         assert_eq!(open, 2);
-        let internal: i64 = sqlx::query_scalar("INSERT INTO accounting_periods (schema_id, financial_year_id, period_start, period_end, period_type) VALUES ($1, $2, '2001-01-01', '2001-01-15', 'partial') RETURNING id")
+        let internal: i64 = sqlx::query_scalar("INSERT INTO periods (schema_id, financial_year_id, period_start, period_end, period_type) VALUES ($1, $2, '2001-01-01', '2001-01-15', 'partial') RETURNING id")
             .bind(first).bind(january).fetch_one(&pool).await.unwrap();
-        sqlx::query("INSERT INTO accounting_periods (schema_id, financial_year_id, period_start, period_end, period_type, previous_period_id) VALUES ($1, $2, '2001-01-16', '2001-01-31', 'partial', $3)")
+        sqlx::query("INSERT INTO periods (schema_id, financial_year_id, period_start, period_end, period_type, previous_period_id) VALUES ($1, $2, '2001-01-16', '2001-01-31', 'partial', $3)")
             .bind(first).bind(january).bind(internal).execute(&pool).await.unwrap();
     }
 

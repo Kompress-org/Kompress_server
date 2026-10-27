@@ -223,7 +223,7 @@ impl EshopService {
                 columns,
             });
         }
-        if let Some(connection) = sqlx::query("SELECT endpoint, instance_id, cursor, row_revision, manifest, currency FROM eshop_connections WHERE schema_id = $1")
+        if let Some(connection) = sqlx::query("SELECT endpoint, instance_id, cursor, row_revision, manifest, currency FROM shops WHERE schema_id = $1")
             .bind(schema).fetch_optional(&self.db_pool).await.map_err(crate::error::internal)? {
             result.endpoint = connection.try_get("endpoint").map_err(crate::error::internal)?;
             result.instance_id = connection.try_get("instance_id").map_err(crate::error::internal)?;
@@ -252,8 +252,8 @@ impl EshopService {
             .filter(|b| result.tables.iter().any(|t| t.id == b.table_id))
             .collect();
         let conflicts = sqlx::query("SELECT i.id, i.resource, i.shop_key, i.shop_revision, i.explanation, i.conflict_fields, b.table_id, r.row_id
-            FROM eshop_inbox i LEFT JOIN eshop_bindings b ON b.schema_id = i.schema_id AND b.resource = i.resource AND NOT b.deleted
-            LEFT JOIN eshop_records r ON r.schema_id = i.schema_id AND r.resource = i.resource AND r.shop_key = i.shop_key
+            FROM eshop_inbox i LEFT JOIN shop_links b ON b.schema_id = i.schema_id AND b.resource = i.resource AND NOT b.deleted
+            LEFT JOIN shop_syncs r ON r.schema_id = i.schema_id AND r.resource = i.resource AND r.shop_key = i.shop_key
             WHERE i.schema_id = $1 AND i.state <> 'applied' AND i.explanation IS NOT NULL ORDER BY i.id LIMIT 200")
             .bind(schema).fetch_all(&self.db_pool).await.map_err(crate::error::internal)?;
         for row in conflicts {
@@ -336,7 +336,7 @@ impl EshopService {
             result.next_retry_at = at.to_string();
             result.last_error = "The shop could not be reached".into();
         }
-        let records = sqlx::query("SELECT resource, shop_key, table_id, row_id, shop_revision, baseline FROM eshop_records WHERE schema_id = $1 AND resource = 'orders' AND row_id IS NOT NULL ORDER BY id DESC LIMIT 200")
+        let records = sqlx::query("SELECT resource, shop_key, table_id, row_id, shop_revision, baseline FROM shop_syncs WHERE schema_id = $1 AND resource = 'orders' AND row_id IS NOT NULL ORDER BY id DESC LIMIT 200")
             .bind(schema).fetch_all(&self.db_pool).await.map_err(crate::error::internal)?;
         for row in records {
             let table_id = row
@@ -460,7 +460,7 @@ impl Eshop for EshopService {
             .execute(&mut *shop_lock)
             .await
             .map_err(crate::error::internal)?;
-        let linked: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM eshop_connections WHERE instance_id = $1 AND schema_id <> $2)")
+        let linked: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM shops WHERE instance_id = $1 AND schema_id <> $2)")
             .bind(&manifest.instance_id).bind(schema).fetch_one(&mut *shop_lock).await.map_err(crate::error::internal)?;
         if linked {
             return Err(Status::failed_precondition(
@@ -468,7 +468,7 @@ impl Eshop for EshopService {
             ));
         }
         let current = sqlx::query(
-            "SELECT instance_id, row_revision FROM eshop_connections WHERE schema_id = $1",
+            "SELECT instance_id, row_revision FROM shops WHERE schema_id = $1",
         )
         .bind(schema)
         .fetch_optional(&self.db_pool)
@@ -492,14 +492,14 @@ impl Eshop for EshopService {
                     "This profile is already linked to a different shop database",
                 ));
             }
-            sqlx::query("UPDATE eshop_connections SET endpoint = $2, token = $3, manifest = $4, currency = $5, row_revision = row_revision + 1 WHERE schema_id = $1")
+            sqlx::query("UPDATE shops SET endpoint = $2, token = $3, manifest = $4, currency = $5, row_revision = row_revision + 1 WHERE schema_id = $1")
                 .bind(schema).bind(&input.endpoint).bind(&input.token).bind(serde_json::to_value(&manifest).map_err(crate::error::internal)?).bind(currency.iso_alpha_code)
                 .execute(&self.db_pool).await.map_err(crate::error::internal)?;
         } else {
             if expected != 0 {
                 return Err(Status::aborted("Connection changed; reload"));
             }
-            sqlx::query("INSERT INTO eshop_connections (schema_id, endpoint, token, instance_id, manifest, currency) VALUES ($1, $2, $3, $4, $5, $6)")
+            sqlx::query("INSERT INTO shops (schema_id, endpoint, token, instance_id, manifest, currency) VALUES ($1, $2, $3, $4, $5, $6)")
                 .bind(schema).bind(&input.endpoint).bind(&input.token).bind(&manifest.instance_id).bind(serde_json::to_value(&manifest).map_err(crate::error::internal)?).bind(currency.iso_alpha_code)
                 .execute(&self.db_pool).await.map_err(crate::error::internal)?;
         }
@@ -547,7 +547,7 @@ impl Eshop for EshopService {
         let actor = rbac::claims(&request)?.sub;
         let input = request.into_inner();
         let schema = storage::scope(&self.db_pool, &input.profile_name).await?;
-        let bound: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM eshop_bindings b JOIN table_definitions t ON t.id = b.table_id
+        let bound: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM shop_links b JOIN table_definitions t ON t.id = b.table_id
             WHERE b.schema_id = $1 AND b.enabled AND NOT b.deleted AND t.table_name = $2 AND NOT t.deleted)")
             .bind(schema).bind(&input.table_name).fetch_one(&self.db_pool).await.map_err(crate::error::internal)?;
         if !bound {
@@ -588,7 +588,7 @@ impl Eshop for EshopService {
         let rows: Vec<i64> = if input.row_ids.is_empty() {
             // Rows the shop has never had, or whose last send is behind the row.
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT t.id FROM {} t
-                LEFT JOIN eshop_records r ON r.schema_id = $1 AND r.resource = $2 AND r.row_id = t.id
+                LEFT JOIN shop_syncs r ON r.schema_id = $1 AND r.resource = $2 AND r.row_id = t.id
                 WHERE NOT t.deleted AND (r.row_id IS NULL OR r.erp_revision IS DISTINCT FROM t.row_revision)", source.read_sql())))
                 .bind(connection.schema).bind(&input.resource).fetch_all(&self.db_pool).await.map_err(crate::error::internal)?
         } else {
@@ -704,7 +704,7 @@ impl Eshop for EshopService {
                     // ERP values are then sent over it, guarded by the shop's version.
                     let mut tx = self.db_pool.begin().await.map_err(crate::error::internal)?;
                     let row_id: Option<i64> = sqlx::query_scalar(
-                        "UPDATE eshop_records SET shop_revision = $4, baseline = $5,
+                        "UPDATE shop_syncs SET shop_revision = $4, baseline = $5,
                         erp_revision = CASE WHEN $6 THEN NULL ELSE erp_revision END
                         WHERE schema_id = $1 AND resource = $2 AND shop_key = $3 RETURNING row_id",
                     )
@@ -740,7 +740,7 @@ impl Eshop for EshopService {
         }
         // A send that stopped on this conflict may continue now.
         sqlx::query("UPDATE eshop_outbox SET state = 'pending', explanation = NULL WHERE schema_id = $1 AND state = 'conflict'
-            AND row_id = (SELECT row_id FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND shop_key = $3)")
+            AND row_id = (SELECT row_id FROM shop_syncs WHERE schema_id = $1 AND resource = $2 AND shop_key = $3)")
             .bind(connection.schema).bind(&change.resource).bind(&change.key).execute(&self.db_pool).await.map_err(crate::error::internal)?;
         self.worker.wake(connection.schema);
         self.result(&input.profile_name, &role, 1, 0, false).await

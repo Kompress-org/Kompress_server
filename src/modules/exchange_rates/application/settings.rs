@@ -74,7 +74,7 @@ pub(super) async fn load_configuration(
 ) -> Result<ProfileRateConfiguration, Status> {
     let rows = sqlx::query_as::<_, (String, String, bool)>(
         "SELECT foreign_currency, source_id, is_default
-        FROM currency_rate_sources
+        FROM rate_sources
         WHERE schema_id = $1 AND deleted = FALSE
         ORDER BY foreign_currency, source_id",
     )
@@ -230,7 +230,7 @@ pub(super) async fn ensure_currency_source(
     prepared: &PreparedCurrencySource,
 ) -> Result<(), Status> {
     sqlx::query(
-        "INSERT INTO currency_rate_sources (schema_id, foreign_currency, source_id) VALUES ($1, $2, $3) ON CONFLICT (schema_id, foreign_currency, source_id) WHERE deleted = FALSE DO NOTHING",
+        "INSERT INTO rate_sources (schema_id, foreign_currency, source_id) VALUES ($1, $2, $3) ON CONFLICT (schema_id, foreign_currency, source_id) WHERE deleted = FALSE DO NOTHING",
     ).bind(schema_id).bind(prepared.foreign.code()).bind(prepared.source_id)
         .execute(&mut *connection).await.map_err(configuration_error("Failed to enable currency source"))?;
     ensure_coverage_requested(
@@ -251,7 +251,7 @@ pub(super) async fn select_currency_default(
     source_id: &str,
 ) -> Result<(), Status> {
     let current = sqlx::query_scalar::<_, String>(
-        "SELECT source_id FROM currency_rate_sources WHERE schema_id = $1 AND foreign_currency = $2 AND is_default AND deleted = FALSE",
+        "SELECT source_id FROM rate_sources WHERE schema_id = $1 AND foreign_currency = $2 AND is_default AND deleted = FALSE",
     ).bind(schema_id).bind(foreign.code()).fetch_optional(&mut *connection).await
         .map_err(configuration_error("Failed to inspect default source"))?;
     match current.as_deref() {
@@ -266,7 +266,7 @@ pub(super) async fn select_currency_default(
         None => {}
     }
     let selected = sqlx::query(
-        "UPDATE currency_rate_sources SET is_default = TRUE, row_revision = row_revision + 1 WHERE schema_id = $1 AND foreign_currency = $2 AND source_id = $3 AND deleted = FALSE",
+        "UPDATE rate_sources SET is_default = TRUE, row_revision = row_revision + 1 WHERE schema_id = $1 AND foreign_currency = $2 AND source_id = $3 AND deleted = FALSE",
     ).bind(schema_id).bind(foreign.code()).bind(source_id).execute(connection).await
         .map_err(configuration_error("Failed to select default source"))?;
     if selected.rows_affected() != 1 {

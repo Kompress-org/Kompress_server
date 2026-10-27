@@ -175,9 +175,9 @@ pub(super) async fn adopt(
 ) -> Result<i64, Status> {
     super::configuration::lock(tx, operation.schema_id).await?;
     let row = sqlx::query(
-        "SELECT pool.base_unit, profile.name AS profile_name FROM inventory_pools pool JOIN schemas profile ON profile.id = pool.schema_id
+        "SELECT pool.base_unit, profile.name AS profile_name FROM stock_pools pool JOIN schemas profile ON profile.id = pool.schema_id
          WHERE pool.schema_id = $1 AND pool.id = $2
-           AND EXISTS (SELECT 1 FROM inventory_operations operation WHERE operation.schema_id = $1 AND operation.id = $3 AND operation.actor_id = $4)
+           AND EXISTS (SELECT 1 FROM stock_jobs operation WHERE operation.schema_id = $1 AND operation.id = $3 AND operation.actor_id = $4)
          FOR UPDATE OF pool",
     ).bind(operation.schema_id).bind(adoption.pool_id).bind(operation.id).bind(operation.actor_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-50b6196f6b11"))?;
@@ -270,7 +270,7 @@ pub(super) async fn adopt(
     }
     let location_key = serde_json::to_string(&adoption.location).map_err(crate::error::internal)?;
     let existing = sqlx::query(
-        "SELECT id, pool_id, location_key, adoption_operation_id FROM inventory_quantity_targets
+        "SELECT id, pool_id, location_key, adoption_operation_id FROM stock_targets
          WHERE schema_id = $1 AND (ledger_name = $2 OR (pool_id = $3 AND location_key = $4))",
     )
     .bind(operation.schema_id)
@@ -335,7 +335,7 @@ pub(super) async fn adopt(
         OpeningMode::AttachExistingQuantity => "attach_existing_quantity",
     };
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO inventory_quantity_targets (schema_id, pool_id, location_key, target_table_id, target_row_id, target_column_id,
+        "INSERT INTO stock_targets (schema_id, pool_id, location_key, target_table_id, target_row_id, target_column_id,
              ledger_name, quantity_type, unit, adopted_quantity, opening_mode, adoption_operation_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
     ).bind(operation.schema_id).bind(adoption.pool_id).bind(location_key)
@@ -354,7 +354,7 @@ pub(super) async fn load(
         "SELECT target.id, target.location_key, target.target_table_id, target.target_row_id, target.target_column_id,
                 target.ledger_name, target.quantity_type, target.unit, target.adopted_quantity, target.opening_mode,
                 target.adoption_calculation_id
-         FROM inventory_quantity_targets target
+         FROM stock_targets target
          WHERE target.schema_id = $1 AND target.pool_id = $2 ORDER BY target.id",
     ).bind(schema_id).bind(pool_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let mut targets = Vec::with_capacity(rows.len());

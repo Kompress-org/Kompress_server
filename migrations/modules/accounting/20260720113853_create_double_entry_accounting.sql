@@ -177,7 +177,7 @@ CREATE TABLE general_ledger (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (schema_id, id),
     CONSTRAINT general_ledger_accounting_period_fk
-        FOREIGN KEY (schema_id, accounting_period_id) REFERENCES accounting_periods(schema_id, id),
+        FOREIGN KEY (schema_id, accounting_period_id) REFERENCES periods(schema_id, id),
     CONSTRAINT general_ledger_name_unique UNIQUE (schema_id, journal_name),
     CONSTRAINT general_ledger_name_valid CHECK (
         journal_name <> '' AND journal_name = btrim(journal_name) AND char_length(journal_name) <= 10

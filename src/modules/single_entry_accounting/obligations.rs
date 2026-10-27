@@ -87,7 +87,7 @@ pub(super) async fn save(
                 "This obligation has changed; reload it before saving",
             ));
         }
-        let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_posting_lines WHERE schema_id = $1 AND obligation_id = $2)")
+        let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM se_posting_lines WHERE schema_id = $1 AND obligation_id = $2)")
             .bind(schema).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         // The issue date places the obligation in the books of each period,
         // and its class decides its valuation and statement line.
@@ -102,7 +102,7 @@ pub(super) async fn save(
             ));
         }
         sqlx::query(
-            "UPDATE single_entry_obligations SET kind = $3, document_number = $4, counterparty = $5, issued_on = $6, due_on = $7,
+            "UPDATE se_obligations SET kind = $3, document_number = $4, counterparty = $5, issued_on = $6, due_on = $7,
                 description = $8, currency = $9, source_table_id = $10, source_record_id = $11, source_revision = $12,
                 class_id = $13, line_id = $14, revision = revision + 1
              WHERE schema_id = $1 AND id = $2",
@@ -119,7 +119,7 @@ pub(super) async fn save(
             ));
         }
         sqlx::query_scalar(
-            "INSERT INTO single_entry_obligations
+            "INSERT INTO se_obligations
                 (schema_id, kind, document_number, counterparty, issued_on, due_on, description, currency,
                  source_table_id, source_record_id, source_revision, created_by, class_id, line_id)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id",

@@ -15,7 +15,7 @@ use tonic::Status;
 use crate::capabilities::contracts::ModuleContext;
 use crate::catalog::module_tables::exposure::ExposedTable;
 
-const INVOICES: &str = "received_invoices";
+const INVOICES: &str = "inbox_invoices";
 const INVOICE_MAPPING: &str = "Peppol invoice (received)";
 const CREDIT_NOTE_MAPPING: &str = "Peppol credit note (received)";
 
@@ -27,19 +27,19 @@ const CBC: &str = "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicCompo
 /// The inbox, then the received tables: names only the module creates.
 pub(super) const RESERVED: &[&str] = &[
     super::RECEIVED_TABLE,
-    "received_invoices",
-    "received_invoice_seller_ids",
-    "received_invoice_seller_tax_ids",
-    "received_invoice_references",
-    "received_invoice_documents",
-    "received_invoice_payments",
-    "received_invoice_charges",
-    "received_invoice_tax_totals",
-    "received_invoice_vat",
-    "received_invoice_lines",
-    "received_invoice_line_charges",
-    "received_invoice_line_classes",
-    "received_invoice_line_properties",
+    "inbox_invoices",
+    "seller_ids",
+    "seller_tax_ids",
+    "invoice_refs",
+    "attachments",
+    "invoice_payments",
+    "invoice_charges",
+    "tax_totals",
+    "vat_breakdown",
+    "invoice_lines",
+    "line_charges",
+    "line_classes",
+    "line_properties",
 ];
 
 /// The unique index that keeps one row per seller, number and issue date.
@@ -55,27 +55,27 @@ const CAPITALS: [&str; 4] = ["id", "vat", "mime", "uri"];
 type Link = (&'static str, &'static str, &'static str);
 
 const IN_INVOICE: Option<Link> = Some(("invoice_id", "invoice_version", INVOICES));
-const IN_LINE: Option<Link> = Some(("line_id", "line_version", "received_invoice_lines"));
+const IN_LINE: Option<Link> = Some(("line_id", "line_version", "invoice_lines"));
 const IN_TAX_TOTAL: Option<Link> = Some((
     "tax_total_id",
     "tax_total_version",
-    "received_invoice_tax_totals",
+    "tax_totals",
 ));
 
 const TABLES: &[(&str, &str, Option<Link>)] = &[
     (INVOICES, "number", None),
-    ("received_invoice_seller_ids", "identifier", IN_INVOICE),
-    ("received_invoice_seller_tax_ids", "tax_id", IN_INVOICE),
-    ("received_invoice_references", "invoice_number", IN_INVOICE),
-    ("received_invoice_documents", "document_id", IN_INVOICE),
-    ("received_invoice_payments", "means_code", IN_INVOICE),
-    ("received_invoice_charges", "reason", IN_INVOICE),
-    ("received_invoice_tax_totals", "tax_amount", IN_INVOICE),
-    ("received_invoice_vat", "taxable_amount", IN_TAX_TOTAL),
-    ("received_invoice_lines", "line_id", IN_INVOICE),
-    ("received_invoice_line_charges", "reason", IN_LINE),
-    ("received_invoice_line_classes", "code", IN_LINE),
-    ("received_invoice_line_properties", "name", IN_LINE),
+    ("seller_ids", "identifier", IN_INVOICE),
+    ("seller_tax_ids", "tax_id", IN_INVOICE),
+    ("invoice_refs", "invoice_number", IN_INVOICE),
+    ("attachments", "document_id", IN_INVOICE),
+    ("invoice_payments", "means_code", IN_INVOICE),
+    ("invoice_charges", "reason", IN_INVOICE),
+    ("tax_totals", "tax_amount", IN_INVOICE),
+    ("vat_breakdown", "taxable_amount", IN_TAX_TOTAL),
+    ("invoice_lines", "line_id", IN_INVOICE),
+    ("line_charges", "reason", IN_LINE),
+    ("line_classes", "code", IN_LINE),
+    ("line_properties", "name", IN_LINE),
 ];
 
 pub(super) fn declarations() -> Vec<ExposedTable> {
@@ -278,7 +278,7 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
         ),
         repeat(
             "cac:BillingReference",
-            "received_invoice_references",
+            "invoice_refs",
             "invoice_id",
         ),
         node(&preceding("cbc:ID"), "invoice_number"),
@@ -298,7 +298,7 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
         node("cac:ContractDocumentReference/cbc:ID", "contract_reference"),
         repeat(
             "cac:AdditionalDocumentReference",
-            "received_invoice_documents",
+            "attachments",
             "invoice_id",
         ),
         node("cac:AdditionalDocumentReference/cbc:ID", "document_id"),
@@ -336,7 +336,7 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
         ),
         repeat(
             &seller("cac:PartyIdentification"),
-            "received_invoice_seller_ids",
+            "seller_ids",
             "invoice_id",
         ),
         node(&seller("cac:PartyIdentification/cbc:ID"), "identifier"),
@@ -350,7 +350,7 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
     nodes.extend([
         repeat(
             &seller("cac:PartyTaxScheme"),
-            "received_invoice_seller_tax_ids",
+            "seller_tax_ids",
             "invoice_id",
         ),
         node(&seller("cac:PartyTaxScheme/cbc:CompanyID"), "tax_id"),
@@ -462,7 +462,7 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
         ),
         repeat(
             "cac:PaymentMeans",
-            "received_invoice_payments",
+            "invoice_payments",
             "invoice_id",
         ),
         node(&payment("cbc:PaymentMeansCode"), "means_code"),
@@ -499,7 +499,7 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
         node("cac:PaymentTerms/cbc:Note", "payment_terms"),
         repeat(
             "cac:AllowanceCharge",
-            "received_invoice_charges",
+            "invoice_charges",
             "invoice_id",
         ),
     ]);
@@ -507,12 +507,12 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
 
     let subtotal = |rest: &str| format!("cac:TaxTotal/cac:TaxSubtotal/{rest}");
     nodes.extend([
-        repeat("cac:TaxTotal", "received_invoice_tax_totals", "invoice_id"),
+        repeat("cac:TaxTotal", "tax_totals", "invoice_id"),
         node("cac:TaxTotal/cbc:TaxAmount", "tax_amount"),
         node("cac:TaxTotal/cbc:TaxAmount/@currencyID", "currency"),
         repeat(
             "cac:TaxTotal/cac:TaxSubtotal",
-            "received_invoice_vat",
+            "vat_breakdown",
             "tax_total_id",
         ),
         node(&subtotal("cbc:TaxableAmount"), "taxable_amount"),
@@ -555,7 +555,7 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
     let item = |rest: &str| format!("{line_element}/cac:Item/{rest}");
     let price = |rest: &str| format!("{line_element}/cac:Price/{rest}");
     nodes.extend([
-        repeat(line_element, "received_invoice_lines", "invoice_id"),
+        repeat(line_element, "invoice_lines", "invoice_id"),
         node(&line("cbc:ID"), "line_id"),
         node(&line("cbc:Note"), "note"),
         node(&line(quantity), "quantity"),
@@ -580,7 +580,7 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
         ),
         repeat(
             &line("cac:AllowanceCharge"),
-            "received_invoice_line_charges",
+            "line_charges",
             "line_id",
         ),
     ]);
@@ -611,7 +611,7 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
         ),
         repeat(
             &item("cac:CommodityClassification"),
-            "received_invoice_line_classes",
+            "line_classes",
             "line_id",
         ),
         node(&classification("cbc:ItemClassificationCode"), "code"),
@@ -631,7 +631,7 @@ fn mapping(profile: &str, document: Document) -> xml_api::XmlMapping {
         ),
         repeat(
             &item("cac:AdditionalItemProperty"),
-            "received_invoice_line_properties",
+            "line_properties",
             "line_id",
         ),
         node(&item("cac:AdditionalItemProperty/cbc:Name"), "name"),

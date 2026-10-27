@@ -125,7 +125,7 @@ impl PriceSource {
         let row = sqlx::query(
             "SELECT entry_table_id, list_column_id, item_column_id, customer_column_id,
                     quantity_column_id, price_column_id, valid_from_column_id, valid_until_column_id
-             FROM pricing_sources WHERE schema_id = $1 AND id = $2 AND deleted = FALSE",
+             FROM sources WHERE schema_id = $1 AND id = $2 AND deleted = FALSE",
         )
         .bind(schema_id)
         .bind(id)

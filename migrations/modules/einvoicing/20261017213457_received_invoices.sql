@@ -2,7 +2,7 @@
 -- the standard defines has a column, and every part that can repeat has
 -- its own table. Users give the columns their own names in the catalog.
 
-CREATE TABLE received_invoices (
+CREATE TABLE inbox_invoices (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     deleted BOOLEAN NOT NULL DEFAULT FALSE,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
@@ -100,45 +100,45 @@ CREATE TABLE received_invoices (
     payable_amount NUMERIC
 );
 
-CREATE INDEX received_invoices_profile ON received_invoices (schema_id);
+CREATE INDEX received_invoices_profile ON inbox_invoices (schema_id);
 
-CREATE TABLE received_invoice_seller_ids (
+CREATE TABLE seller_ids (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    invoice_id BIGINT NOT NULL REFERENCES received_invoices(id),
+    invoice_id BIGINT NOT NULL REFERENCES inbox_invoices(id),
     invoice_version BIGINT NOT NULL DEFAULT 1,
     identifier TEXT,
     scheme TEXT
 );
 
-CREATE INDEX received_invoice_seller_ids_profile ON received_invoice_seller_ids (schema_id, invoice_id);
+CREATE INDEX received_invoice_seller_ids_profile ON seller_ids (schema_id, invoice_id);
 
-CREATE TABLE received_invoice_seller_tax_ids (
+CREATE TABLE seller_tax_ids (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    invoice_id BIGINT NOT NULL REFERENCES received_invoices(id),
+    invoice_id BIGINT NOT NULL REFERENCES inbox_invoices(id),
     invoice_version BIGINT NOT NULL DEFAULT 1,
     tax_id TEXT,
     tax_scheme TEXT
 );
 
-CREATE INDEX received_invoice_seller_tax_ids_profile ON received_invoice_seller_tax_ids (schema_id, invoice_id);
+CREATE INDEX received_invoice_seller_tax_ids_profile ON seller_tax_ids (schema_id, invoice_id);
 
-CREATE TABLE received_invoice_references (
+CREATE TABLE invoice_refs (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    invoice_id BIGINT NOT NULL REFERENCES received_invoices(id),
+    invoice_id BIGINT NOT NULL REFERENCES inbox_invoices(id),
     invoice_version BIGINT NOT NULL DEFAULT 1,
     invoice_number TEXT,
     issue_date DATE
 );
 
-CREATE INDEX received_invoice_references_profile ON received_invoice_references (schema_id, invoice_id);
+CREATE INDEX received_invoice_references_profile ON invoice_refs (schema_id, invoice_id);
 
-CREATE TABLE received_invoice_documents (
+CREATE TABLE attachments (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    invoice_id BIGINT NOT NULL REFERENCES received_invoices(id),
+    invoice_id BIGINT NOT NULL REFERENCES inbox_invoices(id),
     invoice_version BIGINT NOT NULL DEFAULT 1,
     document_id TEXT,
     document_id_scheme TEXT,
@@ -150,12 +150,12 @@ CREATE TABLE received_invoice_documents (
     uri TEXT
 );
 
-CREATE INDEX received_invoice_documents_profile ON received_invoice_documents (schema_id, invoice_id);
+CREATE INDEX received_invoice_documents_profile ON attachments (schema_id, invoice_id);
 
-CREATE TABLE received_invoice_payments (
+CREATE TABLE invoice_payments (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    invoice_id BIGINT NOT NULL REFERENCES received_invoices(id),
+    invoice_id BIGINT NOT NULL REFERENCES inbox_invoices(id),
     invoice_version BIGINT NOT NULL DEFAULT 1,
     means_code TEXT,
     means_name TEXT,
@@ -171,12 +171,12 @@ CREATE TABLE received_invoice_payments (
     debited_account TEXT
 );
 
-CREATE INDEX received_invoice_payments_profile ON received_invoice_payments (schema_id, invoice_id);
+CREATE INDEX received_invoice_payments_profile ON invoice_payments (schema_id, invoice_id);
 
-CREATE TABLE received_invoice_charges (
+CREATE TABLE invoice_charges (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    invoice_id BIGINT NOT NULL REFERENCES received_invoices(id),
+    invoice_id BIGINT NOT NULL REFERENCES inbox_invoices(id),
     invoice_version BIGINT NOT NULL DEFAULT 1,
     charge TEXT,
     reason_code TEXT,
@@ -189,23 +189,23 @@ CREATE TABLE received_invoice_charges (
     vat_rate NUMERIC
 );
 
-CREATE INDEX received_invoice_charges_profile ON received_invoice_charges (schema_id, invoice_id);
+CREATE INDEX received_invoice_charges_profile ON invoice_charges (schema_id, invoice_id);
 
-CREATE TABLE received_invoice_tax_totals (
+CREATE TABLE tax_totals (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    invoice_id BIGINT NOT NULL REFERENCES received_invoices(id),
+    invoice_id BIGINT NOT NULL REFERENCES inbox_invoices(id),
     invoice_version BIGINT NOT NULL DEFAULT 1,
     tax_amount NUMERIC,
     currency TEXT
 );
 
-CREATE INDEX received_invoice_tax_totals_profile ON received_invoice_tax_totals (schema_id, invoice_id);
+CREATE INDEX received_invoice_tax_totals_profile ON tax_totals (schema_id, invoice_id);
 
-CREATE TABLE received_invoice_vat (
+CREATE TABLE vat_breakdown (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    tax_total_id BIGINT NOT NULL REFERENCES received_invoice_tax_totals(id),
+    tax_total_id BIGINT NOT NULL REFERENCES tax_totals(id),
     tax_total_version BIGINT NOT NULL DEFAULT 1,
     taxable_amount NUMERIC,
     tax_amount NUMERIC,
@@ -216,12 +216,12 @@ CREATE TABLE received_invoice_vat (
     exemption_reason TEXT
 );
 
-CREATE INDEX received_invoice_vat_profile ON received_invoice_vat (schema_id, tax_total_id);
+CREATE INDEX received_invoice_vat_profile ON vat_breakdown (schema_id, tax_total_id);
 
-CREATE TABLE received_invoice_lines (
+CREATE TABLE invoice_lines (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    invoice_id BIGINT NOT NULL REFERENCES received_invoices(id),
+    invoice_id BIGINT NOT NULL REFERENCES inbox_invoices(id),
     invoice_version BIGINT NOT NULL DEFAULT 1,
     line_id TEXT,
     note TEXT,
@@ -252,12 +252,12 @@ CREATE TABLE received_invoice_lines (
     gross_price NUMERIC
 );
 
-CREATE INDEX received_invoice_lines_profile ON received_invoice_lines (schema_id, invoice_id);
+CREATE INDEX received_invoice_lines_profile ON invoice_lines (schema_id, invoice_id);
 
-CREATE TABLE received_invoice_line_charges (
+CREATE TABLE line_charges (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    line_id BIGINT NOT NULL REFERENCES received_invoice_lines(id),
+    line_id BIGINT NOT NULL REFERENCES invoice_lines(id),
     line_version BIGINT NOT NULL DEFAULT 1,
     charge TEXT,
     reason_code TEXT,
@@ -268,30 +268,30 @@ CREATE TABLE received_invoice_line_charges (
     currency TEXT
 );
 
-CREATE INDEX received_invoice_line_charges_profile ON received_invoice_line_charges (schema_id, line_id);
+CREATE INDEX received_invoice_line_charges_profile ON line_charges (schema_id, line_id);
 
-CREATE TABLE received_invoice_line_classes (
+CREATE TABLE line_classes (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    line_id BIGINT NOT NULL REFERENCES received_invoice_lines(id),
+    line_id BIGINT NOT NULL REFERENCES invoice_lines(id),
     line_version BIGINT NOT NULL DEFAULT 1,
     code TEXT,
     scheme TEXT,
     scheme_version TEXT
 );
 
-CREATE INDEX received_invoice_line_classes_profile ON received_invoice_line_classes (schema_id, line_id);
+CREATE INDEX received_invoice_line_classes_profile ON line_classes (schema_id, line_id);
 
-CREATE TABLE received_invoice_line_properties (
+CREATE TABLE line_properties (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    line_id BIGINT NOT NULL REFERENCES received_invoice_lines(id),
+    line_id BIGINT NOT NULL REFERENCES invoice_lines(id),
     line_version BIGINT NOT NULL DEFAULT 1,
     name TEXT,
     value TEXT
 );
 
-CREATE INDEX received_invoice_line_properties_profile ON received_invoice_line_properties (schema_id, line_id);
+CREATE INDEX received_invoice_line_properties_profile ON line_properties (schema_id, line_id);
 
 -- A seller numbers its documents uniquely, so the same one received twice
 -- is refused. The database checks it so that two receives running at once
@@ -299,6 +299,6 @@ CREATE INDEX received_invoice_line_properties_profile ON received_invoice_line_p
 -- counts as the same document, so a missing value cannot let it in twice.
 -- A deleted invoice no longer counts, so it can be received again.
 CREATE UNIQUE INDEX received_invoices_document_key
-    ON received_invoices (schema_id, seller_electronic_address_scheme, seller_electronic_address, number, issue_date)
+    ON inbox_invoices (schema_id, seller_electronic_address_scheme, seller_electronic_address, number, issue_date)
     NULLS NOT DISTINCT
     WHERE deleted = FALSE;

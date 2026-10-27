@@ -1,4 +1,4 @@
-CREATE TABLE sk_cz_registry_companies (
+CREATE TABLE skcz_registry (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     source INTEGER NOT NULL,
     source_id TEXT NOT NULL,
@@ -11,9 +11,9 @@ CREATE TABLE sk_cz_registry_companies (
     UNIQUE (source, source_id)
 );
 
-CREATE INDEX sk_cz_registry_companies_registration ON sk_cz_registry_companies (registration_number);
+CREATE INDEX sk_cz_registry_companies_registration ON skcz_registry (registration_number);
 
-CREATE TABLE sk_cz_manual_companies (
+CREATE TABLE skcz_manual_firms (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
@@ -22,10 +22,10 @@ CREATE TABLE sk_cz_manual_companies (
     address TEXT DEFAULT ''
 );
 
-CREATE INDEX sk_cz_manual_companies_profile ON sk_cz_manual_companies (schema_id);
+CREATE INDEX sk_cz_manual_companies_profile ON skcz_manual_firms (schema_id);
 
 -- Immutable references let both sources use the ordinary table link machinery.
-CREATE TABLE sk_cz_company_selections (
+CREATE TABLE skcz_companies (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     source INTEGER NOT NULL,

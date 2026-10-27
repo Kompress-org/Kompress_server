@@ -2017,9 +2017,9 @@ mod tests {
             .fetch_one(&pool).await.unwrap();
         assert_eq!(journals, 1);
         let rate_storage: bool = sqlx::query_scalar(
-            r#"SELECT to_regclass('exchange_rate_import_batches') IS NOT NULL
-                OR to_regclass('currency_rate_sources') IS NOT NULL
-                OR to_regclass('company.currency_conversions') IS NOT NULL"#,
+            r#"SELECT to_regclass('rate_imports') IS NOT NULL
+                OR to_regclass('rate_sources') IS NOT NULL
+                OR to_regclass('company.conversions') IS NOT NULL"#,
         )
         .fetch_one(&pool)
         .await

@@ -1138,7 +1138,7 @@ async fn full_exposure_discovers_storage_and_reconciles_migrated_columns(pool: P
     assert_eq!(source.storage.unwrap().columns.len(), 2);
 
     let document_id: i64 = sqlx::query_scalar(
-        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'document_runs' AND deleted = FALSE",
+        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'doc_runs' AND deleted = FALSE",
     ).bind(schema_id).fetch_one(&pool).await.unwrap();
     let document = server::catalog::shared::table_source::load(&pool, document_id)
         .await
@@ -1159,11 +1159,11 @@ async fn full_exposure_discovers_storage_and_reconciles_migrated_columns(pool: P
             .not_null
     );
 
-    sqlx::query("ALTER TABLE document_runs ADD COLUMN public_note TEXT")
+    sqlx::query("ALTER TABLE doc_runs ADD COLUMN public_note TEXT")
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("ALTER TABLE document_snapshots ADD COLUMN private_note TEXT")
+    sqlx::query("ALTER TABLE doc_snapshots ADD COLUMN private_note TEXT")
         .execute(&pool)
         .await
         .unwrap();
@@ -1180,7 +1180,7 @@ async fn full_exposure_discovers_storage_and_reconciles_migrated_columns(pool: P
             .all(|column| column.physical_name != "public_note")
     );
     let snapshot_id: i64 = sqlx::query_scalar(
-        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'document_snapshots' AND deleted = FALSE",
+        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'doc_snapshots' AND deleted = FALSE",
     ).bind(schema_id).fetch_one(&pool).await.unwrap();
     let snapshots = server::catalog::shared::table_source::load(&pool, snapshot_id)
         .await
@@ -1973,7 +1973,7 @@ async fn catalog_feature_reporting_matches_table_rpc_guards(pool: PgPool) {
 #[serial_test::serial]
 async fn global_module_alias_swaps_survive_startup(pool: PgPool) {
     let (db, admin) = setup(&pool).await;
-    let table_name = "exchange_rate_import_batches";
+    let table_name = "rate_imports";
     let table_id: i64 = sqlx::query_scalar(
         "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
          WHERE profile.name = 'global' AND definition.table_name = $1",
@@ -1986,7 +1986,7 @@ async fn global_module_alias_swaps_survive_startup(pool: PgPool) {
         .0;
     let registration_alias = format!("__registration_{source_id}");
     let row_id: i64 = sqlx::query_scalar(
-        "INSERT INTO exchange_rate_import_batches (source_id, requested_from, requested_through, endpoint)
+        "INSERT INTO rate_imports (source_id, requested_from, requested_through, endpoint)
          VALUES ('alias-test', '2026-09-11', '2026-09-11', 'test-endpoint') RETURNING id",
     ).fetch_one(&pool).await.unwrap();
     let service = TableDefinitionService::new(db.clone());
@@ -2547,7 +2547,7 @@ async fn module_reset_defaults_accepts_builtin_table_names(pool: PgPool) {
     let service = TableDefinitionService::new(db.clone());
     for (table_name, module, physical) in [
         ("ledger_accounts", "accounting", "full_path"),
-        ("currency_conversions", "exchange_rates", "original_amount"),
+        ("conversions", "exchange_rates", "original_amount"),
     ] {
         let table_ids: Vec<i64> = sqlx::query_scalar(
             "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
@@ -4701,7 +4701,7 @@ async fn document_catalog_library_is_global_read_only_and_permission_controlled(
         "SELECT definition.id, definition.table_name FROM table_definitions definition
          JOIN schemas profile ON profile.id = definition.schema_id
          WHERE profile.name = 'global' AND definition.is_global = TRUE
-           AND definition.table_name IN ('document_templates', 'document_template_versions')
+           AND definition.table_name IN ('doc_templates', 'doc_versions')
            AND definition.deleted = FALSE ORDER BY definition.table_name",
     )
     .fetch_all(&pool)
@@ -4753,14 +4753,14 @@ async fn document_catalog_library_is_global_read_only_and_permission_controlled(
         }));
     }
     let template_id: i64 = sqlx::query_scalar(
-        "INSERT INTO document_templates (template_name, format, input_table_name)
+        "INSERT INTO doc_templates (template_name, format, input_table_name)
          VALUES ('Catalog template', 'plain_text', 'invoice') RETURNING id",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
     let version_id: i64 = sqlx::query_scalar(
-        "INSERT INTO document_template_versions
+        "INSERT INTO doc_versions
             (template_id, version, source_code, source_sha256, renderer_version)
          VALUES ($1, 7, 'Private template source', repeat('a', 64), 'plain-text-v1') RETURNING id",
     )
@@ -4792,7 +4792,7 @@ async fn document_catalog_library_is_global_read_only_and_permission_controlled(
         assert_eq!(
             rows.get_table_data(request(
                 reader,
-                read(profile, "document_templates", template_id)
+                read(profile, "doc_templates", template_id)
             ))
             .await
             .unwrap_err()
@@ -4802,9 +4802,9 @@ async fn document_catalog_library_is_global_read_only_and_permission_controlled(
     }
     sqlx::query(
         "INSERT INTO role_permissions (role, object, action)
-         VALUES ('accountant', 'data:global/document_templates', 'read'),
-                ('accountant', 'data:global/document_template_versions', 'read'),
-                ('accountant', 'data:global/document_templates', 'insert')",
+         VALUES ('accountant', 'data:global/doc_templates', 'read'),
+                ('accountant', 'data:global/doc_versions', 'read'),
+                ('accountant', 'data:global/doc_templates', 'insert')",
     )
     .execute(&pool)
     .await
@@ -4814,7 +4814,7 @@ async fn document_catalog_library_is_global_read_only_and_permission_controlled(
         let template = rows
             .get_table_data(request(
                 reader,
-                read(profile, "document_templates", template_id),
+                read(profile, "doc_templates", template_id),
             ))
             .await
             .unwrap()
@@ -4823,7 +4823,7 @@ async fn document_catalog_library_is_global_read_only_and_permission_controlled(
         let version = rows
             .get_table_data(request(
                 reader,
-                read(profile, "document_template_versions", version_id),
+                read(profile, "doc_versions", version_id),
             ))
             .await
             .unwrap()
@@ -4836,7 +4836,7 @@ async fn document_catalog_library_is_global_read_only_and_permission_controlled(
         reader,
         data::PostTableDataRequest {
             profile_name: "global".into(),
-            table_name: "document_templates".into(),
+            table_name: "doc_templates".into(),
             data: HashMap::new(),
         },
     );
@@ -4856,20 +4856,20 @@ async fn document_catalog_library_is_global_read_only_and_permission_controlled(
         &pool,
         table_structure::GetTableStructureRequest {
             profile_name: "global".into(),
-            table_names: vec!["document_template_versions".into()],
+            table_names: vec!["doc_versions".into()],
         },
     )
     .await
     .unwrap();
     assert!(
-        structure.table_structures["document_template_versions"]
+        structure.table_structures["doc_versions"]
             .columns
             .iter()
             .all(|column| column.name != "source_code")
     );
     let queued: Vec<String> = sqlx::query_scalar(
         "SELECT profile_name FROM search_index_outbox
-         WHERE table_name = 'document_template_versions' AND row_id = $1 AND operation = 'upsert'
+         WHERE table_name = 'doc_versions' AND row_id = $1 AND operation = 'upsert'
          ORDER BY profile_name",
     )
     .bind(version_id)
@@ -4885,7 +4885,7 @@ async fn document_catalog_library_is_global_read_only_and_permission_controlled(
         "SELECT definition.id, definition.table_name FROM table_definitions definition
          JOIN schemas profile ON profile.id = definition.schema_id
          WHERE profile.name = 'global' AND definition.is_global = TRUE
-           AND definition.table_name IN ('document_templates', 'document_template_versions')
+           AND definition.table_name IN ('doc_templates', 'doc_versions')
            AND definition.deleted = FALSE ORDER BY definition.table_name",
     )
     .fetch_all(&pool)
@@ -4902,7 +4902,7 @@ async fn document_catalog_library_is_global_read_only_and_permission_controlled(
     assert_eq!(
         rows.get_table_data(request(
             reader,
-            read("global", "document_templates", template_id)
+            read("global", "doc_templates", template_id)
         ))
         .await
         .unwrap_err()
@@ -5069,16 +5069,16 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
             );
             let expected_writes = if matches!(
                 table.as_str(),
-                "currency_revaluation_rules"
-                    | "profit_loss_transfer_rules"
-                    | "accounting_transfer_policy"
-                    | "accounting_transfer_settings"
-                    | "accounting_closing_accounts"
-                    | "accounting_cash_rounding_accounts"
-                    | "accounting_cash_rounding_rules"
-                    | "accounting_carry_forward_transfers"
-                    | "accounting_carry_forward_lines"
-                    | "accounting_carry_forward_conditions"
+                "fx_rules"
+                    | "pl_rules"
+                    | "transfer_policy"
+                    | "transfer_settings"
+                    | "closing_accounts"
+                    | "rounding_accounts"
+                    | "rounding_rules"
+                    | "carryovers"
+                    | "carryover_lines"
+                    | "carryover_conditions"
             ) {
                 RowWritePolicy::Catalog
             } else {
@@ -5090,7 +5090,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
             "SELECT definition.table_name FROM table_definitions definition
              JOIN schemas profile ON profile.id = definition.schema_id
              LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-             WHERE profile.name = $1 AND definition.table_name IN ('chart', 'entries', 'currency_revaluation_rules')
+             WHERE profile.name = $1 AND definition.table_name IN ('chart', 'entries', 'fx_rules')
                AND binding.table_definition_id IS NULL ORDER BY definition.table_name",
         ).bind(profile).fetch_all(&pool).await.unwrap();
         assert_eq!(user_tables, vec!["chart", "entries"]);
@@ -5098,7 +5098,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
             "SELECT to_regclass(quote_ident($1) || '.general_ledger') IS NULL
                 AND to_regclass(quote_ident($1) || '.journal_lines') IS NULL
                 AND to_regclass(quote_ident($1) || '.ledger_accounts') IS NULL
-                AND to_regclass(quote_ident($1) || '.currency_revaluation_rules') IS NULL",
+                AND to_regclass(quote_ident($1) || '.fx_rules') IS NULL",
         )
         .bind(profile)
         .fetch_one(&pool)
@@ -5270,7 +5270,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
         .await
         .unwrap();
         let snapshot: (i64, i64) = sqlx::query_as(
-            "SELECT id, schema_id FROM accounting_period_balances WHERE period_id = $1 ORDER BY id LIMIT 1",
+            "SELECT id, schema_id FROM period_balances WHERE period_id = $1 ORDER BY id LIMIT 1",
         ).bind(period.id).fetch_one(&pool).await.unwrap();
         let owner: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
             .bind(profile)
@@ -5280,7 +5280,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
         assert_eq!(snapshot.1, owner);
         let read_snapshot = |profile: &str| data::GetTableDataRequest {
             profile_name: profile.into(),
-            table_name: "accounting_period_balances".into(),
+            table_name: "period_balances".into(),
             id: snapshot.0,
         };
         let balance = rows
@@ -5308,7 +5308,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
         "ledger_accounts",
         "general_ledger",
         "journal_lines",
-        "accounting_period_balances",
+        "period_balances",
     ] {
         assert_eq!(
             server::tables_data::post_table_data(
@@ -5414,12 +5414,12 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
         .unwrap();
         tx.commit().await.unwrap();
         let stored: (i64, i64, rust_decimal::Decimal, Uuid) = sqlx::query_as(
-            "SELECT schema_id, metadata_id, converted_amount, selected_by_user_id FROM currency_conversions WHERE id = $1",
+            "SELECT schema_id, metadata_id, converted_amount, selected_by_user_id FROM conversions WHERE id = $1",
         ).bind(receipt.evidence_id).fetch_one(&pool).await.unwrap();
         assert_eq!(stored.2, amount.parse::<rust_decimal::Decimal>().unwrap());
         assert_eq!(stored.3, admin);
         let metadata_owner: i64 =
-            sqlx::query_scalar("SELECT schema_id FROM currency_conversion_metadata WHERE id = $1")
+            sqlx::query_scalar("SELECT schema_id FROM rate_evidence WHERE id = $1")
                 .bind(stored.1)
                 .fetch_one(&pool)
                 .await
@@ -5440,11 +5440,11 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
         assert_eq!(storage.row_writes, RowWritePolicy::Module);
         assert_eq!(
             storage.links[0].target_table,
-            "currency_conversion_metadata"
+            "rate_evidence"
         );
         let absent: bool = sqlx::query_scalar(
-            "SELECT to_regclass(quote_ident($1) || '.currency_conversions') IS NULL
-                AND to_regclass(quote_ident($1) || '.currency_conversion_metadata') IS NULL",
+            "SELECT to_regclass(quote_ident($1) || '.conversions') IS NULL
+                AND to_regclass(quote_ident($1) || '.rate_evidence') IS NULL",
         )
         .bind(profile)
         .fetch_one(&pool)
@@ -5467,7 +5467,7 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
         assert_eq!(history.evidence[0].evidence_id, receipt.evidence_id);
         let jobs: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM search_index_outbox WHERE profile_name = $1
-             AND table_name IN ('currency_conversions', 'currency_conversion_metadata')",
+             AND table_name IN ('conversions', 'rate_evidence')",
         )
         .bind(profile)
         .fetch_one(&pool)
@@ -5488,8 +5488,8 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
     ).fetch_one(&pool).await.unwrap();
     sqlx::query(
         "INSERT INTO role_permissions (role, object, action) VALUES
-         ('accountant', 'data:first/currency_conversions', 'read'),
-         ('accountant', 'data:first/currency_conversion_metadata', 'read')",
+         ('accountant', 'data:first/conversions', 'read'),
+         ('accountant', 'data:first/rate_evidence', 'read')",
     )
     .execute(&pool)
     .await
@@ -5498,7 +5498,7 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
     let first = rows
         .get_table_data(request(
             reader,
-            read("first", "currency_conversions", recorded[0].0),
+            read("first", "conversions", recorded[0].0),
         ))
         .await
         .unwrap()
@@ -5517,7 +5517,7 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
     assert_eq!(
         rows.get_table_data(request(
             reader,
-            read("second", "currency_conversions", recorded[1].0)
+            read("second", "conversions", recorded[1].0)
         ))
         .await
         .unwrap_err()
@@ -5525,8 +5525,8 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
         Code::PermissionDenied
     );
     for (table, foreign_id) in [
-        ("currency_conversions", recorded[1].0),
-        ("currency_conversion_metadata", recorded[1].1),
+        ("conversions", recorded[1].0),
+        ("rate_evidence", recorded[1].1),
     ] {
         assert_eq!(
             rows.get_table_data(request(admin, read("first", table, foreign_id)))
@@ -5544,7 +5544,7 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
             reader,
             search2::Search2Request {
                 profile_name: "first".into(),
-                table_name: "currency_conversions".into(),
+                table_name: "conversions".into(),
                 ..Default::default()
             },
         ))
@@ -5594,7 +5594,7 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
     .unwrap();
     tx.rollback().await.unwrap();
     let counts: (i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM currency_conversions), (SELECT count(*) FROM currency_conversion_metadata)",
+        "SELECT (SELECT count(*) FROM conversions), (SELECT count(*) FROM rate_evidence)",
     ).fetch_one(&pool).await.unwrap();
     assert_eq!(counts, (2, 2));
     assert_eq!(
@@ -5606,11 +5606,11 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
     );
 
     let batch: i64 = sqlx::query_scalar(
-        "INSERT INTO exchange_rate_import_batches (source_id, requested_from, requested_through, endpoint, source_payload)
+        "INSERT INTO rate_imports (source_id, requested_from, requested_through, endpoint, source_payload)
          VALUES ('ecb', '2026-09-08', '2026-09-08', 'fixture', decode('616263', 'hex')) RETURNING id",
     ).fetch_one(&pool).await.unwrap();
     let observation: i64 = sqlx::query_scalar(
-        "INSERT INTO official_direct_rate_observations (source_id, rate_date, accounting_currency,
+        "INSERT INTO official_rates (source_id, rate_date, accounting_currency,
             accounting_units, foreign_currency, foreign_units, source_record_key, source_payload_hash,
             observation_hash, import_batch_id)
          VALUES ('ecb', '2026-09-08', 'EUR', 1, 'USD', 1.12567, 'fixture', repeat('a', 64), repeat('b', 64), $1)
@@ -5619,7 +5619,7 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
     assert_eq!(
         rows.get_table_data(request(
             reader,
-            read("global", "official_direct_rate_observations", observation)
+            read("global", "official_rates", observation)
         ))
         .await
         .unwrap_err()
@@ -5628,8 +5628,8 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
     );
     sqlx::query(
         "INSERT INTO role_permissions (role, object, action) VALUES
-         ('accountant', 'data:global/official_direct_rate_observations', 'read'),
-         ('accountant', 'data:global/exchange_rate_import_batches', 'read')",
+         ('accountant', 'data:global/official_rates', 'read'),
+         ('accountant', 'data:global/rate_imports', 'read')",
     )
     .execute(&pool)
     .await
@@ -5638,7 +5638,7 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
     let official = rows
         .get_table_data(request(
             reader,
-            read("global", "official_direct_rate_observations", observation),
+            read("global", "official_rates", observation),
         ))
         .await
         .unwrap()
@@ -5647,29 +5647,29 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
     let imported = rows
         .get_table_data(request(
             reader,
-            read("global", "exchange_rate_import_batches", batch),
+            read("global", "rate_imports", batch),
         ))
         .await
         .unwrap()
         .into_inner();
     assert!(!imported.data.contains_key("source_payload"));
     assert_eq!(imported.data["status"], "running");
-    sqlx::query("UPDATE exchange_rate_import_batches SET status = 'succeeded', completed_at = CURRENT_TIMESTAMP WHERE id = $1")
+    sqlx::query("UPDATE rate_imports SET status = 'succeeded', completed_at = CURRENT_TIMESTAMP WHERE id = $1")
         .bind(batch).execute(&pool).await.unwrap();
     let imported = rows
         .get_table_data(request(
             reader,
-            read("global", "exchange_rate_import_batches", batch),
+            read("global", "rate_imports", batch),
         ))
         .await
         .unwrap()
         .into_inner();
     assert_eq!(imported.data["status"], "succeeded");
     for (profile, table) in [
-        ("first", "currency_conversions"),
-        ("first", "currency_conversion_metadata"),
-        ("global", "official_direct_rate_observations"),
-        ("global", "exchange_rate_import_batches"),
+        ("first", "conversions"),
+        ("first", "rate_evidence"),
+        ("global", "official_rates"),
+        ("global", "rate_imports"),
     ] {
         assert_eq!(
             server::tables_data::post_table_data(
@@ -5699,7 +5699,7 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
     ).fetch_one(&pool).await.unwrap();
     assert_eq!(internal, 0);
     let sources: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM table_definitions WHERE table_name = 'currency_rate_sources' AND deleted = FALSE",
+        "SELECT count(*) FROM table_definitions WHERE table_name = 'rate_sources' AND deleted = FALSE",
     ).fetch_one(&pool).await.unwrap();
     assert_eq!(sources, 2);
 }

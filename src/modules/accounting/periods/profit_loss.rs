@@ -17,7 +17,7 @@ use crate::modules::accounting::accounts::tracking::{
 use crate::modules::accounting::relations::AccountingRelations;
 use crate::modules::accounting::transfer_policy::{self, Operation, TransferPolicy};
 
-pub(crate) const CLOSING_ACCOUNTS: &str = "accounting_closing_accounts";
+pub(crate) const CLOSING_ACCOUNTS: &str = "closing_accounts";
 
 fn db(error: sqlx::Error) -> Status {
     crate::error::internal(error)
@@ -60,7 +60,7 @@ pub(crate) async fn guard_mutation(
     if let Some(schema) = schema {
         super::lifecycle::lock_schema_periods_exclusive(tx, schema).await?;
         super::lifecycle::ensure_profile_unapproved(tx, schema, "reconfigured").await?;
-        let closed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE schema_id = $1 AND financial_year_id IS NULL AND status = 'closed')")
+        let closed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM periods WHERE schema_id = $1 AND financial_year_id IS NULL AND status = 'closed')")
             .bind(schema).fetch_one(&mut **tx).await.map_err(db)?;
         if closed {
             return Err(crate::i18n::status(
@@ -112,7 +112,7 @@ async fn configured_account(
     profile: &str,
 ) -> Result<Option<i64>, Status> {
     let accounts: Vec<i64> = sqlx::query_scalar(
-        "SELECT result_account FROM profit_loss_transfer_rules WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND deleted = FALSE",
+        "SELECT result_account FROM pl_rules WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND deleted = FALSE",
     ).bind(profile).fetch_all(&mut **tx).await.map_err(db)?;
     match accounts.as_slice() {
         [] => Ok(None),
@@ -166,7 +166,7 @@ async fn selected_accounts(
     tx: &mut Transaction<'_, Postgres>,
     profile: &str,
 ) -> Result<Vec<i64>, Status> {
-    sqlx::query_scalar("SELECT account FROM accounting_closing_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND NOT deleted")
+    sqlx::query_scalar("SELECT account FROM closing_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND NOT deleted")
         .bind(profile).fetch_all(&mut **tx).await.map_err(db)
 }
 
@@ -286,7 +286,7 @@ pub(crate) async fn post_close(
     currency: &str,
     actor: Uuid,
 ) -> Result<(), Status> {
-    let active: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounting_profit_loss_transfer_runs WHERE period_id = $1 AND reversed_at IS NULL)")
+    let active: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pl_transfers WHERE period_id = $1 AND reversed_at IS NULL)")
         .bind(period_id).fetch_one(&mut **tx).await.map_err(db)?;
     if active {
         return Ok(());
@@ -385,12 +385,12 @@ pub(crate) async fn post_close(
         date: end.to_string(),
         sources,
     };
-    let run: i64 = sqlx::query_scalar("INSERT INTO accounting_profit_loss_transfer_runs (period_id, schema_id, evidence, created_by, policy_snapshot) VALUES ($1, $2, $3, $4, $5) RETURNING id")
+    let run: i64 = sqlx::query_scalar("INSERT INTO pl_transfers (period_id, schema_id, evidence, created_by, policy_snapshot) VALUES ($1, $2, $3, $4, $5) RETURNING id")
         .bind(period_id).bind(relations.schema_id()).bind(serde_json::to_value(&evidence).map_err(crate::error::internal)?).bind(actor)
         .bind(serde_json::to_value(&policy).map_err(crate::error::internal)?)
         .fetch_one(&mut **tx).await.map_err(db)?;
     let journal = post_transfer(tx, relations, run, &evidence, actor, false).await?;
-    sqlx::query("UPDATE accounting_profit_loss_transfer_runs SET journal_id = $2 WHERE id = $1")
+    sqlx::query("UPDATE pl_transfers SET journal_id = $2 WHERE id = $1")
         .bind(run)
         .bind(journal)
         .execute(&mut **tx)
@@ -405,7 +405,7 @@ pub(crate) async fn reverse_on_reopen(
     period_id: i64,
     actor: Uuid,
 ) -> Result<(), Status> {
-    let row = sqlx::query("SELECT id, evidence FROM accounting_profit_loss_transfer_runs WHERE period_id = $1 AND reversed_at IS NULL FOR UPDATE")
+    let row = sqlx::query("SELECT id, evidence FROM pl_transfers WHERE period_id = $1 AND reversed_at IS NULL FOR UPDATE")
         .bind(period_id).fetch_optional(&mut **tx).await.map_err(db)?;
     let Some(row) = row else {
         return Ok(());
@@ -414,7 +414,7 @@ pub(crate) async fn reverse_on_reopen(
     let evidence: Transfer = serde_json::from_value(row.try_get("evidence").map_err(db)?)
         .map_err(crate::error::internal)?;
     let journal = post_transfer(tx, relations, run, &evidence, actor, true).await?;
-    sqlx::query("UPDATE accounting_profit_loss_transfer_runs SET reversal_journal_id = $2, reversed_at = CURRENT_TIMESTAMP, reversed_by = $3 WHERE id = $1")
+    sqlx::query("UPDATE pl_transfers SET reversal_journal_id = $2, reversed_at = CURRENT_TIMESTAMP, reversed_by = $3 WHERE id = $1")
         .bind(run).bind(journal).bind(actor).execute(&mut **tx).await.map_err(db)?;
     Ok(())
 }
@@ -481,7 +481,7 @@ async fn post_transfer(
         .bind(&transfer.currency).bind(&description).bind(period).fetch_one(&mut **tx).await.map_err(db)?;
     // Foreign quantities close at their recorded book values, without a new FX conversion.
     // The transfer run is the evidence for both dimensions and their exact reversal.
-    let evidence_table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'accounting_profit_loss_transfer_runs' AND NOT deleted")
+    let evidence_table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'pl_transfers' AND NOT deleted")
         .bind(relations.schema_id()).fetch_one(&mut **tx).await.map_err(db)?;
     let mut ids = Vec::new();
     for (index, (account, side, amount)) in lines.into_iter().enumerate() {
@@ -531,7 +531,7 @@ pub(crate) async fn ensure_not_generated(
     schema: i64,
     journal: i64,
 ) -> Result<(), Status> {
-    let generated: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounting_profit_loss_transfer_runs WHERE schema_id = $1 AND (journal_id = $2 OR reversal_journal_id = $2))")
+    let generated: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pl_transfers WHERE schema_id = $1 AND (journal_id = $2 OR reversal_journal_id = $2))")
         .bind(schema).bind(journal).fetch_one(&mut **tx).await.map_err(db)?;
     if generated {
         return Err(crate::i18n::status(

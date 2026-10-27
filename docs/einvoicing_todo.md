@@ -10,7 +10,7 @@ tested yet.
 - [ ] Regenerate and check the preset:
   `UPDATE_EINVOICING_PRESETS=1 cargo test -p server --features full --lib the_bundled_preset_is_the_recipe`
 - [ ] Connect a channel to a provider's test environment and receive one
-  invoice and one credit note. Check the rows in `received_invoices`.
+  invoice and one credit note. Check the rows in `inbox_invoices`.
 - [ ] Import the preset into a profile where the einvoicing module is already
   on.
 

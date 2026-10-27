@@ -1,6 +1,6 @@
-CREATE TABLE accounting_profit_loss_transfer_runs (
+CREATE TABLE pl_transfers (
     id BIGSERIAL PRIMARY KEY,
-    period_id BIGINT NOT NULL REFERENCES accounting_periods(id) ON DELETE CASCADE,
+    period_id BIGINT NOT NULL REFERENCES periods(id) ON DELETE CASCADE,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     journal_id BIGINT,
     reversal_journal_id BIGINT,
@@ -13,6 +13,6 @@ CREATE TABLE accounting_profit_loss_transfer_runs (
 );
 
 CREATE UNIQUE INDEX accounting_profit_loss_transfer_active_period
-    ON accounting_profit_loss_transfer_runs(period_id) WHERE reversed_at IS NULL;
+    ON pl_transfers(period_id) WHERE reversed_at IS NULL;
 CREATE INDEX accounting_profit_loss_transfer_journals
-    ON accounting_profit_loss_transfer_runs(schema_id, journal_id);
+    ON pl_transfers(schema_id, journal_id);

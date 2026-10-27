@@ -1,4 +1,4 @@
-CREATE TABLE accounting_transfer_settings (
+CREATE TABLE transfer_settings (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     unrestricted_transfers BOOLEAN NOT NULL DEFAULT FALSE,
@@ -6,9 +6,9 @@ CREATE TABLE accounting_transfer_settings (
 );
 
 CREATE UNIQUE INDEX accounting_transfer_settings_singleton
-    ON accounting_transfer_settings(schema_id) WHERE deleted = FALSE;
+    ON transfer_settings(schema_id) WHERE deleted = FALSE;
 
-CREATE TABLE accounting_closing_accounts (
+CREATE TABLE closing_accounts (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     account BIGINT NOT NULL,
@@ -17,4 +17,4 @@ CREATE TABLE accounting_closing_accounts (
 );
 
 CREATE UNIQUE INDEX accounting_closing_accounts_unique
-    ON accounting_closing_accounts(schema_id, account) WHERE deleted = FALSE;
+    ON closing_accounts(schema_id, account) WHERE deleted = FALSE;

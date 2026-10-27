@@ -1,11 +1,11 @@
 use common::field_type::PostingTemplateField;
 use crate::catalog::module_tables::exposure::ExposedTable;
 
-pub(super) const TEMPLATES: &str = "posting_templates";
-pub(super) const INPUTS: &str = "posting_template_inputs";
-pub(super) const LINES: &str = "posting_template_lines";
-pub(super) const VALUES: &str = "posting_template_values";
-pub(super) const APPLICATIONS: &str = "posting_template_applications";
+pub(super) const TEMPLATES: &str = "post_templates";
+pub(super) const INPUTS: &str = "post_inputs";
+pub(super) const LINES: &str = "post_lines";
+pub(super) const VALUES: &str = "post_values";
+pub(super) const APPLICATIONS: &str = "post_runs";
 pub(super) const EDITABLE: &[&str] = &[TEMPLATES, INPUTS, LINES, VALUES];
 pub(super) const ALL: &[&str] = &[TEMPLATES, INPUTS, LINES, VALUES, APPLICATIONS];
 

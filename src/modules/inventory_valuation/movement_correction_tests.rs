@@ -135,7 +135,7 @@ async fn a_wrong_item_receipt_moves_between_pools_in_one_correction(pool: PgPool
     .unwrap();
     assert_eq!(corrected.physical[0].quantity, "10");
     assert_eq!(corrected.remaining.unwrap().carrying, "50.00");
-    let retained: i64 = sqlx::query_scalar("SELECT count(*) FROM inventory_events WHERE id = $1")
+    let retained: i64 = sqlx::query_scalar("SELECT count(*) FROM stock_moves WHERE id = $1")
         .bind(event.0)
         .fetch_one(&pool)
         .await
@@ -308,7 +308,7 @@ async fn dependent_mistakes_are_corrected_atomically_and_originals_remain_readab
     assert_eq!(old.physical[&Location::Unlocated], dec!(20));
     assert_eq!(*old.carrying.amount(), dec!(100));
     let retained: serde_json::Value =
-        sqlx::query_scalar("SELECT payload FROM inventory_events WHERE id = $1")
+        sqlx::query_scalar("SELECT payload FROM stock_moves WHERE id = $1")
             .bind(received.0)
             .fetch_one(&pool)
             .await
@@ -319,7 +319,7 @@ async fn dependent_mistakes_are_corrected_atomically_and_originals_remain_readab
     };
     assert_eq!(portions[0].quantity, dec!(100));
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM inventory_movement_revisions")
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM stock_move_versions")
             .fetch_one(&pool)
             .await
             .unwrap(),
@@ -418,7 +418,7 @@ async fn correction_preview_becomes_stale_after_another_stock_change(pool: PgPoo
         dec!(9)
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM inventory_movement_revisions")
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM stock_move_versions")
             .fetch_one(&pool)
             .await
             .unwrap(),

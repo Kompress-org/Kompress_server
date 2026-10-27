@@ -227,8 +227,8 @@ pub(super) async fn validate_deactivation(
     let has_data = sqlx::query_scalar::<_, bool>(
         r#"
         SELECT EXISTS (SELECT 1 FROM profile_account_definitions WHERE schema_id = $1)
-            OR EXISTS (SELECT 1 FROM accounting_periods WHERE schema_id = $1)
-            OR EXISTS (SELECT 1 FROM accounting_profile_approvals WHERE schema_id = $1)
+            OR EXISTS (SELECT 1 FROM periods WHERE schema_id = $1)
+            OR EXISTS (SELECT 1 FROM book_approvals WHERE schema_id = $1)
             OR EXISTS (SELECT 1 FROM journal_line_corrections WHERE schema_id = $1)
         "#,
     )
@@ -261,14 +261,14 @@ pub(super) async fn delete(
     .await
     .map_err(|error| crate::error::internal(format!("Journal-history lookup failed: {error}")))?;
     let has_accounting_periods = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE schema_id = $1)",
+        "SELECT EXISTS (SELECT 1 FROM periods WHERE schema_id = $1)",
     )
     .bind(schema_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Accounting-period lookup failed: {error}")))?;
     let has_profile_approval = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM accounting_profile_approvals WHERE schema_id = $1)",
+        "SELECT EXISTS (SELECT 1 FROM book_approvals WHERE schema_id = $1)",
     )
     .bind(schema_id)
     .fetch_one(&mut **tx)
@@ -282,32 +282,32 @@ pub(super) async fn delete(
             "server-5f91cd1f8926",
         ));
     }
-    sqlx::query("DELETE FROM accounting_cash_rounding_rules WHERE schema_id = $1")
+    sqlx::query("DELETE FROM rounding_rules WHERE schema_id = $1")
         .bind(schema_id)
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-    sqlx::query("DELETE FROM accounting_cash_rounding_accounts WHERE schema_id = $1")
+    sqlx::query("DELETE FROM rounding_accounts WHERE schema_id = $1")
         .bind(schema_id)
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-    sqlx::query("DELETE FROM accounting_closing_accounts WHERE schema_id = $1")
+    sqlx::query("DELETE FROM closing_accounts WHERE schema_id = $1")
         .bind(schema_id)
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-    sqlx::query("DELETE FROM accounting_transfer_settings WHERE schema_id = $1")
+    sqlx::query("DELETE FROM transfer_settings WHERE schema_id = $1")
         .bind(schema_id)
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-    sqlx::query("DELETE FROM accounting_transfer_policy_history WHERE schema_id = $1")
+    sqlx::query("DELETE FROM transfer_policy_history WHERE schema_id = $1")
         .bind(schema_id)
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-    sqlx::query("DELETE FROM accounting_transfer_policy WHERE schema_id = $1")
+    sqlx::query("DELETE FROM transfer_policy WHERE schema_id = $1")
         .bind(schema_id)
         .execute(&mut **tx)
         .await

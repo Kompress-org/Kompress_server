@@ -49,13 +49,13 @@ pub(super) async fn execute(
         .operation
         .ok_or_else(|| Status::invalid_argument("Select an accounting operation"))?;
     for table in [
-        "single_entry_periods",
-        "single_entry_cash_accounts",
-        "single_entry_categories",
-        "single_entry_book_classes",
-        "single_entry_obligations",
-        "single_entry_postings",
-        "single_entry_register_items",
+        "se_periods",
+        "se_cash_accounts",
+        "se_categories",
+        "se_book_classes",
+        "se_obligations",
+        "se_postings",
+        "se_stock",
     ] {
         authorize(connection, schema, role, table, action::READ).await?;
     }
@@ -67,7 +67,7 @@ pub(super) async fn execute(
                 connection,
                 schema,
                 role,
-                "single_entry_postings",
+                "se_postings",
                 action::INSERT,
             )
             .await?;
@@ -83,7 +83,7 @@ pub(super) async fn execute(
                 connection,
                 schema,
                 role,
-                "single_entry_obligations",
+                "se_obligations",
                 if update {
                     action::UPDATE
                 } else {
@@ -96,7 +96,7 @@ pub(super) async fn execute(
                     connection,
                     schema,
                     role,
-                    "single_entry_postings",
+                    "se_postings",
                     action::INSERT,
                 )
                 .await?;
@@ -110,7 +110,7 @@ pub(super) async fn execute(
                 connection,
                 schema,
                 role,
-                "single_entry_postings",
+                "se_postings",
                 action::INSERT,
             )
             .await?;
@@ -804,8 +804,8 @@ pub(super) async fn enqueue(
         .as_ref()
         .ok_or_else(|| Status::internal("Accounting result missing"))?
     {
-        Output::Posting(value) => ("single_entry_postings", &value.id),
-        Output::Obligation(value) => ("single_entry_obligations", &value.id),
+        Output::Posting(value) => ("se_postings", &value.id),
+        Output::Obligation(value) => ("se_obligations", &value.id),
     };
     crate::search::enqueue_search_index_job(
         tx,
@@ -896,14 +896,14 @@ mod tests {
                 .await
                 .unwrap();
         let line: i64 = sqlx::query_scalar(
-            "INSERT INTO single_entry_form_lines (schema_id, statement, form_row, label, section) VALUES ($1, 'assets_and_liabilities', 900, 'Cash', 'asset') RETURNING id",
+            "INSERT INTO se_form_lines (schema_id, statement, form_row, label, section) VALUES ($1, 'assets_and_liabilities', 900, 'Cash', 'asset') RETURNING id",
         )
         .bind(schema)
         .fetch_one(&pool)
         .await
         .unwrap();
         let cash: i64 = sqlx::query_scalar(
-            "INSERT INTO single_entry_cash_accounts (schema_id, name, kind, currency, line_id) VALUES ($1, 'Dollars', 'cash', 'USD', $2) RETURNING id",
+            "INSERT INTO se_cash_accounts (schema_id, name, kind, currency, line_id) VALUES ($1, 'Dollars', 'cash', 'USD', $2) RETURNING id",
         )
         .bind(schema)
         .bind(line)

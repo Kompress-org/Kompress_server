@@ -18,7 +18,7 @@ use crate::column_types::storage::Storage;
 
 use super::CurrencyCode;
 
-pub(crate) const TABLE: &str = "currency_rate_sources";
+pub(crate) const TABLE: &str = "rate_sources";
 const ACTIVE_SOURCE_INDEX: &str = "currency_rate_sources_active_source";
 const ACTIVE_DEFAULT_INDEX: &str = "currency_rate_sources_active_default";
 
@@ -100,7 +100,7 @@ pub(super) async fn prepare_write<O>(
         return Ok(());
     };
     let has_default = sqlx::query_scalar::<_, bool>(
-        r#"SELECT EXISTS (SELECT 1 FROM currency_rate_sources
+        r#"SELECT EXISTS (SELECT 1 FROM rate_sources
            WHERE schema_id = $1 AND foreign_currency = $2 AND is_default AND deleted = FALSE)"#,
     )
     .bind(input.table.schema_id)
@@ -147,7 +147,7 @@ async fn before_write<O>(
         (RowMutation::Insert, _) | (_, None) => None,
         (_, Some(id)) => Some(
             sqlx::query_as::<_, (String, bool)>(
-                "SELECT foreign_currency, is_default FROM currency_rate_sources WHERE schema_id = $1 AND id = $2",
+                "SELECT foreign_currency, is_default FROM rate_sources WHERE schema_id = $1 AND id = $2",
             )
             .bind(schema_id)
             .bind(id)
@@ -168,7 +168,7 @@ async fn before_write<O>(
     if let Some((previous_currency, true)) = &stored {
         if !is_default || currency != Some(previous_currency.as_str()) {
             let others_remain = sqlx::query_scalar::<_, bool>(
-                r#"SELECT EXISTS (SELECT 1 FROM currency_rate_sources
+                r#"SELECT EXISTS (SELECT 1 FROM rate_sources
                    WHERE schema_id = $1 AND foreign_currency = $2 AND id <> $3 AND deleted = FALSE)"#,
             )
             .bind(schema_id)
@@ -184,7 +184,7 @@ async fn before_write<O>(
     }
     if let (true, Some(currency)) = (is_default, currency) {
         sqlx::query(
-            r#"UPDATE currency_rate_sources SET is_default = FALSE, row_revision = row_revision + 1
+            r#"UPDATE rate_sources SET is_default = FALSE, row_revision = row_revision + 1
                WHERE schema_id = $1 AND foreign_currency = $2 AND is_default AND deleted = FALSE
                  AND id IS DISTINCT FROM $3"#,
         )
@@ -205,7 +205,7 @@ async fn validate_stored(
 ) -> Result<(), Status> {
     let (currency, source_id, accounting) = sqlx::query_as::<_, (String, String, Option<String>)>(
         r#"SELECT binding.foreign_currency, binding.source_id, profile.accounting_currency
-           FROM currency_rate_sources binding
+           FROM rate_sources binding
            JOIN schemas profile ON profile.id = binding.schema_id
            WHERE binding.schema_id = $1 AND binding.id = $2"#,
     )
@@ -228,7 +228,7 @@ async fn validate_stored(
     })?;
     super::settings::prepare_currency_source(accounting, foreign, &source_id)?;
     let defaults = sqlx::query_scalar::<_, i64>(
-        r#"SELECT COUNT(*) FROM currency_rate_sources
+        r#"SELECT COUNT(*) FROM rate_sources
            WHERE schema_id = $1 AND foreign_currency = $2 AND is_default AND deleted = FALSE"#,
     )
     .bind(schema_id)

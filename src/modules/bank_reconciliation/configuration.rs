@@ -54,7 +54,7 @@ impl Deferred {
 
 const ACCOUNT_IDENTITY: &str = "bank_binding_accounts_identity";
 
-/// Validates a `bank_bindings` row write and records the IBAN and currency of
+/// Validates a `bank_links` row write and records the IBAN and currency of
 /// its account row, which imports use to find the binding of a statement.
 pub(super) async fn binding(
     tx: &mut Transaction<'_, Postgres>,
@@ -74,7 +74,7 @@ pub(super) async fn binding(
         }
         if context.mutation == RowMutation::Delete {
             let has_sources: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM bank_binding_sources WHERE schema_id = $1 AND binding_id = $2 AND NOT deleted)",
+                "SELECT EXISTS (SELECT 1 FROM bank_sources WHERE schema_id = $1 AND binding_id = $2 AND NOT deleted)",
             )
             .bind(schema)
             .bind(record_id(context)?)
@@ -156,7 +156,7 @@ pub(super) async fn binding(
     audit(tx, context, id, &binding.encode_to_vec()).await
 }
 
-/// Validates a `bank_binding_sources` row against its binding. Imports pin the
+/// Validates a `bank_sources` row against its binding. Imports pin the
 /// binding revision, so every source change also advances that revision.
 pub(super) async fn source(
     tx: &mut Transaction<'_, Postgres>,
@@ -172,7 +172,7 @@ pub(super) async fn source(
         guard_matched_source(tx, context, id).await?;
     }
     let owner: i64 = sqlx::query_scalar(
-        "SELECT binding_id FROM bank_binding_sources WHERE schema_id = $1 AND id = $2",
+        "SELECT binding_id FROM bank_sources WHERE schema_id = $1 AND id = $2",
     )
     .bind(schema)
     .bind(id)
@@ -207,7 +207,7 @@ pub(super) async fn source(
     }
     // The revision trigger advances `row_revision` on every update.
     sqlx::query(
-        "UPDATE bank_bindings SET row_revision = row_revision WHERE schema_id = $1 AND id = ANY($2)",
+        "UPDATE bank_links SET row_revision = row_revision WHERE schema_id = $1 AND id = ANY($2)",
     )
     .bind(schema)
     .bind(&owners)
@@ -240,7 +240,7 @@ async fn guard_matched_source(
         String,
     ) = sqlx::query_as(
         "SELECT binding_id, table_id, kind, amount_column_id, credit_column_id, currency_column_id, flow
-         FROM bank_binding_sources WHERE schema_id = $1 AND id = $2",
+         FROM bank_sources WHERE schema_id = $1 AND id = $2",
     )
     .bind(schema)
     .bind(id)
@@ -309,7 +309,7 @@ pub(super) async fn rows_written(
     };
     for ((schema, id), actor) in touched {
         let live: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM bank_bindings WHERE schema_id = $1 AND id = $2 AND NOT deleted)",
+            "SELECT EXISTS (SELECT 1 FROM bank_links WHERE schema_id = $1 AND id = $2 AND NOT deleted)",
         )
         .bind(schema)
         .bind(id)
@@ -325,7 +325,7 @@ pub(super) async fn rows_written(
             bindings::validate_source(&mut **tx, schema, None, &binding, mapping).await?;
         }
         // The revision trigger advances `row_revision` on every update.
-        sqlx::query("UPDATE bank_bindings SET row_revision = row_revision WHERE schema_id = $1 AND id = $2")
+        sqlx::query("UPDATE bank_links SET row_revision = row_revision WHERE schema_id = $1 AND id = $2")
             .bind(schema)
             .bind(id)
             .execute(&mut **tx)
@@ -345,7 +345,7 @@ pub(super) async fn rows_written(
 async fn has_history(connection: &mut PgConnection, schema: i64, id: i64) -> Result<bool, Status> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM bank_imports WHERE schema_id = $1 AND binding_id = $2)
-         OR EXISTS (SELECT 1 FROM bank_reconciliation_runs WHERE schema_id = $1 AND binding_id = $2)",
+         OR EXISTS (SELECT 1 FROM bank_runs WHERE schema_id = $1 AND binding_id = $2)",
     )
     .bind(schema)
     .bind(id)

@@ -140,7 +140,7 @@ async fn disconnecting_an_empty_profile_ignores_other_profiles_rows_and_preserve
     let (db, admin) = setup(&pool).await;
     let db = DatabaseContext::new(db.pool().clone());
     let second_row: i64 = sqlx::query_scalar(
-        "INSERT INTO document_runs (schema_id) SELECT id FROM schemas WHERE name = 'second' RETURNING id",
+        "INSERT INTO doc_runs (schema_id) SELECT id FROM schemas WHERE name = 'second' RETURNING id",
     ).fetch_one(&pool).await.unwrap();
     let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
     let rows = TablesDataService {
@@ -149,7 +149,7 @@ async fn disconnecting_an_empty_profile_ignores_other_profiles_rows_and_preserve
     };
     let read = |profile: &str| data::GetTableDataRequest {
         profile_name: profile.into(),
-        table_name: "document_runs".into(),
+        table_name: "doc_runs".into(),
         id: second_row,
     };
     let second_public = rows
@@ -220,7 +220,7 @@ async fn disconnecting_an_empty_profile_ignores_other_profiles_rows_and_preserve
                 admin,
                 data::GetTableDataCountRequest {
                     profile_name: "first".into(),
-                    table_name: "document_runs".into(),
+                    table_name: "doc_runs".into(),
                 }
             ))
             .await
@@ -252,7 +252,7 @@ async fn disconnecting_an_empty_profile_ignores_other_profiles_rows_and_preserve
 async fn failed_module_replacement_keeps_the_previous_module_and_its_catalog(pool: PgPool) {
     let (db, admin) = setup(&pool).await;
     sqlx::query(
-        "INSERT INTO document_runs (schema_id) SELECT id FROM schemas WHERE name = 'first'",
+        "INSERT INTO doc_runs (schema_id) SELECT id FROM schemas WHERE name = 'first'",
     )
     .execute(&pool)
     .await
@@ -309,11 +309,11 @@ async fn defaults_are_copied_once_and_new_profiles_can_disable_them(pool: PgPool
     .await
     .unwrap();
     let future_ids = registered_ids(&db, "future").await;
-    assert!(future_ids.iter().any(|(_, table)| table == "document_runs"));
+    assert!(future_ids.iter().any(|(_, table)| table == "doc_runs"));
     assert!(
         future_ids
             .iter()
-            .any(|(_, table)| table == "currency_conversions")
+            .any(|(_, table)| table == "conversions")
     );
     configure(&db, admin, "global", &[]).await.unwrap();
     assert!(
@@ -383,7 +383,7 @@ async fn changing_defaults_does_not_touch_existing_profiles_even_with_conflictin
         .unwrap();
     sqlx::query(
         "INSERT INTO table_definitions (schema_id, table_name, table_kind, columns, indexes, deleted)
-         SELECT id, 'currency_conversions', 'system', '[]', '[]', TRUE FROM schemas WHERE name = 'second'",
+         SELECT id, 'conversions', 'system', '[]', '[]', TRUE FROM schemas WHERE name = 'second'",
     ).execute(&pool).await.unwrap();
     let before = [
         profile_snapshot(&db, "first").await,
@@ -407,11 +407,11 @@ async fn changing_defaults_does_not_touch_existing_profiles_even_with_conflictin
         !registered_ids(&db, "first")
             .await
             .iter()
-            .any(|(_, table)| table == "currency_conversions")
+            .any(|(_, table)| table == "conversions")
     );
     assert!(
         sqlx::query_scalar::<_, bool>(
-            "SELECT to_regclass('public.currency_conversions') IS NOT NULL"
+            "SELECT to_regclass('public.conversions') IS NOT NULL"
         )
         .fetch_one(&pool)
         .await

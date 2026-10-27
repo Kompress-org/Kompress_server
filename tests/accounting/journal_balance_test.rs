@@ -108,7 +108,7 @@ async fn import_ecb_rate(
 ) {
     let payload_hash = "a".repeat(64);
     let batch_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO exchange_rate_import_batches (source_id, requested_from, requested_through, endpoint)
+        r#"INSERT INTO rate_imports (source_id, requested_from, requested_through, endpoint)
            VALUES ('ecb', $1, $1, 'test')
            RETURNING id"#,
     )
@@ -117,7 +117,7 @@ async fn import_ecb_rate(
     .await
     .expect("ECB import batch must be created");
     sqlx::query(
-        r#"INSERT INTO official_direct_rate_observations (
+        r#"INSERT INTO official_rates (
                source_id, rate_date, accounting_currency, accounting_units,
                foreign_currency, foreign_units, source_record_key,
                source_payload_hash, observation_hash, import_batch_id
@@ -134,7 +134,7 @@ async fn import_ecb_rate(
     .await
     .expect("ECB observation must be created");
     sqlx::query(
-        r#"UPDATE exchange_rate_import_batches
+        r#"UPDATE rate_imports
            SET status = 'succeeded',
                completed_at = CURRENT_TIMESTAMP,
                verified_through_date = requested_through,
@@ -738,9 +738,9 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
            FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) line
            JOIN (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) journal
              ON journal.id = line.journal_entry_id
-           JOIN (SELECT * FROM public.currency_conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) evidence
+           JOIN (SELECT * FROM public.conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) evidence
              ON evidence.id = line.conversion_evidence_id
-           JOIN (SELECT * FROM public.currency_conversion_metadata WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) metadata
+           JOIN (SELECT * FROM public.rate_evidence WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) metadata
              ON metadata.id = evidence.metadata_id
            JOIN table_definitions history_table
              ON history_table.id = line.conversion_table_definition_id
@@ -752,7 +752,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
     assert_eq!(journal_line.get::<String, _>("currency"), "EUR");
     assert_eq!(
         journal_line.get::<String, _>("conversion_table"),
-        "currency_conversions"
+        "conversions"
     );
     assert_eq!(journal_line.get::<Decimal, _>("amount"), dec!(100));
     assert_eq!(
@@ -928,9 +928,9 @@ async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
             r#"SELECT line.amount, metadata.method,
                       metadata.reason, evidence.selected_by_user_id::UUID
                FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) line
-               JOIN (SELECT * FROM public.currency_conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) evidence
+               JOIN (SELECT * FROM public.conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) evidence
                  ON evidence.id = line.conversion_evidence_id
-               JOIN (SELECT * FROM public.currency_conversion_metadata WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) metadata
+               JOIN (SELECT * FROM public.rate_evidence WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) metadata
                  ON metadata.id = evidence.metadata_id
                WHERE line.source_record_id = $1"#
         )))
@@ -1244,7 +1244,7 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
                FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) line
                JOIN (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) account ON account.id = line.account_ref
                JOIN (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) journal ON journal.id = line.journal_entry_id
-               JOIN accounting_periods period ON period.id = journal.accounting_period_id
+               JOIN periods period ON period.id = journal.accounting_period_id
                WHERE journal.journal_name = 'OPENING'"#,
         profile_name, profile_name, profile_name
     )))
@@ -2800,8 +2800,8 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
     let profile_name = test_profile_name(&pool).await;
     let evidence = sqlx::query_as::<_, (String, Uuid)>(sqlx::AssertSqlSafe(format!(
         r#"SELECT metadata.reason, evidence.selected_by_user_id::UUID
-        FROM (SELECT * FROM public.currency_conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) evidence
-        JOIN (SELECT * FROM public.currency_conversion_metadata WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) metadata
+        FROM (SELECT * FROM public.conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) evidence
+        JOIN (SELECT * FROM public.rate_evidence WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) metadata
             ON metadata.id = evidence.metadata_id
         WHERE evidence.id = $1"#,
     )))

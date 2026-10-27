@@ -1,12 +1,12 @@
 use common::field_type::PricingField;
 use crate::catalog::module_tables::exposure::ExposedTable;
 
-pub(super) const POLICIES: &str = "pricing_policies";
-pub(super) const SOURCES: &str = "pricing_sources";
+pub(super) const POLICIES: &str = "price_rules";
+pub(super) const SOURCES: &str = "sources";
 pub(super) const LISTS: &str = "price_lists";
-pub(super) const BINDINGS: &str = "pricing_bindings";
-pub(super) const REVISIONS: &str = "pricing_list_revisions";
-pub(super) const DECISIONS: &str = "pricing_decisions";
+pub(super) const BINDINGS: &str = "price_links";
+pub(super) const REVISIONS: &str = "list_versions";
+pub(super) const DECISIONS: &str = "price_choices";
 pub(super) const EDITABLE: &[&str] = &[POLICIES, SOURCES, LISTS, BINDINGS];
 pub(super) const ALL: &[&str] = &[POLICIES, SOURCES, LISTS, BINDINGS, REVISIONS, DECISIONS];
 

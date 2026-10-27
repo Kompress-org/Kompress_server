@@ -4,33 +4,33 @@ use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 pub(crate) const CATALOG_TABLES: &[&str] = &[
-    "inventory_accounting_rules",
-    "inventory_accounting_rule_revisions",
-    "inventory_accounting_obligations",
-    "inventory_recognition_runs",
-    "inventory_recognition_items",
+    "stock_rules",
+    "stock_rule_versions",
+    "stock_obligations",
+    "stock_runs",
+    "stock_run_items",
     "ledger_accounts",
     "general_ledger",
     "journal_lines",
-    "accounting_periods",
-    "accounting_period_balances",
-    "accounting_period_denomination_balances",
-    "accounting_profile_approvals",
+    "periods",
+    "period_balances",
+    "denomination_balances",
+    "book_approvals",
     "journal_line_corrections",
-    "accounting_revaluation_runs",
-    "accounting_profit_loss_transfer_runs",
-    "profit_loss_transfer_rules",
-    "currency_revaluation_rules",
-    "accounting_transfer_policy",
-    "accounting_transfer_policy_history",
-    "accounting_transfer_settings",
-    "accounting_closing_accounts",
-    "accounting_cash_rounding_accounts",
-    "accounting_cash_rounding_rules",
-    "accounting_carry_forward_transfers",
-    "accounting_carry_forward_lines",
-    "accounting_carry_forward_conditions",
-    "accounting_carry_forward_allocations",
+    "fx_runs",
+    "pl_transfers",
+    "pl_rules",
+    "fx_rules",
+    "transfer_policy",
+    "transfer_policy_history",
+    "transfer_settings",
+    "closing_accounts",
+    "rounding_accounts",
+    "rounding_rules",
+    "carryovers",
+    "carryover_lines",
+    "carryover_conditions",
+    "carryover_allocations",
 ];
 
 pub(crate) fn declarations() -> Vec<ExposedTable> {
@@ -164,7 +164,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
             ])
             .created_at("stored_at")
             .display_by("target_account"),
-        ExposedTable::shared("accounting_transfer_policy_history")
+        ExposedTable::shared("transfer_policy_history")
             .columns(["policy", "changed_by", "changed_at"])
             .created_at("changed_at"),
         ExposedTable::shared(super::periods::profit_loss_setup::TABLE)
@@ -237,7 +237,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
             ])
             .alias("account_ref", "Account path")
             .display_columns(["journal_entry_id", "line_number"]),
-        ExposedTable::shared("accounting_periods")
+        ExposedTable::shared("periods")
             .columns([
                 "period_start",
                 "period_end",
@@ -249,7 +249,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
                 "updated_at",
             ])
             .display_columns(["period_start", "period_end"]),
-        ExposedTable::shared("accounting_period_balances")
+        ExposedTable::shared("period_balances")
             .columns([
                 "period_id",
                 "account_segments",
@@ -260,7 +260,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
                 "closing_balance",
             ])
             .display_columns(["period_id", "account_segments"]),
-        ExposedTable::shared("accounting_period_denomination_balances")
+        ExposedTable::shared("denomination_balances")
             .columns([
                 "period_id",
                 "account_segments",
@@ -271,7 +271,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
                 "closing_quantity",
             ])
             .display_columns(["period_id", "account_segments"]),
-        ExposedTable::shared("accounting_profile_approvals")
+        ExposedTable::shared("book_approvals")
             .columns(["approved_at", "approved_by_user_id"])
             .created_at("approved_at"),
         ExposedTable::shared("journal_line_corrections")
@@ -283,7 +283,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
                 "corrected_by_user_id",
             ])
             .display_columns(["journal_id", "original_line_id"]),
-        ExposedTable::shared("accounting_profit_loss_transfer_runs")
+        ExposedTable::shared("pl_transfers")
             .columns([
                 "period_id",
                 "journal_id",
@@ -295,7 +295,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
                 "reversed_by",
             ])
             .display_by("period_id"),
-        ExposedTable::shared("accounting_revaluation_runs")
+        ExposedTable::shared("fx_runs")
             .columns([
                 "period_id",
                 "journal_id",

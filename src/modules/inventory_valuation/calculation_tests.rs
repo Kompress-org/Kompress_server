@@ -52,7 +52,7 @@ impl Fixture {
 
 pub(super) async fn operation(pool: &PgPool, schema_id: i64, actor_id: Uuid) -> Operation {
     let id = sqlx::query_scalar(
-        "INSERT INTO inventory_operations (schema_id, actor_id, request_key, request_fingerprint, operation_kind, reason, result)
+        "INSERT INTO stock_jobs (schema_id, actor_id, request_key, request_fingerprint, operation_kind, reason, result)
          VALUES ($1, $2, $3, 'test-input', 'post', 'Calculation repository fixture', '{}') RETURNING id",
     ).bind(schema_id).bind(actor_id).bind(Uuid::new_v4()).fetch_one(pool).await.unwrap();
     Operation {
@@ -73,16 +73,16 @@ pub(super) async fn fixture(pool: &PgPool) -> Fixture {
             .await
             .unwrap();
     let table_id: i64 = sqlx::query_scalar(
-        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'inventory_settings'",
+        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'stock_settings'",
     ).bind(schema_id).fetch_one(pool).await.unwrap();
     let (row_id, revision): (i64, i64) =
-        sqlx::query_as("SELECT id, row_revision FROM inventory_settings WHERE schema_id = $1")
+        sqlx::query_as("SELECT id, row_revision FROM stock_settings WHERE schema_id = $1")
             .bind(schema_id)
             .fetch_one(pool)
             .await
             .unwrap();
     let pool_id = sqlx::query_scalar(
-        "INSERT INTO inventory_pools (schema_id, item_table_id, item_row_id, base_unit, currency) VALUES ($1, $2, $3, 'kg', 'EUR') RETURNING id",
+        "INSERT INTO stock_pools (schema_id, item_table_id, item_row_id, base_unit, currency) VALUES ($1, $2, $3, 'kg', 'EUR') RETURNING id",
     ).bind(schema_id).bind(table_id).bind(row_id).fetch_one(pool).await.unwrap();
     let item = RecordIdentity { table_id, row_id };
     Fixture {
@@ -156,16 +156,16 @@ async fn staged_calculation_is_durable_idempotent_and_does_not_publish_stock(poo
     );
     tx.rollback().await.unwrap();
     let active: Option<i64> =
-        sqlx::query_scalar("SELECT active_calculation_id FROM inventory_pools WHERE id = $1")
+        sqlx::query_scalar("SELECT active_calculation_id FROM stock_pools WHERE id = $1")
             .bind(fixture.pool_id)
             .fetch_one(&pool)
             .await
             .unwrap();
     assert!(active.is_none());
     for table in [
-        "inventory_events",
-        "inventory_quantity_contributions",
-        "inventory_accounting_obligations",
+        "stock_moves",
+        "stock_contributions",
+        "stock_obligations",
     ] {
         let count: i64 =
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
@@ -233,7 +233,7 @@ async fn preview_rejects_changed_source_policy_and_pool_generation(pool: PgPool)
     tx.commit().await.unwrap();
     let mut tx = pool.begin().await.unwrap();
     sqlx::query(
-        "UPDATE inventory_settings SET row_revision = row_revision + 1 WHERE schema_id = $1",
+        "UPDATE stock_settings SET row_revision = row_revision + 1 WHERE schema_id = $1",
     )
     .bind(fixture.operation.schema_id)
     .execute(&mut *tx)
@@ -249,8 +249,8 @@ async fn preview_rejects_changed_source_policy_and_pool_generation(pool: PgPool)
     tx.rollback().await.unwrap();
     let mut tx = pool.begin().await.unwrap();
     sqlx::query(
-        "INSERT INTO inventory_policy_revisions (schema_id, settings_id, source_revision, policy_version, fingerprint, snapshot, accepted_by)
-         SELECT schema_id, settings_id, source_revision, policy_version, fingerprint, snapshot, accepted_by FROM inventory_policy_revisions WHERE id = $1",
+        "INSERT INTO stock_policy_versions (schema_id, settings_id, source_revision, policy_version, fingerprint, snapshot, accepted_by)
+         SELECT schema_id, settings_id, source_revision, policy_version, fingerprint, snapshot, accepted_by FROM stock_policy_versions WHERE id = $1",
     ).bind(calculated.policy_revision_id).execute(&mut *tx).await.unwrap();
     assert_eq!(
         calculation::check_preview_current(&mut tx, &calculated)
@@ -262,7 +262,7 @@ async fn preview_rejects_changed_source_policy_and_pool_generation(pool: PgPool)
     tx.rollback().await.unwrap();
     let mut tx = pool.begin().await.unwrap();
     sqlx::query(
-        "UPDATE inventory_pools SET generation = 1, active_calculation_id = $1 WHERE id = $2",
+        "UPDATE stock_pools SET generation = 1, active_calculation_id = $1 WHERE id = $2",
     )
     .bind(calculated.id)
     .bind(fixture.pool_id)
@@ -304,7 +304,7 @@ async fn concurrent_retries_save_one_calculation(pool: PgPool) {
     let (first, second) = tokio::join!(run(), run());
     assert_eq!(first, second);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM inventory_calculations")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM stock_calcs")
             .fetch_one(&pool)
             .await
             .unwrap(),
@@ -354,7 +354,7 @@ async fn retained_calculations_are_profile_scoped_and_detect_corruption(pool: Pg
             .code(),
         tonic::Code::NotFound
     );
-    sqlx::query("UPDATE inventory_calculations SET dependencies = $1 WHERE id = $2")
+    sqlx::query("UPDATE stock_calcs SET dependencies = $1 WHERE id = $2")
         .bind(json!({ "sources": [], "bindings": [], "quantity_target_ids": [] }))
         .bind(calculated.id)
         .execute(&mut *tx)
@@ -378,19 +378,19 @@ async fn retained_calculations_are_profile_scoped_and_detect_corruption(pool: Pg
 // Activation here is only a fixture for historical reads, not a posting service.
 pub(super) async fn activate_fixture(pool: &PgPool, calculation: &calculation::Calculation) {
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query("UPDATE inventory_calculations SET state = 'superseded' WHERE id = $1")
+    sqlx::query("UPDATE stock_calcs SET state = 'superseded' WHERE id = $1")
         .bind(calculation.previous_id)
         .execute(&mut *tx)
         .await
         .unwrap();
     sqlx::query(
-        "UPDATE inventory_calculations SET state = 'active', activated_at = now() WHERE id = $1",
+        "UPDATE stock_calcs SET state = 'active', activated_at = now() WHERE id = $1",
     )
     .bind(calculation.id)
     .execute(&mut *tx)
     .await
     .unwrap();
-    sqlx::query("UPDATE inventory_pools SET generation = generation + 1, active_calculation_id = $1 WHERE id = $2").bind(calculation.id).bind(calculation.pool_id).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE stock_pools SET generation = generation + 1, active_calculation_id = $1 WHERE id = $2").bind(calculation.id).bind(calculation.pool_id).execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();
 }
 

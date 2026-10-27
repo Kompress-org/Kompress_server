@@ -1,4 +1,4 @@
-CREATE TABLE currency_rate_sources (
+CREATE TABLE rate_sources (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     foreign_currency TEXT NOT NULL,
@@ -13,8 +13,8 @@ CREATE TABLE currency_rate_sources (
 -- Uniqueness must hold under concurrent writers and for the blueprint and
 -- profile-copy SQL paths, so PostgreSQL enforces it.
 CREATE UNIQUE INDEX currency_rate_sources_active_source
-    ON currency_rate_sources (schema_id, foreign_currency, source_id)
+    ON rate_sources (schema_id, foreign_currency, source_id)
     WHERE deleted = FALSE;
 CREATE UNIQUE INDEX currency_rate_sources_active_default
-    ON currency_rate_sources (schema_id, foreign_currency)
+    ON rate_sources (schema_id, foreign_currency)
     WHERE is_default AND deleted = FALSE;

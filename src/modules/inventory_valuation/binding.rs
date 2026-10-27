@@ -153,7 +153,7 @@ impl Binding {
         id: i64,
     ) -> Result<Self, Status> {
         let row = sqlx::query(
-            "SELECT * FROM inventory_bindings WHERE schema_id = $1 AND id = $2 AND deleted = FALSE",
+            "SELECT * FROM stock_inputs WHERE schema_id = $1 AND id = $2 AND deleted = FALSE",
         )
         .bind(schema_id)
         .bind(id)

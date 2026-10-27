@@ -85,7 +85,7 @@ impl Capability for SalesCapability {
             return Ok(());
         }
         let state: Option<String> = sqlx::query_scalar(
-            "SELECT c.physical_name FROM sales_bindings b JOIN table_definition_columns c ON c.id = b.state_column_id WHERE b.table_id = $1 AND NOT b.deleted")
+            "SELECT c.physical_name FROM sales_rules b JOIN table_definition_columns c ON c.id = b.state_column_id WHERE b.table_id = $1 AND NOT b.deleted")
             .bind(input.table.table_definition_id).fetch_optional(pool).await.map_err(crate::error::internal)?;
         if let Some(state) = state {
             let empty = input.data.get(&state).is_none_or(Cell::is_empty);
@@ -123,8 +123,8 @@ impl Capability for SalesCapability {
     ) -> Result<Vec<(i64, ColumnRestrictions)>, Status> {
         let ids: Vec<(i64, bool)> = sqlx::query_as(
             "SELECT c.id, c.id = b.customer_column_id
-             FROM sales_bindings b JOIN table_definition_columns c ON c.id = ANY(ARRAY[b.state_column_id, b.customer_column_id, b.total_column_id]) WHERE b.table_id = $1 AND NOT b.deleted
-             UNION SELECT l.link_column_id, FALSE FROM sales_line_bindings l JOIN table_definition_columns c ON c.id = l.link_column_id WHERE c.table_definition_id = $1 AND NOT l.deleted")
+             FROM sales_rules b JOIN table_definition_columns c ON c.id = ANY(ARRAY[b.state_column_id, b.customer_column_id, b.total_column_id]) WHERE b.table_id = $1 AND NOT b.deleted
+             UNION SELECT l.link_column_id, FALSE FROM sales_line_rules l JOIN table_definition_columns c ON c.id = l.link_column_id WHERE c.table_definition_id = $1 AND NOT l.deleted")
             .bind(table).fetch_all(connection).await.map_err(crate::error::internal)?;
         Ok(ids
             .into_iter()
@@ -157,8 +157,8 @@ impl Capability for SalesCapability {
             return Ok(());
         };
         let used: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM sales_bindings WHERE table_id = $1 AND NOT deleted)
-                 OR EXISTS (SELECT 1 FROM sales_line_bindings l JOIN table_definition_columns c ON c.id = l.link_column_id WHERE c.table_definition_id = $1 AND NOT l.deleted)")
+            "SELECT EXISTS (SELECT 1 FROM sales_rules WHERE table_id = $1 AND NOT deleted)
+                 OR EXISTS (SELECT 1 FROM sales_line_rules l JOIN table_definition_columns c ON c.id = l.link_column_id WHERE c.table_definition_id = $1 AND NOT l.deleted)")
             .bind(table).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if used {
             return Err(crate::i18n::status(

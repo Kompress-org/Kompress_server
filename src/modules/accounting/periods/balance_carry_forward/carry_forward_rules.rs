@@ -41,11 +41,11 @@ use crate::modules::accounting::account_values::StatementClass;
 use crate::modules::accounting::relations::resolve_accounting_relations_for_schema_id;
 use common::proto::komp_ac::table_definition::MoneyRounding;
 
-pub(crate) const TRANSFERS: &str = "accounting_carry_forward_transfers";
-pub(crate) const LINES: &str = "accounting_carry_forward_lines";
-pub(crate) const CONDITIONS: &str = "accounting_carry_forward_conditions";
+pub(crate) const TRANSFERS: &str = "carryovers";
+pub(crate) const LINES: &str = "carryover_lines";
+pub(crate) const CONDITIONS: &str = "carryover_conditions";
 /// Written by the server only.
-pub(crate) const ALLOCATIONS: &str = "accounting_carry_forward_allocations";
+pub(crate) const ALLOCATIONS: &str = "carryover_allocations";
 /// Tables the accountant edits.
 pub(crate) const TABLES: [&str; 3] = [TRANSFERS, LINES, CONDITIONS];
 
@@ -759,7 +759,7 @@ async fn load_transfers(
 ) -> Result<Vec<Transfer>, Status> {
     let transfer_rows = sqlx::query(
         "SELECT id, source_period_id, conversion_rate, conversion_reason
-         FROM accounting_carry_forward_transfers WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
+         FROM carryovers WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
     )
     .bind(schema_id)
     .fetch_all(&mut **tx)
@@ -768,7 +768,7 @@ async fn load_transfers(
     let line_rows = sqlx::query(
         r#"SELECT id, transfer_id, label, kind, group_by, take, take_amount, take_quantity,
                   when_sign, target_mode, target_account, rewrite_from
-           FROM accounting_carry_forward_lines WHERE schema_id = $1 AND deleted = FALSE ORDER BY id"#,
+           FROM carryover_lines WHERE schema_id = $1 AND deleted = FALSE ORDER BY id"#,
     )
     .bind(schema_id)
     .fetch_all(&mut **tx)
@@ -776,7 +776,7 @@ async fn load_transfers(
     .map_err(read_error)?;
     let condition_rows = sqlx::query(
         "SELECT id, line_id, attribute, operator, value
-         FROM accounting_carry_forward_conditions WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
+         FROM carryover_conditions WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
     )
     .bind(schema_id)
     .fetch_all(&mut **tx)
@@ -880,7 +880,7 @@ async fn profile_year(
     schema_id: i64,
 ) -> Result<Option<PeriodContext>, Status> {
     let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM accounting_periods WHERE schema_id = $1 AND financial_year_id IS NULL",
+        "SELECT id FROM periods WHERE schema_id = $1 AND financial_year_id IS NULL",
     )
     .bind(schema_id)
     .fetch_all(&mut **tx)
@@ -955,7 +955,7 @@ async fn validate(
             ));
         }
         let annual: Option<bool> = sqlx::query_scalar(
-            "SELECT financial_year_id IS NULL FROM accounting_periods WHERE id = $1",
+            "SELECT financial_year_id IS NULL FROM periods WHERE id = $1",
         )
         .bind(source_id)
         .fetch_optional(&mut **tx)
@@ -1094,7 +1094,7 @@ async fn undo_income_transfer(
         r#"SELECT line.account_ref AS account_id,
                   COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0)
                   - COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS balance
-           FROM accounting_profit_loss_transfer_runs run
+           FROM pl_transfers run
            JOIN {} line ON line.journal_entry_id = run.journal_id AND line.deleted = FALSE
            WHERE run.period_id = $1 AND run.reversed_at IS NULL
            GROUP BY line.account_ref"#,
@@ -1991,7 +1991,7 @@ async fn stored_allocations(
     let rows = sqlx::query(
         r#"SELECT line_id, source_account, source_amount, share, target_account, amount,
                   quantity, quantity_currency, stored_at
-           FROM accounting_carry_forward_allocations WHERE transfer_id = $1 ORDER BY id"#,
+           FROM carryover_allocations WHERE transfer_id = $1 ORDER BY id"#,
     )
     .bind(transfer.id)
     .fetch_all(&mut **tx)
@@ -2104,7 +2104,7 @@ async fn store(
 ) -> Result<(), Status> {
     let denominations = load_account_denomination_currencies(tx, year).await?;
     for transfer in transfers {
-        sqlx::query("DELETE FROM accounting_carry_forward_allocations WHERE transfer_id = $1")
+        sqlx::query("DELETE FROM carryover_allocations WHERE transfer_id = $1")
             .bind(transfer.id)
             .execute(&mut **tx)
             .await
@@ -2127,7 +2127,7 @@ async fn store(
                 })
                 .unzip();
             sqlx::query(
-                r#"INSERT INTO accounting_carry_forward_allocations (
+                r#"INSERT INTO carryover_allocations (
                        schema_id, transfer_id, line_id, source_account, source_amount, share,
                        target_account, amount, quantity, quantity_currency
                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
@@ -2158,7 +2158,7 @@ pub(crate) async fn store_after_close(
     period_id: i64,
 ) -> Result<(), Status> {
     let schemas: Vec<i64> = sqlx::query_scalar(
-        "SELECT DISTINCT schema_id FROM accounting_carry_forward_transfers WHERE source_period_id = $1 AND deleted = FALSE",
+        "SELECT DISTINCT schema_id FROM carryovers WHERE source_period_id = $1 AND deleted = FALSE",
     )
     .bind(period_id)
     .fetch_all(&mut **tx)
@@ -2207,8 +2207,8 @@ pub(crate) async fn clear_after_reopen(
     period_id: i64,
 ) -> Result<(), Status> {
     sqlx::query(
-        r#"DELETE FROM accounting_carry_forward_allocations
-           WHERE transfer_id IN (SELECT id FROM accounting_carry_forward_transfers WHERE source_period_id = $1)"#,
+        r#"DELETE FROM carryover_allocations
+           WHERE transfer_id IN (SELECT id FROM carryovers WHERE source_period_id = $1)"#,
     )
     .bind(period_id)
     .execute(&mut **tx)
@@ -2253,7 +2253,7 @@ pub(crate) async fn row_input(
         && blank(data.get("source_period_id"))
     {
         let previous: Option<Option<i64>> = sqlx::query_scalar(
-            "SELECT previous_period_id FROM accounting_periods WHERE schema_id = $1 AND financial_year_id IS NULL",
+            "SELECT previous_period_id FROM periods WHERE schema_id = $1 AND financial_year_id IS NULL",
         )
         .bind(schema_id)
         .fetch_optional(pool)

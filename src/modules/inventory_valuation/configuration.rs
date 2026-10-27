@@ -40,7 +40,7 @@ impl Settings {
         let rows = sqlx::query(
             "SELECT id, currency, costing_policy, temporal_precision, cutover_date,
                     cutover_instant, provisional_closure, closed_period_treatment, sales_enabled, accounting_enabled
-             FROM inventory_settings WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
+             FROM stock_settings WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
         ).bind(schema_id).fetch_all(connection).await.map_err(crate::error::internal)?;
         if rows.len() != 1 {
             return Err(invalid(
@@ -135,12 +135,12 @@ pub(super) async fn row(
             let id = record_id(context)?;
             let used: bool = match context.table.table_name {
                 tables::SETTINGS => sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM inventory_bindings WHERE schema_id = $1 AND deleted = FALSE)
-                         OR EXISTS (SELECT 1 FROM inventory_pools WHERE schema_id = $1)
-                         OR EXISTS (SELECT 1 FROM inventory_policy_revisions WHERE schema_id = $1 AND settings_id = $2)",
+                    "SELECT EXISTS (SELECT 1 FROM stock_inputs WHERE schema_id = $1 AND deleted = FALSE)
+                         OR EXISTS (SELECT 1 FROM stock_pools WHERE schema_id = $1)
+                         OR EXISTS (SELECT 1 FROM stock_policy_versions WHERE schema_id = $1 AND settings_id = $2)",
                 ).bind(schema_id).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?,
                 tables::BINDINGS => sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM inventory_events WHERE schema_id = $1 AND binding_id = $2)",
+                    "SELECT EXISTS (SELECT 1 FROM stock_moves WHERE schema_id = $1 AND binding_id = $2)",
                 ).bind(schema_id).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?,
                 _ => false,
             };
@@ -189,10 +189,10 @@ pub(super) async fn row(
     validate_connections(tx, &settings, context.table.profile_name).await?;
     if table == tables::SETTINGS {
         let snapshot = settings.snapshot();
-        let previous: Option<Value> = sqlx::query_scalar("SELECT snapshot FROM inventory_policy_revisions WHERE schema_id = $1 AND settings_id = $2 ORDER BY id DESC LIMIT 1")
+        let previous: Option<Value> = sqlx::query_scalar("SELECT snapshot FROM stock_policy_versions WHERE schema_id = $1 AND settings_id = $2 ORDER BY id DESC LIMIT 1")
             .bind(schema_id).bind(id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
         let history: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM inventory_pools WHERE schema_id = $1)",
+            "SELECT EXISTS (SELECT 1 FROM stock_pools WHERE schema_id = $1)",
         )
         .bind(schema_id)
         .fetch_one(&mut **tx)
@@ -218,7 +218,7 @@ pub(super) async fn row(
             if settings.accounting_enabled
                 && previous.get("accounting_enabled") != Some(&Value::Bool(true))
             {
-                let valued: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_pools WHERE schema_id = $1 AND active_calculation_id IS NOT NULL)")
+                let valued: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM stock_pools WHERE schema_id = $1 AND active_calculation_id IS NOT NULL)")
                     .bind(schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
                 if valued {
                     return Err(crate::i18n::status(
@@ -229,7 +229,7 @@ pub(super) async fn row(
             }
         }
         sqlx::query(
-            "INSERT INTO inventory_policy_revisions (schema_id, settings_id, source_revision, policy_version, fingerprint, snapshot, accepted_by)
+            "INSERT INTO stock_policy_versions (schema_id, settings_id, source_revision, policy_version, fingerprint, snapshot, accepted_by)
              VALUES ($1, $2, $3, $4, $5, $6, $7)",
         ).bind(schema_id).bind(id).bind(context.revision).bind(i64::from(super::engine::CALCULATION_POLICY_VERSION))
             .bind(fingerprint(&snapshot)?).bind(snapshot).bind(actor).execute(&mut **tx).await.map_err(crate::error::internal)?;
@@ -237,10 +237,10 @@ pub(super) async fn row(
         let binding = Binding::load(&mut **tx, schema_id, id).await?;
         authorize_binding_tables(tx, actor, &binding).await?;
         let fingerprint = binding.fingerprint()?;
-        let history: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_events WHERE schema_id = $1 AND binding_id = $2)")
+        let history: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM stock_moves WHERE schema_id = $1 AND binding_id = $2)")
             .bind(schema_id).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if history {
-            let previous: Option<String> = sqlx::query_scalar("SELECT fingerprint FROM inventory_binding_revisions WHERE schema_id = $1 AND binding_id = $2 ORDER BY id DESC LIMIT 1")
+            let previous: Option<String> = sqlx::query_scalar("SELECT fingerprint FROM stock_input_versions WHERE schema_id = $1 AND binding_id = $2 ORDER BY id DESC LIMIT 1")
                 .bind(schema_id).bind(id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
             if previous.as_deref() != Some(fingerprint.as_str()) {
                 return Err(crate::i18n::status(
@@ -252,15 +252,15 @@ pub(super) async fn row(
         if binding.enabled && binding.preflight_fingerprint.as_deref() != Some(fingerprint.as_str())
         {
             super::documents::preflight(tx, &binding).await?;
-            sqlx::query("UPDATE inventory_bindings SET preflight_fingerprint = $1 WHERE schema_id = $2 AND id = $3")
+            sqlx::query("UPDATE stock_inputs SET preflight_fingerprint = $1 WHERE schema_id = $2 AND id = $3")
                 .bind(&fingerprint).bind(schema_id).bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
         if !binding.enabled && !history {
-            sqlx::query("UPDATE inventory_bindings SET preflight_fingerprint = NULL WHERE schema_id = $1 AND id = $2 AND preflight_fingerprint IS NOT NULL")
+            sqlx::query("UPDATE stock_inputs SET preflight_fingerprint = NULL WHERE schema_id = $1 AND id = $2 AND preflight_fingerprint IS NOT NULL")
                 .bind(schema_id).bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
         sqlx::query(
-            "INSERT INTO inventory_binding_revisions (schema_id, binding_id, source_revision, fingerprint, snapshot, accepted_by)
+            "INSERT INTO stock_input_versions (schema_id, binding_id, source_revision, fingerprint, snapshot, accepted_by)
              VALUES ($1, $2, $3, $4, $5, $6)",
         ).bind(schema_id).bind(id).bind(context.revision).bind(fingerprint)
             .bind(serde_json::to_value(&binding).map_err(crate::error::internal)?).bind(actor)
@@ -274,7 +274,7 @@ pub(super) async fn validate_bindings(
     settings: &Settings,
 ) -> Result<(), Status> {
     let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM inventory_bindings WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
+        "SELECT id FROM stock_inputs WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
     )
     .bind(settings.schema_id)
     .fetch_all(&mut *connection)
@@ -347,7 +347,7 @@ async fn validate_connections(
         }
     }
     if !settings.sales_enabled {
-        let linked: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_document_allocations WHERE schema_id = $1 AND allocation_kind IN ('sales_invoice', 'sales_credit'))")
+        let linked: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM doc_allocations WHERE schema_id = $1 AND allocation_kind IN ('sales_invoice', 'sales_credit'))")
             .bind(settings.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if linked {
             return Err(crate::i18n::status(

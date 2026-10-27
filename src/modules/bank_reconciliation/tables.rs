@@ -1,8 +1,8 @@
 use common::field_type::BankReconciliationField;
 use crate::catalog::module_tables::exposure::ExposedTable;
 
-pub(super) const BINDINGS: &str = "bank_bindings";
-pub(super) const SOURCES: &str = "bank_binding_sources";
+pub(super) const BINDINGS: &str = "bank_links";
+pub(super) const SOURCES: &str = "bank_sources";
 pub(super) const EDITABLE: &[&str] = &[BINDINGS, SOURCES];
 pub(super) const ALL: &[&str] = &[
     BINDINGS,
@@ -10,7 +10,7 @@ pub(super) const ALL: &[&str] = &[
     "bank_imports",
     "bank_statements",
     "bank_matches",
-    "bank_reconciliation_runs",
+    "bank_runs",
 ];
 
 pub(super) fn declarations() -> Vec<ExposedTable> {
@@ -74,6 +74,6 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
             .columns(["bank_reference", "from_date", "to_date"])
             .display_by("bank_reference"),
         ExposedTable::shared("bank_matches").columns(["entry_id", "kind", "state"]),
-        ExposedTable::shared("bank_reconciliation_runs").columns(["binding_id", "actor"]),
+        ExposedTable::shared("bank_runs").columns(["binding_id", "actor"]),
     ]
 }

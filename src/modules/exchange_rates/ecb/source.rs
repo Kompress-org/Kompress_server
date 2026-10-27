@@ -94,8 +94,8 @@ impl DirectRateSource for EcbDirectRateSource {
                       observation.source_payload_hash, observation.observation_hash,
                       observation.import_batch_id, batch.source_id AS batch_source_id,
                       batch.endpoint, batch.status
-               FROM official_direct_rate_observations observation
-               JOIN exchange_rate_import_batches batch ON batch.id = observation.import_batch_id
+               FROM official_rates observation
+               JOIN rate_imports batch ON batch.id = observation.import_batch_id
                WHERE observation.id = $1 AND observation.rate_date = $2"#,
         )
         .bind(observation.id)

@@ -176,7 +176,7 @@ async fn apply_attempt(
         posting: Some(preview_proto(&template, &generated)),
         inserted_ids,
     };
-    sqlx::query("UPDATE posting_template_applications SET response = $1 WHERE id = $2")
+    sqlx::query("UPDATE post_runs SET response = $1 WHERE id = $2")
         .bind(response.encode_to_vec())
         .bind(application_id)
         .execute(&mut *tx)
@@ -238,7 +238,7 @@ async fn reserve(
     request_hash: Vec<u8>,
 ) -> Result<Option<i64>, Status> {
     sqlx::query_scalar(
-        "INSERT INTO posting_template_applications (schema_id, template_id, template_version, actor_id, idempotency_key, request_hash)
+        "INSERT INTO post_runs (schema_id, template_id, template_version, actor_id, idempotency_key, request_hash)
          VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (actor_id, idempotency_key) DO NOTHING RETURNING id",
     )
@@ -262,7 +262,7 @@ async fn replay(
     request: &api::ApplyPostingTemplateRequest,
 ) -> Result<Option<api::ApplyPostingTemplateResponse>, Status> {
     let Some(row) = sqlx::query(
-        "SELECT schema_id, request_hash, response FROM posting_template_applications
+        "SELECT schema_id, request_hash, response FROM post_runs
          WHERE actor_id = $1 AND idempotency_key = $2",
     )
     .bind(writer.actor)

@@ -7,7 +7,7 @@ use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 use super::{model, storage, tables};
 
 pub(super) async fn lock(tx: &mut Transaction<'_, Postgres>, schema: i64) -> Result<(), Status> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('sales_bindings', $1))")
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('sales_rules', $1))")
         .bind(schema)
         .execute(&mut **tx)
         .await
@@ -34,7 +34,7 @@ pub(super) async fn row(
         .ok_or_else(|| crate::error::internal("Missing Sales configuration identity"))?;
     let binding_id = if context.table.table_name == tables::BINDINGS {
         let name: String =
-            sqlx::query_scalar("SELECT name FROM sales_bindings WHERE schema_id = $1 AND id = $2")
+            sqlx::query_scalar("SELECT name FROM sales_rules WHERE schema_id = $1 AND id = $2")
                 .bind(schema)
                 .bind(id)
                 .fetch_one(&mut **tx)
@@ -49,7 +49,7 @@ pub(super) async fn row(
         id
     } else {
         sqlx::query_scalar(
-            "SELECT binding_id FROM sales_line_bindings WHERE schema_id = $1 AND id = $2",
+            "SELECT binding_id FROM sales_line_rules WHERE schema_id = $1 AND id = $2",
         )
         .bind(schema)
         .bind(id)

@@ -4,10 +4,10 @@ use crate::catalog::module_tables::exposure::ExposedTable;
 use crate::column_types::registry::ColumnTypeSpec;
 use crate::column_types::storage::Storage;
 
-pub(super) const CONNECTIONS: &str = "eshop_connections";
-pub(super) const BINDINGS: &str = "eshop_bindings";
-pub(super) const FIELDS: &str = "eshop_binding_fields";
-pub(super) const RECORDS: &str = "eshop_records";
+pub(super) const CONNECTIONS: &str = "shops";
+pub(super) const BINDINGS: &str = "shop_links";
+pub(super) const FIELDS: &str = "shop_fields";
+pub(super) const RECORDS: &str = "shop_syncs";
 pub(super) const EDITABLE: &[&str] = &[BINDINGS, FIELDS];
 pub(super) const ALL: &[&str] = &[CONNECTIONS, BINDINGS, FIELDS, RECORDS];
 

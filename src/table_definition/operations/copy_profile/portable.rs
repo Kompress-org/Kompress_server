@@ -544,7 +544,7 @@ fn migrate_custom_rate_blueprint(blueprint: &mut Blueprint) -> Result<(), Status
     let Some(index) = blueprint
         .tables
         .iter()
-        .position(|table| !table.global && table.name == "custom_exchange_rates")
+        .position(|table| !table.global && table.name == "custom_rates")
     else {
         return Ok(());
     };
@@ -559,7 +559,7 @@ fn migrate_custom_rate_blueprint(blueprint: &mut Blueprint) -> Result<(), Status
     if blueprint
         .module_tables
         .iter()
-        .any(|table| table.table == "custom_exchange_rates")
+        .any(|table| table.table == "custom_rates")
     {
         return Err(transition("duplicate declaration"));
     }
@@ -660,7 +660,7 @@ fn migrate_custom_rate_blueprint(blueprint: &mut Blueprint) -> Result<(), Status
             if source.links.iter().any(|link| {
                 link.physical_column == projection.link_physical_column
                     && !link.target_global
-                    && link.target_table == "custom_exchange_rates"
+                    && link.target_table == "custom_rates"
             }) {
                 projection.source_physical_column = physical_names
                     .get(&projection.source_physical_column)
@@ -2710,7 +2710,7 @@ mod tests {
     }
 
     fn legacy_custom_rates() -> TableContract {
-        let mut source = table("custom_exchange_rates", true);
+        let mut source = table("custom_rates", true);
         let definitions = [
             ("rate_date", FieldType::Date),
             ("accounting_currency", FieldType::Text),

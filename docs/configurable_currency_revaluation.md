@@ -1,8 +1,8 @@
 # Currency revaluation decisions
 
-The server provisions `currency_revaluation_rules` when accounting accounts are provisioned. Startup migration setup also provisions it for existing accounting profiles. Its structure is backend-owned; accountants edit its rows through the normal table forms and permissions. No table designer has to add revaluation fields. The account catalogue receives an `Account currency` field automatically if it has no currency field already.
+The server provisions `fx_rules` when accounting accounts are provisioned. Startup migration setup also provisions it for existing accounting profiles. Its structure is backend-owned; accountants edit its rows through the normal table forms and permissions. No table designer has to add revaluation fields. The account catalogue receives an `Account currency` field automatically if it has no currency field already.
 
-Create an account as usual, then add its decision to `currency_revaluation_rules`. Account creation can precede setup; closing cannot. Missing decisions are unconfigured, never implicitly manual. Both the closing preview and close operation reject missing decisions and list the foreign-currency account paths. This includes existing and zero-balance foreign-currency accounts.
+Create an account as usual, then add its decision to `fx_rules`. Account creation can precede setup; closing cannot. Missing decisions are unconfigured, never implicitly manual. Both the closing preview and close operation reject missing decisions and list the foreign-currency account paths. This includes existing and zero-balance foreign-currency accounts.
 
 Each foreign-currency account has exactly one decision:
 

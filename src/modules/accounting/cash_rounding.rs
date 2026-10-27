@@ -7,8 +7,8 @@ use super::{AccountSide, PostingLine, PostingPlan, ValidatedPosting};
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 use crate::catalog::shared::table_source::{load, quote};
 
-pub(super) const ACCOUNTS: &str = "accounting_cash_rounding_accounts";
-pub(super) const RULES: &str = "accounting_cash_rounding_rules";
+pub(super) const ACCOUNTS: &str = "rounding_accounts";
+pub(super) const RULES: &str = "rounding_rules";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PaymentMethod {
@@ -210,13 +210,13 @@ async fn rule(
     sqlx::query_as(
         "SELECT table_id, amount_due_column_id, amount_due_link_column_id, amount_paid_column_id,
                 payment_method_column_id, increment, enabled
-         FROM accounting_cash_rounding_rules WHERE schema_id = $1 AND table_id = $2 AND NOT deleted",
+         FROM rounding_rules WHERE schema_id = $1 AND table_id = $2 AND NOT deleted",
     ).bind(schema).bind(table).fetch_optional(&mut **tx).await.map_err(crate::error::internal)
 }
 
 async fn accounts(tx: &mut Transaction<'_, Postgres>, schema: i64) -> Result<(i64, i64), Status> {
     let (gain, loss): (i64, i64) = sqlx::query_as(
-        "SELECT gain_account, loss_account FROM accounting_cash_rounding_accounts WHERE schema_id = $1 AND NOT deleted",
+        "SELECT gain_account, loss_account FROM rounding_accounts WHERE schema_id = $1 AND NOT deleted",
     ).bind(schema).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::failed_precondition("Select the profile's cash rounding gain and loss accounts first"))?;
     if gain == loss {
@@ -251,7 +251,7 @@ pub(super) async fn row<O>(
     }
     if context.mutation == RowMutation::Delete {
         if context.table.table_name == ACCOUNTS {
-            let enabled: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounting_cash_rounding_rules WHERE schema_id = $1 AND enabled AND NOT deleted)")
+            let enabled: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM rounding_rules WHERE schema_id = $1 AND enabled AND NOT deleted)")
                 .bind(schema).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if enabled {
                 return Err(Status::failed_precondition(
@@ -265,7 +265,7 @@ pub(super) async fn row<O>(
         accounts(tx, schema).await?;
     } else {
         let table: i64 = sqlx::query_scalar(
-            "SELECT table_id FROM accounting_cash_rounding_rules WHERE id = $1 AND schema_id = $2",
+            "SELECT table_id FROM rounding_rules WHERE id = $1 AND schema_id = $2",
         )
         .bind(context.record_id)
         .bind(schema)
@@ -471,7 +471,7 @@ pub(super) async fn guard_account_removal(
     account: i64,
 ) -> Result<(), Status> {
     let used: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM accounting_cash_rounding_accounts settings JOIN schemas profile ON profile.id = settings.schema_id
+        "SELECT EXISTS (SELECT 1 FROM rounding_accounts settings JOIN schemas profile ON profile.id = settings.schema_id
          WHERE profile.name = $1 AND NOT settings.deleted AND $2 IN (gain_account, loss_account))",
     ).bind(profile).bind(account).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if used {

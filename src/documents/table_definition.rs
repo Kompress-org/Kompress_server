@@ -671,8 +671,8 @@ async fn load_global_template(
     sqlx::query_as::<_, (i64, i64, String, String, String, super::DocumentFormat)>(
         r#"SELECT template.id, version_row.id, template.template_name,
                   template.input_table_name, version_row.source_code, template.format
-           FROM document_templates template
-           JOIN document_template_versions version_row
+           FROM doc_templates template
+           JOIN doc_versions version_row
              ON version_row.template_id = template.id
            WHERE template.canonical_template_name = lower(btrim($1))
              AND version_row.id = $2"#,

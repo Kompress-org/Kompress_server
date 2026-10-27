@@ -105,7 +105,7 @@ impl ProfileBlueprint for DocumentBlueprint {
             return Ok(Vec::new());
         }
         sqlx::query_as(
-            "SELECT DISTINCT binding.source_table_definition_id, 'document template binding'::text FROM document_template_bindings binding JOIN table_definitions definition ON definition.id = binding.table_definition_id WHERE binding.schema_id = $1 AND definition.schema_id = $1 AND definition.canonical_table_name = $2 AND binding.source_table_definition_id IS NOT NULL",
+            "SELECT DISTINCT binding.source_table_definition_id, 'document template binding'::text FROM doc_bindings binding JOIN table_definitions definition ON definition.id = binding.table_definition_id WHERE binding.schema_id = $1 AND definition.schema_id = $1 AND definition.canonical_table_name = $2 AND binding.source_table_definition_id IS NOT NULL",
         ).bind(schema_id).bind(common::alias::canonical_table_name(&table.name))
             .fetch_all(&mut **tx).await.map_err(internal("Failed to load document dependencies"))
     }
@@ -119,7 +119,7 @@ impl ProfileBlueprint for DocumentBlueprint {
         let contract = self.decode(settings)?;
         validate_contract(&contract, context.tables, self.0)?;
         let installed: bool =
-            sqlx::query_scalar("SELECT to_regclass('document_templates') IS NOT NULL")
+            sqlx::query_scalar("SELECT to_regclass('doc_templates') IS NOT NULL")
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(internal("Failed to inspect document storage"))?;
@@ -729,9 +729,9 @@ async fn load_template_contracts(
     }
     let query = r#"SELECT template.template_name, template.input_table_name, version.source_code,
                   version.source_sha256, version.renderer_version, root.table_name
-           FROM enabled_document_templates enabled
-           JOIN document_templates template ON template.id = enabled.template_id
-           JOIN document_template_versions version ON version.id = enabled.applied_template_version_id
+           FROM active_templates enabled
+           JOIN doc_templates template ON template.id = enabled.template_id
+           JOIN doc_versions version ON version.id = enabled.applied_template_version_id
            JOIN table_definitions root ON root.id = enabled.root_table_definition_id
            WHERE enabled.schema_id = $3 AND enabled.root_table_definition_id = ANY($1) AND template.format = $2 ORDER BY template.canonical_template_name"#;
     let rows = sqlx::query(query)
@@ -768,9 +768,9 @@ async fn load_template_contracts(
                   target_table.table_name, target_column.physical_name,
                   source_table.table_name AS source_table, source_column.physical_name AS source_column,
                   binding.module_role, COALESCE(source_table.is_global, FALSE) AS source_global
-           FROM document_template_bindings binding
-           JOIN document_template_versions version ON version.id = binding.template_version_id
-           JOIN document_templates template ON template.id = version.template_id
+           FROM doc_bindings binding
+           JOIN doc_versions version ON version.id = binding.template_version_id
+           JOIN doc_templates template ON template.id = version.template_id
            JOIN table_definitions target_table ON target_table.id = binding.table_definition_id
            JOIN table_definition_columns target_column ON target_column.id = binding.column_definition_id
            LEFT JOIN table_definitions source_table ON source_table.id = binding.source_table_definition_id
@@ -801,14 +801,14 @@ async fn plan_templates(
     for template in &blueprint.templates {
         let existing = if installed {
             sqlx::query_as::<_, (i64, String)>(
-                "SELECT id, input_table_name FROM document_templates WHERE canonical_template_name = lower(btrim($1)) AND format = $2",
+                "SELECT id, input_table_name FROM doc_templates WHERE canonical_template_name = lower(btrim($1)) AND format = $2",
             ).bind(&template.name).bind(format).fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect destination template"))?
         } else {
             None
         };
         let resolution = if let Some((template_id, input)) = existing {
             let version_id = sqlx::query_scalar::<_, i64>(
-                "SELECT id FROM document_template_versions WHERE template_id = $1 AND source_sha256 = $2 AND source_code = $3 AND renderer_version = $4 ORDER BY version LIMIT 1",
+                "SELECT id FROM doc_versions WHERE template_id = $1 AND source_sha256 = $2 AND source_code = $3 AND renderer_version = $4 ORDER BY version LIMIT 1",
             ).bind(template_id).bind(&template.source_sha256).bind(&template.source_code).bind(&template.renderer_version)
                 .fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect destination template version"))?;
             if let Some(version_id) = version_id.filter(|_| input == template.input_table_name) {
@@ -901,9 +901,9 @@ async fn plan_document_configuration(
     for enabled in &blueprint.enabled_templates {
         let existing = if has_table {
             sqlx::query_as::<_, (String, String, String)>(
-                "SELECT root.table_name, enabled.input_table_name, version.source_sha256 FROM enabled_document_templates enabled
+                "SELECT root.table_name, enabled.input_table_name, version.source_sha256 FROM active_templates enabled
                  JOIN table_definitions root ON root.id = enabled.root_table_definition_id
-                 JOIN document_template_versions version ON version.id = enabled.applied_template_version_id
+                 JOIN doc_versions version ON version.id = enabled.applied_template_version_id
                  WHERE enabled.schema_id = $2 AND lower(btrim(enabled.template_name)) = lower(btrim($1))",
             ).bind(&enabled.template_name).bind(schema_id).fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect enabled template collision"))?
         } else {
@@ -970,7 +970,7 @@ async fn execute_template(
             version_id,
         } => {
             let exists = sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS (SELECT 1 FROM document_template_versions WHERE id = $1 AND template_id = $2)",
+                "SELECT EXISTS (SELECT 1 FROM doc_versions WHERE id = $1 AND template_id = $2)",
             ).bind(version_id).bind(template_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if !exists {
                 return Err(crate::i18n::status(
@@ -985,10 +985,10 @@ async fn execute_template(
         }
         TemplateResolution::Create => {
             let template_id = sqlx::query_scalar::<_, i64>(
-                "INSERT INTO document_templates (template_name, input_table_name, format, created_by) VALUES ($1, $2, $3, NULL) RETURNING id",
+                "INSERT INTO doc_templates (template_name, input_table_name, format, created_by) VALUES ($1, $2, $3, NULL) RETURNING id",
             ).bind(&template.name).bind(&template.input_table_name).bind(format).fetch_one(&mut **tx).await.map_err(internal("Failed to create imported template"))?;
             sqlx::query(
-                "INSERT INTO document_template_versions (template_id, version, source_code, source_sha256, renderer_version, created_by) VALUES ($1, 1, $2, $3, $4, NULL)",
+                "INSERT INTO doc_versions (template_id, version, source_code, source_sha256, renderer_version, created_by) VALUES ($1, 1, $2, $3, $4, NULL)",
             ).bind(template_id).bind(&template.source_code).bind(&template.source_sha256).bind(&template.renderer_version)
                 .execute(&mut **tx).await.map_err(internal("Failed to create imported template version"))?;
             Ok(BlueprintApplyResult {
@@ -1005,8 +1005,8 @@ async fn resolve_template_ids(
     template: &TemplateContract,
 ) -> Result<HashMap<(String, String), (i64, i64)>, Status> {
     let ids = sqlx::query_as::<_, (i64, i64)>(
-        "SELECT template.id, version.id FROM document_templates template
-         JOIN document_template_versions version ON version.template_id = template.id
+        "SELECT template.id, version.id FROM doc_templates template
+         JOIN doc_versions version ON version.template_id = template.id
          WHERE template.canonical_template_name = lower(btrim($1)) AND template.format = $2
            AND version.source_sha256 = $3 AND version.source_code = $4 AND version.renderer_version = $5
          ORDER BY version.version LIMIT 1",
@@ -1176,7 +1176,7 @@ pub(crate) async fn copy_bindings(
         r#"SELECT binding.*, target_table.table_name, target_column.physical_name,
                   source_table.table_name AS source_table, source_table.is_global AS source_global,
                   source_column.physical_name AS source_column
-           FROM document_template_bindings binding
+           FROM doc_bindings binding
            JOIN table_definitions target_table ON target_table.id = binding.table_definition_id
            JOIN table_definition_columns target_column ON target_column.id = binding.column_definition_id
            LEFT JOIN table_definitions source_table ON source_table.id = binding.source_table_definition_id

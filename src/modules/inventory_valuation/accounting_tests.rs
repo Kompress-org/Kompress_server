@@ -133,7 +133,7 @@ pub(super) async fn setup(pool: &PgPool, deferred: bool) -> Fixture {
             fixture.operation.actor_id,
             data::PostTableDataRequest {
                 profile_name: "inventory_first".into(),
-                table_name: "inventory_accounting_rules".into(),
+                table_name: "stock_rules".into(),
                 data: HashMap::from([
                     ("name".into(), string(effect)),
                     ("effect".into(), string(effect)),
@@ -162,7 +162,7 @@ pub(super) async fn setup(pool: &PgPool, deferred: bool) -> Fixture {
     update(
         pool,
         &fixture,
-        "inventory_settings",
+        "stock_settings",
         fixture.pool.item.row_id,
         HashMap::from([(
             "accounting_enabled".into(),
@@ -227,7 +227,7 @@ async fn valuation_activation_and_cost_changes_leave_erp_journals_intact(pool: P
         .unwrap();
     assert_eq!(before, after);
     let results: Vec<rust_decimal::Decimal> = sqlx::query_scalar(
-        "SELECT carrying_change FROM inventory_results WHERE schema_id = $1 ORDER BY id",
+        "SELECT carrying_change FROM stock_results WHERE schema_id = $1 ORDER BY id",
     )
     .bind(fixture.operation.schema_id)
     .fetch_all(&pool)
@@ -277,7 +277,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
     update(
         &pool,
         &fixture,
-        "inventory_settings",
+        "stock_settings",
         fixture.pool.item.row_id,
         HashMap::from([(
             "accounting_enabled".into(),
@@ -356,7 +356,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
     let mut columns = vec![
         td::ColumnDefinition {
             name: "Valuation result".into(),
-            field_type: "link(inventory_results)".into(),
+            field_type: "link(stock_results)".into(),
             required: true,
             ..Default::default()
         },
@@ -415,7 +415,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
         fixture.operation.actor_id,
         data::PostTableDataRequest {
             profile_name: "inventory_first".into(),
-            table_name: "inventory_result_bindings".into(),
+            table_name: "result_outputs".into(),
             data: HashMap::from([
                 ("name".into(), string("Stock register")),
                 ("source_table_id".into(), integer(table)),
@@ -504,7 +504,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
     .await
     .unwrap();
     let original_result: i64 =
-        sqlx::query_scalar("SELECT id FROM inventory_results WHERE schema_id = $1")
+        sqlx::query_scalar("SELECT id FROM stock_results WHERE schema_id = $1")
             .bind(fixture.operation.schema_id)
             .fetch_one(&pool)
             .await
@@ -539,7 +539,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
     )
     .await;
     let (correction_result, previous, quantity, value): (i64, Option<i64>, rust_decimal::Decimal, rust_decimal::Decimal) = sqlx::query_as(
-        "SELECT id, previous_result_id, quantity_change, carrying_change FROM inventory_results WHERE schema_id = $1 ORDER BY id DESC LIMIT 1",
+        "SELECT id, previous_result_id, quantity_change, carrying_change FROM stock_results WHERE schema_id = $1 ORDER BY id DESC LIMIT 1",
     ).bind(fixture.operation.schema_id).fetch_one(&pool).await.unwrap();
     assert_eq!(previous, Some(original_result));
     assert_eq!((quantity, value), (dec!(0), dec!(10)));
@@ -572,7 +572,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
                 && posting.lines[0].target == single::LineTarget::RegisterItem as i32)
     );
     let original_value: rust_decimal::Decimal =
-        sqlx::query_scalar("SELECT carrying_change FROM inventory_results WHERE id = $1")
+        sqlx::query_scalar("SELECT carrying_change FROM stock_results WHERE id = $1")
             .bind(original_result)
             .fetch_one(&pool)
             .await
@@ -582,7 +582,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
         update(
             &pool,
             &fixture,
-            "inventory_results",
+            "stock_results",
             original_result,
             HashMap::from([("reason".into(), string("Overwritten"))])
         )
@@ -590,7 +590,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
         .is_err()
     );
     let uses: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM inventory_result_uses WHERE schema_id = $1")
+        sqlx::query_scalar("SELECT COUNT(*) FROM result_uses WHERE schema_id = $1")
             .bind(fixture.operation.schema_id)
             .fetch_one(&pool)
             .await
@@ -644,14 +644,14 @@ async fn cancelling_an_unapplied_preview_retains_evidence_and_does_not_touch_erp
     );
 
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM inventory_events")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM stock_moves")
             .fetch_one(&pool)
             .await
             .unwrap(),
         0
     );
     assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT state FROM inventory_calculations WHERE id = $1")
+        sqlx::query_scalar::<_, String>("SELECT state FROM stock_calcs WHERE id = $1")
             .bind(preview.prepared.pools[0].calculation_id)
             .fetch_one(&pool)
             .await

@@ -314,7 +314,7 @@ mod tests {
             ("accounts", "7", "Denomination", "ACCOUNT_CURRENCY", true),
             ("accounts", "8", "Code", "ACCOUNT", false),
             (
-                "currency_revaluation_rules",
+                "fx_rules",
                 "gain_account",
                 "Gain",
                 "LINK(ledger_accounts)",

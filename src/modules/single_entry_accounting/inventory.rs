@@ -20,7 +20,7 @@ pub(super) async fn counts(
     period: i64,
 ) -> Result<Vec<api::InventoryCount>, Status> {
     let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM single_entry_inventory_counts WHERE schema_id = $1 AND period_id = $2 ORDER BY id",
+        "SELECT id FROM se_stock_counts WHERE schema_id = $1 AND period_id = $2 ORDER BY id",
     )
     .bind(schema)
     .bind(period)
@@ -41,7 +41,7 @@ async fn count(
 ) -> Result<api::InventoryCount, Status> {
     let accounting = storage::accounting_currency(&mut *connection, schema).await?;
     let row =
-        sqlx::query("SELECT * FROM single_entry_inventory_counts WHERE schema_id = $1 AND id = $2")
+        sqlx::query("SELECT * FROM se_stock_counts WHERE schema_id = $1 AND id = $2")
             .bind(schema)
             .bind(id)
             .fetch_optional(&mut *connection)
@@ -50,7 +50,7 @@ async fn count(
             .ok_or_else(|| Status::not_found("Inventory count not found"))?;
     let lines = sqlx::query(
         "SELECT item_id, book_quantity, book_value_accounting, counted_quantity, counted_value_accounting
-         FROM single_entry_inventory_count_lines WHERE schema_id = $1 AND count_id = $2 ORDER BY id",
+         FROM se_count_lines WHERE schema_id = $1 AND count_id = $2 ORDER BY id",
     )
     .bind(schema)
     .bind(id)
@@ -158,7 +158,7 @@ pub(super) async fn save(
         ));
     }
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO single_entry_inventory_counts (schema_id, period_id, counted_on, document_number, responsible, note, created_by)
+        "INSERT INTO se_stock_counts (schema_id, period_id, counted_on, document_number, responsible, note, created_by)
          VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
     )
     .bind(schema)
@@ -173,7 +173,7 @@ pub(super) async fn save(
     .map_err(crate::error::internal)?;
     for (item, book_quantity, book_value, counted_quantity, counted_value) in lines {
         sqlx::query(
-            "INSERT INTO single_entry_inventory_count_lines
+            "INSERT INTO se_count_lines
                  (schema_id, count_id, item_id, book_quantity, book_value_accounting, counted_quantity, counted_value_accounting)
              VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )

@@ -1,4 +1,4 @@
-CREATE TABLE profit_loss_transfer_rules (
+CREATE TABLE pl_rules (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     result_account BIGINT NOT NULL,
@@ -7,4 +7,4 @@ CREATE TABLE profit_loss_transfer_rules (
 );
 
 CREATE UNIQUE INDEX profit_loss_transfer_rule_singleton
-    ON profit_loss_transfer_rules(schema_id) WHERE deleted = FALSE;
+    ON pl_rules(schema_id) WHERE deleted = FALSE;

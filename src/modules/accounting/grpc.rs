@@ -89,7 +89,7 @@ async fn profile_of_period(db_pool: &PgPool, period_id: i64) -> Result<Option<St
     sqlx::query_scalar::<_, String>(
         r#"
         SELECT schema.name
-        FROM accounting_periods period
+        FROM periods period
         JOIN schemas schema ON schema.id = period.schema_id
         WHERE period.id = $1
         "#,

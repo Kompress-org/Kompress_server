@@ -125,7 +125,7 @@ async fn import_observations(
     let payload_hash = payload_marker.to_string().repeat(64);
     let mut transaction = pool.begin().await.unwrap();
     let batch_id = sqlx::query(
-        r#"INSERT INTO exchange_rate_import_batches (source_id, requested_from, requested_through, endpoint)
+        r#"INSERT INTO rate_imports (source_id, requested_from, requested_through, endpoint)
            VALUES ('ecb', $1, $2, 'test')
            RETURNING id"#,
     )
@@ -139,7 +139,7 @@ async fn import_observations(
     for (index, (rate_date, currency, units_per_eur)) in observations.iter().enumerate() {
         let observation_hash = format!("{index:064x}");
         sqlx::query(
-            r#"INSERT INTO official_direct_rate_observations (
+            r#"INSERT INTO official_rates (
                    source_id, rate_date, accounting_currency, accounting_units,
                    foreign_currency, foreign_units, source_record_key,
                    source_payload_hash, observation_hash, import_batch_id
@@ -158,7 +158,7 @@ async fn import_observations(
     }
 
     sqlx::query(
-        r#"UPDATE exchange_rate_import_batches
+        r#"UPDATE rate_imports
            SET status = 'succeeded',
                completed_at = CURRENT_TIMESTAMP,
                verified_through_date = requested_through,
@@ -235,13 +235,13 @@ async fn robust_database_enforces_ecb_append_only_records() {
     import_observations(&pool, friday, friday, 'a', &[(friday, "USD", dec!(2))]).await;
 
     let batch_id = sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM exchange_rate_import_batches WHERE status = 'succeeded'",
+        "SELECT id FROM rate_imports WHERE status = 'succeeded'",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
     let observation_id = sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM official_direct_rate_observations WHERE import_batch_id = $1",
+        "SELECT id FROM official_rates WHERE import_batch_id = $1",
     )
     .bind(batch_id)
     .fetch_one(&pool)
@@ -249,13 +249,13 @@ async fn robust_database_enforces_ecb_append_only_records() {
     .unwrap();
 
     let batch_update =
-        sqlx::query("UPDATE exchange_rate_import_batches SET endpoint = 'tampered' WHERE id = $1")
+        sqlx::query("UPDATE rate_imports SET endpoint = 'tampered' WHERE id = $1")
             .bind(batch_id)
             .execute(&pool)
             .await
             .unwrap_err();
     assert_ecb_immutability_error(batch_update);
-    let batch_delete = sqlx::query("DELETE FROM exchange_rate_import_batches WHERE id = $1")
+    let batch_delete = sqlx::query("DELETE FROM rate_imports WHERE id = $1")
         .bind(batch_id)
         .execute(&pool)
         .await
@@ -263,14 +263,14 @@ async fn robust_database_enforces_ecb_append_only_records() {
     assert_ecb_immutability_error(batch_delete);
 
     let observation_update =
-        sqlx::query("UPDATE official_direct_rate_observations SET foreign_units = 3 WHERE id = $1")
+        sqlx::query("UPDATE official_rates SET foreign_units = 3 WHERE id = $1")
             .bind(observation_id)
             .execute(&pool)
             .await
             .unwrap_err();
     assert_ecb_immutability_error(observation_update);
     let observation_delete =
-        sqlx::query("DELETE FROM official_direct_rate_observations WHERE id = $1")
+        sqlx::query("DELETE FROM official_rates WHERE id = $1")
             .bind(observation_id)
             .execute(&pool)
             .await
@@ -283,14 +283,14 @@ async fn robust_database_enforces_ecb_append_only_records() {
         .await
         .unwrap();
     let metadata_id = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO currency_conversion_metadata (
+        "INSERT INTO rate_evidence (
             schema_id, module_id, basis_date, context, method, rounding, reason,
             usage, requested_selection, provider_evidence
          ) VALUES ($1, 'exchange_rates', $2, 'manual_rate', 'manual', 'none', 'fixture', '{}', '{}', '{}')
          RETURNING id",
     ).bind(schema_id).bind(friday.to_sqlx()).fetch_one(&pool).await.unwrap();
     let evidence_id = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO currency_conversions (
+        "INSERT INTO conversions (
             schema_id, original_amount, original_currency, converted_amount, converted_currency,
             selected_by_user_id, rate_source, metadata_id
          ) VALUES ($1, 250, 'CZK', 10, 'EUR',
@@ -303,19 +303,19 @@ async fn robust_database_enforces_ecb_append_only_records() {
     .unwrap();
     for (statement, id) in [
         (
-            "UPDATE currency_conversions SET converted_amount = 11 WHERE id = $1",
+            "UPDATE conversions SET converted_amount = 11 WHERE id = $1",
             evidence_id,
         ),
         (
-            "DELETE FROM currency_conversions WHERE id = $1",
+            "DELETE FROM conversions WHERE id = $1",
             evidence_id,
         ),
         (
-            "UPDATE currency_conversion_metadata SET reason = 'changed' WHERE id = $1",
+            "UPDATE rate_evidence SET reason = 'changed' WHERE id = $1",
             metadata_id,
         ),
         (
-            "DELETE FROM currency_conversion_metadata WHERE id = $1",
+            "DELETE FROM rate_evidence WHERE id = $1",
             metadata_id,
         ),
     ] {
@@ -334,7 +334,7 @@ async fn robust_database_allows_only_running_batch_completion() {
     let pool = setup_isolated_db().await;
     let friday = date(2026, 7, 3);
     let batch_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO exchange_rate_import_batches (source_id, requested_from, requested_through, endpoint)
+        r#"INSERT INTO rate_imports (source_id, requested_from, requested_through, endpoint)
            VALUES ('ecb', $1, $1, 'test')
            RETURNING id"#,
     )
@@ -344,14 +344,14 @@ async fn robust_database_allows_only_running_batch_completion() {
     .unwrap();
 
     let running_update =
-        sqlx::query("UPDATE exchange_rate_import_batches SET endpoint = endpoint WHERE id = $1")
+        sqlx::query("UPDATE rate_imports SET endpoint = endpoint WHERE id = $1")
             .bind(batch_id)
             .execute(&pool)
             .await
             .unwrap_err();
     assert_ecb_immutability_error(running_update);
 
-    let running_delete = sqlx::query("DELETE FROM exchange_rate_import_batches WHERE id = $1")
+    let running_delete = sqlx::query("DELETE FROM rate_imports WHERE id = $1")
         .bind(batch_id)
         .execute(&pool)
         .await
@@ -359,7 +359,7 @@ async fn robust_database_allows_only_running_batch_completion() {
     assert_ecb_immutability_error(running_delete);
 
     let completion_with_identity_change = sqlx::query(
-        r#"UPDATE exchange_rate_import_batches
+        r#"UPDATE rate_imports
            SET status = 'failed', endpoint = 'tampered'
            WHERE id = $1"#,
     )
@@ -370,7 +370,7 @@ async fn robust_database_allows_only_running_batch_completion() {
     assert_ecb_immutability_error(completion_with_identity_change);
 
     sqlx::query(
-        r#"UPDATE exchange_rate_import_batches
+        r#"UPDATE rate_imports
            SET status = 'failed', completed_at = CURRENT_TIMESTAMP,
                error_message = 'test failure'
            WHERE id = $1"#,
@@ -381,7 +381,7 @@ async fn robust_database_allows_only_running_batch_completion() {
     .unwrap();
 
     let terminal_update = sqlx::query(
-        "UPDATE exchange_rate_import_batches SET error_message = 'tampered' WHERE id = $1",
+        "UPDATE rate_imports SET error_message = 'tampered' WHERE id = $1",
     )
     .bind(batch_id)
     .execute(&pool)
@@ -396,24 +396,24 @@ async fn robust_database_rejects_truncating_every_ecb_audit_table() {
 
     for (table_name, trigger_name, truncate_statement) in [
         (
-            "currency_conversions",
+            "conversions",
             "currency_conversions_no_truncate",
-            "TRUNCATE TABLE currency_conversions CASCADE",
+            "TRUNCATE TABLE conversions CASCADE",
         ),
         (
-            "currency_conversion_metadata",
+            "rate_evidence",
             "currency_conversion_metadata_no_truncate",
-            "TRUNCATE TABLE currency_conversion_metadata CASCADE",
+            "TRUNCATE TABLE rate_evidence CASCADE",
         ),
         (
-            "official_direct_rate_observations",
+            "official_rates",
             "official_direct_rate_observations_no_truncate",
-            "TRUNCATE TABLE official_direct_rate_observations CASCADE",
+            "TRUNCATE TABLE official_rates CASCADE",
         ),
         (
-            "exchange_rate_import_batches",
+            "rate_imports",
             "exchange_rate_import_batches_no_truncate",
-            "TRUNCATE TABLE exchange_rate_import_batches CASCADE",
+            "TRUNCATE TABLE rate_imports CASCADE",
         ),
     ] {
         let trigger_table = sqlx::query_scalar::<_, String>(
@@ -729,7 +729,7 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
     );
     let evidence_count =
         sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-            "SELECT COUNT(*) FROM (SELECT * FROM public.currency_conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}'))",
+            "SELECT COUNT(*) FROM (SELECT * FROM public.conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}'))",
         )))
             .fetch_one(&pool)
             .await
@@ -774,7 +774,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
 
     let observation = sqlx::query(
         r#"SELECT id, source_payload_hash, observation_hash
-           FROM official_direct_rate_observations
+           FROM official_rates
            WHERE rate_date = $1 AND foreign_currency = 'USD'"#,
     )
     .bind(friday.to_sqlx())
@@ -827,12 +827,12 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(history_table, "currency_conversions");
+    assert_eq!(history_table, "conversions");
     let indexed: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*)
         FROM search_index_outbox
         WHERE profile_name = $1
-            AND table_name IN ('currency_conversions', 'currency_conversion_metadata')"#,
+            AND table_name IN ('conversions', 'rate_evidence')"#,
     )
     .bind(&profile_name)
     .fetch_one(&pool)
@@ -849,7 +849,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
         &pool,
         common::proto::komp_ac::tables_data::GetTableDataRequest {
             profile_name: profile_name.clone(),
-            table_name: "currency_conversions".to_string(),
+            table_name: "conversions".to_string(),
             id: evidence_id,
         },
     )
@@ -858,13 +858,13 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     assert_eq!(stored.data["original_currency"], "USD");
     assert_eq!(stored.data["converted_currency"], "EUR");
     let metadata_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT metadata_id FROM (SELECT * FROM public.currency_conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) WHERE id = $1"#,
+        r#"SELECT metadata_id FROM (SELECT * FROM public.conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) WHERE id = $1"#,
     ))).bind(evidence_id).fetch_one(&pool).await.unwrap();
     let metadata = server::tables_data::get_table_data(
         &pool,
         common::proto::komp_ac::tables_data::GetTableDataRequest {
             profile_name: profile_name.clone(),
-            table_name: "currency_conversion_metadata".to_string(),
+            table_name: "rate_evidence".to_string(),
             id: metadata_id,
         },
     )

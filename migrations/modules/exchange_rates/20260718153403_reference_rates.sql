@@ -1,4 +1,4 @@
-CREATE TABLE exchange_rate_import_batches (
+CREATE TABLE rate_imports (
     id BIGSERIAL PRIMARY KEY,
     source_id TEXT NOT NULL CHECK (BTRIM(source_id) <> ''),
     requested_from DATE NOT NULL,
@@ -19,15 +19,15 @@ CREATE TABLE exchange_rate_import_batches (
 );
 
 CREATE INDEX idx_exchange_rate_import_batches_verified_coverage
-    ON exchange_rate_import_batches
+    ON rate_imports
        (source_id, verified_through_date DESC, completed_at DESC, id DESC)
     WHERE status = 'succeeded';
 CREATE INDEX idx_exchange_rate_import_batches_latest_attempt
-    ON exchange_rate_import_batches (source_id, started_at DESC, id DESC);
+    ON rate_imports (source_id, started_at DESC, id DESC);
 CREATE UNIQUE INDEX idx_exchange_rate_import_batches_one_running_per_source
-    ON exchange_rate_import_batches (source_id) WHERE status = 'running';
+    ON rate_imports (source_id) WHERE status = 'running';
 CREATE INDEX idx_exchange_rate_import_batches_payload_hash
-    ON exchange_rate_import_batches (source_id, source_payload_hash)
+    ON rate_imports (source_id, source_payload_hash)
     WHERE source_payload_hash IS NOT NULL;
 
 CREATE FUNCTION enforce_exchange_rate_import_batch_immutability()
@@ -57,10 +57,10 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER exchange_rate_import_batches_immutable_after_completion
-BEFORE UPDATE OR DELETE ON exchange_rate_import_batches
+BEFORE UPDATE OR DELETE ON rate_imports
 FOR EACH ROW EXECUTE FUNCTION enforce_exchange_rate_import_batch_immutability();
 
-CREATE TABLE official_direct_rate_observations (
+CREATE TABLE official_rates (
     id BIGSERIAL PRIMARY KEY,
     source_id TEXT NOT NULL CHECK (BTRIM(source_id) <> ''),
     rate_date DATE NOT NULL,
@@ -76,14 +76,14 @@ CREATE TABLE official_direct_rate_observations (
     UNIQUE (id, source_id),
     UNIQUE (source_id, rate_date, accounting_currency, foreign_currency, observation_hash),
     FOREIGN KEY (import_batch_id, source_id)
-        REFERENCES exchange_rate_import_batches(id, source_id) ON DELETE RESTRICT
+        REFERENCES rate_imports(id, source_id) ON DELETE RESTRICT
 );
 CREATE INDEX idx_official_direct_rate_observations_lookup
-    ON official_direct_rate_observations
+    ON official_rates
        (source_id, accounting_currency, foreign_currency,
         rate_date DESC, fetched_at DESC, id DESC);
 CREATE INDEX idx_official_direct_rate_observations_batch
-    ON official_direct_rate_observations (import_batch_id);
+    ON official_rates (import_batch_id);
 
 CREATE TABLE exchange_rate_coverage (
     source_id TEXT NOT NULL CHECK (BTRIM(source_id) <> ''),
@@ -114,10 +114,10 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER official_direct_rate_observations_append_only
-BEFORE UPDATE OR DELETE ON official_direct_rate_observations
+BEFORE UPDATE OR DELETE ON official_rates
 FOR EACH ROW EXECUTE FUNCTION prevent_official_rate_observation_mutation();
 
-CREATE TABLE currency_conversion_metadata (
+CREATE TABLE rate_evidence (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
     module_id TEXT NOT NULL,
@@ -136,7 +136,7 @@ CREATE TABLE currency_conversion_metadata (
     UNIQUE (schema_id, id)
 );
 
-CREATE TABLE currency_conversions (
+CREATE TABLE conversions (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
     original_amount NUMERIC NOT NULL,
@@ -148,12 +148,12 @@ CREATE TABLE currency_conversions (
     metadata_id BIGINT NOT NULL,
     metadata_id_version BIGINT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (schema_id, metadata_id) REFERENCES currency_conversion_metadata(schema_id, id)
+    FOREIGN KEY (schema_id, metadata_id) REFERENCES rate_evidence(schema_id, id)
 );
 
-CREATE INDEX currency_conversions_profile ON currency_conversions (schema_id, id);
-CREATE INDEX currency_conversions_metadata ON currency_conversions (schema_id, metadata_id);
-CREATE INDEX currency_conversion_metadata_usage ON currency_conversion_metadata (
+CREATE INDEX currency_conversions_profile ON conversions (schema_id, id);
+CREATE INDEX currency_conversions_metadata ON conversions (schema_id, metadata_id);
+CREATE INDEX currency_conversion_metadata_usage ON rate_evidence (
     schema_id, (usage ->> 'table_definition_id'), (usage ->> 'record_id'),
     (usage ->> 'column_physical_name'), id
 ) WHERE usage ->> 'kind' = 'record';
@@ -166,10 +166,10 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER currency_conversions_append_only
-BEFORE UPDATE OR DELETE ON currency_conversions
+BEFORE UPDATE OR DELETE ON conversions
 FOR EACH ROW EXECUTE FUNCTION prevent_exchange_rate_evidence_mutation();
 CREATE TRIGGER currency_conversion_metadata_append_only
-BEFORE UPDATE OR DELETE ON currency_conversion_metadata
+BEFORE UPDATE OR DELETE ON rate_evidence
 FOR EACH ROW EXECUTE FUNCTION prevent_exchange_rate_evidence_mutation();
 
 CREATE FUNCTION prevent_exchange_rate_audit_truncation()
@@ -180,14 +180,14 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER exchange_rate_import_batches_no_truncate
-BEFORE TRUNCATE ON exchange_rate_import_batches
+BEFORE TRUNCATE ON rate_imports
 FOR EACH STATEMENT EXECUTE FUNCTION prevent_exchange_rate_audit_truncation();
 CREATE TRIGGER official_direct_rate_observations_no_truncate
-BEFORE TRUNCATE ON official_direct_rate_observations
+BEFORE TRUNCATE ON official_rates
 FOR EACH STATEMENT EXECUTE FUNCTION prevent_exchange_rate_audit_truncation();
 CREATE TRIGGER currency_conversions_no_truncate
-BEFORE TRUNCATE ON currency_conversions
+BEFORE TRUNCATE ON conversions
 FOR EACH STATEMENT EXECUTE FUNCTION prevent_exchange_rate_audit_truncation();
 CREATE TRIGGER currency_conversion_metadata_no_truncate
-BEFORE TRUNCATE ON currency_conversion_metadata
+BEFORE TRUNCATE ON rate_evidence
 FOR EACH STATEMENT EXECUTE FUNCTION prevent_exchange_rate_audit_truncation();

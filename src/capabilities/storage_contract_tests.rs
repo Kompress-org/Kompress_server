@@ -206,7 +206,7 @@ module_storage_contract_tests!(
 async fn inventory_integration_tables_follow_both_module_selections(pool: PgPool) {
     sqlx::migrate!().run(&pool).await.unwrap();
     let inventory_storage_exists: bool =
-        sqlx::query_scalar("SELECT to_regclass('public.inventory_accounting_rules') IS NOT NULL")
+        sqlx::query_scalar("SELECT to_regclass('public.stock_rules') IS NOT NULL")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -253,7 +253,7 @@ async fn inventory_integration_tables_follow_both_module_selections(pool: PgPool
             "SELECT definition.id, binding.owner_module FROM table_definitions definition
              JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
              JOIN schemas profile ON profile.id = definition.schema_id
-             WHERE profile.name = 'integration_contract' AND definition.canonical_table_name = 'inventory_accounting_rules'
+             WHERE profile.name = 'integration_contract' AND definition.canonical_table_name = 'stock_rules'
                AND definition.deleted = FALSE",
         ).fetch_optional(&pool).await.unwrap();
         assert_eq!(row.is_some(), visible);

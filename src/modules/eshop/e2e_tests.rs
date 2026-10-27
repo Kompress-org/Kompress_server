@@ -179,7 +179,7 @@ async fn flush(
 }
 
 async fn row_of(db: &DatabaseContext, resource: &str, key: &str) -> i64 {
-    sqlx::query_scalar("SELECT row_id FROM eshop_records WHERE resource = $1 AND shop_key = $2")
+    sqlx::query_scalar("SELECT row_id FROM shop_syncs WHERE resource = $1 AND shop_key = $2")
         .bind(resource)
         .bind(key)
         .fetch_one(db.pool())
@@ -188,7 +188,7 @@ async fn row_of(db: &DatabaseContext, resource: &str, key: &str) -> i64 {
 }
 
 async fn row_of_resource_key(db: &DatabaseContext, resource: &str, row: i64) -> String {
-    sqlx::query_scalar("SELECT shop_key FROM eshop_records WHERE resource = $1 AND row_id = $2")
+    sqlx::query_scalar("SELECT shop_key FROM shop_syncs WHERE resource = $1 AND row_id = $2")
         .bind(resource)
         .bind(row)
         .fetch_one(db.pool())
@@ -340,7 +340,7 @@ async fn connect(pool: &sqlx::PgPool) -> Setup {
     let shop = Shop::new(&env.url, env.token.clone()).unwrap();
     let manifest: Manifest = shop.get("manifest", &[]).await.unwrap();
     assert_eq!(manifest.protocol, 2);
-    sqlx::query("INSERT INTO eshop_connections (schema_id, endpoint, token, instance_id, manifest, currency) VALUES ($1, $2, $3, $4, $5, 'EUR')")
+    sqlx::query("INSERT INTO shops (schema_id, endpoint, token, instance_id, manifest, currency) VALUES ($1, $2, $3, $4, $5, 'EUR')")
         .bind(schema).bind(&env.url).bind(&env.token).bind(&manifest.instance_id).bind(serde_json::to_value(&manifest).unwrap())
         .execute(pool).await.unwrap();
     // Start from the shop's current head: the test database has old records.
@@ -357,7 +357,7 @@ async fn connect(pool: &sqlx::PgPool) -> Setup {
             break;
         }
     }
-    sqlx::query("UPDATE eshop_connections SET cursor = $2 WHERE schema_id = $1")
+    sqlx::query("UPDATE shops SET cursor = $2 WHERE schema_id = $1")
         .bind(schema)
         .bind(&cursor)
         .execute(pool)
@@ -826,7 +826,7 @@ async fn exchange(pool: sqlx::PgPool) {
 
     // 6. An unreachable shop leaves the change marked for the next attempt.
     sqlx::query(
-        "UPDATE eshop_connections SET endpoint = 'http://127.0.0.1:9' WHERE schema_id = $1",
+        "UPDATE shops SET endpoint = 'http://127.0.0.1:9' WHERE schema_id = $1",
     )
     .bind(schema)
     .execute(&pool)
@@ -846,7 +846,7 @@ async fn exchange(pool: sqlx::PgPool) {
 
     // 7. The background sender: a save notifies on commit, the sender wakes,
     //    sends, and reports through the status stream.
-    sqlx::query("UPDATE eshop_connections SET endpoint = $2 WHERE schema_id = $1")
+    sqlx::query("UPDATE shops SET endpoint = $2 WHERE schema_id = $1")
         .bind(schema)
         .bind(&env.url)
         .execute(&pool)
@@ -881,7 +881,7 @@ async fn exchange(pool: sqlx::PgPool) {
 
     // 8. With the shop down, the save still succeeds and a retry is announced.
     sqlx::query(
-        "UPDATE eshop_connections SET endpoint = 'http://127.0.0.1:9' WHERE schema_id = $1",
+        "UPDATE shops SET endpoint = 'http://127.0.0.1:9' WHERE schema_id = $1",
     )
     .bind(schema)
     .execute(&pool)

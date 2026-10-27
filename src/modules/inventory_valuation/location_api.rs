@@ -63,7 +63,7 @@ pub(super) async fn adopt(
     let schema = operations::scope(&mut tx, context.profile_name).await?;
     let description = super::api::pool_description(&mut tx, schema, context.role, pool_id).await?;
     rbac::authorize_catalogue_read_on(&mut *tx, context.role, identity.table_id).await?;
-    if let Some(row) = sqlx::query("SELECT request_fingerprint, result FROM inventory_operations WHERE schema_id = $1 AND actor_id = $2 AND request_key = $3")
+    if let Some(row) = sqlx::query("SELECT request_fingerprint, result FROM stock_jobs WHERE schema_id = $1 AND actor_id = $2 AND request_key = $3")
         .bind(schema).bind(context.actor_id).bind(key).fetch_optional(&mut *tx).await.map_err(crate::error::internal)? {
         let previous: String = row.try_get("request_fingerprint").map_err(crate::error::internal)?;
         if previous != fingerprint { return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-f33f07f67c43")); }
@@ -72,7 +72,7 @@ pub(super) async fn adopt(
         tx.commit().await.map_err(crate::error::internal)?;
         return Ok(description);
     }
-    let operation: i64 = sqlx::query_scalar("INSERT INTO inventory_operations (schema_id, actor_id, request_key, request_fingerprint, operation_kind, reason, state, result) VALUES ($1, $2, $3, $4, $5, $6, 'preparing', '{}') RETURNING id")
+    let operation: i64 = sqlx::query_scalar("INSERT INTO stock_jobs (schema_id, actor_id, request_key, request_fingerprint, operation_kind, reason, state, result) VALUES ($1, $2, $3, $4, $5, $6, 'preparing', '{}') RETURNING id")
         .bind(schema).bind(context.actor_id).bind(key).bind(fingerprint).bind(OperationKind::AdoptPool.storage()).bind(&input.reason).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
     if let quantity_target::TargetSpec::Column(column) = &target {
         rbac::authorize_catalogue_on(&mut *tx, context.role, column.row.table_id, action::READ)
@@ -117,7 +117,7 @@ pub(super) async fn adopt(
                 .map_err(crate::error::internal)?,
         }],
     };
-    sqlx::query("UPDATE inventory_operations SET state = 'applied', prepared = $1, result = $2, applied_at = now() WHERE schema_id = $3 AND id = $4")
+    sqlx::query("UPDATE stock_jobs SET state = 'applied', prepared = $1, result = $2, applied_at = now() WHERE schema_id = $3 AND id = $4")
         .bind(serde_json::to_value(prepared).map_err(crate::error::internal)?).bind(serde_json::to_value(applied).map_err(crate::error::internal)?).bind(schema).bind(operation).execute(&mut *tx).await.map_err(crate::error::internal)?;
     let result = super::api::pool_description(&mut tx, schema, context.role, pool_id).await?;
     tx.commit().await.map_err(crate::error::internal)?;

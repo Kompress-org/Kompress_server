@@ -11,17 +11,17 @@ use crate::catalog::module_tables::exposure::ExposedTable;
 pub(crate) struct SingleEntryAccountingCapability;
 
 pub(super) const BOOKS: &[&str] = &[
-    "single_entry_periods",
-    "single_entry_cash_accounts",
-    "single_entry_categories",
-    "single_entry_book_classes",
-    "single_entry_form_lines",
-    "single_entry_revaluation_rules",
-    "single_entry_postings",
-    "single_entry_posting_lines",
-    "single_entry_obligations",
-    "single_entry_register_items",
-    "single_entry_inventory_counts",
+    "se_periods",
+    "se_cash_accounts",
+    "se_categories",
+    "se_book_classes",
+    "se_form_lines",
+    "se_fx_rules",
+    "se_postings",
+    "se_posting_lines",
+    "se_obligations",
+    "se_stock",
+    "se_stock_counts",
 ];
 
 const fn policy(name: &'static str) -> SystemTablePolicy {
@@ -35,34 +35,34 @@ const fn policy(name: &'static str) -> SystemTablePolicy {
 }
 
 const POLICIES: &[SystemTablePolicy] = &[
-    policy("single_entry_periods"),
-    policy("single_entry_cash_accounts"),
-    policy("single_entry_categories"),
-    policy("single_entry_category_history"),
-    policy("single_entry_book_classes"),
-    policy("single_entry_book_class_history"),
-    policy("single_entry_form_lines"),
-    policy("single_entry_form_line_parts"),
-    policy("single_entry_form_line_history"),
-    policy("single_entry_revaluation_rules"),
-    policy("single_entry_revaluation_rule_history"),
-    policy("single_entry_postings"),
-    policy("single_entry_posting_lines"),
-    policy("single_entry_obligations"),
-    policy("single_entry_register_items"),
-    policy("single_entry_cash_account_history"),
-    policy("single_entry_inventory_counts"),
-    policy("single_entry_inventory_count_lines"),
+    policy("se_periods"),
+    policy("se_cash_accounts"),
+    policy("se_categories"),
+    policy("se_category_history"),
+    policy("se_book_classes"),
+    policy("se_class_history"),
+    policy("se_form_lines"),
+    policy("se_form_parts"),
+    policy("se_form_history"),
+    policy("se_fx_rules"),
+    policy("se_fx_history"),
+    policy("se_postings"),
+    policy("se_posting_lines"),
+    policy("se_obligations"),
+    policy("se_stock"),
+    policy("se_cash_history"),
+    policy("se_stock_counts"),
+    policy("se_count_lines"),
 ];
 
 async fn guard_history(tx: &mut Transaction<'_, Postgres>, schema: i64) -> Result<(), Status> {
     super::storage::lock(&mut **tx, schema).await?;
     let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM single_entry_postings WHERE schema_id = $1)
-             OR EXISTS (SELECT 1 FROM single_entry_obligations WHERE schema_id = $1)
+        "SELECT EXISTS (SELECT 1 FROM se_postings WHERE schema_id = $1)
+             OR EXISTS (SELECT 1 FROM se_obligations WHERE schema_id = $1)
              OR EXISTS (SELECT 1 FROM single_entry_comparatives_history WHERE schema_id = $1)
-             OR EXISTS (SELECT 1 FROM single_entry_inventory_counts WHERE schema_id = $1)
-             OR EXISTS (SELECT 1 FROM single_entry_periods WHERE schema_id = $1 AND state = 'closed')",
+             OR EXISTS (SELECT 1 FROM se_stock_counts WHERE schema_id = $1)
+             OR EXISTS (SELECT 1 FROM se_periods WHERE schema_id = $1 AND state = 'closed')",
     ).bind(schema).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if exists {
         return Err(Status::failed_precondition(
@@ -79,8 +79,8 @@ async fn source_used(
 ) -> Result<bool, Status> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM single_entry_workflow_postings WHERE table_id = $1 AND ($2::BIGINT IS NULL OR record_id = $2))
-             OR EXISTS (SELECT 1 FROM single_entry_postings WHERE source_table_id = $1 AND ($2::BIGINT IS NULL OR source_record_id = $2))
-             OR EXISTS (SELECT 1 FROM single_entry_obligations WHERE source_table_id = $1 AND ($2::BIGINT IS NULL OR source_record_id = $2))",
+             OR EXISTS (SELECT 1 FROM se_postings WHERE source_table_id = $1 AND ($2::BIGINT IS NULL OR source_record_id = $2))
+             OR EXISTS (SELECT 1 FROM se_obligations WHERE source_table_id = $1 AND ($2::BIGINT IS NULL OR source_record_id = $2))",
     ).bind(table).bind(record).fetch_one(&mut **tx).await.map_err(crate::error::internal)
 }
 
@@ -110,10 +110,10 @@ impl Capability for SingleEntryAccountingCapability {
 
     fn tables(&self) -> Vec<ExposedTable> {
         vec![
-            ExposedTable::shared("single_entry_periods")
+            ExposedTable::shared("se_periods")
                 .columns(["starts_on", "ends_on", "state", "closed_at"])
                 .display_by("starts_on"),
-            ExposedTable::shared("single_entry_cash_accounts")
+            ExposedTable::shared("se_cash_accounts")
                 .columns([
                     "name",
                     "kind",
@@ -123,10 +123,10 @@ impl Capability for SingleEntryAccountingCapability {
                     "overdraft_line_id",
                 ])
                 .display_by("name"),
-            ExposedTable::shared("single_entry_categories")
+            ExposedTable::shared("se_categories")
                 .columns(["name", "kind", "line_id", "archived"])
                 .display_by("name"),
-            ExposedTable::shared("single_entry_postings")
+            ExposedTable::shared("se_postings")
                 .columns([
                     "period_id",
                     "booked_on",
@@ -143,7 +143,7 @@ impl Capability for SingleEntryAccountingCapability {
                     "created_by",
                 ])
                 .display_by("document_number"),
-            ExposedTable::shared("single_entry_posting_lines")
+            ExposedTable::shared("se_posting_lines")
                 .columns([
                     "posting_id",
                     "cash_account_id",
@@ -156,28 +156,28 @@ impl Capability for SingleEntryAccountingCapability {
                     "quantity",
                 ])
                 .display_by("posting_id"),
-            ExposedTable::shared("single_entry_cash_account_history")
+            ExposedTable::shared("se_cash_history")
                 .columns(["account_id", "snapshot", "changed_by", "changed_at"])
                 .display_by("account_id"),
-            ExposedTable::shared("single_entry_category_history")
+            ExposedTable::shared("se_category_history")
                 .columns(["category_id", "snapshot", "changed_by", "changed_at"])
                 .display_by("category_id"),
-            ExposedTable::shared("single_entry_book_classes")
+            ExposedTable::shared("se_book_classes")
                 .columns(["name", "book", "line_id", "archived"])
                 .display_by("name"),
-            ExposedTable::shared("single_entry_book_class_history")
+            ExposedTable::shared("se_class_history")
                 .columns(["class_id", "snapshot", "changed_by", "changed_at"])
                 .display_by("class_id"),
-            ExposedTable::shared("single_entry_form_lines")
+            ExposedTable::shared("se_form_lines")
                 .columns(["statement", "form_row", "label", "section", "archived"])
                 .display_by("label"),
-            ExposedTable::shared("single_entry_form_line_parts")
+            ExposedTable::shared("se_form_parts")
                 .columns(["line_id", "part_id", "subtract"])
                 .display_by("line_id"),
-            ExposedTable::shared("single_entry_form_line_history")
+            ExposedTable::shared("se_form_history")
                 .columns(["line_id", "snapshot", "changed_by", "changed_at"])
                 .display_by("line_id"),
-            ExposedTable::shared("single_entry_revaluation_rules")
+            ExposedTable::shared("se_fx_rules")
                 .columns([
                     "cash_account_id",
                     "class_id",
@@ -189,10 +189,10 @@ impl Capability for SingleEntryAccountingCapability {
                     "loss_category_id",
                 ])
                 .display_by("mode"),
-            ExposedTable::shared("single_entry_revaluation_rule_history")
+            ExposedTable::shared("se_fx_history")
                 .columns(["rule_id", "snapshot", "changed_by", "changed_at"])
                 .display_by("rule_id"),
-            ExposedTable::shared("single_entry_obligations")
+            ExposedTable::shared("se_obligations")
                 .columns([
                     "kind",
                     "class_id",
@@ -206,7 +206,7 @@ impl Capability for SingleEntryAccountingCapability {
                     "line_id",
                 ])
                 .display_by("document_number"),
-            ExposedTable::shared("single_entry_register_items")
+            ExposedTable::shared("se_stock")
                 .columns([
                     "class_id",
                     "name",
@@ -215,7 +215,7 @@ impl Capability for SingleEntryAccountingCapability {
                     "quantity_unit",
                 ])
                 .display_by("name"),
-            ExposedTable::shared("single_entry_inventory_counts")
+            ExposedTable::shared("se_stock_counts")
                 .columns([
                     "period_id",
                     "counted_on",
@@ -225,7 +225,7 @@ impl Capability for SingleEntryAccountingCapability {
                     "created_by",
                 ])
                 .display_by("document_number"),
-            ExposedTable::shared("single_entry_inventory_count_lines")
+            ExposedTable::shared("se_count_lines")
                 .columns([
                     "count_id",
                     "item_id",
@@ -288,19 +288,19 @@ impl Capability for SingleEntryAccountingCapability {
         guard_history(tx, schema).await?;
         for query in [
             "DELETE FROM single_entry_settings_history WHERE schema_id = $1",
-            "DELETE FROM single_entry_revaluation_rule_history WHERE schema_id = $1",
-            "DELETE FROM single_entry_revaluation_rules WHERE schema_id = $1",
-            "DELETE FROM single_entry_cash_account_history WHERE schema_id = $1",
-            "DELETE FROM single_entry_cash_accounts WHERE schema_id = $1",
-            "DELETE FROM single_entry_category_history WHERE schema_id = $1",
-            "DELETE FROM single_entry_categories WHERE schema_id = $1",
-            "DELETE FROM single_entry_register_items WHERE schema_id = $1",
-            "DELETE FROM single_entry_book_class_history WHERE schema_id = $1",
-            "DELETE FROM single_entry_book_classes WHERE schema_id = $1",
-            "DELETE FROM single_entry_periods WHERE schema_id = $1",
-            "DELETE FROM single_entry_form_line_history WHERE schema_id = $1",
-            "DELETE FROM single_entry_form_line_parts WHERE schema_id = $1",
-            "DELETE FROM single_entry_form_lines WHERE schema_id = $1",
+            "DELETE FROM se_fx_history WHERE schema_id = $1",
+            "DELETE FROM se_fx_rules WHERE schema_id = $1",
+            "DELETE FROM se_cash_history WHERE schema_id = $1",
+            "DELETE FROM se_cash_accounts WHERE schema_id = $1",
+            "DELETE FROM se_category_history WHERE schema_id = $1",
+            "DELETE FROM se_categories WHERE schema_id = $1",
+            "DELETE FROM se_stock WHERE schema_id = $1",
+            "DELETE FROM se_class_history WHERE schema_id = $1",
+            "DELETE FROM se_book_classes WHERE schema_id = $1",
+            "DELETE FROM se_periods WHERE schema_id = $1",
+            "DELETE FROM se_form_history WHERE schema_id = $1",
+            "DELETE FROM se_form_parts WHERE schema_id = $1",
+            "DELETE FROM se_form_lines WHERE schema_id = $1",
         ] {
             sqlx::query(query)
                 .bind(schema)

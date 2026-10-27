@@ -368,10 +368,10 @@ to register `Capability::tables()` separately.
 Accounting keeps generated records in shared control-schema tables. Every record
 belongs to a profile through `schema_id`; enabling accounting registers nine
 read-only catalog tables for each enabled profile: `ledger_accounts`,
-`general_ledger`, `journal_lines`, `accounting_periods`,
-`accounting_period_balances`, `accounting_period_denomination_balances`,
-`accounting_profile_approvals`, `journal_line_corrections`, and
-`accounting_revaluation_runs`. The global module selection is inherited by
+`general_ledger`, `journal_lines`, `periods`,
+`period_balances`, `denomination_balances`,
+`book_approvals`, `journal_line_corrections`, and
+`fx_runs`. The global module selection is inherited by
 profiles and does not expose their combined accounting records in the global catalog.
 
 Saving ACCOUNT and ACCOUNTING business rows still creates accounts and journal

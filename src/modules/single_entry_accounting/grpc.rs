@@ -82,9 +82,9 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 &request,
                 &request.get_ref().profile_name,
                 &[
-                    ("single_entry_periods", action::READ),
-                    ("single_entry_periods", action::UPDATE),
-                    ("single_entry_form_lines", action::READ),
+                    ("se_periods", action::READ),
+                    ("se_periods", action::UPDATE),
+                    ("se_form_lines", action::READ),
                 ],
             )
             .await?;
@@ -112,9 +112,9 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 &request,
                 &request.get_ref().profile_name,
                 &[
-                    ("single_entry_periods", action::READ),
-                    ("single_entry_periods", action::UPDATE),
-                    ("single_entry_form_lines", action::READ),
+                    ("se_periods", action::READ),
+                    ("se_periods", action::UPDATE),
+                    ("se_form_lines", action::READ),
                 ],
             )
             .await?;
@@ -142,8 +142,8 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 &request,
                 &request.get_ref().profile_name,
                 &[
-                    ("single_entry_periods", action::READ),
-                    ("single_entry_periods", action::UPDATE),
+                    ("se_periods", action::READ),
+                    ("se_periods", action::UPDATE),
                 ],
             )
             .await?;
@@ -151,7 +151,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
         let result = closing::reopen(&mut tx, schema, actor, input).await?;
-        finish(tx, &profile, &[("single_entry_periods", &result.id)]).await?;
+        finish(tx, &profile, &[("se_periods", &result.id)]).await?;
         Ok(Response::new(result))
     }
 
@@ -228,8 +228,8 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
             &request,
             &request.get_ref().profile_name,
             &[
-                ("single_entry_periods", action::READ),
-                ("single_entry_periods", action::INSERT),
+                ("se_periods", action::READ),
+                ("se_periods", action::INSERT),
             ],
         )
         .await?;
@@ -237,7 +237,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
         let result = books::open_period(&mut tx, schema, input).await?;
-        finish(tx, &profile, &[("single_entry_periods", &result.id)]).await?;
+        finish(tx, &profile, &[("se_periods", &result.id)]).await?;
         Ok(Response::new(result))
     }
 
@@ -257,9 +257,9 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 &request,
                 &request.get_ref().profile_name,
                 &[
-                    ("single_entry_cash_accounts", action::READ),
-                    ("single_entry_cash_accounts", operation),
-                    ("single_entry_form_lines", action::READ),
+                    ("se_cash_accounts", action::READ),
+                    ("se_cash_accounts", operation),
+                    ("se_form_lines", action::READ),
                 ],
             )
             .await?;
@@ -267,7 +267,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
         let result = books::save_cash_account(&mut tx, schema, actor, input).await?;
-        finish(tx, &profile, &[("single_entry_cash_accounts", &result.id)]).await?;
+        finish(tx, &profile, &[("se_cash_accounts", &result.id)]).await?;
         Ok(Response::new(result))
     }
 
@@ -287,9 +287,9 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 &request,
                 &request.get_ref().profile_name,
                 &[
-                    ("single_entry_categories", action::READ),
-                    ("single_entry_categories", operation),
-                    ("single_entry_form_lines", action::READ),
+                    ("se_categories", action::READ),
+                    ("se_categories", operation),
+                    ("se_form_lines", action::READ),
                 ],
             )
             .await?;
@@ -297,7 +297,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
         let result = books::save_category(&mut tx, schema, actor, input).await?;
-        finish(tx, &profile, &[("single_entry_categories", &result.id)]).await?;
+        finish(tx, &profile, &[("se_categories", &result.id)]).await?;
         Ok(Response::new(result))
     }
 
@@ -317,9 +317,9 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 &request,
                 &request.get_ref().profile_name,
                 &[
-                    ("single_entry_book_classes", action::READ),
-                    ("single_entry_book_classes", operation),
-                    ("single_entry_form_lines", action::READ),
+                    ("se_book_classes", action::READ),
+                    ("se_book_classes", operation),
+                    ("se_form_lines", action::READ),
                 ],
             )
             .await?;
@@ -327,7 +327,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
         let result = books::save_book_class(&mut tx, schema, actor, input).await?;
-        finish(tx, &profile, &[("single_entry_book_classes", &result.id)]).await?;
+        finish(tx, &profile, &[("se_book_classes", &result.id)]).await?;
         Ok(Response::new(result))
     }
 
@@ -347,8 +347,8 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 &request,
                 &request.get_ref().profile_name,
                 &[
-                    ("single_entry_form_lines", action::READ),
-                    ("single_entry_form_lines", operation),
+                    ("se_form_lines", action::READ),
+                    ("se_form_lines", operation),
                 ],
             )
             .await?;
@@ -359,7 +359,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
         let result = form::save_form_line(&mut tx, schema, actor, input).await?;
-        finish(tx, &profile, &[("single_entry_form_lines", &result.id)]).await?;
+        finish(tx, &profile, &[("se_form_lines", &result.id)]).await?;
         Ok(Response::new(result))
     }
 
@@ -379,11 +379,11 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 &request,
                 &request.get_ref().profile_name,
                 &[
-                    ("single_entry_revaluation_rules", action::READ),
-                    ("single_entry_revaluation_rules", operation),
-                    ("single_entry_cash_accounts", action::READ),
-                    ("single_entry_book_classes", action::READ),
-                    ("single_entry_categories", action::READ),
+                    ("se_fx_rules", action::READ),
+                    ("se_fx_rules", operation),
+                    ("se_cash_accounts", action::READ),
+                    ("se_book_classes", action::READ),
+                    ("se_categories", action::READ),
                 ],
             )
             .await?;
@@ -394,7 +394,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         finish(
             tx,
             &profile,
-            &[("single_entry_revaluation_rules", &result.id)],
+            &[("se_fx_rules", &result.id)],
         )
         .await?;
         Ok(Response::new(result))
@@ -409,8 +409,8 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 &request,
                 &request.get_ref().profile_name,
                 &[
-                    ("single_entry_postings", action::READ),
-                    ("single_entry_postings", action::INSERT),
+                    ("se_postings", action::READ),
+                    ("se_postings", action::INSERT),
                 ],
             )
             .await?;
@@ -420,7 +420,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
         let result = journal::post(&mut tx, schema, &role, actor, input).await?;
-        finish(tx, &profile, &[("single_entry_postings", &result.id)]).await?;
+        finish(tx, &profile, &[("se_postings", &result.id)]).await?;
         Ok(Response::new(result))
     }
 
@@ -433,8 +433,8 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 &request,
                 &request.get_ref().profile_name,
                 &[
-                    ("single_entry_postings", action::READ),
-                    ("single_entry_postings", action::INSERT),
+                    ("se_postings", action::READ),
+                    ("se_postings", action::INSERT),
                 ],
             )
             .await?;
@@ -445,9 +445,9 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         let (mut tx, schema) = self.begin(&profile).await?;
         let result = journal::reverse(&mut tx, schema, actor, input).await?;
         let linked = storage::linked_closing(&mut tx, schema, &result.id).await?;
-        let mut changes = vec![("single_entry_postings", result.id.as_str())];
+        let mut changes = vec![("se_postings", result.id.as_str())];
         if let Some(linked) = &linked {
-            changes.push(("single_entry_postings", linked));
+            changes.push(("se_postings", linked));
         }
         finish(tx, &profile, &changes).await?;
         Ok(Response::new(result))
@@ -462,8 +462,8 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 &request,
                 &request.get_ref().profile_name,
                 &[
-                    ("single_entry_postings", action::READ),
-                    ("single_entry_postings", action::INSERT),
+                    ("se_postings", action::READ),
+                    ("se_postings", action::INSERT),
                 ],
             )
             .await?;
@@ -473,7 +473,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
         let result = closing::revalue(&mut tx, schema, actor, input).await?;
-        finish(tx, &profile, &[("single_entry_postings", &result.id)]).await?;
+        finish(tx, &profile, &[("se_postings", &result.id)]).await?;
         Ok(Response::new(result))
     }
 
@@ -493,11 +493,11 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 &request,
                 &request.get_ref().profile_name,
                 &[
-                    ("single_entry_obligations", action::READ),
-                    ("single_entry_obligations", operation),
-                    ("single_entry_periods", action::READ),
-                    ("single_entry_book_classes", action::READ),
-                    ("single_entry_form_lines", action::READ),
+                    ("se_obligations", action::READ),
+                    ("se_obligations", operation),
+                    ("se_periods", action::READ),
+                    ("se_book_classes", action::READ),
+                    ("se_form_lines", action::READ),
                 ],
             )
             .await?;
@@ -508,7 +508,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 &self.db_pool,
                 &role,
                 &request.get_ref().profile_name,
-                "single_entry_postings",
+                "se_postings",
                 action::INSERT,
             )
             .await?;
@@ -520,11 +520,11 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         let result = obligations::save(&mut tx, schema, &role, actor, input).await?;
         if posted {
             // The posting recorded with a new obligation is reindexed with its table.
-            crate::search::enqueue_table_search_reindex(&mut tx, &profile, "single_entry_postings")
+            crate::search::enqueue_table_search_reindex(&mut tx, &profile, "se_postings")
                 .await
                 .map_err(crate::error::internal)?;
         }
-        finish(tx, &profile, &[("single_entry_obligations", &result.id)]).await?;
+        finish(tx, &profile, &[("se_obligations", &result.id)]).await?;
         Ok(Response::new(result))
     }
 
@@ -543,9 +543,9 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
             &request,
             &request.get_ref().profile_name,
             &[
-                ("single_entry_register_items", action::READ),
-                ("single_entry_register_items", operation),
-                ("single_entry_book_classes", action::READ),
+                ("se_stock", action::READ),
+                ("se_stock", operation),
+                ("se_book_classes", action::READ),
             ],
         )
         .await?;
@@ -553,7 +553,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
         let result = books::save_register_item(&mut tx, schema, input).await?;
-        finish(tx, &profile, &[("single_entry_register_items", &result.id)]).await?;
+        finish(tx, &profile, &[("se_stock", &result.id)]).await?;
         Ok(Response::new(result))
     }
 
@@ -579,7 +579,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
             .authorize(
                 &request,
                 &request.get_ref().profile_name,
-                &[("single_entry_periods", action::UPDATE)],
+                &[("se_periods", action::UPDATE)],
             )
             .await?;
         self.read_books(&role, &request.get_ref().profile_name)
@@ -589,7 +589,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         let period_id = input.period_id.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
         let result = closing::close(&mut tx, schema, actor, input).await?;
-        finish(tx, &profile, &[("single_entry_periods", &period_id)]).await?;
+        finish(tx, &profile, &[("se_periods", &period_id)]).await?;
         Ok(Response::new(result))
     }
 
@@ -630,11 +630,11 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 &request,
                 &request.get_ref().profile_name,
                 &[
-                    ("single_entry_inventory_counts", action::READ),
-                    ("single_entry_inventory_counts", action::INSERT),
-                    ("single_entry_register_items", action::READ),
-                    ("single_entry_postings", action::READ),
-                    ("single_entry_periods", action::READ),
+                    ("se_stock_counts", action::READ),
+                    ("se_stock_counts", action::INSERT),
+                    ("se_stock", action::READ),
+                    ("se_postings", action::READ),
+                    ("se_periods", action::READ),
                 ],
             )
             .await?;
@@ -645,7 +645,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         finish(
             tx,
             &profile,
-            &[("single_entry_inventory_counts", &result.id)],
+            &[("se_stock_counts", &result.id)],
         )
         .await?;
         Ok(Response::new(result))

@@ -58,7 +58,7 @@ fn accounting_engines_are_individually_selectable_and_mutually_exclusive() {
     );
     assert!(
         single
-            .system_table_policy("single_entry_postings")
+            .system_table_policy("se_postings")
             .is_some()
     );
     assert!(single.system_table_policy("general_ledger").is_none());
@@ -151,7 +151,7 @@ fn owned_blueprints_preserve_module_dispatch_after_registry_is_dropped() {
     assert_eq!(
         fields,
         vec![
-            &["sales_bindings"][..],
+            &["sales_rules"][..],
             &["pricing"][..],
             &["accounting_currency"][..],
             &["single_entry_accounting"][..],
@@ -571,7 +571,7 @@ fn custom_rate_definitions_are_owned_by_migrations() {
         .selected(&["exchange_rates".into(), "accounting".into()])
         .unwrap();
     let mut request = TableDefinitionRequest {
-        table_name: "custom_exchange_rates".into(),
+        table_name: "custom_rates".into(),
         ..Default::default()
     };
     assert_eq!(

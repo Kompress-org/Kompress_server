@@ -1156,7 +1156,7 @@ mod tests {
         let reference = TableIdentifierKind::Reference {
             label: "Declared table",
         };
-        let accounting = "accounting_period_denomination_balances";
+        let accounting = "denomination_balances";
         assert!(validate_table_identifier(accounting, reference).is_ok());
         assert!(validate_table_identifier(&"t".repeat(MAX_IDENTIFIER_LENGTH), reference).is_ok());
         assert!(

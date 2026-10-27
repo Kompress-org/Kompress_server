@@ -128,7 +128,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
         &db,
         data::PostTableDataRequest {
             profile_name: "first".into(),
-            table_name: "manual_companies".into(),
+            table_name: "manual_firms".into(),
             data: HashMap::from([
                 ("name".into(), text("Manual company")),
                 ("registration_number".into(), text("00123456")),
@@ -215,7 +215,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
         Code::NotFound
     );
     selection.profile_name = "first".into();
-    sqlx::query("UPDATE manual_companies SET address = 'New address' WHERE id = $1")
+    sqlx::query("UPDATE manual_firms SET address = 'New address' WHERE id = $1")
         .bind(id)
         .execute(&pool)
         .await
@@ -234,7 +234,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
         .into_inner();
     assert_ne!(first.id, second.id);
     let previous: String =
-        sqlx::query_scalar("SELECT address FROM company_selections WHERE id = $1")
+        sqlx::query_scalar("SELECT address FROM companies WHERE id = $1")
             .bind(first.id)
             .fetch_one(&pool)
             .await
@@ -249,7 +249,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
             columns: vec![
                 td::ColumnDefinition {
                     name: "Company".into(),
-                    field_type: "link(company_selections)".into(),
+                    field_type: "link(companies)".into(),
                     ..Default::default()
                 },
                 td::ColumnDefinition {
@@ -315,7 +315,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
             &db,
             data::PostTableDataRequest {
                 profile_name: "first".into(),
-                table_name: "company_selections".into(),
+                table_name: "companies".into(),
                 data: HashMap::new(),
             },
             &indexer

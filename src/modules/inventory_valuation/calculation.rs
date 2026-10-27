@@ -89,7 +89,7 @@ impl Dependencies {
         pool_id: i64,
     ) -> Result<(), Status> {
         let quantity_target_ids: Vec<i64> = sqlx::query_scalar(
-            "SELECT id FROM inventory_quantity_targets WHERE schema_id = $1 AND pool_id = $2 ORDER BY id",
+            "SELECT id FROM stock_targets WHERE schema_id = $1 AND pool_id = $2 ORDER BY id",
         ).bind(schema_id).bind(pool_id).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
         if quantity_target_ids != self.quantity_target_ids {
             return Err(stale("Inventory quantity target adoption changed"));
@@ -117,7 +117,7 @@ impl Dependencies {
         }
         for dependency in &self.bindings {
             let revision: Option<i64> = sqlx::query_scalar(
-                "SELECT id FROM inventory_binding_revisions WHERE schema_id = $1 AND binding_id = $2 ORDER BY id DESC LIMIT 1",
+                "SELECT id FROM stock_input_versions WHERE schema_id = $1 AND binding_id = $2 ORDER BY id DESC LIMIT 1",
             ).bind(schema_id).bind(dependency.binding_id).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
             let binding = Binding::load(&mut *connection, schema_id, dependency.binding_id).await?;
             if revision != Some(dependency.accepted_revision_id)
@@ -187,7 +187,7 @@ async fn pool_version(
 ) -> Result<PoolVersion, Status> {
     let row = sqlx::query(
         "SELECT item_table_id, item_row_id, base_unit, currency, generation, active_calculation_id
-         FROM inventory_pools WHERE schema_id = $1 AND id = $2 FOR UPDATE",
+         FROM stock_pools WHERE schema_id = $1 AND id = $2 FOR UPDATE",
     )
     .bind(pool.profile_id)
     .bind(id)
@@ -231,7 +231,7 @@ async fn policy_revision(connection: &mut PgConnection, pool: &Pool) -> Result<i
         return Err(stale("Inventory valuation currency or cutover changed"));
     }
     let row = sqlx::query(
-        "SELECT id, snapshot FROM inventory_policy_revisions WHERE schema_id = $1 AND settings_id = $2 ORDER BY id DESC LIMIT 1",
+        "SELECT id, snapshot FROM stock_policy_versions WHERE schema_id = $1 AND settings_id = $2 ORDER BY id DESC LIMIT 1",
     ).bind(pool.profile_id).bind(settings.id).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-2e278f636a79"))?;
     let snapshot: Value = row.try_get("snapshot").map_err(crate::error::internal)?;
@@ -275,7 +275,7 @@ pub(super) async fn stage(
     dependencies.canonicalize()?;
     configuration::lock(tx, operation.schema_id).await?;
     let owned_operation: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM inventory_operations WHERE schema_id = $1 AND id = $2 AND actor_id = $3)",
+        "SELECT EXISTS (SELECT 1 FROM stock_jobs WHERE schema_id = $1 AND id = $2 AND actor_id = $3)",
     ).bind(operation.schema_id).bind(operation.id).bind(operation.actor_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if !owned_operation {
         return Err(crate::i18n::status(
@@ -284,7 +284,7 @@ pub(super) async fn stage(
         ));
     }
     let existing: Option<i64> = sqlx::query_scalar(
-        "SELECT id FROM inventory_calculations WHERE schema_id = $1 AND pool_id = $2 AND operation_id = $3 ORDER BY id LIMIT 1",
+        "SELECT id FROM stock_calcs WHERE schema_id = $1 AND pool_id = $2 AND operation_id = $3 ORDER BY id LIMIT 1",
     ).bind(operation.schema_id).bind(pool_id).bind(operation.id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     if let Some(id) = existing {
         let existing = load(&mut **tx, operation.schema_id, pool_id, id).await?;
@@ -336,7 +336,7 @@ pub(super) async fn stage(
         dependency_fingerprint(&snapshot, &version, policy, &dependencies)?;
     let (inputs, result) = snapshot.encode()?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO inventory_calculations
+        "INSERT INTO stock_calcs
              (schema_id, pool_id, operation_id, previous_calculation_id, expected_generation, policy_revision_id,
               calculation_policy_version, state, dependency_fingerprint, dependencies, inputs, result, impact)
          VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', $8, $9, $10, $11, $12) RETURNING id",
@@ -368,7 +368,7 @@ pub(super) async fn load(
     let row = sqlx::query(
         "SELECT id, pool_id, operation_id, previous_calculation_id, expected_generation, policy_revision_id,
                 calculation_policy_version, state, dependency_fingerprint, dependencies, inputs, result, impact
-         FROM inventory_calculations WHERE schema_id = $1 AND pool_id = $2 AND id = $3",
+         FROM stock_calcs WHERE schema_id = $1 AND pool_id = $2 AND id = $3",
     ).bind(schema_id).bind(pool_id).bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-eb0956c507a8"))?;
     decode(&row, schema_id)
@@ -506,7 +506,7 @@ pub(super) async fn historical(
     let id = match revision {
         HistoricalRevision::Recorded(id) => id,
         HistoricalRevision::LatestCorrected => sqlx::query_scalar::<_, Option<i64>>(
-            "SELECT active_calculation_id FROM inventory_pools WHERE schema_id = $1 AND id = $2",
+            "SELECT active_calculation_id FROM stock_pools WHERE schema_id = $1 AND id = $2",
         )
         .bind(schema_id)
         .bind(pool_id)

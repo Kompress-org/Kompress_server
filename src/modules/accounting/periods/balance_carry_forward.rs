@@ -382,7 +382,7 @@ async fn load_closed_balance_rows(
 ) -> Result<Vec<ClosedBalanceRow>, Status> {
     let rows = sqlx::query(
         r#"SELECT account_segments, currency, closing_balance
-           FROM accounting_period_balances
+           FROM period_balances
            WHERE period_id = $1
            ORDER BY currency, account_segments"#,
     )
@@ -431,7 +431,7 @@ async fn load_closed_denomination_balance_rows(
     }
     let rows = sqlx::query(
         r#"SELECT account_segments, denomination_currency, closing_quantity
-           FROM accounting_period_denomination_balances
+           FROM denomination_balances
            WHERE period_id = $1
            ORDER BY denomination_currency, account_segments"#,
     )
@@ -946,7 +946,7 @@ async fn load_period_context(
                   period.status, period.previous_period_id, schema_meta.name AS profile_name,
                   schema_meta.accounting_currency,
                   period.denomination_balances_frozen
-           FROM accounting_periods period
+           FROM periods period
            JOIN schemas schema_meta ON schema_meta.id = period.schema_id
            WHERE period.id = $1"#,
     )

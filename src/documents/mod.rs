@@ -8,7 +8,7 @@ pub(crate) mod tables;
 mod templates;
 
 pub use format::DocumentFormat;
-pub const ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME: &str = "enabled_document_templates";
+pub const ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME: &str = "active_templates";
 pub use repo::{
     DocumentDataChangeKind, DocumentDataSnapshotInput, DocumentDataSnapshotRow, DocumentState,
     FinalizeDocumentInput, GeneratedDocumentInput, GeneratedDocumentResult, finalize_document,

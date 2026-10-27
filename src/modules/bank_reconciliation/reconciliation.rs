@@ -330,10 +330,10 @@ pub(super) async fn run(
         }
     }
     report.source_fingerprint = crate::digest::sha256_hex(&fingerprint);
-    let id: i64 = sqlx::query_scalar("INSERT INTO bank_reconciliation_runs (schema_id, binding_id, report, actor) VALUES ($1, $2, $3, $4) RETURNING id")
+    let id: i64 = sqlx::query_scalar("INSERT INTO bank_runs (schema_id, binding_id, report, actor) VALUES ($1, $2, $3, $4) RETURNING id")
         .bind(schema).bind(model::id(&binding.id)?).bind(report.encode_to_vec()).bind(actor).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     report.id = id.to_string();
-    sqlx::query("UPDATE bank_reconciliation_runs SET report = $3 WHERE schema_id = $1 AND id = $2")
+    sqlx::query("UPDATE bank_runs SET report = $3 WHERE schema_id = $1 AND id = $2")
         .bind(schema)
         .bind(id)
         .bind(report.encode_to_vec())

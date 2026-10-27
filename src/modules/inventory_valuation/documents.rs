@@ -205,7 +205,7 @@ pub(super) async fn settings_targets(
     schema: i64,
 ) -> Result<Vec<WarningTarget>, Status> {
     let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM inventory_settings WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
+        "SELECT id FROM stock_settings WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
     )
     .bind(schema)
     .fetch_all(&mut **tx)
@@ -235,8 +235,8 @@ pub(super) async fn event_targets(
     role: WarningRole,
 ) -> Result<Vec<WarningTarget>, Status> {
     let saved: Option<serde_json::Value> = sqlx::query_scalar(
-        "SELECT COALESCE((SELECT evidence->'source' FROM inventory_movement_revisions WHERE event_id = event.id ORDER BY id DESC LIMIT 1), source_snapshot->'source')
-         FROM inventory_events event WHERE schema_id = $1 AND id = $2",
+        "SELECT COALESCE((SELECT evidence->'source' FROM stock_move_versions WHERE event_id = event.id ORDER BY id DESC LIMIT 1), source_snapshot->'source')
+         FROM stock_moves event WHERE schema_id = $1 AND id = $2",
     ).bind(schema).bind(event.0).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     let source: Option<SourceEvidence> = saved
         .map(serde_json::from_value)
@@ -614,7 +614,7 @@ async fn derive_line(
         }
     }
     let item = identity(&line, &binding.item)?;
-    let (pool_id, currency, active): (i64, String, Option<i64>) = sqlx::query_as("SELECT id, currency, active_calculation_id FROM inventory_pools WHERE schema_id = $1 AND item_table_id = $2 AND item_row_id = $3 AND base_unit = $4")
+    let (pool_id, currency, active): (i64, String, Option<i64>) = sqlx::query_as("SELECT id, currency, active_calculation_id FROM stock_pools WHERE schema_id = $1 AND item_table_id = $2 AND item_row_id = $3 AND base_unit = $4")
         .bind(binding.schema_id).bind(item.table_id).bind(item.row_id).bind(&binding.units.base).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-9829e133b25a", &[("v0", format!("{}", item.row_id))]))?;
     let quantity = binding.units.convert(
@@ -644,7 +644,7 @@ async fn derive_line(
     let original = if let Some(column) = &binding.original {
         let original = identity(&line, column)?;
         rbac::authorize_catalogue_read_on(&mut **tx, actor.role, original.table_id).await?;
-        let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM inventory_events WHERE schema_id = $1 AND pool_id = $2 AND source_table_id = $3 AND source_row_id = $4 ORDER BY id")
+        let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM stock_moves WHERE schema_id = $1 AND pool_id = $2 AND source_table_id = $3 AND source_row_id = $4 ORDER BY id")
             .bind(binding.schema_id).bind(pool_id).bind(original.table_id).bind(original.row_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         let active_events = match active {
             Some(active) => super::calculation::load(&mut **tx, binding.schema_id, pool_id, active)
@@ -931,7 +931,7 @@ async fn count_balance(
             vec![],
         ),
     };
-    let replaced: Vec<i64> = sqlx::query_scalar("SELECT id FROM inventory_events WHERE schema_id = $1 AND pool_id = $2 AND source_table_id = $3 AND source_row_id = $4")
+    let replaced: Vec<i64> = sqlx::query_scalar("SELECT id FROM stock_moves WHERE schema_id = $1 AND pool_id = $2 AND source_table_id = $3 AND source_row_id = $4")
         .bind(schema).bind(pool).bind(source_line.table_id).bind(source_line.row_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let mut events = inputs.events().to_vec();
     let mut costs = inputs.cost_revisions().to_vec();
@@ -1090,12 +1090,12 @@ async fn active_source(
     source: RecordIdentity,
 ) -> Result<Option<(i64, i64, Event, SourceEvidence)>, Status> {
     let rows: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT event.id, event.pool_id FROM inventory_events event WHERE event.schema_id = $1 AND event.binding_id = $2 AND event.source_table_id = $3 AND event.source_row_id = $4 ORDER BY event.id DESC",
+        "SELECT event.id, event.pool_id FROM stock_moves event WHERE event.schema_id = $1 AND event.binding_id = $2 AND event.source_table_id = $3 AND event.source_row_id = $4 ORDER BY event.id DESC",
     ).bind(schema).bind(binding).bind(source.table_id).bind(source.row_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let mut found = None;
     for (id, pool) in rows {
         let active: Option<i64> = sqlx::query_scalar(
-            "SELECT active_calculation_id FROM inventory_pools WHERE schema_id = $1 AND id = $2",
+            "SELECT active_calculation_id FROM stock_pools WHERE schema_id = $1 AND id = $2",
         )
         .bind(schema)
         .bind(pool)
@@ -1116,7 +1116,7 @@ async fn active_source(
             continue;
         };
         let saved: serde_json::Value = sqlx::query_scalar(
-            "SELECT COALESCE((SELECT evidence->'source' FROM inventory_movement_revisions WHERE event_id = event.id ORDER BY id DESC LIMIT 1), source_snapshot->'source') FROM inventory_events event WHERE id = $1 AND schema_id = $2",
+            "SELECT COALESCE((SELECT evidence->'source' FROM stock_move_versions WHERE event_id = event.id ORDER BY id DESC LIMIT 1), source_snapshot->'source') FROM stock_moves event WHERE id = $1 AND schema_id = $2",
         ).bind(id).bind(schema).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if found.is_some() {
             return Err(crate::i18n::status(
@@ -1157,7 +1157,7 @@ pub(super) async fn refresh_sources(
     let result = async {
     use super::operation_model::{MovementChange, MovementCorrection};
     let bindings: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT id, source_table_id FROM inventory_bindings WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
+        "SELECT id, source_table_id FROM stock_inputs WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
     ).bind(schema).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let mut work = Vec::new();
     for (binding_id, table) in bindings {
@@ -1187,7 +1187,7 @@ pub(super) async fn refresh_sources(
         for source in std::iter::once(binding.source_table_id).chain(binding.header_table_id) {
             rbac::authorize_catalogue_read_on(&mut **tx, actor.role, source).await?;
         }
-        let revision: i64 = sqlx::query_scalar("SELECT id FROM inventory_binding_revisions WHERE schema_id = $1 AND binding_id = $2 AND fingerprint = $3 ORDER BY id DESC LIMIT 1")
+        let revision: i64 = sqlx::query_scalar("SELECT id FROM stock_input_versions WHERE schema_id = $1 AND binding_id = $2 AND fingerprint = $3 ORDER BY id DESC LIMIT 1")
             .bind(schema).bind(binding.id).bind(&fingerprint).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         let ids = vec![id];
         for line_id in ids {
@@ -1266,7 +1266,7 @@ pub(super) async fn refresh_sources(
                 } else { None };
                 if let Some((pool, mut draft, source)) = proposed {
                     draft.replaces = replaces;
-                    draft.reserved_id = Some(EventId(sqlx::query_scalar("SELECT nextval(pg_get_serial_sequence('inventory_events', 'id'))")
+                    draft.reserved_id = Some(EventId(sqlx::query_scalar("SELECT nextval(pg_get_serial_sequence('stock_moves', 'id'))")
                         .fetch_one(&mut **tx).await.map_err(crate::error::internal)?));
                     sources.insert(draft.external_identity.clone().ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-c116d6edadc0"))?, source);
                     pools.entry(pool).or_insert_with(|| PoolChange { pool_id: pool, events: vec![], costs: vec![], corrections: vec![] }).events.push(draft);
@@ -1276,7 +1276,7 @@ pub(super) async fn refresh_sources(
     }
     current_line = None;
     current_header = None;
-    let pool_ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM inventory_pools WHERE schema_id = $1 ORDER BY id")
+    let pool_ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM stock_pools WHERE schema_id = $1 ORDER BY id")
         .bind(schema).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     for pool_id in pool_ids {
         pools.entry(pool_id).or_insert_with(|| PoolChange { pool_id, events: Vec::new(), costs: Vec::new(), corrections: Vec::new() });

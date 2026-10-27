@@ -25,7 +25,7 @@ pub async fn configure_closing_period(
     let end = lifecycle::period_span_end(start, kind, &request.period_end)?;
     let mut tx = pool.begin().await.map_err(db)?;
     let schema_id: i64 = sqlx::query_scalar(
-        "SELECT schema_id FROM accounting_periods WHERE id = $1 AND financial_year_id IS NULL",
+        "SELECT schema_id FROM periods WHERE id = $1 AND financial_year_id IS NULL",
     )
     .bind(request.financial_year_id)
     .fetch_optional(&mut *tx)
@@ -51,7 +51,7 @@ pub async fn configure_closing_period(
     let year_start = lifecycle::parse_accounting_date(&annual.period_start, "period_start")?;
     let year_end = lifecycle::parse_accounting_date(&annual.period_end, "period_end")?;
     let existing = sqlx::query_as::<_, (i64, jiff_sqlx::Date, jiff_sqlx::Date, String)>(
-        "SELECT id, period_start, period_end, period_type FROM accounting_periods WHERE financial_year_id = $1 ORDER BY period_start",
+        "SELECT id, period_start, period_end, period_type FROM periods WHERE financial_year_id = $1 ORDER BY period_start",
     ).bind(annual.id).fetch_all(&mut *tx).await.map_err(db)?;
     if let Some((id, _, _, _)) = existing.iter().find(|(_, a, b, t)| {
         a.to_jiff() == start && b.to_jiff() == end && t == lifecycle::period_type_code(kind)
@@ -121,7 +121,7 @@ async fn insert(
     kind: &str,
 ) -> Result<i64, Status> {
     sqlx::query_scalar(
-        "INSERT INTO accounting_periods (schema_id, financial_year_id, period_start, period_end, previous_period_id, period_type)
+        "INSERT INTO periods (schema_id, financial_year_id, period_start, period_end, previous_period_id, period_type)
          VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
     ).bind(schema_id).bind(year_id).bind(start.to_sqlx()).bind(end.to_sqlx()).bind(previous).bind(kind)
         .fetch_one(&mut **tx).await.map_err(db)
@@ -145,7 +145,7 @@ pub async fn list_closing_periods(
     )
     .await?;
     let ids = sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM accounting_periods WHERE financial_year_id = $1 ORDER BY period_start",
+        "SELECT id FROM periods WHERE financial_year_id = $1 ORDER BY period_start",
     )
     .bind(year_id)
     .fetch_all(&mut *tx)
@@ -162,7 +162,7 @@ pub(super) async fn require_annual(
     tx: &mut Transaction<'_, Postgres>,
     period_id: i64,
 ) -> Result<(), Status> {
-    let annual: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE id = $1 AND financial_year_id IS NULL)")
+    let annual: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM periods WHERE id = $1 AND financial_year_id IS NULL)")
         .bind(period_id).fetch_one(&mut **tx).await.map_err(db)?;
     if !annual {
         return Err(crate::i18n::status(
@@ -179,7 +179,7 @@ pub(super) async fn opening_period_id(
 ) -> Result<i64, Status> {
     sqlx::query_scalar(
         "SELECT CASE WHEN child.period_start = parent.period_start THEN parent.id ELSE child.id END
-         FROM accounting_periods child LEFT JOIN accounting_periods parent ON parent.id = child.financial_year_id WHERE child.id = $1",
+         FROM periods child LEFT JOIN periods parent ON parent.id = child.financial_year_id WHERE child.id = $1",
     ).bind(period_id).fetch_optional(&mut **tx).await.map_err(db)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b7cd3a1f6a68"))
 }
@@ -189,7 +189,7 @@ pub(super) async fn ensure_openings_mutable(
     year_id: i64,
 ) -> Result<(), Status> {
     require_annual(tx, year_id).await?;
-    let closed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE financial_year_id = $1 AND status = 'closed')")
+    let closed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM periods WHERE financial_year_id = $1 AND status = 'closed')")
         .bind(year_id).fetch_one(&mut **tx).await.map_err(db)?;
     if closed {
         return Err(crate::i18n::status(
@@ -204,13 +204,13 @@ pub(super) async fn ensure_final_period(
     tx: &mut Transaction<'_, Postgres>,
     year_id: i64,
 ) -> Result<(), Status> {
-    let children = sqlx::query_as::<_, (i64, jiff_sqlx::Date)>("SELECT id, period_end FROM accounting_periods WHERE financial_year_id = $1 ORDER BY period_start")
+    let children = sqlx::query_as::<_, (i64, jiff_sqlx::Date)>("SELECT id, period_end FROM periods WHERE financial_year_id = $1 ORDER BY period_start")
         .bind(year_id).fetch_all(&mut **tx).await.map_err(db)?;
     let Some((last_id, last_end)) = children.last() else {
         return Ok(());
     };
     let (schema_id, year_end) = sqlx::query_as::<_, (i64, jiff_sqlx::Date)>(
-        "SELECT schema_id, period_end FROM accounting_periods WHERE id = $1",
+        "SELECT schema_id, period_end FROM periods WHERE id = $1",
     )
     .bind(year_id)
     .fetch_one(&mut **tx)
@@ -241,7 +241,7 @@ pub(super) async fn close_remaining(
 ) -> Result<(), Status> {
     ensure_final_period(tx, year_id).await?;
     let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM accounting_periods WHERE financial_year_id = $1 ORDER BY period_start",
+        "SELECT id FROM periods WHERE financial_year_id = $1 ORDER BY period_start",
     )
     .bind(year_id)
     .fetch_all(&mut **tx)
@@ -250,11 +250,11 @@ pub(super) async fn close_remaining(
     // Annual closing adjustments are already posted. Refresh the final internal snapshot
     // as part of the same annual close so it includes those year-end entries.
     let annual_adjustments: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM accounting_revaluation_runs WHERE period_id = $1 AND reversed_at IS NULL AND journal_id IS NOT NULL) OR EXISTS (SELECT 1 FROM accounting_profit_loss_transfer_runs WHERE period_id = $1 AND reversed_at IS NULL AND journal_id IS NOT NULL)",
+        "SELECT EXISTS (SELECT 1 FROM fx_runs WHERE period_id = $1 AND reversed_at IS NULL AND journal_id IS NOT NULL) OR EXISTS (SELECT 1 FROM pl_transfers WHERE period_id = $1 AND reversed_at IS NULL AND journal_id IS NOT NULL)",
     ).bind(year_id).fetch_one(&mut **tx).await.map_err(db)?;
     if annual_adjustments && let Some(last) = ids.last() {
         clear_snapshot(tx, *last).await?;
-        sqlx::query("UPDATE accounting_periods SET status = 'open', closed_at = NULL, closed_by = NULL, denomination_balances_frozen = FALSE WHERE id = $1")
+        sqlx::query("UPDATE periods SET status = 'open', closed_at = NULL, closed_by = NULL, denomination_balances_frozen = FALSE WHERE id = $1")
             .bind(last).execute(&mut **tx).await.map_err(db)?;
     }
     for id in ids {
@@ -277,7 +277,7 @@ pub(super) async fn ensure_reopen_allowed(
     period_id: i64,
 ) -> Result<(), Status> {
     let parent = sqlx::query_scalar::<_, PeriodStatus>(
-        "SELECT parent.status FROM accounting_periods child JOIN accounting_periods parent ON parent.id = child.financial_year_id WHERE child.id = $1",
+        "SELECT parent.status FROM periods child JOIN periods parent ON parent.id = child.financial_year_id WHERE child.id = $1",
     ).bind(period_id).fetch_optional(&mut **tx).await.map_err(db)?;
     if parent == Some(PeriodStatus::Closed) {
         return Err(crate::i18n::status(
@@ -289,12 +289,12 @@ pub(super) async fn ensure_reopen_allowed(
 }
 
 async fn clear_snapshot(tx: &mut Transaction<'_, Postgres>, period_id: i64) -> Result<(), Status> {
-    sqlx::query("DELETE FROM accounting_period_balances WHERE period_id = $1")
+    sqlx::query("DELETE FROM period_balances WHERE period_id = $1")
         .bind(period_id)
         .execute(&mut **tx)
         .await
         .map_err(db)?;
-    sqlx::query("DELETE FROM accounting_period_denomination_balances WHERE period_id = $1")
+    sqlx::query("DELETE FROM denomination_balances WHERE period_id = $1")
         .bind(period_id)
         .execute(&mut **tx)
         .await
@@ -308,7 +308,7 @@ pub(super) async fn reopen_children(
     actor: Uuid,
 ) -> Result<(), Status> {
     let ids = sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM accounting_periods WHERE financial_year_id = $1 ORDER BY period_start DESC",
+        "SELECT id FROM periods WHERE financial_year_id = $1 ORDER BY period_start DESC",
     )
     .bind(year_id)
     .fetch_all(&mut **tx)
@@ -327,7 +327,7 @@ pub(super) async fn reopen_children(
             clear_snapshot(tx, id).await?;
         }
     }
-    sqlx::query("UPDATE accounting_periods SET status = 'open', closed_at = NULL, closed_by = NULL, denomination_balances_frozen = FALSE, updated_at = CURRENT_TIMESTAMP WHERE financial_year_id = $1")
+    sqlx::query("UPDATE periods SET status = 'open', closed_at = NULL, closed_by = NULL, denomination_balances_frozen = FALSE, updated_at = CURRENT_TIMESTAMP WHERE financial_year_id = $1")
         .bind(year_id).execute(&mut **tx).await.map_err(db)?;
     Ok(())
 }

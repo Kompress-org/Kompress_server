@@ -1,22 +1,22 @@
 use common::field_type::InventoryField;
 use crate::catalog::module_tables::exposure::ExposedTable;
 
-pub(super) const SETTINGS: &str = "inventory_settings";
-pub(super) const BINDINGS: &str = "inventory_bindings";
-pub(super) const POLICIES: &str = "inventory_policy_revisions";
-pub(super) const BINDING_REVISIONS: &str = "inventory_binding_revisions";
-pub(super) const POOLS: &str = "inventory_pools";
-pub(super) const OPERATIONS: &str = "inventory_operations";
-pub(super) const EVENTS: &str = "inventory_events";
-pub(super) const MOVEMENT_REVISIONS: &str = "inventory_movement_revisions";
-pub(super) const COST_ACCEPTANCES: &str = "inventory_cost_acceptances";
-pub(super) const CALCULATIONS: &str = "inventory_calculations";
-pub(super) const QUANTITY_TARGETS: &str = "inventory_quantity_targets";
-pub(super) const QUANTITY_CONTRIBUTIONS: &str = "inventory_quantity_contributions";
-pub(super) const DOCUMENT_ALLOCATIONS: &str = "inventory_document_allocations";
-pub(super) const RESULTS: &str = "inventory_results";
-pub(super) const RESULT_BINDINGS: &str = "inventory_result_bindings";
-pub(super) const RESULT_USES: &str = "inventory_result_uses";
+pub(super) const SETTINGS: &str = "stock_settings";
+pub(super) const BINDINGS: &str = "stock_inputs";
+pub(super) const POLICIES: &str = "stock_policy_versions";
+pub(super) const BINDING_REVISIONS: &str = "stock_input_versions";
+pub(super) const POOLS: &str = "stock_pools";
+pub(super) const OPERATIONS: &str = "stock_jobs";
+pub(super) const EVENTS: &str = "stock_moves";
+pub(super) const MOVEMENT_REVISIONS: &str = "stock_move_versions";
+pub(super) const COST_ACCEPTANCES: &str = "cost_acceptances";
+pub(super) const CALCULATIONS: &str = "stock_calcs";
+pub(super) const QUANTITY_TARGETS: &str = "stock_targets";
+pub(super) const QUANTITY_CONTRIBUTIONS: &str = "stock_contributions";
+pub(super) const DOCUMENT_ALLOCATIONS: &str = "doc_allocations";
+pub(super) const RESULTS: &str = "stock_results";
+pub(super) const RESULT_BINDINGS: &str = "result_outputs";
+pub(super) const RESULT_USES: &str = "result_uses";
 pub(super) const EDITABLE: &[&str] = &[SETTINGS, BINDINGS, RESULT_BINDINGS];
 pub(super) const ALL: &[&str] = &[
     SETTINGS,

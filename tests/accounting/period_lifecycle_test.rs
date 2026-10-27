@@ -300,7 +300,7 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
         "1000.00",
     );
     let provisional_snapshot_rows = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*)::BIGINT FROM accounting_period_balances WHERE period_id = $1",
+        "SELECT COUNT(*)::BIGINT FROM period_balances WHERE period_id = $1",
     )
     .bind(period.id)
     .fetch_one(&pool)
@@ -1105,7 +1105,7 @@ async fn posting_waits_for_concurrent_period_close_and_observes_closed_state() {
     );
 
     sqlx::query(
-        r#"UPDATE accounting_periods
+        r#"UPDATE periods
            SET status = 'closed', closed_at = CURRENT_TIMESTAMP,
                closed_by = $2, updated_at = CURRENT_TIMESTAMP
            WHERE id = $1"#,
@@ -1199,7 +1199,7 @@ async fn posting_waits_for_concurrent_period_reopen_and_observes_open_state() {
     );
 
     sqlx::query(
-        r#"UPDATE accounting_periods
+        r#"UPDATE periods
            SET status = 'open', closed_at = NULL, closed_by = NULL,
                denomination_balances_frozen = FALSE, updated_at = CURRENT_TIMESTAMP
            WHERE id = $1"#,
@@ -1288,7 +1288,7 @@ async fn failed_period_snapshot_rolls_back_every_partial_balance_and_close_marke
     .expect("failure function must be created");
     sqlx::query(
         r#"CREATE TRIGGER fail_period_snapshot_for_atomicity_test
-           BEFORE INSERT ON accounting_period_balances
+           BEFORE INSERT ON period_balances
            FOR EACH ROW EXECUTE FUNCTION fail_second_period_snapshot_row()"#,
     )
     .execute(&pool)
@@ -1307,7 +1307,7 @@ async fn failed_period_snapshot_rolls_back_every_partial_balance_and_close_marke
     .expect_err("injected second-row failure must abort period close");
 
     sqlx::query(
-        "DROP TRIGGER fail_period_snapshot_for_atomicity_test ON accounting_period_balances",
+        "DROP TRIGGER fail_period_snapshot_for_atomicity_test ON period_balances",
     )
     .execute(&pool)
     .await
@@ -1324,11 +1324,11 @@ async fn failed_period_snapshot_rolls_back_every_partial_balance_and_close_marke
     assert_eq!(failure.code(), Code::Internal);
     let state = sqlx::query_as::<_, (String, Option<jiff_sqlx::Timestamp>, i64, i64)>(
         r#"SELECT period.status, period.closed_at,
-                  (SELECT COUNT(*)::BIGINT FROM accounting_period_balances balance
+                  (SELECT COUNT(*)::BIGINT FROM period_balances balance
                    WHERE balance.period_id = period.id),
-                  (SELECT COUNT(*)::BIGINT FROM accounting_period_denomination_balances balance
+                  (SELECT COUNT(*)::BIGINT FROM denomination_balances balance
                    WHERE balance.period_id = period.id)
-           FROM accounting_periods period WHERE period.id = $1"#,
+           FROM periods period WHERE period.id = $1"#,
     )
     .bind(period.id)
     .fetch_one(&pool)
@@ -1546,7 +1546,7 @@ async fn internal_closes_preserve_the_annual_workspace_and_close_atomically() {
     sqlx::query("CREATE FUNCTION reject_final_internal_close() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected closing failure'; END $$")
         .execute(&pool).await.unwrap();
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "CREATE TRIGGER reject_final_internal_close BEFORE UPDATE ON accounting_periods FOR EACH ROW WHEN (NEW.financial_year_id = {} AND NEW.period_end = DATE '2027-12-31' AND NEW.status = 'closed') EXECUTE FUNCTION reject_final_internal_close()", annual.id
+        "CREATE TRIGGER reject_final_internal_close BEFORE UPDATE ON periods FOR EACH ROW WHEN (NEW.financial_year_id = {} AND NEW.period_end = DATE '2027-12-31' AND NEW.status = 'closed') EXECUTE FUNCTION reject_final_internal_close()", annual.id
     ))).execute(&pool).await.unwrap();
     assert!(
         close_accounting_period(
@@ -1579,7 +1579,7 @@ async fn internal_closes_preserve_the_annual_workspace_and_close_atomically() {
         .balances
         .is_empty()
     );
-    sqlx::query("DROP TRIGGER reject_final_internal_close ON accounting_periods")
+    sqlx::query("DROP TRIGGER reject_final_internal_close ON periods")
         .execute(&pool)
         .await
         .unwrap();
@@ -1665,7 +1665,7 @@ async fn internal_closes_preserve_the_annual_workspace_and_close_atomically() {
             .iter()
             .all(|p| p.status == AccountingPeriodStatus::Open as i32)
     );
-    let snapshots: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounting_period_balances WHERE period_id IN (SELECT id FROM accounting_periods WHERE financial_year_id = $1 OR id = $1)")
+    let snapshots: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM period_balances WHERE period_id IN (SELECT id FROM periods WHERE financial_year_id = $1 OR id = $1)")
         .bind(annual.id).fetch_one(&pool).await.unwrap();
     assert_eq!(snapshots, 0);
     close_accounting_period(

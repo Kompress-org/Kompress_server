@@ -74,7 +74,7 @@ impl Capability for InventoryValuationCapability {
         input: &mut RowInput<'_, ()>,
     ) -> Result<Option<()>, Status> {
         let consumes_results: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM inventory_result_bindings WHERE source_table_id = $1 AND NOT deleted)",
+            "SELECT EXISTS (SELECT 1 FROM result_outputs WHERE source_table_id = $1 AND NOT deleted)",
         ).bind(input.table.table_definition_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if tables::EDITABLE.contains(&input.table.table_name) || consumes_results {
             configuration::lock(tx, input.table.schema_id).await?;
@@ -100,8 +100,8 @@ impl Capability for InventoryValuationCapability {
     ) -> Result<(), Status> {
         configuration::lock(tx, schema_id).await?;
         let history: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM inventory_operations WHERE schema_id = $1)
-                 OR EXISTS (SELECT 1 FROM inventory_pools WHERE schema_id = $1)",
+            "SELECT EXISTS (SELECT 1 FROM stock_jobs WHERE schema_id = $1)
+                 OR EXISTS (SELECT 1 FROM stock_pools WHERE schema_id = $1)",
         )
         .bind(schema_id)
         .fetch_one(&mut **tx)
@@ -137,7 +137,7 @@ impl Capability for InventoryValuationCapability {
         context: ModuleContext<'_>,
     ) -> Result<(), Status> {
         let retained: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM inventory_results WHERE schema_id = $1)",
+            "SELECT EXISTS (SELECT 1 FROM stock_results WHERE schema_id = $1)",
         )
         .bind(context.schema_id)
         .fetch_one(&mut **tx)
@@ -157,8 +157,8 @@ impl Capability for InventoryValuationCapability {
         table: i64,
     ) -> Result<Vec<(i64, crate::capabilities::contracts::ColumnRestrictions)>, Status> {
         let ids: Vec<i64> = sqlx::query_scalar(
-            "SELECT result_column_id FROM inventory_result_bindings WHERE source_table_id = $1
-             UNION SELECT posting_column_id FROM inventory_result_bindings WHERE source_table_id = $1",
+            "SELECT result_column_id FROM result_outputs WHERE source_table_id = $1
+             UNION SELECT posting_column_id FROM result_outputs WHERE source_table_id = $1",
         ).bind(table).fetch_all(connection).await.map_err(crate::error::internal)?;
         Ok(ids
             .into_iter()
@@ -187,7 +187,7 @@ impl Capability for InventoryValuationCapability {
         if phase == crate::capabilities::contracts::DefinitionPhase::BeforeDelete
             && let Some(table) = context.table_definition_id
         {
-            let retained: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_result_bindings WHERE source_table_id = $1)")
+            let retained: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM result_outputs WHERE source_table_id = $1)")
                 .bind(table).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if retained {
                 return Err(Status::failed_precondition(

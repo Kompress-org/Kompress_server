@@ -164,7 +164,7 @@ pub(super) async fn period(
     schema: i64,
     id: i64,
 ) -> Result<Period, Status> {
-    let row = sqlx::query("SELECT id, starts_on, ends_on, state FROM single_entry_periods WHERE schema_id = $1 AND id = $2")
+    let row = sqlx::query("SELECT id, starts_on, ends_on, state FROM se_periods WHERE schema_id = $1 AND id = $2")
         .bind(schema).bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::not_found("Single-entry period not found"))?;
     Ok(Period {
@@ -194,7 +194,7 @@ pub(super) async fn require_open_date(
     schema: i64,
     date: Date,
 ) -> Result<Period, Status> {
-    let id: Option<i64> = sqlx::query_scalar("SELECT id FROM single_entry_periods WHERE schema_id = $1 AND starts_on <= $2 AND ends_on >= $2")
+    let id: Option<i64> = sqlx::query_scalar("SELECT id FROM se_periods WHERE schema_id = $1 AND starts_on <= $2 AND ends_on >= $2")
         .bind(schema).bind(date.to_sqlx()).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
     open_period(
         connection,
@@ -210,7 +210,7 @@ pub(super) async fn periods(
     connection: &mut PgConnection,
     schema: i64,
 ) -> Result<Vec<api::Period>, Status> {
-    sqlx::query("SELECT id, starts_on, ends_on, state, closed_at FROM single_entry_periods WHERE schema_id = $1 ORDER BY starts_on")
+    sqlx::query("SELECT id, starts_on, ends_on, state, closed_at FROM se_periods WHERE schema_id = $1 ORDER BY starts_on")
         .bind(schema).fetch_all(connection).await.map_err(crate::error::internal)?.iter().map(|row| {
             Ok(api::Period { id: id_text(row, "id")?, starts_on: date_text(row, "starts_on")?, ends_on: date_text(row, "ends_on")?,
                 state: api::PeriodState::from_storage(&field::<String>(row, "state")?)? as i32,
@@ -228,8 +228,8 @@ pub(super) async fn cash_account(
     let row = sqlx::query(
         "SELECT account.id, account.name, account.kind, account.currency, account.iban, account.line_id, account.overdraft_line_id,
                 COALESCE(SUM(line.amount), 0) AS balance, COALESCE(SUM(line.amount_accounting), 0) AS balance_accounting
-         FROM single_entry_cash_accounts account
-         LEFT JOIN (single_entry_posting_lines line JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id)
+         FROM se_cash_accounts account
+         LEFT JOIN (se_posting_lines line JOIN se_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id)
            ON line.schema_id = account.schema_id AND line.cash_account_id = account.id AND ($3::DATE IS NULL OR posting.booked_on <= $3)
          WHERE account.schema_id = $1 AND account.id = $2 GROUP BY account.id",
     ).bind(schema).bind(id).bind(as_of.map(|date| date.to_sqlx())).fetch_optional(connection).await.map_err(crate::error::internal)?
@@ -263,7 +263,7 @@ pub(super) async fn category(
     schema: i64,
     id: i64,
 ) -> Result<api::Category, Status> {
-    let row = sqlx::query("SELECT id, name, kind, line_id, archived, row_revision FROM single_entry_categories WHERE schema_id = $1 AND id = $2")
+    let row = sqlx::query("SELECT id, name, kind, line_id, archived, row_revision FROM se_categories WHERE schema_id = $1 AND id = $2")
         .bind(schema).bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::not_found("Income or expense category not found"))?;
     category_from_row(&row)
@@ -273,7 +273,7 @@ pub(super) async fn categories(
     connection: &mut PgConnection,
     schema: i64,
 ) -> Result<Vec<api::Category>, Status> {
-    sqlx::query("SELECT id, name, kind, line_id, archived, row_revision FROM single_entry_categories WHERE schema_id = $1 ORDER BY kind DESC, name, id")
+    sqlx::query("SELECT id, name, kind, line_id, archived, row_revision FROM se_categories WHERE schema_id = $1 ORDER BY kind DESC, name, id")
         .bind(schema).fetch_all(connection).await.map_err(crate::error::internal)?
         .iter().map(category_from_row).collect()
 }
@@ -294,7 +294,7 @@ pub(super) async fn book_class(
     schema: i64,
     id: i64,
 ) -> Result<api::BookClass, Status> {
-    let row = sqlx::query("SELECT id, name, book, line_id, archived, row_revision FROM single_entry_book_classes WHERE schema_id = $1 AND id = $2")
+    let row = sqlx::query("SELECT id, name, book, line_id, archived, row_revision FROM se_book_classes WHERE schema_id = $1 AND id = $2")
         .bind(schema).bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::not_found("Register, receivable or payable class not found"))?;
     book_class_from_row(&row)
@@ -304,7 +304,7 @@ pub(super) async fn book_classes(
     connection: &mut PgConnection,
     schema: i64,
 ) -> Result<Vec<api::BookClass>, Status> {
-    sqlx::query("SELECT id, name, book, line_id, archived, row_revision FROM single_entry_book_classes WHERE schema_id = $1 ORDER BY book, name, id")
+    sqlx::query("SELECT id, name, book, line_id, archived, row_revision FROM se_book_classes WHERE schema_id = $1 ORDER BY book, name, id")
         .bind(schema).fetch_all(connection).await.map_err(crate::error::internal)?
         .iter().map(book_class_from_row).collect()
 }
@@ -331,10 +331,10 @@ pub(super) async fn form_lines(
     schema: i64,
 ) -> Result<Vec<api::FormLine>, Status> {
     let mut lines: Vec<api::FormLine> = sqlx::query(
-        "SELECT id, row_revision, statement, form_row, label, section, archived FROM single_entry_form_lines WHERE schema_id = $1 ORDER BY statement DESC, archived, form_row, id",
+        "SELECT id, row_revision, statement, form_row, label, section, archived FROM se_form_lines WHERE schema_id = $1 ORDER BY statement DESC, archived, form_row, id",
     ).bind(schema).fetch_all(&mut *connection).await.map_err(crate::error::internal)?
         .iter().map(form_line_from_row).collect::<Result<_, _>>()?;
-    let parts: Vec<(i64, i64, bool)> = sqlx::query_as("SELECT line_id, part_id, subtract FROM single_entry_form_line_parts WHERE schema_id = $1 ORDER BY line_id, part_id")
+    let parts: Vec<(i64, i64, bool)> = sqlx::query_as("SELECT line_id, part_id, subtract FROM se_form_parts WHERE schema_id = $1 ORDER BY line_id, part_id")
         .bind(schema).fetch_all(connection).await.map_err(crate::error::internal)?;
     for (line, part, subtract) in parts {
         let line = lines
@@ -387,7 +387,7 @@ pub(super) async fn revaluation_rule(
     id: i64,
 ) -> Result<api::RevaluationRule, Status> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {RULE_COLUMNS} FROM single_entry_revaluation_rules WHERE schema_id = $1 AND id = $2"
+        "SELECT {RULE_COLUMNS} FROM se_fx_rules WHERE schema_id = $1 AND id = $2"
     )))
     .bind(schema)
     .bind(id)
@@ -403,7 +403,7 @@ pub(super) async fn revaluation_rules(
     schema: i64,
 ) -> Result<Vec<api::RevaluationRule>, Status> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {RULE_COLUMNS} FROM single_entry_revaluation_rules WHERE schema_id = $1 ORDER BY id"
+        "SELECT {RULE_COLUMNS} FROM se_fx_rules WHERE schema_id = $1 ORDER BY id"
     )))
     .bind(schema)
     .fetch_all(connection)
@@ -425,11 +425,11 @@ pub(super) async fn lines(
                 category.kind AS category_kind, line.amount, line.amount_accounting, line.quantity,
                 COALESCE(account.currency, obligation.currency, profile.accounting_currency) AS currency,
                 profile.accounting_currency
-         FROM single_entry_posting_lines line
+         FROM se_posting_lines line
          JOIN schemas profile ON profile.id = line.schema_id
-         LEFT JOIN single_entry_cash_accounts account ON account.schema_id = line.schema_id AND account.id = line.cash_account_id
-         LEFT JOIN single_entry_obligations obligation ON obligation.schema_id = line.schema_id AND obligation.id = line.obligation_id
-         LEFT JOIN single_entry_categories category ON category.schema_id = line.schema_id AND category.id = line.category_id
+         LEFT JOIN se_cash_accounts account ON account.schema_id = line.schema_id AND account.id = line.cash_account_id
+         LEFT JOIN se_obligations obligation ON obligation.schema_id = line.schema_id AND obligation.id = line.obligation_id
+         LEFT JOIN se_categories category ON category.schema_id = line.schema_id AND category.id = line.category_id
          WHERE line.schema_id = $1 AND line.posting_id = $2 ORDER BY line.id",
     ).bind(schema).bind(posting_id).fetch_all(connection).await.map_err(crate::error::internal)?;
     rows.iter()
@@ -515,7 +515,7 @@ pub(super) async fn posting(
     schema: i64,
     id: i64,
 ) -> Result<api::Posting, Status> {
-    let row = sqlx::query("SELECT * FROM single_entry_postings WHERE schema_id = $1 AND id = $2")
+    let row = sqlx::query("SELECT * FROM se_postings WHERE schema_id = $1 AND id = $2")
         .bind(schema)
         .bind(id)
         .fetch_optional(&mut *connection)
@@ -551,8 +551,8 @@ pub(super) async fn linked_closing(
     id: &str,
 ) -> Result<Option<String>, Status> {
     let linked: Option<i64> = sqlx::query_scalar(
-        "SELECT id FROM single_entry_postings WHERE schema_id = $1 AND (closes_posting_id = $2
-             OR reverses_posting_id IN (SELECT closing.id FROM single_entry_postings closing JOIN single_entry_postings reversal
+        "SELECT id FROM se_postings WHERE schema_id = $1 AND (closes_posting_id = $2
+             OR reverses_posting_id IN (SELECT closing.id FROM se_postings closing JOIN se_postings reversal
                  ON reversal.schema_id = closing.schema_id AND reversal.reverses_posting_id = closing.closes_posting_id
                  WHERE closing.schema_id = $1 AND reversal.id = $2))",
     ).bind(schema).bind(model::id(id, "posting")?).fetch_optional(connection).await.map_err(crate::error::internal)?;
@@ -568,8 +568,8 @@ pub(super) async fn obligation(
     let accounting = accounting_currency(&mut *connection, schema).await?;
     let row = sqlx::query(
         "SELECT obligation.*, COALESCE(SUM(line.amount), 0) AS outstanding, COALESCE(SUM(line.amount_accounting), 0) AS outstanding_accounting
-         FROM single_entry_obligations obligation
-         LEFT JOIN (single_entry_posting_lines line JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id)
+         FROM se_obligations obligation
+         LEFT JOIN (se_posting_lines line JOIN se_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id)
            ON line.schema_id = obligation.schema_id AND line.obligation_id = obligation.id AND ($3::DATE IS NULL OR posting.booked_on <= $3)
          WHERE obligation.schema_id = $1 AND obligation.id = $2 GROUP BY obligation.id",
     ).bind(schema).bind(id).bind(as_of.map(|date| date.to_sqlx())).fetch_optional(connection).await.map_err(crate::error::internal)?
@@ -602,8 +602,8 @@ pub(super) async fn register_item(
     let row = sqlx::query(
         "SELECT item.id, item.class_id, item.name, item.reference, item.description, item.quantity_unit,
                 COALESCE(SUM(line.quantity), 0) AS quantity, COALESCE(SUM(line.amount_accounting), 0) AS value_accounting
-         FROM single_entry_register_items item
-         LEFT JOIN (single_entry_posting_lines line JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id)
+         FROM se_stock item
+         LEFT JOIN (se_posting_lines line JOIN se_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id)
            ON line.schema_id = item.schema_id AND line.register_item_id = item.id AND ($3::DATE IS NULL OR posting.booked_on <= $3)
          WHERE item.schema_id = $1 AND item.id = $2 GROUP BY item.id",
     ).bind(schema).bind(id).bind(as_of.map(|date| date.to_sqlx())).fetch_optional(connection).await.map_err(crate::error::internal)?

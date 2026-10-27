@@ -47,7 +47,7 @@ pub(super) async fn publish(
     )
     .await?;
     let previous = sqlx::query_scalar::<_, i64>(
-        "SELECT COALESCE(MAX(revision), 0) FROM pricing_list_revisions WHERE schema_id = $1 AND list_id = $2",
+        "SELECT COALESCE(MAX(revision), 0) FROM list_versions WHERE schema_id = $1 AND list_id = $2",
     )
     .bind(schema_id)
     .bind(list_id)
@@ -76,7 +76,7 @@ pub(super) async fn publish(
     }
     let (snapshot, fingerprint) = RevisionSnapshot::capture(&prices)?.encode()?;
     let id = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO pricing_list_revisions
+        "INSERT INTO list_versions
              (schema_id, list_id, revision, valid_from, valid_until, currency, snapshot, fingerprint, published_by, list_name)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
     )
@@ -109,7 +109,7 @@ pub(super) async fn effective(
 ) -> Result<Option<PublishedRevision>, Status> {
     let row = sqlx::query(
         "SELECT revision.id, revision.revision, revision.list_name, revision.currency, revision.snapshot, revision.fingerprint
-         FROM pricing_list_revisions revision
+         FROM list_versions revision
          JOIN price_lists list ON list.id = revision.list_id AND list.schema_id = revision.schema_id
          WHERE revision.schema_id = $1 AND revision.list_id = $2 AND list.deleted = FALSE
            AND revision.withdrawn_at IS NULL
@@ -158,7 +158,7 @@ pub(super) async fn withdraw(
     list_id: i64,
 ) -> Result<(), Status> {
     sqlx::query(
-        "UPDATE pricing_list_revisions SET withdrawn_at = now()
+        "UPDATE list_versions SET withdrawn_at = now()
          WHERE schema_id = $1 AND list_id = $2 AND withdrawn_at IS NULL",
     )
     .bind(schema_id)

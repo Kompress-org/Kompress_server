@@ -1,4 +1,4 @@
-CREATE TABLE custom_exchange_rates (
+CREATE TABLE custom_rates (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     rate_date DATE NOT NULL,
@@ -14,5 +14,5 @@ CREATE TABLE custom_exchange_rates (
 );
 
 CREATE UNIQUE INDEX custom_exchange_rates_active_quote
-    ON custom_exchange_rates (schema_id, rate_date, accounting_currency, foreign_currency)
+    ON custom_rates (schema_id, rate_date, accounting_currency, foreign_currency)
     WHERE deleted = FALSE;

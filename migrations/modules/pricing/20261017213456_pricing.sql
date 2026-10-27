@@ -1,4 +1,4 @@
-CREATE TABLE pricing_policies (
+CREATE TABLE price_rules (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
@@ -9,9 +9,9 @@ CREATE TABLE pricing_policies (
     rounding TEXT NOT NULL DEFAULT 'none'
 );
 
-CREATE INDEX pricing_policies_profile ON pricing_policies (schema_id);
+CREATE INDEX pricing_policies_profile ON price_rules (schema_id);
 
-CREATE TABLE pricing_sources (
+CREATE TABLE sources (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
@@ -30,13 +30,13 @@ CREATE TABLE pricing_sources (
     assignment_until_column_id BIGINT REFERENCES table_definition_columns(id)
 );
 
-CREATE INDEX pricing_sources_profile ON pricing_sources (schema_id, entry_table_id);
+CREATE INDEX pricing_sources_profile ON sources (schema_id, entry_table_id);
 
 CREATE TABLE price_lists (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
-    source_id BIGINT NOT NULL REFERENCES pricing_sources(id),
+    source_id BIGINT NOT NULL REFERENCES sources(id),
     source_version BIGINT NOT NULL DEFAULT 1,
     publication TEXT NOT NULL DEFAULT 'draft',
     valid_from DATE,
@@ -45,13 +45,13 @@ CREATE TABLE price_lists (
 
 CREATE INDEX price_lists_profile ON price_lists (schema_id, source_id);
 
-CREATE TABLE pricing_bindings (
+CREATE TABLE price_links (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
-    source_id BIGINT NOT NULL REFERENCES pricing_sources(id),
+    source_id BIGINT NOT NULL REFERENCES sources(id),
     source_version BIGINT NOT NULL DEFAULT 1,
-    policy_id BIGINT NOT NULL REFERENCES pricing_policies(id),
+    policy_id BIGINT NOT NULL REFERENCES price_rules(id),
     policy_version BIGINT NOT NULL DEFAULT 1,
     default_list_id BIGINT REFERENCES price_lists(id),
     default_list_version BIGINT,
@@ -66,9 +66,9 @@ CREATE TABLE pricing_bindings (
     enabled BOOLEAN NOT NULL DEFAULT TRUE
 );
 
-CREATE INDEX pricing_bindings_sale ON pricing_bindings (schema_id, sale_table_id, price_column_id);
+CREATE INDEX pricing_bindings_sale ON price_links (schema_id, sale_table_id, price_column_id);
 
-CREATE TABLE pricing_list_revisions (
+CREATE TABLE list_versions (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     list_id BIGINT NOT NULL REFERENCES price_lists(id),
@@ -84,16 +84,16 @@ CREATE TABLE pricing_list_revisions (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE INDEX pricing_list_revisions_lookup ON pricing_list_revisions (schema_id, list_id, revision DESC);
+CREATE INDEX pricing_list_revisions_lookup ON list_versions (schema_id, list_id, revision DESC);
 
-CREATE TABLE pricing_decisions (
+CREATE TABLE price_choices (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    binding_id BIGINT NOT NULL REFERENCES pricing_bindings(id),
+    binding_id BIGINT NOT NULL REFERENCES price_links(id),
     sale_table_id BIGINT NOT NULL REFERENCES table_definitions(id),
     sale_row_id BIGINT NOT NULL,
     sale_revision BIGINT NOT NULL,
-    list_revision_id BIGINT REFERENCES pricing_list_revisions(id),
+    list_revision_id BIGINT REFERENCES list_versions(id),
     origin TEXT NOT NULL,
     suggested_amount NUMERIC,
     accepted_amount NUMERIC NOT NULL,
@@ -104,4 +104,4 @@ CREATE TABLE pricing_decisions (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE INDEX pricing_decisions_sale ON pricing_decisions (schema_id, sale_table_id, sale_row_id, sale_revision DESC);
+CREATE INDEX pricing_decisions_sale ON price_choices (schema_id, sale_table_id, sale_row_id, sale_revision DESC);

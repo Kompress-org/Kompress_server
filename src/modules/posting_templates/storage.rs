@@ -112,7 +112,7 @@ pub(super) async fn load(
     scripts: Scripts,
 ) -> Result<Template, Status> {
     let row = sqlx::query(
-        "SELECT name, target_table_id, active, version FROM posting_templates
+        "SELECT name, target_table_id, active, version FROM post_templates
          WHERE schema_id = $1 AND id = $2 AND deleted = FALSE",
     )
     .bind(schema_id)
@@ -130,7 +130,7 @@ pub(super) async fn load(
     .await?;
 
     let inputs = sqlx::query(
-        "SELECT key, label, kind, required, target_column_id FROM posting_template_inputs
+        "SELECT key, label, kind, required, target_column_id FROM post_inputs
          WHERE schema_id = $1 AND template_id = $2 AND deleted = FALSE ORDER BY ordinal, id",
     )
     .bind(schema_id)
@@ -162,7 +162,7 @@ pub(super) async fn load(
     .collect::<Result<Vec<_>, Status>>()?;
 
     let lines = sqlx::query(
-        "SELECT id, account, account_input, side, amount, when_input FROM posting_template_lines
+        "SELECT id, account, account_input, side, amount, when_input FROM post_lines
          WHERE schema_id = $1 AND template_id = $2 AND deleted = FALSE ORDER BY ordinal, id",
     )
     .bind(schema_id)
@@ -175,7 +175,7 @@ pub(super) async fn load(
     .collect::<Result<Vec<_>, Status>>()?;
 
     let values = sqlx::query(
-        "SELECT line_id, column_id, value FROM posting_template_values
+        "SELECT line_id, column_id, value FROM post_values
          WHERE schema_id = $1 AND template_id = $2 AND deleted = FALSE ORDER BY id",
     )
     .bind(schema_id)

@@ -1300,7 +1300,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
         &pool,
         PostTableDataRequest {
             profile_name: profile.clone(),
-            table_name: "accounting_cash_rounding_accounts".into(),
+            table_name: "rounding_accounts".into(),
             data: HashMap::from([
                 ("gain_account".into(), crate::common::link_cell(gain)),
                 ("loss_account".into(), crate::common::link_cell(loss)),
@@ -1312,7 +1312,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
     .unwrap();
     let settings = PostTableDataRequest {
         profile_name: profile.clone(),
-        table_name: "accounting_cash_rounding_rules".into(),
+        table_name: "rounding_rules".into(),
         data: HashMap::from([
             ("table_id".into(), server::catalog::shared::cell::Cell::Integer(table).to_proto()),
             (
@@ -1581,7 +1581,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
         &pool,
         GetTableDataRequest {
             profile_name: profile.clone(),
-            table_name: "accounting_cash_rounding_rules".into(),
+            table_name: "rounding_rules".into(),
             id: configured.inserted_id,
         },
     )
@@ -1591,7 +1591,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
         &pool,
         PutTableDataRequest {
             profile_name: profile.clone(),
-            table_name: "accounting_cash_rounding_rules".into(),
+            table_name: "rounding_rules".into(),
             id: configured.inserted_id,
             expected_revision: settings.data["row_revision"].parse::<i64>().unwrap(),
             data: HashMap::from([("enabled".into(), bool_value(false))]),
@@ -1613,7 +1613,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
         &pool,
         GetTableDataRequest {
             profile_name: profile.clone(),
-            table_name: "accounting_cash_rounding_rules".into(),
+            table_name: "rounding_rules".into(),
             id: configured.inserted_id,
         },
     )
@@ -1623,7 +1623,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
         &pool,
         PutTableDataRequest {
             profile_name: profile.clone(),
-            table_name: "accounting_cash_rounding_rules".into(),
+            table_name: "rounding_rules".into(),
             id: configured.inserted_id,
             expected_revision: settings.data["row_revision"].parse::<i64>().unwrap(),
             data: HashMap::from([

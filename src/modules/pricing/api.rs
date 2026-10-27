@@ -58,7 +58,7 @@ async fn binding_ids(
     schema_id: i64,
     table_id: i64,
 ) -> Result<Vec<i64>, Status> {
-    sqlx::query_scalar("SELECT id FROM pricing_bindings WHERE schema_id = $1 AND sale_table_id = $2 AND enabled = TRUE AND deleted = FALSE ORDER BY id")
+    sqlx::query_scalar("SELECT id FROM price_links WHERE schema_id = $1 AND sale_table_id = $2 AND enabled = TRUE AND deleted = FALSE ORDER BY id")
         .bind(schema_id).bind(table_id).fetch_all(connection).await.map_err(crate::error::internal)
 }
 
@@ -147,7 +147,7 @@ pub(super) async fn setup(
         .iter()
         .any(|table| table.table_name == tables::SOURCES)
     {
-        let sources = sqlx::query("SELECT id, name FROM pricing_sources WHERE schema_id = $1 AND deleted = FALSE ORDER BY id")
+        let sources = sqlx::query("SELECT id, name FROM sources WHERE schema_id = $1 AND deleted = FALSE ORDER BY id")
             .bind(schema_id).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
         for row in sources {
             let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
@@ -512,8 +512,8 @@ pub(super) async fn history(
         "SELECT decision.id, decision.binding_id, binding.price_column_id, decision.sale_revision,
                 decision.origin, decision.accepted_amount, decision.currency, decision.reason,
                 decision.evidence, decision.created_at, decision.selected_by::TEXT
-         FROM pricing_decisions decision
-         JOIN pricing_bindings binding ON binding.id = decision.binding_id AND binding.schema_id = decision.schema_id
+         FROM price_choices decision
+         JOIN price_links binding ON binding.id = decision.binding_id AND binding.schema_id = decision.schema_id
          WHERE decision.schema_id = $1 AND decision.sale_table_id = $2 AND decision.sale_row_id = $3
            AND ($4::BIGINT IS NULL OR decision.id < $4) AND ($5::BIGINT = 0 OR decision.sale_revision <= $5)
          ORDER BY decision.id DESC LIMIT $6",

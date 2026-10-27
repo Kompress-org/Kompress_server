@@ -175,7 +175,7 @@ pub(crate) async fn guard_config_creation(
     if configured {
         super::lifecycle::ensure_profile_unapproved(tx, schema_id, "reconfigured").await?;
         let closed = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE schema_id = $1 AND status = 'closed')",
+            "SELECT EXISTS (SELECT 1 FROM periods WHERE schema_id = $1 AND status = 'closed')",
         )
         .bind(schema_id)
         .fetch_one(&mut **tx)
@@ -254,7 +254,7 @@ async fn guard_rules_mutation(
 ) -> Result<(), Status> {
     super::lifecycle::lock_schema_periods_exclusive(tx, schema_id).await?;
     super::lifecycle::ensure_profile_unapproved(tx, schema_id, "reconfigured").await?;
-    let closed = sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE schema_id = $1 AND status = 'closed')")
+    let closed = sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM periods WHERE schema_id = $1 AND status = 'closed')")
         .bind(schema_id).fetch_one(&mut **tx).await.map_err(db)?;
     if closed {
         return Err(crate::i18n::status(
@@ -336,7 +336,7 @@ pub(crate) async fn guard_config_edit(
     super::lifecycle::lock_schema_periods_exclusive(tx, schema_id).await?;
     super::lifecycle::ensure_profile_unapproved(tx, schema_id, "reconfigured").await?;
     let closed = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE schema_id = $1 AND status = 'closed')",
+        "SELECT EXISTS (SELECT 1 FROM periods WHERE schema_id = $1 AND status = 'closed')",
     )
     .bind(schema_id)
     .fetch_one(&mut **tx)
@@ -391,7 +391,7 @@ async fn ensure_adjustment_empty(
     .await
     .map_err(db)?;
     let mut balance = crate::column_types::stored_money::read_money(&row, "total", &currency)?;
-    let first = sqlx::query("SELECT id, period_start, period_end, previous_period_id FROM accounting_periods WHERE schema_id = $1 AND financial_year_id IS NULL ORDER BY period_start LIMIT 1")
+    let first = sqlx::query("SELECT id, period_start, period_end, previous_period_id FROM periods WHERE schema_id = $1 AND financial_year_id IS NULL ORDER BY period_start LIMIT 1")
         .bind(schema_id)
         .fetch_optional(&mut **tx)
         .await
@@ -462,7 +462,7 @@ pub(crate) async fn guard_config_removal(
         .map_err(db)?;
     super::lifecycle::lock_schema_periods_exclusive(tx, profile.0).await?;
     super::lifecycle::ensure_profile_unapproved(tx, profile.0, "reconfigured").await?;
-    let closed = sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE schema_id = $1 AND status = 'closed')")
+    let closed = sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM periods WHERE schema_id = $1 AND status = 'closed')")
         .bind(profile.0).fetch_one(&mut **tx).await.map_err(db)?;
     let relations =
         crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(
@@ -827,7 +827,7 @@ pub(crate) async fn calculate(
     actor: Option<Uuid>,
 ) -> Result<Vec<Valuation>, Status> {
     let (period_type, financial_year_id) = sqlx::query_as::<_, (String, Option<i64>)>(
-        "SELECT period_type, financial_year_id FROM accounting_periods WHERE id = $1",
+        "SELECT period_type, financial_year_id FROM periods WHERE id = $1",
     )
     .bind(period_id)
     .fetch_one(&mut **tx)
@@ -992,7 +992,7 @@ pub(crate) async fn preview(pool: &sqlx::PgPool, period_id: i64) -> Result<Strin
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-    let row = sqlx::query("SELECT schema_id, period_start, period_end, previous_period_id, status FROM accounting_periods WHERE id = $1")
+    let row = sqlx::query("SELECT schema_id, period_start, period_end, previous_period_id, status FROM periods WHERE id = $1")
         .bind(period_id)
         .fetch_optional(&mut *tx)
         .await
@@ -1000,7 +1000,7 @@ pub(crate) async fn preview(pool: &sqlx::PgPool, period_id: i64) -> Result<Strin
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b7cd3a1f6a68"))?;
     let status: PeriodStatus = row.try_get("status").map_err(db)?;
     if status == PeriodStatus::Closed {
-        let evidence = sqlx::query_scalar::<_, serde_json::Value>("SELECT evidence FROM accounting_revaluation_runs WHERE period_id = $1 AND reversed_at IS NULL")
+        let evidence = sqlx::query_scalar::<_, serde_json::Value>("SELECT evidence FROM fx_runs WHERE period_id = $1 AND reversed_at IS NULL")
             .bind(period_id)
             .fetch_optional(&mut *tx)
             .await
@@ -1052,7 +1052,7 @@ pub(crate) async fn post_close(
         return Ok(());
     }
     let run_id = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO accounting_revaluation_runs (period_id, schema_id, evidence, created_by) VALUES ($1, $2, $3, $4) RETURNING id",
+        "INSERT INTO fx_runs (period_id, schema_id, evidence, created_by) VALUES ($1, $2, $3, $4) RETURNING id",
     )
     .bind(period_id)
     .bind(relations.schema_id())
@@ -1068,7 +1068,7 @@ pub(crate) async fn post_close(
         tx, relations, run_id, end, currency, actor, valuations, false,
     )
     .await?;
-    sqlx::query("UPDATE accounting_revaluation_runs SET journal_id = $2 WHERE id = $1")
+    sqlx::query("UPDATE fx_runs SET journal_id = $2 WHERE id = $1")
         .bind(run_id)
         .bind(journal)
         .execute(&mut **tx)
@@ -1084,7 +1084,7 @@ pub(crate) async fn reverse_on_reopen(
     actor: Uuid,
 ) -> Result<(), Status> {
     let row = sqlx::query(
-        "SELECT id, evidence, created_by FROM accounting_revaluation_runs WHERE period_id = $1 AND reversed_at IS NULL FOR UPDATE",
+        "SELECT id, evidence, created_by FROM fx_runs WHERE period_id = $1 AND reversed_at IS NULL FOR UPDATE",
     )
     .bind(period_id)
     .fetch_optional(&mut **tx)
@@ -1116,7 +1116,7 @@ pub(crate) async fn reverse_on_reopen(
     } else {
         None
     };
-    sqlx::query("UPDATE accounting_revaluation_runs SET reversed_at = CURRENT_TIMESTAMP, reversal_journal_id = $2, reversed_by = $3 WHERE id = $1")
+    sqlx::query("UPDATE fx_runs SET reversed_at = CURRENT_TIMESTAMP, reversal_journal_id = $2, reversed_by = $3 WHERE id = $1")
         .bind(run_id)
         .bind(journal)
         .bind(actor)
@@ -1254,7 +1254,7 @@ pub(crate) async fn ensure_not_generated(
     journal_id: i64,
 ) -> Result<(), Status> {
     let generated = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM accounting_revaluation_runs WHERE schema_id = $1 AND (journal_id = $2 OR reversal_journal_id = $2))",
+        "SELECT EXISTS (SELECT 1 FROM fx_runs WHERE schema_id = $1 AND (journal_id = $2 OR reversal_journal_id = $2))",
     )
     .bind(schema_id)
     .bind(journal_id)

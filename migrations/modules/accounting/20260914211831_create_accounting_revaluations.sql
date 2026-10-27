@@ -1,6 +1,6 @@
-CREATE TABLE accounting_revaluation_runs (
+CREATE TABLE fx_runs (
     id BIGSERIAL PRIMARY KEY,
-    period_id BIGINT NOT NULL REFERENCES accounting_periods(id) ON DELETE CASCADE,
+    period_id BIGINT NOT NULL REFERENCES periods(id) ON DELETE CASCADE,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     journal_id BIGINT,
     reversal_journal_id BIGINT,
@@ -12,6 +12,6 @@ CREATE TABLE accounting_revaluation_runs (
 );
 
 CREATE UNIQUE INDEX accounting_revaluation_active_period
-    ON accounting_revaluation_runs(period_id) WHERE reversed_at IS NULL;
+    ON fx_runs(period_id) WHERE reversed_at IS NULL;
 CREATE INDEX accounting_revaluation_journals
-    ON accounting_revaluation_runs(schema_id, journal_id);
+    ON fx_runs(schema_id, journal_id);

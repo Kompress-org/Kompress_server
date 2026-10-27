@@ -121,7 +121,7 @@ pub(super) async fn receive(
     connection: &Connection,
 ) -> Result<(i32, bool), Status> {
     let cursor: String =
-        sqlx::query_scalar("SELECT cursor FROM eshop_connections WHERE schema_id = $1")
+        sqlx::query_scalar("SELECT cursor FROM shops WHERE schema_id = $1")
             .bind(connection.schema)
             .fetch_one(db)
             .await
@@ -150,7 +150,7 @@ pub(super) async fn receive(
             .bind(serde_json::to_value(change).map_err(crate::error::internal)?).bind(Uuid::new_v4())
             .execute(&mut *tx).await.map_err(crate::error::internal)?;
     }
-    sqlx::query("UPDATE eshop_connections SET cursor = $2 WHERE schema_id = $1")
+    sqlx::query("UPDATE shops SET cursor = $2 WHERE schema_id = $1")
         .bind(connection.schema)
         .bind(&page.cursor)
         .execute(&mut *tx)
@@ -176,7 +176,7 @@ async fn apply_pending(
     let mut received = 0;
     for _ in 0..3 {
         let rows = sqlx::query("SELECT i.id, i.resource, i.payload FROM eshop_inbox i WHERE i.schema_id = $1 AND i.state = 'pending'
-            AND EXISTS (SELECT 1 FROM eshop_bindings b WHERE b.schema_id = i.schema_id AND b.resource = i.resource AND b.enabled AND NOT b.deleted)
+            AND EXISTS (SELECT 1 FROM shop_links b WHERE b.schema_id = i.schema_id AND b.resource = i.resource AND b.enabled AND NOT b.deleted)
             ORDER BY i.id LIMIT 500")
             .bind(connection.schema).fetch_all(db).await.map_err(crate::error::internal)?;
         let mut events = rows
@@ -253,7 +253,7 @@ pub(super) async fn resolve_fields(
         Status::failed_precondition("Choose for the whole record: the shop removed it")
     })?)?;
     let row_id: i64 = sqlx::query_scalar(
-        "SELECT row_id FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND shop_key = $3",
+        "SELECT row_id FROM shop_syncs WHERE schema_id = $1 AND resource = $2 AND shop_key = $3",
     )
     .bind(connection.schema)
     .bind(&change.resource)
@@ -300,7 +300,7 @@ async fn remove_link(
     let row_id: Option<i64> = record.try_get("row_id").map_err(crate::error::internal)?;
     let unlink = || async {
         sqlx::query(
-            "DELETE FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND shop_key = $3",
+            "DELETE FROM shop_syncs WHERE schema_id = $1 AND resource = $2 AND shop_key = $3",
         )
         .bind(connection.schema)
         .bind(&change.resource)
@@ -323,7 +323,7 @@ async fn remove_link(
         }
         Err(error) => return Err(error),
     };
-    let synced: Option<i64> = sqlx::query_scalar("SELECT erp_revision FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND shop_key = $3")
+    let synced: Option<i64> = sqlx::query_scalar("SELECT erp_revision FROM shop_syncs WHERE schema_id = $1 AND resource = $2 AND shop_key = $3")
         .bind(connection.schema).bind(&change.resource).bind(&change.key).fetch_one(db).await.map_err(crate::error::internal)?;
     if synced != Some(current) {
         return Ok(false);
@@ -359,7 +359,7 @@ pub(super) async fn apply_event(
     let map = mapping(db, connection, &change.resource).await?;
     let table_id = map.binding.table_id;
     authorize(db, role, table_id, action::READ).await?;
-    let record = sqlx::query("SELECT row_id, shop_revision, baseline FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND shop_key = $3")
+    let record = sqlx::query("SELECT row_id, shop_revision, baseline FROM shop_syncs WHERE schema_id = $1 AND resource = $2 AND shop_key = $3")
         .bind(connection.schema).bind(&change.resource).bind(&change.key).fetch_optional(db).await.map_err(crate::error::internal)?;
     let version = change.version.as_deref().map(model::number).transpose()?;
     // A version komp_ac already has (including the echo of its own write) is not news.
@@ -565,7 +565,7 @@ pub(super) async fn apply_event(
         (id, revision, false)
     };
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    sqlx::query("INSERT INTO eshop_records (schema_id, resource, shop_key, table_id, row_id, shop_revision, baseline, erp_revision)
+    sqlx::query("INSERT INTO shop_syncs (schema_id, resource, shop_key, table_id, row_id, shop_revision, baseline, erp_revision)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (schema_id, resource, shop_key) DO UPDATE
         SET row_id = EXCLUDED.row_id, shop_revision = EXCLUDED.shop_revision, baseline = EXCLUDED.baseline, erp_revision = EXCLUDED.erp_revision")
         .bind(connection.schema).bind(&change.resource).bind(&change.key).bind(table_id).bind(row_id)
@@ -667,7 +667,7 @@ async fn linked(
     resource: &str,
     row_id: i64,
 ) -> Result<Option<(String, i64, Fields)>, Status> {
-    let Some(row) = sqlx::query("SELECT shop_key, shop_revision, baseline FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND row_id = $3")
+    let Some(row) = sqlx::query("SELECT shop_key, shop_revision, baseline FROM shop_syncs WHERE schema_id = $1 AND resource = $2 AND row_id = $3")
         .bind(schema).bind(resource).bind(row_id).fetch_optional(db).await.map_err(crate::error::internal)? else { return Ok(None) };
     Ok(Some((
         row.try_get("shop_key").map_err(crate::error::internal)?,
@@ -685,7 +685,7 @@ async fn store_record(
     record: &Record,
     erp_revision: Option<i64>,
 ) -> Result<(), Status> {
-    sqlx::query("INSERT INTO eshop_records (schema_id, resource, shop_key, table_id, row_id, shop_revision, baseline, erp_revision)
+    sqlx::query("INSERT INTO shop_syncs (schema_id, resource, shop_key, table_id, row_id, shop_revision, baseline, erp_revision)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (schema_id, table_id, row_id) DO UPDATE
         SET shop_key = EXCLUDED.shop_key, shop_revision = EXCLUDED.shop_revision, baseline = EXCLUDED.baseline, erp_revision = EXCLUDED.erp_revision")
         .bind(connection.schema).bind(&map.resource.name).bind(&record.key).bind(map.binding.table_id).bind(row_id)
@@ -776,7 +776,7 @@ async fn send_row(
             Reply::Done(record) => {
                 changed = true;
                 if method == Method::DELETE {
-                    sqlx::query("DELETE FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND shop_key = $3")
+                    sqlx::query("DELETE FROM shop_syncs WHERE schema_id = $1 AND resource = $2 AND shop_key = $3")
                         .bind(connection.schema).bind(resource).bind(&record.key).execute(db).await.map_err(crate::error::internal)?;
                 } else {
                     store_record(db, connection, &map, row_id, &record, Some(erp_revision)).await?;
@@ -858,7 +858,7 @@ async fn prepare(
                     .filter(|(name, value)| writable(name) && baseline.get(name) != Some(value))
                     .collect();
                 if data.is_empty() {
-                    sqlx::query("UPDATE eshop_records SET erp_revision = $4 WHERE schema_id = $1 AND resource = $2 AND row_id = $3")
+                    sqlx::query("UPDATE shop_syncs SET erp_revision = $4 WHERE schema_id = $1 AND resource = $2 AND row_id = $3")
                         .bind(connection.schema).bind(&map.resource.name).bind(row_id).bind(revision).execute(db).await.map_err(crate::error::internal)?;
                     return done().await;
                 }

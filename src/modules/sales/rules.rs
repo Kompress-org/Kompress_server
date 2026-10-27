@@ -32,7 +32,7 @@ pub(super) async fn guard(
     let schema = context.table.schema_id;
     let table = context.table.table_definition_id;
     let binding: Option<(String, String, i64, i64)> = sqlx::query_as(
-        "SELECT c.physical_name, b.kind, b.customer_column_id, b.total_column_id FROM sales_bindings b
+        "SELECT c.physical_name, b.kind, b.customer_column_id, b.total_column_id FROM sales_rules b
          JOIN table_definition_columns c ON c.id = b.state_column_id WHERE b.schema_id = $1 AND b.table_id = $2 AND NOT b.deleted",
     )
     .bind(schema)
@@ -101,9 +101,9 @@ pub(super) async fn guard(
 
     let link: Option<(String, i64, String)> = sqlx::query_as(
         "SELECT link.physical_name, b.table_id, state.physical_name
-         FROM sales_line_bindings l
+         FROM sales_line_rules l
          JOIN table_definition_columns link ON link.id = l.link_column_id
-         JOIN sales_bindings b ON b.id = l.binding_id AND NOT b.deleted
+         JOIN sales_rules b ON b.id = l.binding_id AND NOT b.deleted
          JOIN table_definition_columns state ON state.id = b.state_column_id
          WHERE l.schema_id = $1 AND NOT l.deleted AND link.table_definition_id = $2",
     )

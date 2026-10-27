@@ -125,9 +125,9 @@ impl Capability for PricingCapability {
         };
         if phase == DefinitionPhase::BeforeDelete {
             let used: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM pricing_sources WHERE entry_table_id = $1 OR assignment_table_id = $1)
-                     OR EXISTS (SELECT 1 FROM pricing_bindings WHERE sale_table_id = $1)
-                     OR EXISTS (SELECT 1 FROM pricing_decisions WHERE sale_table_id = $1)",
+                "SELECT EXISTS (SELECT 1 FROM sources WHERE entry_table_id = $1 OR assignment_table_id = $1)
+                     OR EXISTS (SELECT 1 FROM price_links WHERE sale_table_id = $1)
+                     OR EXISTS (SELECT 1 FROM price_choices WHERE sale_table_id = $1)",
             ).bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if used || !referenced_columns(&mut **tx, table_id).await?.is_empty() {
                 return Err(crate::i18n::status(
@@ -138,7 +138,7 @@ impl Capability for PricingCapability {
         }
         if phase == DefinitionPhase::AfterChange {
             let sources: Vec<i64> = sqlx::query_scalar(
-                "SELECT id FROM pricing_sources WHERE schema_id = $1 AND deleted = FALSE",
+                "SELECT id FROM sources WHERE schema_id = $1 AND deleted = FALSE",
             )
             .bind(table.schema_id)
             .fetch_all(&mut **tx)
@@ -151,7 +151,7 @@ impl Capability for PricingCapability {
                     .await?;
             }
             let bindings: Vec<i64> = sqlx::query_scalar(
-                "SELECT id FROM pricing_bindings WHERE schema_id = $1 AND deleted = FALSE",
+                "SELECT id FROM price_links WHERE schema_id = $1 AND deleted = FALSE",
             )
             .bind(table.schema_id)
             .fetch_all(&mut **tx)
@@ -170,8 +170,8 @@ impl Capability for PricingCapability {
         context: ModuleContext<'_>,
     ) -> Result<(), Status> {
         let used: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM pricing_bindings WHERE schema_id = $1 AND enabled = TRUE AND deleted = FALSE)
-                 OR EXISTS (SELECT 1 FROM pricing_list_revisions WHERE schema_id = $1 AND withdrawn_at IS NULL)",
+            "SELECT EXISTS (SELECT 1 FROM price_links WHERE schema_id = $1 AND enabled = TRUE AND deleted = FALSE)
+                 OR EXISTS (SELECT 1 FROM list_versions WHERE schema_id = $1 AND withdrawn_at IS NULL)",
         ).bind(context.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if used {
             return Err(crate::i18n::status(
@@ -188,7 +188,7 @@ impl Capability for PricingCapability {
         schema_id: i64,
     ) -> Result<(), Status> {
         let history: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM pricing_decisions WHERE schema_id = $1)",
+            "SELECT EXISTS (SELECT 1 FROM price_choices WHERE schema_id = $1)",
         )
         .bind(schema_id)
         .fetch_one(&mut **tx)
@@ -227,14 +227,14 @@ async fn referenced_columns(
         "SELECT column_meta.id FROM table_definition_columns column_meta
          WHERE column_meta.table_definition_id = $1
            AND (EXISTS (
-               SELECT 1 FROM pricing_sources source WHERE column_meta.id = ANY(ARRAY[
+               SELECT 1 FROM sources source WHERE column_meta.id = ANY(ARRAY[
                    source.list_column_id, source.item_column_id, source.customer_column_id,
                    source.quantity_column_id, source.price_column_id, source.valid_from_column_id,
                    source.valid_until_column_id, source.assignment_customer_column_id,
                    source.assignment_list_column_id, source.assignment_from_column_id,
                    source.assignment_until_column_id])
            ) OR EXISTS (
-               SELECT 1 FROM pricing_bindings binding WHERE column_meta.id = ANY(ARRAY[
+               SELECT 1 FROM price_links binding WHERE column_meta.id = ANY(ARRAY[
                    binding.item_column_id, binding.customer_link_column_id, binding.customer_column_id,
                    binding.quantity_column_id, binding.date_link_column_id, binding.date_column_id,
                    binding.price_column_id])

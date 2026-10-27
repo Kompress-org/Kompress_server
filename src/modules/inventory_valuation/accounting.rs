@@ -78,7 +78,7 @@ pub(crate) async fn capture_document_posting(
     if !enabled {
         return Ok(None);
     }
-    let bound: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_bindings WHERE schema_id = $1 AND deleted = FALSE AND (source_table_id = $2 OR header_table_id = $2))")
+    let bound: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM stock_inputs WHERE schema_id = $1 AND deleted = FALSE AND (source_table_id = $2 OR header_table_id = $2))")
         .bind(schema).bind(table).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if !bound || !Settings::load(&mut **tx, schema).await?.accounting_enabled {
         return Ok(None);

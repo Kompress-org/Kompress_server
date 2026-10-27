@@ -255,7 +255,7 @@ pub(super) async fn save_comparatives(
     use jiff_sqlx::ToSqlx;
     let period =
         storage::open_period(connection, schema, model::id(&input.period_id, "period")?).await?;
-    let earlier: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_periods WHERE schema_id = $1 AND starts_on < $2)")
+    let earlier: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM se_periods WHERE schema_id = $1 AND starts_on < $2)")
         .bind(schema).bind(period.starts_on.to_sqlx()).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if earlier {
         return Err(Status::failed_precondition(
@@ -302,7 +302,7 @@ pub(super) async fn preview(
     let period = storage::period(connection, schema, period_id).await?;
     if period.state == api::PeriodState::Closed {
         let snapshot: Option<serde_json::Value> = sqlx::query_scalar(
-            "SELECT statements FROM single_entry_periods WHERE schema_id = $1 AND id = $2",
+            "SELECT statements FROM se_periods WHERE schema_id = $1 AND id = $2",
         )
         .bind(schema)
         .bind(period_id)
@@ -317,13 +317,13 @@ pub(super) async fn preview(
     }
     let workspace = books::workspace(connection, schema, &period_id.to_string()).await?;
     let row = sqlx::query(
-        "SELECT COALESCE(SUM(line.amount_accounting), 0) AS transit FROM single_entry_posting_lines line
-         JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
+        "SELECT COALESCE(SUM(line.amount_accounting), 0) AS transit FROM se_posting_lines line
+         JOIN se_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
          WHERE line.schema_id = $1 AND line.transfer_reference IS NOT NULL AND posting.booked_on <= $2",
     ).bind(schema).bind(period.ends_on.to_sqlx()).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     let accounting = workspace.accounting_currency.as_str();
     let transit = crate::column_types::stored_money::read_money(&row, "transit", accounting)?;
-    let previous: Option<serde_json::Value> = sqlx::query_scalar("SELECT statements FROM single_entry_periods WHERE schema_id = $1 AND ends_on < $2 ORDER BY ends_on DESC LIMIT 1")
+    let previous: Option<serde_json::Value> = sqlx::query_scalar("SELECT statements FROM se_periods WHERE schema_id = $1 AND ends_on < $2 ORDER BY ends_on DESC LIMIT 1")
         .bind(schema).bind(period.starts_on.to_sqlx()).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?.flatten();
     let mut previous: Option<api::Statements> = previous
         .map(serde_json::from_value)

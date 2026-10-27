@@ -14,7 +14,7 @@ pub(crate) async fn resolve_profile_source(
     let row = sqlx::query(
         r#"SELECT profile.id,
                   (SELECT defaults.source_id
-                   FROM currency_rate_sources defaults
+                   FROM rate_sources defaults
                    WHERE defaults.schema_id = profile.id AND defaults.foreign_currency = $2
                      AND defaults.is_default AND defaults.deleted = FALSE) AS default_source_id
            FROM schemas profile WHERE profile.name = $1"#,
@@ -41,7 +41,7 @@ pub(crate) async fn resolve_profile_source(
             ))
         })?;
     let enabled = sqlx::query_scalar::<_, bool>(
-        r#"SELECT EXISTS (SELECT 1 FROM currency_rate_sources
+        r#"SELECT EXISTS (SELECT 1 FROM rate_sources
            WHERE schema_id = $1 AND foreign_currency = $2 AND source_id = $3 AND deleted = FALSE)"#,
     )
     .bind(schema_id)
@@ -149,11 +149,11 @@ async fn profile_currencies(
     let rows = sqlx::query(
         r#"SELECT binding.foreign_currency, binding.source_id, coverage.status, coverage.verified_from_date,
                   coverage.verified_through_date,
-                  (SELECT defaults.source_id FROM currency_rate_sources defaults
+                  (SELECT defaults.source_id FROM rate_sources defaults
                    WHERE defaults.schema_id = profile.id AND defaults.foreign_currency = binding.foreign_currency
                      AND defaults.is_default AND defaults.deleted = FALSE) AS default_source_id
            FROM schemas profile
-           JOIN currency_rate_sources binding ON binding.schema_id = profile.id AND binding.deleted = FALSE
+           JOIN rate_sources binding ON binding.schema_id = profile.id AND binding.deleted = FALSE
            LEFT JOIN exchange_rate_coverage coverage
              ON coverage.source_id = binding.source_id
             AND coverage.accounting_currency = profile.accounting_currency
@@ -231,7 +231,7 @@ pub async fn get_profile_settings(
         )
     })?;
     let enabled_source_ids = sqlx::query_scalar::<_, String>(
-        r#"SELECT DISTINCT binding.source_id FROM currency_rate_sources binding
+        r#"SELECT DISTINCT binding.source_id FROM rate_sources binding
            JOIN schemas profile ON profile.id = binding.schema_id
            WHERE profile.name = $1 AND binding.deleted = FALSE ORDER BY binding.source_id"#,
     )

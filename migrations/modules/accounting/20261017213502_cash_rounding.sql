@@ -1,4 +1,4 @@
-CREATE TABLE accounting_cash_rounding_accounts (
+CREATE TABLE rounding_accounts (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     gain_account BIGINT NOT NULL,
@@ -9,9 +9,9 @@ CREATE TABLE accounting_cash_rounding_accounts (
 );
 
 CREATE UNIQUE INDEX accounting_cash_rounding_accounts_profile
-    ON accounting_cash_rounding_accounts (schema_id) WHERE NOT deleted;
+    ON rounding_accounts (schema_id) WHERE NOT deleted;
 
-CREATE TABLE accounting_cash_rounding_rules (
+CREATE TABLE rounding_rules (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     table_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
@@ -25,4 +25,4 @@ CREATE TABLE accounting_cash_rounding_rules (
 );
 
 CREATE UNIQUE INDEX accounting_cash_rounding_rules_table
-    ON accounting_cash_rounding_rules (schema_id, table_id) WHERE NOT deleted;
+    ON rounding_rules (schema_id, table_id) WHERE NOT deleted;

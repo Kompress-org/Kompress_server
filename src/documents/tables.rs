@@ -2,7 +2,7 @@ use crate::catalog::module_tables::exposure::ExposedTable;
 
 pub(crate) fn declarations() -> Vec<ExposedTable> {
     vec![
-        ExposedTable::shared("enabled_document_templates")
+        ExposedTable::shared("active_templates")
             .columns([
                 "template_id",
                 "applied_template_version_id",
@@ -11,8 +11,8 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
                 "root_table_definition_id",
             ])
             .display_by("template_name"),
-        ExposedTable::shared("document_runs").columns(["created_by", "updated_at", "finalized_at"]),
-        ExposedTable::shared("document_snapshots").columns([
+        ExposedTable::shared("doc_runs").columns(["created_by", "updated_at", "finalized_at"]),
+        ExposedTable::shared("doc_snapshots").columns([
             "document_run_id",
             "template_version_id",
             "data_sha256",
@@ -20,7 +20,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
             "version_number",
             "created_by",
         ]),
-        ExposedTable::shared("document_template_bindings").columns([
+        ExposedTable::shared("doc_bindings").columns([
             "template_version_id",
             "field_path",
             "ordinal",
@@ -35,10 +35,10 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
 
 pub(crate) fn global_declarations() -> Vec<ExposedTable> {
     vec![
-        ExposedTable::global("document_templates")
+        ExposedTable::global("doc_templates")
             .columns(["template_name", "format", "input_table_name", "created_by"])
             .display_by("template_name"),
-        ExposedTable::global("document_template_versions")
+        ExposedTable::global("doc_versions")
             .columns([
                 "template_id",
                 "version_number",
@@ -54,7 +54,7 @@ pub(crate) async fn reindex_configuration(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     profile: &str,
 ) -> Result<(), tonic::Status> {
-    for name in ["enabled_document_templates", "document_template_bindings"] {
+    for name in ["active_templates", "doc_bindings"] {
         crate::search::enqueue_table_search_reindex(tx, profile, name)
             .await
             .map_err(crate::error::internal)?;

@@ -138,7 +138,7 @@ impl Mapping {
                     Conversion::RecordLink => {
                         let reference = field.reference.as_ref()
                             .ok_or_else(|| crate::error::internal("Shop link field has no reference"))?;
-                        sqlx::query_scalar::<_, String>("SELECT shop_key FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND row_id = $3")
+                        sqlx::query_scalar::<_, String>("SELECT shop_key FROM shop_syncs WHERE schema_id = $1 AND resource = $2 AND row_id = $3")
                         .bind(self.schema).bind(reference).bind(model::number(raw)?).fetch_optional(db).await.map_err(crate::error::internal)?
                         .ok_or_else(|| Status::failed_precondition(format!("Publish the linked {} record first", reference)))?
                     },
@@ -210,7 +210,7 @@ impl Mapping {
                         let reference = field.reference.as_ref()
                             .ok_or_else(|| crate::error::internal("Shop link field has no reference"))?;
                         Cell::Link {
-                            id: sqlx::query_scalar::<_, i64>("SELECT row_id FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND shop_key = $3 AND row_id IS NOT NULL")
+                            id: sqlx::query_scalar::<_, i64>("SELECT row_id FROM shop_syncs WHERE schema_id = $1 AND resource = $2 AND shop_key = $3 AND row_id IS NOT NULL")
                                 .bind(self.schema).bind(reference).bind(value).fetch_optional(db).await.map_err(crate::error::internal)?
                                 .ok_or_else(|| Status::failed_precondition(format!("Receive linked {} record {} first", reference, value)))?,
                             version: None,

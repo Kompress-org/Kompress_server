@@ -470,7 +470,7 @@ async fn erp_saves_survive_invalid_inventory_and_refresh_retains_warnings(pool: 
 #[sqlx::test(migrations = false)]
 async fn erp_saves_do_not_read_inventory_storage(pool: PgPool) {
     let (actor, _) = super::api_tests::setup(&pool).await;
-    sqlx::query("ALTER TABLE inventory_bindings RENAME TO unavailable_inventory_bindings")
+    sqlx::query("ALTER TABLE stock_inputs RENAME TO unavailable_inventory_bindings")
         .execute(&pool)
         .await
         .unwrap();
@@ -724,14 +724,14 @@ async fn setup_binding_with_ledgers(
         actor,
         data::PostTableDataRequest {
             profile_name: "inventory_first".into(),
-            table_name: "inventory_bindings".into(),
+            table_name: "stock_inputs".into(),
             data: fields,
         },
     )
     .await
     .unwrap();
     let revision: i64 =
-        sqlx::query_scalar("SELECT row_revision FROM inventory_bindings WHERE id = $1")
+        sqlx::query_scalar("SELECT row_revision FROM stock_inputs WHERE id = $1")
             .bind(saved.inserted_id)
             .fetch_one(pool)
             .await
@@ -821,7 +821,7 @@ async fn update(
 }
 
 async fn count_events(pool: &PgPool) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM inventory_events")
+    sqlx::query_scalar("SELECT count(*) FROM stock_moves")
         .fetch_one(pool)
         .await
         .unwrap()
@@ -1031,12 +1031,12 @@ async fn changed_mapping_warning_keeps_reason_and_checks_configuration_access(po
     let (actor, _) = super::api_tests::setup(&pool).await;
     let binding = setup_binding(&pool, actor.actor_id, "receipts", "receipt").await;
     let fingerprint: String =
-        sqlx::query_scalar("SELECT preflight_fingerprint FROM inventory_bindings WHERE id = $1")
+        sqlx::query_scalar("SELECT preflight_fingerprint FROM stock_inputs WHERE id = $1")
             .bind(binding)
             .fetch_one(&pool)
             .await
             .unwrap();
-    sqlx::query("UPDATE inventory_bindings SET preflight_fingerprint = NULL WHERE id = $1")
+    sqlx::query("UPDATE stock_inputs SET preflight_fingerprint = NULL WHERE id = $1")
         .bind(binding)
         .execute(&pool)
         .await
@@ -1052,10 +1052,10 @@ async fn changed_mapping_warning_keeps_reason_and_checks_configuration_access(po
         wire::WarningTargetRole::Configuration as i32
     );
     let record = warning.records[0].record.as_ref().unwrap();
-    assert_eq!(record.table.as_ref().unwrap().name, "inventory_bindings");
+    assert_eq!(record.table.as_ref().unwrap().name, "stock_inputs");
     assert_eq!(record.row_id, binding.to_string());
     let saved: WarningReason =
-        sqlx::query_scalar("SELECT refresh_reason FROM inventory_settings WHERE deleted = FALSE")
+        sqlx::query_scalar("SELECT refresh_reason FROM stock_settings WHERE deleted = FALSE")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1067,8 +1067,8 @@ async fn changed_mapping_warning_keeps_reason_and_checks_configuration_access(po
         .await
         .unwrap();
     for table in [
-        "inventory_calculations",
-        "inventory_settings",
+        "stock_calcs",
+        "stock_settings",
         "receipts",
         "receipts_headers",
     ] {
@@ -1093,7 +1093,7 @@ async fn changed_mapping_warning_keeps_reason_and_checks_configuration_access(po
     sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ($1, 'data:inventory_first/*', 'read')")
         .bind(actor.role).execute(&pool).await.unwrap();
     crate::auth::rbac::reload(&pool).await.unwrap();
-    sqlx::query("UPDATE inventory_bindings SET preflight_fingerprint = $1 WHERE id = $2")
+    sqlx::query("UPDATE stock_inputs SET preflight_fingerprint = $1 WHERE id = $2")
         .bind(fingerprint)
         .bind(binding)
         .execute(&pool)
@@ -1120,7 +1120,7 @@ async fn invalid_start_date_warning_identifies_settings_without_raw_diagnostics(
     use super::documents::WarningReason;
     let (actor, _) = super::api_tests::setup(&pool).await;
     let settings: i64 = sqlx::query_scalar(
-        "UPDATE inventory_settings SET cutover_date = NULL WHERE deleted = FALSE RETURNING id",
+        "UPDATE stock_settings SET cutover_date = NULL WHERE deleted = FALSE RETURNING id",
     )
     .fetch_one(&pool)
     .await
@@ -1138,7 +1138,7 @@ async fn invalid_start_date_warning_identifies_settings_without_raw_diagnostics(
         wire::WarningTargetRole::Configuration as i32
     );
     let record = warning.records[0].record.as_ref().unwrap();
-    assert_eq!(record.table.as_ref().unwrap().name, "inventory_settings");
+    assert_eq!(record.table.as_ref().unwrap().name, "stock_settings");
     assert_eq!(record.row_id, settings.to_string());
 }
 
@@ -1182,8 +1182,8 @@ async fn readable_document_warning_never_exposes_revoked_item_details(pool: PgPo
         .await
         .unwrap();
     for table in [
-        "inventory_calculations",
-        "inventory_settings",
+        "stock_calcs",
+        "stock_settings",
         "deliveries",
         "deliveries_headers",
     ] {
@@ -1239,7 +1239,7 @@ async fn binding_writes_require_read_access_to_mapped_tables(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    for table in ["inventory_bindings", "receipts", "receipts_headers"] {
+    for table in ["stock_inputs", "receipts", "receipts_headers"] {
         sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ($1, $2, 'read')")
             .bind(actor.role)
             .bind(format!("data:inventory_first/{table}"))
@@ -1267,7 +1267,7 @@ async fn rename_binding(
     id: i64,
 ) -> Result<data::PutTableDataResponse, Status> {
     let revision: i64 =
-        sqlx::query_scalar("SELECT row_revision FROM inventory_bindings WHERE id = $1")
+        sqlx::query_scalar("SELECT row_revision FROM stock_inputs WHERE id = $1")
             .bind(id)
             .fetch_one(pool)
             .await
@@ -1277,7 +1277,7 @@ async fn rename_binding(
         pool,
         data::PutTableDataRequest {
             profile_name: "inventory_first".into(),
-            table_name: "inventory_bindings".into(),
+            table_name: "stock_inputs".into(),
             id,
             data: HashMap::from([("name".into(), text("Renamed receipts"))]),
             expected_revision: revision,

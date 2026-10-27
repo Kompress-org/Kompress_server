@@ -1,8 +1,8 @@
 use common::field_type::SalesField;
 use crate::catalog::module_tables::exposure::ExposedTable;
 
-pub(super) const BINDINGS: &str = "sales_bindings";
-pub(super) const LINES: &str = "sales_line_bindings";
+pub(super) const BINDINGS: &str = "sales_rules";
+pub(super) const LINES: &str = "sales_line_rules";
 pub(super) const ALL: &[&str] = &[BINDINGS, LINES];
 
 pub(super) fn declarations() -> Vec<ExposedTable> {

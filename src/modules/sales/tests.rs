@@ -63,7 +63,7 @@ fn line_ids_preserve_integer_precision_and_reject_empty_links() {
 fn sales_setup_is_exposed_as_catalog_tables_with_typed_fields() {
     let tables = SalesCapability.tables();
     let names: Vec<_> = tables.iter().map(|table| table.name()).collect();
-    assert_eq!(names, ["sales_bindings", "sales_line_bindings"]);
+    assert_eq!(names, ["sales_rules", "sales_line_rules"]);
     assert_eq!(SalesCapability.column_types().len(), 3);
     assert_eq!(
         SalesCapability
@@ -214,7 +214,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     assert!(
         crate::tables_data::post_table_data(
             &pool,
-            post("sales_bindings", binding_row(*text_total)),
+            post("sales_rules", binding_row(*text_total)),
             &sender
         )
         .await
@@ -224,7 +224,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     );
     let binding = crate::tables_data::post_table_data(
         &pool,
-        post("sales_bindings", binding_row(*total_column)),
+        post("sales_rules", binding_row(*total_column)),
         &sender,
     )
     .await
@@ -232,7 +232,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     assert_eq!(
         crate::tables_data::post_table_data(
             &pool,
-            post("sales_bindings", binding_row(*total_column)),
+            post("sales_rules", binding_row(*total_column)),
             &sender
         )
         .await
@@ -243,7 +243,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     let line_binding = crate::tables_data::post_table_data(
         &pool,
         post(
-            "sales_line_bindings",
+            "sales_line_rules",
             HashMap::from([
                 (
                     "Sales workflow".to_string(),
@@ -482,7 +482,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     .unwrap();
     let edit_binding = |data: HashMap<String, Value>, revision| PutTableDataRequest {
         profile_name: "sales_rules".into(),
-        table_name: "sales_bindings".into(),
+        table_name: "sales_rules".into(),
         id: binding.inserted_id,
         expected_revision: revision,
         data,
@@ -545,11 +545,11 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     .unwrap();
     let blueprint: serde_json::Value = serde_json::from_str(&exported.blueprint_json).unwrap();
     assert_eq!(
-        blueprint["profile"]["sales_bindings"][0]["customer_column"],
+        blueprint["profile"]["sales_rules"][0]["customer_column"],
         "Buyer"
     );
     assert_eq!(
-        blueprint["profile"]["sales_bindings"][0]["total_column"],
+        blueprint["profile"]["sales_rules"][0]["total_column"],
         "Amount"
     );
     let plan = crate::table_definition::plan_profile_blueprint_import(
@@ -644,7 +644,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     crate::tables_data::delete_table_data(
         &pool,
         delete(
-            "sales_line_bindings",
+            "sales_line_rules",
             line_binding.inserted_id,
             line_binding.row_revision,
         ),
@@ -655,7 +655,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     .unwrap();
     crate::tables_data::delete_table_data(
         &pool,
-        delete("sales_bindings", binding.inserted_id, renamed.row_revision),
+        delete("sales_rules", binding.inserted_id, renamed.row_revision),
         &sender,
         None,
     )

@@ -82,7 +82,7 @@ async fn latest_verified_coverage_on_connection(
 ) -> Result<Option<Date>, ExchangeRateError> {
     sqlx::query_scalar::<_, Option<jiff_sqlx::Date>>(
         r#"SELECT MAX(verified_through_date)
-        FROM exchange_rate_import_batches WHERE source_id = $1 AND status = 'succeeded'"#,
+        FROM rate_imports WHERE source_id = $1 AND status = 'succeeded'"#,
     )
     .bind(ECB_SOURCE_ID)
     .fetch_one(connection)
@@ -104,8 +104,8 @@ pub(crate) async fn ecb_observation_on_connection(
         observation.foreign_currency, observation.foreign_units, observation.fetched_at,
         observation.source_record_key, observation.source_payload_hash,
         observation.observation_hash, observation.import_batch_id, batch.endpoint
-        FROM official_direct_rate_observations observation
-        JOIN exchange_rate_import_batches batch ON batch.id = observation.import_batch_id
+        FROM official_rates observation
+        JOIN rate_imports batch ON batch.id = observation.import_batch_id
         WHERE observation.source_id = $1 AND observation.accounting_currency = $2
           AND observation.foreign_currency = $3 AND observation.rate_date = $4
         ORDER BY observation.fetched_at DESC, observation.id DESC LIMIT 1"#,
@@ -145,7 +145,7 @@ async fn require_coverage(
         FROM exchange_rate_coverage WHERE source_id = $1 AND accounting_currency = $2
           AND foreign_currency = $3 AND status = 'complete'
           AND verified_from_date <= $4 AND verified_through_date >= $4)
-        AND EXISTS (SELECT 1 FROM exchange_rate_import_batches
+        AND EXISTS (SELECT 1 FROM rate_imports
           WHERE source_id = $1 AND status = 'succeeded'
             AND requested_from <= $4 AND requested_through >= $4)"#,
     )

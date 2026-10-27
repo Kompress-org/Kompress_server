@@ -90,7 +90,7 @@ impl BankReconciliation for BankReconciliationService {
             .authorize(
                 &request,
                 profile,
-                "bank_reconciliation_runs",
+                "bank_runs",
                 action::INSERT,
             )
             .await?;
@@ -138,11 +138,11 @@ impl BankReconciliation for BankReconciliationService {
         })?;
         let action = if binding.id.is_empty() { action::INSERT } else { action::UPDATE };
         let (role, actor) = self.authorize(
-            &request, &input.profile_name, "bank_bindings", action,
+            &request, &input.profile_name, "bank_links", action,
         ).await?;
         for action in [action::INSERT, action::UPDATE, action::DELETE] {
             rbac::authorize_table_for_role(
-                &self.db_pool, &role, &input.profile_name, "bank_binding_sources", action,
+                &self.db_pool, &role, &input.profile_name, "bank_sources", action,
             ).await?;
         }
         let id = configuration::save_batch(
@@ -158,15 +158,15 @@ impl BankReconciliation for BankReconciliationService {
     ) -> Result<Response<api::Workspace>, Status> {
         let profile = &request.get_ref().profile_name;
         let (role, _) = self
-            .authorize(&request, profile, "bank_bindings", action::READ)
+            .authorize(&request, profile, "bank_links", action::READ)
             .await?;
-        for table in ["bank_binding_sources", "bank_statements"] {
+        for table in ["bank_sources", "bank_statements"] {
             rbac::authorize_table_for_role(&self.db_pool, &role, profile, table, action::READ)
                 .await?;
         }
         let result = serializable!(self, profile, |tx, schema| {
         let ids: Vec<i64> = sqlx::query_scalar(
-            "SELECT id FROM bank_bindings WHERE schema_id = $1 AND deleted = FALSE ORDER BY name, id",
+            "SELECT id FROM bank_links WHERE schema_id = $1 AND deleted = FALSE ORDER BY name, id",
         )
         .bind(schema)
         .fetch_all(&mut *tx)
@@ -469,7 +469,7 @@ impl BankReconciliation for BankReconciliationService {
             .authorize(
                 &request,
                 &request.get_ref().profile_name,
-                "bank_reconciliation_runs",
+                "bank_runs",
                 action::INSERT,
             )
             .await?;

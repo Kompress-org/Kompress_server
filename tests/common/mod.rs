@@ -335,7 +335,7 @@ pub async fn create_test_profile(pool: &DatabaseContext) -> String {
         .await
         .expect("Failed to provision isolated exchange-rate module");
     sqlx::query(
-        r#"INSERT INTO currency_rate_sources (schema_id, foreign_currency, source_id, is_default)
+        r#"INSERT INTO rate_sources (schema_id, foreign_currency, source_id, is_default)
            SELECT $1, currency, 'ecb', TRUE FROM unnest(ARRAY[
              'AUD','BGN','BRL','CAD','CHF','CNY','CZK','DKK','GBP','HKD','HUF',
              'IDR','ILS','INR','ISK','JPY','KRW','MXN','MYR','NOK','NZD','PHP',
@@ -353,7 +353,7 @@ pub async fn create_test_profile(pool: &DatabaseContext) -> String {
            )
            SELECT 'ecb', 'EUR', currency, 'complete',
                   DATE '1999-01-04', DATE '9999-12-31', CURRENT_TIMESTAMP
-           FROM (SELECT foreign_currency AS currency FROM currency_rate_sources
+           FROM (SELECT foreign_currency AS currency FROM rate_sources
            WHERE schema_id = $1
            ) enabled
            ON CONFLICT (source_id, accounting_currency, foreign_currency) DO NOTHING"#,
@@ -537,7 +537,7 @@ pub async fn configure_rate_sources_fixture(pool: &DatabaseContext, profile_name
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
     for currency in ["CZK", "USD"] {
         let configured: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS (SELECT 1 FROM currency_rate_sources binding
+            r#"SELECT EXISTS (SELECT 1 FROM rate_sources binding
                JOIN schemas profile ON profile.id = binding.schema_id
                WHERE profile.name = $1 AND binding.foreign_currency = $2
                  AND binding.source_id = 'ecb' AND binding.is_default AND binding.deleted = FALSE)"#,
@@ -557,7 +557,7 @@ pub async fn configure_rate_sources_fixture(pool: &DatabaseContext, profile_name
             pool,
             PostTableDataRequest {
                 profile_name: profile_name.to_string(),
-                table_name: "currency_rate_sources".into(),
+                table_name: "rate_sources".into(),
                 data: HashMap::from([
                     ("foreign_currency".into(), text(currency)),
                     ("source_id".into(), text("ecb")),
@@ -649,7 +649,7 @@ pub async fn provision_accounting(pool: &DatabaseContext, profile_name: &str) {
                FROM table_definitions definition
                JOIN schemas profile ON profile.id = definition.schema_id
                WHERE profile.name = $1
-                 AND definition.table_name = 'custom_exchange_rates'
+                 AND definition.table_name = 'custom_rates'
                  AND definition.deleted = FALSE
            )"#,
     )
@@ -776,7 +776,7 @@ pub async fn close_balance_only_fixture(
     use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
     let metadata: Option<(String, i64, String, String, String)> = sqlx::query_as(
         "SELECT profile.name, definition.id, definition.table_name, column_definition.physical_name, column_definition.display_name
-         FROM accounting_periods period JOIN schemas profile ON profile.id = period.schema_id
+         FROM periods period JOIN schemas profile ON profile.id = period.schema_id
          JOIN profile_account_definitions catalogue ON catalogue.schema_id = profile.id
          JOIN table_definitions definition ON definition.id = catalogue.table_definition_id
          JOIN table_definition_columns column_definition ON column_definition.id = catalogue.account_column_id
@@ -815,7 +815,7 @@ pub async fn close_balance_only_fixture(
         .execute(pool)
         .await
         .map_err(server::error::internal)?;
-        let configured: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM profit_loss_transfer_rules WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND NOT deleted)")
+        let configured: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pl_rules WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND NOT deleted)")
             .bind(&profile)
             .fetch_one(pool).await.map_err(server::error::internal)?;
         if !configured {
@@ -842,7 +842,7 @@ pub async fn close_balance_only_fixture(
                 pool,
                 PostTableDataRequest {
                     profile_name: profile,
-                    table_name: "profit_loss_transfer_rules".into(),
+                    table_name: "pl_rules".into(),
                     data: HashMap::from([("result_account".into(), link_cell(result))]),
                 },
                 &indexer,

@@ -46,5 +46,5 @@ CREATE TABLE single_entry_period_history (
     reason TEXT NOT NULL,
     reopened_by UUID NOT NULL REFERENCES users(id),
     reopened_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (schema_id, period_id) REFERENCES single_entry_periods(schema_id, id)
+    FOREIGN KEY (schema_id, period_id) REFERENCES se_periods(schema_id, id)
 );

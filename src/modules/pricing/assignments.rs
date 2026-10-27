@@ -26,7 +26,7 @@ impl AssignmentSource {
         let row = sqlx::query(
             "SELECT assignment_table_id, assignment_customer_column_id, assignment_list_column_id,
                     assignment_from_column_id, assignment_until_column_id
-             FROM pricing_sources WHERE schema_id = $1 AND id = $2 AND deleted = FALSE",
+             FROM sources WHERE schema_id = $1 AND id = $2 AND deleted = FALSE",
         )
         .bind(schema_id)
         .bind(source.id)

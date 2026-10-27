@@ -299,8 +299,8 @@ impl Item<'_> {
         condition: &str,
     ) -> Result<bool, Status> {
         let query = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM single_entry_posting_lines line
-                 JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
+            "SELECT EXISTS (SELECT 1 FROM se_posting_lines line
+                 JOIN se_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
                  WHERE line.schema_id = $1 AND line.{} = $2 AND {condition})",
             self.column(),
         )))
@@ -327,8 +327,8 @@ impl Item<'_> {
             "SELECT EXISTS (SELECT 1 FROM (
                  SELECT SUM(SUM(line.amount)) OVER running AS amount, SUM(SUM(line.amount_accounting)) OVER running AS amount_accounting,
                         SUM(SUM(COALESCE(line.quantity, 0))) OVER running AS quantity
-                 FROM single_entry_posting_lines line
-                 JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
+                 FROM se_posting_lines line
+                 JOIN se_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
                  WHERE line.schema_id = $1 AND line.{} = $2
                  GROUP BY posting.booked_on, posting.id
                  WINDOW running AS (ORDER BY posting.booked_on, posting.id)
@@ -356,7 +356,7 @@ async fn opening(
     booked_on: Date,
     posting: &Posting,
 ) -> Result<(), Status> {
-    let earlier: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_periods WHERE schema_id = $1 AND starts_on < $2)")
+    let earlier: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM se_periods WHERE schema_id = $1 AND starts_on < $2)")
         .bind(schema).bind(period.starts_on.to_sqlx()).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if earlier {
         return Err(Status::failed_precondition(
@@ -373,7 +373,7 @@ async fn opening(
             continue;
         };
         let opened = item.exists(connection, schema,
-            "posting.kind = 'opening' AND NOT EXISTS (SELECT 1 FROM single_entry_postings reversal WHERE reversal.schema_id = posting.schema_id AND reversal.reverses_posting_id = posting.id)",
+            "posting.kind = 'opening' AND NOT EXISTS (SELECT 1 FROM se_postings reversal WHERE reversal.schema_id = posting.schema_id AND reversal.reverses_posting_id = posting.id)",
         ).await?;
         if opened {
             return Err(Status::failed_precondition(
@@ -393,7 +393,7 @@ async fn completes(
     ends_on: Date,
 ) -> Result<(), Status> {
     let original = storage::posting(connection, schema, id).await?;
-    let reversed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_postings WHERE schema_id = $1 AND reverses_posting_id = $2)")
+    let reversed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM se_postings WHERE schema_id = $1 AND reverses_posting_id = $2)")
         .bind(schema).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if original.kind != api::PostingKind::Ordinary as i32
         || reversed
@@ -430,7 +430,7 @@ async fn store(
     source: Option<Source>,
 ) -> Result<i64, Status> {
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO single_entry_postings
+        "INSERT INTO se_postings
            (schema_id, period_id, booked_on, document_number, description, kind, exchange_rate, exchange_rate_evidence,
             reverses_posting_id, closes_posting_id, source_table_id, source_record_id, source_revision, created_by)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id",
@@ -449,7 +449,7 @@ async fn store(
         };
         let amount = line.foreign().unwrap_or(line.amount_accounting());
         sqlx::query(
-            "INSERT INTO single_entry_posting_lines
+            "INSERT INTO se_posting_lines
                  (schema_id, posting_id, cash_account_id, transfer_reference, obligation_id, register_item_id, category_id, amount, amount_accounting, quantity)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         ).bind(schema).bind(id).bind(cash).bind(transit).bind(obligation).bind(register).bind(category)
@@ -536,7 +536,7 @@ pub(super) async fn reverse(
     )?;
     let reason = model::text(&request.reason, "correction reason", true, 4096)?;
     let closing: Option<i64> = sqlx::query_scalar(
-        "SELECT id FROM single_entry_postings WHERE schema_id = $1 AND closes_posting_id = $2",
+        "SELECT id FROM se_postings WHERE schema_id = $1 AND closes_posting_id = $2",
     )
     .bind(schema)
     .bind(original_id)
@@ -623,7 +623,7 @@ async fn reverse_one(
             "A reversal cannot itself be reversed",
         ));
     }
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_postings WHERE schema_id = $1 AND reverses_posting_id = $2)")
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM se_postings WHERE schema_id = $1 AND reverses_posting_id = $2)")
         .bind(schema).bind(original_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if exists {
         return Err(Status::failed_precondition(

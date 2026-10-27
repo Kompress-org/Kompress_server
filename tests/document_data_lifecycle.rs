@@ -729,7 +729,7 @@ mod single_entry_scenarios {
                 profile_name: fixture.profile.clone(), period_id: String::new(),
             })).await.unwrap().into_inner();
             assert_eq!(workspace.categories.iter().find(|value| value.id == archived.id).unwrap(), &archived);
-            let history: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM single_entry_category_history WHERE category_id = $1")
+            let history: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM se_category_history WHERE category_id = $1")
                 .bind(archived.id.parse::<i64>().unwrap()).fetch_one(&fixture.db).await.unwrap();
             assert_eq!(history, 2, "a rejected edit must not create category history");
 
@@ -1404,7 +1404,7 @@ mod single_entry_scenarios {
                 .bind(&imported).fetch_one(&fixture.db).await.unwrap();
             assert_eq!(currency.as_deref(), Some("EUR"), "the setup brings the currency its books are kept in");
             let accounts: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM single_entry_cash_accounts account JOIN schemas profile ON profile.id = account.schema_id WHERE profile.name = $1",
+                "SELECT COUNT(*) FROM se_cash_accounts account JOIN schemas profile ON profile.id = account.schema_id WHERE profile.name = $1",
             ).bind(&imported).fetch_one(&fixture.db).await.unwrap();
             assert_eq!(accounts, 0, "cash accounts are the entity's own and are not copied");
 
@@ -1754,7 +1754,7 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
             .is_err()
     );
     assert!(
-        sqlx::query("UPDATE document_template_versions SET source_code = 'changed' WHERE id = $1")
+        sqlx::query("UPDATE doc_versions SET source_code = 'changed' WHERE id = $1")
             .bind(template.id)
             .execute(&pool)
             .await
@@ -1827,8 +1827,8 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
         .is_err()
     );
     for (profile, table, expected) in [
-        (&profile_name, "document_runs", 1),
-        (&profile_name, "document_snapshots", 2),
+        (&profile_name, "doc_runs", 1),
+        (&profile_name, "doc_snapshots", 2),
         (&profile_name, "legal_archive", 1),
         (&other_profile, "legal_archive", 0),
     ] {
@@ -1846,7 +1846,7 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
             expected
         );
     }
-    let indexed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM search_index_outbox WHERE profile_name = $1 AND table_name IN ('document_runs', 'document_snapshots', 'legal_archive')")
+    let indexed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM search_index_outbox WHERE profile_name = $1 AND table_name IN ('doc_runs', 'doc_snapshots', 'legal_archive')")
         .bind(&profile_name).fetch_one(&pool).await.unwrap();
     assert_eq!(indexed, 4);
     let typst = register_document_template_version(
@@ -2023,7 +2023,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
                 table_name: "archive_references".into(),
                 columns: vec![ColumnDefinition {
                     name: "Final document".into(),
-                    field_type: "link(document_runs)".into(),
+                    field_type: "link(doc_runs)".into(),
                     ..Default::default()
                 }],
                 row_display_columns: vec!["Final document".into()],
@@ -2339,10 +2339,10 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
             .is_err()
         );
         let mut metadata_ids = vec![
-            ("document_runs", own.document_run_id, other.document_run_id),
-            ("document_snapshots", own.id, other.id),
+            ("doc_runs", own.document_run_id, other.document_run_id),
+            ("doc_snapshots", own.id, other.id),
         ];
-        for table in ["enabled_document_templates", "document_template_bindings"] {
+        for table in ["active_templates", "doc_bindings"] {
             let (own_id, other_id): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "SELECT own.id, other.id FROM {table} own CROSS JOIN {table} other WHERE own.schema_id = $1 AND other.schema_id = $2"
             ))).bind(own.schema_id).bind(other.schema_id).fetch_one(&pool).await.unwrap();
@@ -2380,8 +2380,8 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
             assert_eq!(owners, [profile.clone()]);
         }
         let no_local_storage: bool = sqlx::query_scalar(
-            "SELECT to_regclass(format('%I.document_runs', $1::TEXT)) IS NULL
-                AND to_regclass(format('%I.enabled_document_templates', $1::TEXT)) IS NULL",
+            "SELECT to_regclass(format('%I.doc_runs', $1::TEXT)) IS NULL
+                AND to_regclass(format('%I.active_templates', $1::TEXT)) IS NULL",
         )
         .bind(profile)
         .fetch_one(&pool)
@@ -2419,9 +2419,9 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
         1
     );
     let error = sqlx::query(
-        "INSERT INTO document_snapshots (schema_id, document_run_id, template_version_id, source_records, data, data_sha256, change_kind, version_number)
+        "INSERT INTO doc_snapshots (schema_id, document_run_id, template_version_id, source_records, data, data_sha256, change_kind, version_number)
          SELECT $1, document_run_id, template_version_id, source_records, data, data_sha256, change_kind, 99
-         FROM document_snapshots WHERE id = $2",
+         FROM doc_snapshots WHERE id = $2",
     ).bind(drafts[1].schema_id).bind(first.id).execute(&pool).await.unwrap_err();
     assert_eq!(
         error.as_database_error().unwrap().code().as_deref(),
@@ -2691,7 +2691,7 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
     assert_eq!(visible[0].template_name, template_name);
     assert_eq!(visible[0].id, template.id);
 
-    let binding_table = "document_template_bindings";
+    let binding_table = "doc_bindings";
     let bindings = sqlx::query_as::<_, (String, String, String, Option<String>)>(
         sqlx::AssertSqlSafe(format!(
             r#"SELECT binding.field_path, definition.table_name,
@@ -2801,7 +2801,7 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
     .await
     .unwrap();
     let binding_sql = "SELECT binding.field_path, binding.column_definition_id, column_mapping.physical_name, binding.module_role
-                       FROM document_template_bindings binding
+                       FROM doc_bindings binding
                        JOIN table_definition_columns column_mapping ON column_mapping.id = binding.column_definition_id
                        WHERE binding.table_definition_id = $1 AND binding.template_version_id = $2
                        ORDER BY binding.ordinal";

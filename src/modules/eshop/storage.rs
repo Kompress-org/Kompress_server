@@ -39,7 +39,7 @@ pub(super) fn currency(row: &sqlx::postgres::PgRow) -> Result<&'static rusty_mon
 pub(super) async fn connection(pool: &PgPool, profile: &str) -> Result<Connection, Status> {
     let schema = scope(pool, profile).await?;
     let row =
-        sqlx::query("SELECT endpoint, token, manifest, currency FROM eshop_connections WHERE schema_id = $1")
+        sqlx::query("SELECT endpoint, token, manifest, currency FROM shops WHERE schema_id = $1")
             .bind(schema)
             .fetch_optional(pool)
             .await
@@ -68,7 +68,7 @@ pub(super) async fn bindings(
     schema: i64,
 ) -> Result<Vec<Binding>, Status> {
     let rows = sqlx::query("SELECT b.id, b.resource, b.table_id, b.enabled, f.field, f.column_id, f.conversion
-        FROM eshop_bindings b LEFT JOIN eshop_binding_fields f ON f.binding_id = b.id AND f.deleted = FALSE
+        FROM shop_links b LEFT JOIN shop_fields f ON f.binding_id = b.id AND f.deleted = FALSE
         WHERE b.schema_id = $1 AND b.deleted = FALSE ORDER BY b.id, f.id")
         .bind(schema).fetch_all(executor).await.map_err(crate::error::internal)?;
     let mut bindings: Vec<Binding> = Vec::new();
@@ -126,11 +126,11 @@ pub(super) async fn insert_binding(
     table_id: i64,
     fields: &[FieldBinding],
 ) -> Result<(), Status> {
-    let id: i64 = sqlx::query_scalar("INSERT INTO eshop_bindings (schema_id, resource, table_id, enabled) VALUES ($1, $2, $3, TRUE) RETURNING id")
+    let id: i64 = sqlx::query_scalar("INSERT INTO shop_links (schema_id, resource, table_id, enabled) VALUES ($1, $2, $3, TRUE) RETURNING id")
         .bind(schema).bind(resource).bind(table_id)
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     for field in fields {
-        sqlx::query("INSERT INTO eshop_binding_fields (schema_id, binding_id, field, column_id, conversion) VALUES ($1, $2, $3, $4, $5)")
+        sqlx::query("INSERT INTO shop_fields (schema_id, binding_id, field, column_id, conversion) VALUES ($1, $2, $3, $4, $5)")
             .bind(schema).bind(id).bind(&field.field).bind(field.column_id).bind(field.conversion.as_str())
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
     }

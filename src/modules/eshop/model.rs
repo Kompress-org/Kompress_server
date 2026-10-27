@@ -70,7 +70,7 @@ impl Conversion {
     }
 }
 
-/// One `eshop_binding_fields` row.
+/// One `shop_fields` row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct FieldBinding {
     pub field: String,
@@ -78,7 +78,7 @@ pub(super) struct FieldBinding {
     pub conversion: Conversion,
 }
 
-/// One `eshop_bindings` row with its live field rows.
+/// One `shop_links` row with its live field rows.
 #[derive(Clone, Debug)]
 pub(super) struct Binding {
     pub id: i64,

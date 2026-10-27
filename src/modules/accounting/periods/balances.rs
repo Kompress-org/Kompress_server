@@ -576,7 +576,7 @@ async fn insert_snapshot_rows(
 ) -> Result<(), Status> {
     for chunk in rows.chunks(1_000) {
         let mut query = QueryBuilder::<Postgres>::new(
-            r#"INSERT INTO accounting_period_balances (
+            r#"INSERT INTO period_balances (
                    schema_id, period_id, account_segments, currency,
                    opening_balance, period_debit, period_credit, closing_balance
                ) "#,
@@ -607,7 +607,7 @@ async fn insert_denomination_snapshot_rows(
 ) -> Result<(), Status> {
     for chunk in rows.chunks(1_000) {
         let mut query = QueryBuilder::<Postgres>::new(
-            r#"INSERT INTO accounting_period_denomination_balances (
+            r#"INSERT INTO denomination_balances (
                    schema_id, period_id, account_segments, denomination_currency,
                    opening_quantity, period_debit_quantity,
                    period_credit_quantity, closing_quantity

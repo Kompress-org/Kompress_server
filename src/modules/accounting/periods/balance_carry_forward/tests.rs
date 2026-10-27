@@ -176,7 +176,7 @@ async fn carry_periods_require_accounting_in_each_profile_even_when_it_is_a_defa
         .await
         .unwrap();
         let period_id: i64 = sqlx::query_scalar(
-            "INSERT INTO accounting_periods (schema_id, period_start, period_end, period_type)
+            "INSERT INTO periods (schema_id, period_start, period_end, period_type)
              VALUES ($1, '2026-01-01', '2026-01-31', 'month') RETURNING id",
         )
         .bind(schema_id)

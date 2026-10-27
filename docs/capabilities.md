@@ -185,7 +185,7 @@ no provider fails and rolls back, including a newly created journal header.
 
 The `exchange_rates` module declares its SQL migrations under
 `migrations/modules/exchange_rates`, its rate settings/import tables, and its
-managed `currency_conversions` and `currency_conversion_metadata` definitions.
+managed `conversions` and `rate_evidence` definitions.
 The application runner in `db/migrations.rs` runs core migrations first at
 startup, then the migration sets for all available modules, deduplicated by
 migration identity, before managed-table bootstrap. Storage availability does

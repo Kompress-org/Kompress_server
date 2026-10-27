@@ -1,6 +1,6 @@
 # Automatic profit/loss transfer
 
-The SQL-migrated `profit_loss_transfer_rules` table is registered for each accounting
+The SQL-migrated `pl_rules` table is registered for each accounting
 profile through `ExposedTable::shared(...).catalog_managed()`, with
 one required business column, `result_account`. Use the existing table form and
 account-link picker to select the catalogue account serving as the profit/loss
@@ -29,7 +29,7 @@ Internal-period closing alone does not generate an annual transfer. Closing
 ensures there is a posting period covering year end and refreshes the final
 internal snapshot when annual adjustments or a transfer have been posted.
 
-`accounting_profit_loss_transfer_runs` records immutable posting evidence with
+`pl_transfers` records immutable posting evidence with
 account IDs, signed source balances, currency, date, journal IDs and reversal
 status. The run table is exposed read-only through the existing accounting table
 mechanism. Reopening reverses the recorded transfer before reversing closing

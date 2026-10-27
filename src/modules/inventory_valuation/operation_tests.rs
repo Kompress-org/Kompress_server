@@ -163,10 +163,10 @@ async fn preparation_retains_ids_and_apply_atomically_activates_once(pool: PgPoo
         preview.prepared.pools[0].events[0].event.id
     );
     for table in [
-        "inventory_events",
-        "inventory_results",
+        "stock_moves",
+        "stock_results",
         "quantity_ledger",
-        "inventory_quantity_contributions",
+        "stock_contributions",
     ] {
         assert_eq!(
             sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
@@ -194,7 +194,7 @@ async fn preparation_retains_ids_and_apply_atomically_activates_once(pool: PgPoo
     );
     assert_eq!(result.pools[0].generation, 1);
     let changes: Vec<(Decimal, Decimal)> = sqlx::query_as(
-        "SELECT quantity_change, carrying_change FROM inventory_results WHERE schema_id = $1 ORDER BY id",
+        "SELECT quantity_change, carrying_change FROM stock_results WHERE schema_id = $1 ORDER BY id",
     ).bind(fixture.operation.schema_id).fetch_all(&pool).await.unwrap();
     assert_eq!(changes, vec![(dec!(10), dec!(50)), (dec!(-6), dec!(-30))]);
     assert!(
@@ -278,7 +278,7 @@ async fn backdated_receipt_activates_corrected_history_and_preserves_original(po
             .is_err()
     );
     assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT state FROM inventory_calculations WHERE id = $1")
+        sqlx::query_scalar::<_, String>("SELECT state FROM stock_calcs WHERE id = $1")
             .bind(original.pools[0].calculation_id)
             .fetch_one(&pool)
             .await
@@ -341,7 +341,7 @@ async fn accepting_cost_revision_persists_only_the_delta_without_reposting_quant
         0
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM inventory_cost_acceptances")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM cost_acceptances")
             .fetch_one(&pool)
             .await
             .unwrap(),
@@ -402,7 +402,7 @@ async fn concurrent_issues_cannot_both_activate_against_the_same_eight_units(poo
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM inventory_events WHERE kind = 'delivery'"
+            "SELECT COUNT(*) FROM stock_moves WHERE kind = 'delivery'"
         )
         .fetch_one(&pool)
         .await
@@ -464,7 +464,7 @@ async fn failed_later_pool_rolls_back_all_events_quantities_and_activation(pool:
     .fetch_one(&pool)
     .await
     .unwrap();
-    let second: i64 = sqlx::query_scalar("INSERT INTO inventory_pools (schema_id, item_table_id, item_row_id, base_unit, currency) VALUES ($1, $2, $3, 'kg', 'EUR') RETURNING id")
+    let second: i64 = sqlx::query_scalar("INSERT INTO stock_pools (schema_id, item_table_id, item_row_id, base_unit, currency) VALUES ($1, $2, $3, 'kg', 'EUR') RETURNING id")
         .bind(fixture.operation.schema_id).bind(second_table).bind(item.inserted_id).fetch_one(&pool).await.unwrap();
     let mut request = movements(&fixture, vec![receipt(1, dec!(10), dec!(50))]);
     let mut second_receipt = receipt(1, dec!(10), dec!(50));
@@ -480,7 +480,7 @@ async fn failed_later_pool_rolls_back_all_events_quantities_and_activation(pool:
         .unwrap();
     assert_eq!(preview.prepared.pools[0].pool_id, fixture.pool_id);
     assert_eq!(preview.prepared.pools[1].pool_id, second);
-    sqlx::query("ALTER TABLE inventory_events ADD CONSTRAINT reject_second_pool_test_event CHECK (effective_sequence <> 2)")
+    sqlx::query("ALTER TABLE stock_moves ADD CONSTRAINT reject_second_pool_test_event CHECK (effective_sequence <> 2)")
         .execute(&pool).await.unwrap();
     let error = operations::apply(
         &pool,
@@ -498,9 +498,9 @@ async fn failed_later_pool_rolls_back_all_events_quantities_and_activation(pool:
             .contains("reject_second_pool_test_event")
     );
     for table in [
-        "inventory_events",
+        "stock_moves",
         "quantity_ledger",
-        "inventory_quantity_contributions",
+        "stock_contributions",
     ] {
         assert_eq!(
             sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
@@ -514,7 +514,7 @@ async fn failed_later_pool_rolls_back_all_events_quantities_and_activation(pool:
     }
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM inventory_pools WHERE active_calculation_id IS NOT NULL"
+            "SELECT COUNT(*) FROM stock_pools WHERE active_calculation_id IS NOT NULL"
         )
         .fetch_one(&pool)
         .await
@@ -528,7 +528,7 @@ async fn failed_later_pool_rolls_back_all_events_quantities_and_activation(pool:
             .state,
         OperationState::Ready
     );
-    sqlx::query("ALTER TABLE inventory_events DROP CONSTRAINT reject_second_pool_test_event")
+    sqlx::query("ALTER TABLE stock_moves DROP CONSTRAINT reject_second_pool_test_event")
         .execute(&pool)
         .await
         .unwrap();
@@ -542,7 +542,7 @@ async fn failed_later_pool_rolls_back_all_events_quantities_and_activation(pool:
     .unwrap();
     assert_eq!(applied.pools.len(), 2);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM inventory_events")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM stock_moves")
             .fetch_one(&pool)
             .await
             .unwrap(),
@@ -668,7 +668,7 @@ async fn opening_adoption_activates_value_without_duplicating_existing_stock(poo
             .unwrap(),
         1
     );
-    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM inventory_quantity_contributions WHERE ledger_entry_id IS NULL AND signed_quantity = 0")
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM stock_contributions WHERE ledger_entry_id IS NULL AND signed_quantity = 0")
         .fetch_one(&pool).await.unwrap(), 0);
     let mut connection = pool.acquire().await.unwrap();
     let (_, opening) = calculation::historical(

@@ -93,7 +93,7 @@ impl EcbImporter {
         }
         let verified_through = sqlx::query_scalar::<_, Option<jiff_sqlx::Date>>(
             r#"SELECT MAX(verified_through_date)
-               FROM exchange_rate_import_batches
+               FROM rate_imports
                WHERE source_id = $1 AND status = 'succeeded'"#,
         )
         .bind(super::ECB_SOURCE_ID)
@@ -218,7 +218,7 @@ async fn persist_successful_batch_in_transaction(
     payload: &ParsedEcbPayload,
 ) -> Result<EcbImportOutcome, ExchangeRateError> {
     let batch_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO exchange_rate_import_batches
+        r#"INSERT INTO rate_imports
            (source_id, requested_from, requested_through, endpoint)
            VALUES ($1, $2, $3, $4)
            RETURNING id"#,
@@ -230,14 +230,14 @@ async fn persist_successful_batch_in_transaction(
     .fetch_one(&mut **transaction)
     .await?;
     let had_existing_observations = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM official_direct_rate_observations WHERE source_id = $1 LIMIT 1)",
+        "SELECT EXISTS (SELECT 1 FROM official_rates WHERE source_id = $1 LIMIT 1)",
     )
     .bind(super::ECB_SOURCE_ID)
     .fetch_one(&mut **transaction)
     .await?;
     let enabled_currencies = sqlx::query_scalar::<_, String>(
         r#"SELECT DISTINCT binding.foreign_currency
-           FROM currency_rate_sources binding
+           FROM rate_sources binding
            WHERE binding.source_id = $1 AND binding.deleted = FALSE
            ORDER BY binding.foreign_currency"#,
     )
@@ -254,7 +254,7 @@ async fn persist_successful_batch_in_transaction(
     let mut inserted_observation_count = 0_u64;
     for chunk in retained.chunks(INSERT_CHUNK_SIZE) {
         let mut query = QueryBuilder::<Postgres>::new(
-            r#"INSERT INTO official_direct_rate_observations
+            r#"INSERT INTO official_rates
                (source_id, rate_date, accounting_currency, accounting_units,
                 foreign_currency, foreign_units, source_record_key,
                 source_payload_hash, observation_hash, import_batch_id) "#,
@@ -296,7 +296,7 @@ async fn persist_successful_batch_in_transaction(
         ExchangeRateError::ProviderData(crate::i18n::text("server-final-ffc2bf74c2e2").to_string())
     })?;
     let stored_inserted_count = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*)::BIGINT FROM official_direct_rate_observations WHERE import_batch_id = $1",
+        "SELECT COUNT(*)::BIGINT FROM official_rates WHERE import_batch_id = $1",
     )
     .bind(batch_id)
     .fetch_one(&mut **transaction)
@@ -307,7 +307,7 @@ async fn persist_successful_batch_in_transaction(
         ));
     }
     let completion = sqlx::query(
-        r#"UPDATE exchange_rate_import_batches
+        r#"UPDATE rate_imports
            SET status = 'succeeded',
                completed_at = CURRENT_TIMESTAMP,
                verified_through_date = requested_through,
@@ -339,7 +339,7 @@ async fn persist_successful_batch_in_transaction(
                    completed_at = CURRENT_TIMESTAMP
                FROM (
                    SELECT foreign_currency, MIN(rate_date) AS first_date
-                   FROM official_direct_rate_observations
+                   FROM official_rates
                    WHERE source_id = $2 AND accounting_currency = $3
                      AND foreign_currency = ANY($4)
                    GROUP BY foreign_currency
@@ -453,10 +453,10 @@ async fn log_corrections(
                   previous_observation.id AS previous_id,
                   previous_observation.foreign_units AS previous_units_per_eur,
                   previous_observation.observation_hash AS previous_hash
-           FROM official_direct_rate_observations current_observation
+           FROM official_rates current_observation
            JOIN LATERAL (
                SELECT previous.id, previous.foreign_units, previous.observation_hash
-               FROM official_direct_rate_observations previous
+               FROM official_rates previous
                WHERE previous.rate_date = current_observation.rate_date
                  AND previous.source_id = current_observation.source_id
                  AND previous.accounting_currency = current_observation.accounting_currency
@@ -506,7 +506,7 @@ async fn record_failed_batch(
         message.truncate(boundary);
     }
     sqlx::query(
-        r#"INSERT INTO exchange_rate_import_batches (
+        r#"INSERT INTO rate_imports (
                source_id, requested_from, requested_through, endpoint, status,
                completed_at, source_payload_hash, error_message
            )

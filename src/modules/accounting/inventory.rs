@@ -23,7 +23,7 @@ pub(super) async fn uses_binding(
     schema_id: i64,
     binding_id: i64,
 ) -> Result<bool, Status> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_accounting_rules WHERE schema_id = $1 AND binding_id = $2 AND deleted = FALSE)")
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM stock_rules WHERE schema_id = $1 AND binding_id = $2 AND deleted = FALSE)")
         .bind(schema_id).bind(binding_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)
 }
 
@@ -32,7 +32,7 @@ pub(super) async fn validate_deactivation(
     schema_id: i64,
 ) -> Result<(), Status> {
     let installed: bool =
-        sqlx::query_scalar("SELECT to_regclass('inventory_accounting_rules') IS NOT NULL")
+        sqlx::query_scalar("SELECT to_regclass('stock_rules') IS NOT NULL")
             .fetch_one(&mut *connection)
             .await
             .map_err(crate::error::internal)?;
@@ -40,8 +40,8 @@ pub(super) async fn validate_deactivation(
         return Ok(());
     }
     let configured: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM inventory_accounting_rules WHERE schema_id = $1 AND deleted = FALSE)
-             OR EXISTS (SELECT 1 FROM inventory_accounting_obligations WHERE schema_id = $1)",
+        "SELECT EXISTS (SELECT 1 FROM stock_rules WHERE schema_id = $1 AND deleted = FALSE)
+             OR EXISTS (SELECT 1 FROM stock_obligations WHERE schema_id = $1)",
     ).bind(schema_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if configured {
         return Err(Status::failed_precondition(
@@ -56,7 +56,7 @@ pub(super) async fn delete_profile(
     schema_id: i64,
 ) -> Result<(), Status> {
     let installed: bool =
-        sqlx::query_scalar("SELECT to_regclass('inventory_accounting_rules') IS NOT NULL")
+        sqlx::query_scalar("SELECT to_regclass('stock_rules') IS NOT NULL")
             .fetch_one(&mut *connection)
             .await
             .map_err(crate::error::internal)?;
@@ -64,7 +64,7 @@ pub(super) async fn delete_profile(
         return Ok(());
     }
     let history: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM inventory_accounting_obligations WHERE schema_id = $1)",
+        "SELECT EXISTS (SELECT 1 FROM stock_obligations WHERE schema_id = $1)",
     )
     .bind(schema_id)
     .fetch_one(&mut *connection)

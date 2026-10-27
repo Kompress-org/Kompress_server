@@ -10,7 +10,7 @@ pub(crate) async fn load(
     let policy_columns: Vec<i64> = sqlx::query_scalar(
         "SELECT column_definition.id FROM table_definition_columns column_definition
          JOIN table_definitions definition ON definition.id = column_definition.table_definition_id
-         WHERE definition.id = $1 AND definition.canonical_table_name IN ('accounting_transfer_policy', 'accounting_transfer_settings', 'accounting_cash_rounding_rules')",
+         WHERE definition.id = $1 AND definition.canonical_table_name IN ('transfer_policy', 'transfer_settings', 'rounding_rules')",
     ).bind(table_id).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     if !policy_columns.is_empty() {
         return Ok(policy_columns
@@ -31,7 +31,7 @@ pub(crate) async fn load(
     let rounding_columns: Vec<i64> = sqlx::query_scalar(
         "SELECT column_definition.id FROM table_definition_columns column_definition
          WHERE column_definition.table_definition_id = $1
-           AND EXISTS (SELECT 1 FROM accounting_cash_rounding_rules rule WHERE NOT rule.deleted
+           AND EXISTS (SELECT 1 FROM rounding_rules rule WHERE NOT rule.deleted
                AND column_definition.id IN (rule.amount_due_column_id, rule.amount_due_link_column_id,
                    rule.amount_paid_column_id, rule.payment_method_column_id))",
     ).bind(table_id).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;

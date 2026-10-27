@@ -81,7 +81,7 @@ async fn post_source(
         pool,
         PostTableDataRequest {
             profile_name: profile.into(),
-            table_name: "currency_rate_sources".into(),
+            table_name: "rate_sources".into(),
             data,
         },
         &indexer,
@@ -91,7 +91,7 @@ async fn post_source(
 }
 
 async fn revision(pool: &DatabaseContext, id: i64) -> i64 {
-    sqlx::query_scalar("SELECT row_revision FROM currency_rate_sources WHERE id = $1")
+    sqlx::query_scalar("SELECT row_revision FROM rate_sources WHERE id = $1")
         .bind(id)
         .fetch_one(pool)
         .await
@@ -108,7 +108,7 @@ async fn make_default(
         pool,
         PutTableDataRequest {
             profile_name: profile.into(),
-            table_name: "currency_rate_sources".into(),
+            table_name: "rate_sources".into(),
             id,
             data: HashMap::from([("is_default".to_string(), flag(true))]),
             expected_revision: revision(pool, id).await,
@@ -129,7 +129,7 @@ async fn delete_source(
         pool,
         DeleteTableDataRequest {
             profile_name: profile.into(),
-            table_name: "currency_rate_sources".into(),
+            table_name: "rate_sources".into(),
             record_id: id,
             expected_revision: revision(pool, id).await,
         },
@@ -142,7 +142,7 @@ async fn delete_source(
 
 async fn source_id(pool: &DatabaseContext, profile: &str, currency: &str, source: &str) -> i64 {
     sqlx::query_scalar(
-        r#"SELECT binding.id FROM currency_rate_sources binding
+        r#"SELECT binding.id FROM rate_sources binding
            JOIN schemas profile ON profile.id = binding.schema_id
            WHERE profile.name = $1 AND binding.foreign_currency = $2
              AND binding.source_id = $3 AND binding.deleted = FALSE"#,
@@ -311,7 +311,7 @@ async fn active_sources_are_unique_and_profile_cascade_removes_them() {
     .unwrap();
     let insert = |is_default: bool, deleted: bool| {
         sqlx::query(
-            r#"INSERT INTO currency_rate_sources
+            r#"INSERT INTO rate_sources
                (schema_id, foreign_currency, source_id, is_default, deleted)
                VALUES ($1, 'USD', 'ecb', $2, $3)"#,
         )
@@ -335,7 +335,7 @@ async fn active_sources_are_unique_and_profile_cascade_removes_them() {
         .unwrap();
     assert_eq!(deleted.rows_affected(), 1);
     let remaining = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM currency_rate_sources WHERE schema_id = $1",
+        "SELECT COUNT(*) FROM rate_sources WHERE schema_id = $1",
     )
     .bind(schema_id)
     .fetch_one(&pool)

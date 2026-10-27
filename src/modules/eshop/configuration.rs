@@ -72,7 +72,7 @@ pub(super) async fn row<O>(
         return Ok(());
     }
     let connection =
-        sqlx::query("SELECT manifest, currency FROM eshop_connections WHERE schema_id = $1")
+        sqlx::query("SELECT manifest, currency FROM shops WHERE schema_id = $1")
             .bind(schema)
             .fetch_optional(&mut **tx)
             .await
@@ -121,7 +121,7 @@ async fn before_change<O>(
         return Ok(());
     }
     let stored = sqlx::query(
-        "SELECT resource, table_id FROM eshop_bindings WHERE schema_id = $1 AND id = $2",
+        "SELECT resource, table_id FROM shop_links WHERE schema_id = $1 AND id = $2",
     )
     .bind(schema)
     .bind(id)
@@ -159,7 +159,7 @@ async fn field_binding(
     id: i64,
 ) -> Result<i64, Status> {
     sqlx::query_scalar(
-        "SELECT binding_id FROM eshop_binding_fields WHERE schema_id = $1 AND id = $2",
+        "SELECT binding_id FROM shop_fields WHERE schema_id = $1 AND id = $2",
     )
     .bind(schema)
     .bind(id)
@@ -174,7 +174,7 @@ async fn synchronized_binding(
     binding_id: i64,
 ) -> Result<bool, Status> {
     let resource: Option<String> =
-        sqlx::query_scalar("SELECT resource FROM eshop_bindings WHERE schema_id = $1 AND id = $2")
+        sqlx::query_scalar("SELECT resource FROM shop_links WHERE schema_id = $1 AND id = $2")
             .bind(schema)
             .bind(binding_id)
             .fetch_optional(&mut **tx)
@@ -192,7 +192,7 @@ async fn synchronized(
     resource: &str,
 ) -> Result<bool, Status> {
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM eshop_records WHERE schema_id = $1 AND resource = $2)",
+        "SELECT EXISTS (SELECT 1 FROM shop_syncs WHERE schema_id = $1 AND resource = $2)",
     )
     .bind(schema)
     .bind(resource)

@@ -5,9 +5,9 @@ use tonic::Status;
 use super::account_values::StatementClass;
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 
-pub(crate) const TABLE: &str = "accounting_transfer_settings";
+pub(crate) const TABLE: &str = "transfer_settings";
 pub(crate) const COLUMNS: &[&str] = &["unrestricted_transfers"];
-pub(crate) const LEGACY_TABLE: &str = "accounting_transfer_policy";
+pub(crate) const LEGACY_TABLE: &str = "transfer_policy";
 // Preserve the old table's contents and blueprint column identities as read-only history.
 pub(crate) const LEGACY_COLUMNS: &[&str] = &[
     "automatic_closing",
@@ -94,7 +94,7 @@ pub(crate) async fn load(
     schema: i64,
 ) -> Result<TransferPolicy, Status> {
     let unrestricted_transfers: Option<bool> = sqlx::query_scalar(
-        "SELECT unrestricted_transfers FROM accounting_transfer_settings WHERE schema_id = $1 AND NOT deleted",
+        "SELECT unrestricted_transfers FROM transfer_settings WHERE schema_id = $1 AND NOT deleted",
     ).bind(schema).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(TransferPolicy {
         unrestricted_transfers: unrestricted_transfers.unwrap_or(false),
@@ -107,9 +107,9 @@ pub(crate) async fn copy(
     target_schema: i64,
 ) -> Result<(), Status> {
     super::periods::lifecycle::lock_schema_periods_shared(tx, source_schema).await?;
-    sqlx::query("INSERT INTO accounting_transfer_settings (schema_id, unrestricted_transfers) SELECT $2, unrestricted_transfers FROM accounting_transfer_settings WHERE schema_id = $1 AND NOT deleted")
+    sqlx::query("INSERT INTO transfer_settings (schema_id, unrestricted_transfers) SELECT $2, unrestricted_transfers FROM transfer_settings WHERE schema_id = $1 AND NOT deleted")
         .bind(source_schema).bind(target_schema).execute(&mut **tx).await.map_err(crate::error::internal)?;
-    sqlx::query("INSERT INTO accounting_transfer_policy_history (schema_id, policy, changed_by, changed_at) SELECT $2, policy, changed_by, changed_at FROM accounting_transfer_policy_history WHERE schema_id = $1 ORDER BY id")
+    sqlx::query("INSERT INTO transfer_policy_history (schema_id, policy, changed_by, changed_at) SELECT $2, policy, changed_by, changed_at FROM transfer_policy_history WHERE schema_id = $1 ORDER BY id")
         .bind(source_schema).bind(target_schema).execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(())
 }
@@ -148,7 +148,7 @@ pub(crate) async fn row<O>(
             "reconfigured",
         )
         .await?;
-        let closed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE schema_id = $1 AND status = 'closed')")
+        let closed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM periods WHERE schema_id = $1 AND status = 'closed')")
             .bind(context.table.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if closed {
             return Err(Status::failed_precondition(
@@ -157,7 +157,7 @@ pub(crate) async fn row<O>(
         }
     } else {
         let policy = load(tx, context.table.schema_id).await?;
-        sqlx::query("INSERT INTO accounting_transfer_policy_history (schema_id, policy, changed_by) VALUES ($1, $2, $3)")
+        sqlx::query("INSERT INTO transfer_policy_history (schema_id, policy, changed_by) VALUES ($1, $2, $3)")
             .bind(context.table.schema_id).bind(serde_json::to_value(policy).map_err(crate::error::internal)?)
             .bind(context.actor_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
     }

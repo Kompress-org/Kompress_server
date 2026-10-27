@@ -1,8 +1,8 @@
-CREATE TABLE enabled_document_templates (
+CREATE TABLE active_templates (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
-    template_id BIGINT NOT NULL REFERENCES document_templates(id) ON DELETE RESTRICT,
-    applied_template_version_id BIGINT NOT NULL REFERENCES document_template_versions(id) ON DELETE RESTRICT,
+    template_id BIGINT NOT NULL REFERENCES doc_templates(id) ON DELETE RESTRICT,
+    applied_template_version_id BIGINT NOT NULL REFERENCES doc_versions(id) ON DELETE RESTRICT,
     template_name TEXT NOT NULL,
     input_table_name TEXT NOT NULL,
     root_table_definition_id BIGINT NOT NULL,
@@ -14,7 +14,7 @@ CREATE TABLE enabled_document_templates (
 );
 
 CREATE UNIQUE INDEX enabled_document_templates_name
-    ON enabled_document_templates (schema_id, lower(btrim(template_name)));
+    ON active_templates (schema_id, lower(btrim(template_name)));
 
 CREATE FUNCTION protect_shared_enabled_document_template()
 RETURNS TRIGGER
@@ -33,10 +33,10 @@ BEGIN
     END IF;
     SELECT template_name, input_table_name
     INTO stored_template_name, stored_input_table_name
-    FROM document_templates
+    FROM doc_templates
     WHERE id = NEW.template_id;
     SELECT template_id INTO applied_version_template_id
-    FROM document_template_versions
+    FROM doc_versions
     WHERE id = NEW.applied_template_version_id;
     SELECT schema_id, table_name INTO root_schema_id, root_table_name
     FROM table_definitions
@@ -77,10 +77,10 @@ END;
 $$;
 
 CREATE TRIGGER protect_enabled_document_template
-BEFORE INSERT OR UPDATE OR DELETE ON enabled_document_templates
+BEFORE INSERT OR UPDATE OR DELETE ON active_templates
 FOR EACH ROW EXECUTE FUNCTION protect_shared_enabled_document_template();
 
-CREATE TABLE document_runs (
+CREATE TABLE doc_runs (
     id BIGINT PRIMARY KEY DEFAULT nextval('document_run_ids'),
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
     created_by UUID REFERENCES users(id),
@@ -90,13 +90,13 @@ CREATE TABLE document_runs (
     UNIQUE (schema_id, id)
 );
 
-CREATE INDEX document_runs_profile_updated ON document_runs (schema_id, updated_at DESC, id DESC);
+CREATE INDEX document_runs_profile_updated ON doc_runs (schema_id, updated_at DESC, id DESC);
 
-CREATE TABLE document_snapshots (
+CREATE TABLE doc_snapshots (
     id BIGINT PRIMARY KEY DEFAULT nextval('document_snapshot_ids'),
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
     document_run_id BIGINT NOT NULL,
-    template_version_id BIGINT NOT NULL REFERENCES document_template_versions(id) ON DELETE RESTRICT,
+    template_version_id BIGINT NOT NULL REFERENCES doc_versions(id) ON DELETE RESTRICT,
     source_records JSONB NOT NULL,
     data JSONB NOT NULL,
     data_sha256 TEXT NOT NULL,
@@ -104,16 +104,16 @@ CREATE TABLE document_snapshots (
     version_number INTEGER NOT NULL,
     created_by UUID REFERENCES users(id),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (schema_id, document_run_id) REFERENCES document_runs(schema_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (schema_id, document_run_id) REFERENCES doc_runs(schema_id, id) ON DELETE RESTRICT,
     UNIQUE (schema_id, document_run_id, version_number),
     UNIQUE (schema_id, id, document_run_id)
 );
 
-CREATE TABLE document_template_bindings (
+CREATE TABLE doc_bindings (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     template_version_id BIGINT NOT NULL
-        REFERENCES document_template_versions(id) ON DELETE RESTRICT,
+        REFERENCES doc_versions(id) ON DELETE RESTRICT,
     field_path TEXT NOT NULL CHECK (btrim(field_path) <> ''),
     ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
     table_definition_id BIGINT NOT NULL
@@ -142,4 +142,4 @@ CREATE TABLE document_template_bindings (
 );
 
 CREATE INDEX document_template_bindings_template
-    ON document_template_bindings (schema_id, template_version_id);
+    ON doc_bindings (schema_id, template_version_id);

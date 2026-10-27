@@ -1,4 +1,4 @@
-CREATE TABLE document_templates (
+CREATE TABLE doc_templates (
     id BIGSERIAL PRIMARY KEY,
     template_name TEXT NOT NULL CHECK (btrim(template_name) <> ''),
     canonical_template_name TEXT GENERATED ALWAYS AS (lower(btrim(template_name))) STORED,
@@ -9,9 +9,9 @@ CREATE TABLE document_templates (
     UNIQUE (canonical_template_name, format)
 );
 
-CREATE TABLE document_template_versions (
+CREATE TABLE doc_versions (
     id BIGSERIAL PRIMARY KEY,
-    template_id BIGINT NOT NULL REFERENCES document_templates(id) ON DELETE RESTRICT,
+    template_id BIGINT NOT NULL REFERENCES doc_templates(id) ON DELETE RESTRICT,
     version INTEGER NOT NULL CHECK (version > 0),
     version_number INTEGER GENERATED ALWAYS AS (version) STORED,
     source_code TEXT NOT NULL CHECK (source_code <> ''),
@@ -22,13 +22,13 @@ CREATE TABLE document_template_versions (
 );
 
 CREATE UNIQUE INDEX idx_document_template_versions_number
-    ON document_template_versions (
+    ON doc_versions (
         template_id,
         version
     );
 
 CREATE INDEX idx_document_template_versions_latest
-    ON document_template_versions (
+    ON doc_versions (
         template_id,
         version DESC
     );
@@ -43,12 +43,12 @@ END;
 $$;
 
 CREATE TRIGGER reject_document_template_version_update
-BEFORE UPDATE OR DELETE ON document_template_versions
+BEFORE UPDATE OR DELETE ON doc_versions
 FOR EACH ROW
 EXECUTE FUNCTION reject_document_template_mutation();
 
 CREATE TRIGGER reject_document_template_update
-BEFORE UPDATE OR DELETE ON document_templates
+BEFORE UPDATE OR DELETE ON doc_templates
 FOR EACH ROW
 EXECUTE FUNCTION reject_document_template_mutation();
 

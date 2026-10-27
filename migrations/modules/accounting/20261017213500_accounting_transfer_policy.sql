@@ -1,4 +1,4 @@
-CREATE TABLE accounting_transfer_policy (
+CREATE TABLE transfer_policy (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     automatic_closing BOOLEAN NOT NULL DEFAULT TRUE,
@@ -27,9 +27,9 @@ CREATE TABLE accounting_transfer_policy (
     deleted BOOLEAN NOT NULL DEFAULT FALSE
 );
 
-CREATE UNIQUE INDEX accounting_transfer_policy_singleton ON accounting_transfer_policy(schema_id) WHERE deleted = FALSE;
+CREATE UNIQUE INDEX accounting_transfer_policy_singleton ON transfer_policy(schema_id) WHERE deleted = FALSE;
 
-CREATE TABLE accounting_transfer_policy_history (
+CREATE TABLE transfer_policy_history (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     policy JSONB NOT NULL,

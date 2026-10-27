@@ -143,7 +143,7 @@ pub async fn generate_document(
         );
     }
     let selected: Option<(i64, i64)> = sqlx::query_as(
-        "SELECT applied_template_version_id, root_table_definition_id FROM enabled_document_templates WHERE schema_id = $2 AND lower(btrim(template_name)) = lower(btrim($1)) FOR SHARE",
+        "SELECT applied_template_version_id, root_table_definition_id FROM active_templates WHERE schema_id = $2 AND lower(btrim(template_name)) = lower(btrim($1)) FOR SHARE",
     ).bind(input.template_name.trim()).bind(context.schema_id).fetch_optional(&mut *tx).await?;
     let (version_id, root_id) = selected.ok_or_else(|| {
         crate::i18n::status(tonic::Code::FailedPrecondition, "server-5ae78ac553a4")
@@ -168,7 +168,7 @@ pub async fn generate_document(
     ensure_format(&context, &template)?;
     validate_data(&template, &input.data)?;
     let run_id: i64 = sqlx::query_scalar(
-        "INSERT INTO document_runs (created_by, schema_id) VALUES ($1, $2) RETURNING id",
+        "INSERT INTO doc_runs (created_by, schema_id) VALUES ($1, $2) RETURNING id",
     )
     .bind(input.created_by)
     .bind(context.schema_id)
@@ -235,7 +235,7 @@ async fn lock_draft(
     run: i64,
 ) -> Result<()> {
     let row: Option<(Option<jiff_sqlx::Timestamp>,)> = sqlx::query_as(
-        "SELECT finalized_at FROM document_runs WHERE id = $1 AND schema_id = $2 FOR UPDATE",
+        "SELECT finalized_at FROM doc_runs WHERE id = $1 AND schema_id = $2 FOR UPDATE",
     )
     .bind(run)
     .bind(context.schema_id)
@@ -315,7 +315,7 @@ async fn mark_finalized(
     run: i64,
 ) -> Result<Timestamp> {
     let finalized_at: jiff_sqlx::Timestamp = sqlx::query_scalar(
-        "UPDATE document_runs SET finalized_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+        "UPDATE doc_runs SET finalized_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
          WHERE id = $1 AND schema_id = $2 RETURNING finalized_at",
     )
     .bind(run)
@@ -339,7 +339,7 @@ pub(crate) async fn freeze_document(
 ) -> Result<FrozenDocument> {
     let context = profile_context(tx, profile).await?;
     let finalized: Option<(Option<jiff_sqlx::Timestamp>,)> = sqlx::query_as(
-        "SELECT finalized_at FROM document_runs WHERE id = $1 AND schema_id = $2 FOR UPDATE",
+        "SELECT finalized_at FROM doc_runs WHERE id = $1 AND schema_id = $2 FOR UPDATE",
     )
     .bind(run)
     .bind(context.schema_id)
@@ -437,10 +437,10 @@ pub async fn list_documents(
     let mut tx = db.begin().await?;
     let context = profile_context(&mut tx, profile).await?;
     let rows = sqlx::query(
-        r#"SELECT snapshot.*, run.finalized_at FROM document_runs run
-           JOIN LATERAL (SELECT * FROM document_snapshots candidate WHERE candidate.schema_id = run.schema_id AND candidate.document_run_id = run.id ORDER BY version_number DESC LIMIT 1) snapshot ON TRUE
-           JOIN document_template_versions version ON version.id = snapshot.template_version_id
-           JOIN document_templates template ON template.id = version.template_id
+        r#"SELECT snapshot.*, run.finalized_at FROM doc_runs run
+           JOIN LATERAL (SELECT * FROM doc_snapshots candidate WHERE candidate.schema_id = run.schema_id AND candidate.document_run_id = run.id ORDER BY version_number DESC LIMIT 1) snapshot ON TRUE
+           JOIN doc_versions version ON version.id = snapshot.template_version_id
+           JOIN doc_templates template ON template.id = version.template_id
            WHERE run.schema_id = $5 AND ($1::text IS NULL OR template.template_name = $1)
              AND ($2::text IS NULL AND $3::text IS NULL OR EXISTS (
                  SELECT 1 FROM jsonb_array_elements(snapshot.source_records) source
@@ -463,7 +463,7 @@ async fn snapshot_on(
     version: Option<i32>,
 ) -> Result<Option<DocumentDataSnapshotRow>> {
     let row = sqlx::query(
-        "SELECT snapshot.*, run.finalized_at FROM document_snapshots snapshot JOIN document_runs run ON run.id = snapshot.document_run_id AND run.schema_id = snapshot.schema_id WHERE run.schema_id = $3 AND run.id = $1 AND ($2::integer IS NULL OR snapshot.version_number = $2) ORDER BY snapshot.version_number DESC LIMIT 1",
+        "SELECT snapshot.*, run.finalized_at FROM doc_snapshots snapshot JOIN doc_runs run ON run.id = snapshot.document_run_id AND run.schema_id = snapshot.schema_id WHERE run.schema_id = $3 AND run.id = $1 AND ($2::integer IS NULL OR snapshot.version_number = $2) ORDER BY snapshot.version_number DESC LIMIT 1",
     ).bind(run).bind(version).bind(context.schema_id).fetch_optional(&mut **tx).await?;
     row.map(|row| decode_snapshot(row, context)).transpose()
 }
@@ -481,11 +481,11 @@ async fn insert_snapshot(
 ) -> Result<DocumentDataSnapshotRow> {
     let hash = sha256_hex(&serde_json::to_vec(data)?);
     let _: i64 = sqlx::query_scalar(
-        "INSERT INTO document_snapshots (document_run_id, template_version_id, source_records, data, data_sha256, change_kind, version_number, created_by, schema_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
+        "INSERT INTO doc_snapshots (document_run_id, template_version_id, source_records, data, data_sha256, change_kind, version_number, created_by, schema_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
     ).bind(run).bind(template).bind(serde_json::to_value(sources)?).bind(data).bind(hash).bind(change).bind(version).bind(actor).bind(context.schema_id)
         .fetch_one(&mut **tx).await?;
     sqlx::query(
-        "UPDATE document_runs SET updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND schema_id = $2",
+        "UPDATE doc_runs SET updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND schema_id = $2",
     )
     .bind(run)
     .bind(context.schema_id)
@@ -649,7 +649,7 @@ pub(crate) async fn store_template_binding(
         ));
     }
     let existing = sqlx::query_as::<_, (i32, i64, i64, Option<i64>, Option<i64>, Option<crate::capabilities::contracts::ModuleColumnRole>)>(
-        "SELECT ordinal, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id, module_role FROM document_template_bindings WHERE schema_id = $1 AND template_version_id = $2 AND field_path = $3 FOR UPDATE",
+        "SELECT ordinal, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id, module_role FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2 AND field_path = $3 FOR UPDATE",
     ).bind(binding.schema_id).bind(binding.version_id).bind(binding.field_path)
         .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     let expected = (
@@ -670,7 +670,7 @@ pub(crate) async fn store_template_binding(
         }
     } else {
         sqlx::query(
-            r#"INSERT INTO document_template_bindings
+            r#"INSERT INTO doc_bindings
                (schema_id, template_version_id, field_path, ordinal, table_definition_id,
                 column_definition_id, source_table_definition_id, source_column_definition_id, module_role)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
@@ -693,7 +693,7 @@ pub(crate) async fn ensure_enabled_template(
     root_table_id: i64,
 ) -> Result<(), Status> {
     let existing = sqlx::query_as::<_, (i64, i64, String, i64)>(
-        "SELECT template_id, applied_template_version_id, input_table_name, root_table_definition_id FROM enabled_document_templates WHERE schema_id = $1 AND lower(btrim(template_name)) = lower(btrim($2)) FOR UPDATE",
+        "SELECT template_id, applied_template_version_id, input_table_name, root_table_definition_id FROM active_templates WHERE schema_id = $1 AND lower(btrim(template_name)) = lower(btrim($2)) FOR UPDATE",
     ).bind(schema_id).bind(template_name).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     if let Some(existing) = existing {
         if existing
@@ -713,7 +713,7 @@ pub(crate) async fn ensure_enabled_template(
         return Ok(());
     }
     sqlx::query(
-        r#"INSERT INTO enabled_document_templates
+        r#"INSERT INTO active_templates
            (template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id, schema_id)
            VALUES ($1, $2, $3, $4, $5, $6)"#,
     ).bind(template_id).bind(version_id).bind(template_name).bind(input_table_name).bind(root_table_id).bind(schema_id)

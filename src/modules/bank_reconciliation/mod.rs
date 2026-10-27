@@ -40,7 +40,7 @@ async fn guard_matched_record(
          FROM bank_allocations allocation
          JOIN bank_matches matching ON matching.id = allocation.match_id AND matching.schema_id = allocation.schema_id
          JOIN bank_entries entry ON entry.id = matching.entry_id
-         LEFT JOIN bank_binding_sources source ON source.binding_id = entry.binding_id AND source.table_id = allocation.table_id
+         LEFT JOIN bank_sources source ON source.binding_id = entry.binding_id AND source.table_id = allocation.table_id
          WHERE allocation.schema_id = $1 AND allocation.table_id = $2 AND allocation.row_id = $3 AND matching.state = $4",
     )
     .bind(context.table.schema_id)
@@ -154,7 +154,7 @@ impl Capability for BankReconciliationCapability {
         context: ModuleContext<'_>,
     ) -> Result<(), Status> {
         let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM bank_bindings WHERE schema_id = $1 AND deleted = FALSE)",
+            "SELECT EXISTS (SELECT 1 FROM bank_links WHERE schema_id = $1 AND deleted = FALSE)",
         )
         .bind(context.schema_id)
         .fetch_one(&mut **tx)
@@ -236,8 +236,8 @@ impl Capability for BankReconciliationCapability {
         {
             // Bindings only use tables of their own profile; see `remove_columns`.
             storage::lock(&mut **tx, table.schema_id).await?;
-            let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM bank_bindings WHERE account_table_id = $1 AND NOT deleted)
-                OR EXISTS (SELECT 1 FROM bank_binding_sources source JOIN bank_bindings binding ON binding.id = source.binding_id
+            let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM bank_links WHERE account_table_id = $1 AND NOT deleted)
+                OR EXISTS (SELECT 1 FROM bank_sources source JOIN bank_links binding ON binding.id = source.binding_id
                     WHERE source.table_id = $1 AND NOT source.deleted AND NOT binding.deleted)
                 OR EXISTS (SELECT 1 FROM bank_allocations WHERE table_id = $1)")
                 .bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
@@ -272,7 +272,7 @@ impl Capability for BankReconciliationCapability {
             return Ok(None);
         }
         let ids: Vec<i64> = sqlx::query_scalar(
-            "SELECT id FROM bank_bindings
+            "SELECT id FROM bank_links
              WHERE schema_id = $1 AND account_table_id = $2 AND account_row_id = $3 AND deleted = FALSE",
         )
         .bind(context.table.schema_id)
@@ -332,7 +332,7 @@ impl Capability for BankReconciliationCapability {
     ) -> Result<(), Status> {
         let history: bool =
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM bank_imports WHERE schema_id = $1)
-                OR EXISTS (SELECT 1 FROM bank_reconciliation_runs WHERE schema_id = $1)")
+                OR EXISTS (SELECT 1 FROM bank_runs WHERE schema_id = $1)")
                 .bind(schema)
                 .fetch_one(&mut **tx)
                 .await
@@ -348,12 +348,12 @@ impl Capability for BankReconciliationCapability {
             .execute(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
-        sqlx::query("DELETE FROM bank_binding_sources WHERE schema_id = $1")
+        sqlx::query("DELETE FROM bank_sources WHERE schema_id = $1")
             .bind(schema)
             .execute(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
-        sqlx::query("DELETE FROM bank_bindings WHERE schema_id = $1")
+        sqlx::query("DELETE FROM bank_links WHERE schema_id = $1")
             .bind(schema)
             .execute(&mut **tx)
             .await
@@ -370,10 +370,10 @@ async fn referenced_columns(
         "SELECT column_meta.id FROM table_definition_columns column_meta
          WHERE column_meta.table_definition_id = $1
            AND (EXISTS (
-               SELECT 1 FROM bank_bindings binding WHERE NOT binding.deleted AND column_meta.id = ANY(ARRAY[
+               SELECT 1 FROM bank_links binding WHERE NOT binding.deleted AND column_meta.id = ANY(ARRAY[
                    binding.iban_column_id, binding.currency_column_id, binding.account_link_column_id])
            ) OR EXISTS (
-               SELECT 1 FROM bank_binding_sources source JOIN bank_bindings binding ON binding.id = source.binding_id
+               SELECT 1 FROM bank_sources source JOIN bank_links binding ON binding.id = source.binding_id
                WHERE NOT source.deleted AND NOT binding.deleted AND column_meta.id = ANY(ARRAY[
                    source.amount_column_id, source.credit_column_id, source.date_column_id,
                    source.reference_column_id, source.counterparty_column_id,

@@ -462,7 +462,7 @@ mod database {
         }
     }
 
-    const RECEIVED: &str = "received_invoices";
+    const RECEIVED: &str = "inbox_invoices";
     const RECEIVED_INVOICE: &str = "Peppol invoice (received)";
     const RECEIVED_CREDIT_NOTE: &str = "Peppol credit note (received)";
 
@@ -1590,7 +1590,7 @@ mod database {
             &db,
             common::proto::komp_ac::tables_data::GetTableDataRequest {
                 profile_name: PROFILE.into(),
-                table_name: "received_invoices".into(),
+                table_name: "inbox_invoices".into(),
                 id: credit_note.record_id.unwrap(),
             },
         )
@@ -1652,7 +1652,7 @@ mod database {
             &db,
             common::proto::komp_ac::tables_data::GetTableDataRequest {
                 profile_name: PROFILE.into(),
-                table_name: "received_invoices".into(),
+                table_name: "inbox_invoices".into(),
                 id: invoice_in.record_id.unwrap(),
             },
         )
@@ -1668,7 +1668,7 @@ mod database {
         .await
         .unwrap();
         assert_eq!(archived.content, EXPECTED.as_bytes());
-        assert_eq!(archived.source.unwrap().table_name, "received_invoices");
+        assert_eq!(archived.source.unwrap().table_name, "inbox_invoices");
         assert_eq!(
             acknowledged(&seen.lock().unwrap()),
             [
@@ -2207,19 +2207,19 @@ mod database {
         );
         let ids = inserted(&invoice);
         for (table, rows) in [
-            ("received_invoices", 1),
-            ("received_invoice_references", 2),
-            ("received_invoice_documents", 2),
-            ("received_invoice_seller_ids", 2),
-            ("received_invoice_seller_tax_ids", 2),
-            ("received_invoice_payments", 2),
-            ("received_invoice_charges", 2),
-            ("received_invoice_tax_totals", 2),
-            ("received_invoice_vat", 2),
-            ("received_invoice_lines", 2),
-            ("received_invoice_line_charges", 2),
-            ("received_invoice_line_classes", 2),
-            ("received_invoice_line_properties", 2),
+            ("inbox_invoices", 1),
+            ("invoice_refs", 2),
+            ("attachments", 2),
+            ("seller_ids", 2),
+            ("seller_tax_ids", 2),
+            ("invoice_payments", 2),
+            ("invoice_charges", 2),
+            ("tax_totals", 2),
+            ("vat_breakdown", 2),
+            ("invoice_lines", 2),
+            ("line_charges", 2),
+            ("line_classes", 2),
+            ("line_properties", 2),
         ] {
             assert_eq!(ids[table].len(), rows, "{table}");
         }
@@ -2237,27 +2237,27 @@ mod database {
         ] {
             assert_eq!(header[column], value, "{column}");
         }
-        let documents = &ids["received_invoice_documents"];
-        let attachment = row("received_invoice_documents", documents[1]).await;
+        let documents = &ids["attachments"];
+        let attachment = row("attachments", documents[1]).await;
         assert_eq!(attachment["MIME type"], "text/csv");
         assert_eq!(attachment["Content"], "aG91cnMsOAo=");
-        let tax_totals = &ids["received_invoice_tax_totals"];
+        let tax_totals = &ids["tax_totals"];
         assert_eq!(
-            row("received_invoice_tax_totals", tax_totals[1]).await["Currency"],
+            row("tax_totals", tax_totals[1]).await["Currency"],
             "CZK"
         );
-        let exempt = row("received_invoice_vat", ids["received_invoice_vat"][1]).await;
+        let exempt = row("vat_breakdown", ids["vat_breakdown"][1]).await;
         assert_eq!(exempt["Exemption reason code"], "VATEX-EU-132");
         assert_eq!(exempt["Tax total ID"], tax_totals[0].to_string());
         let property = row(
-            "received_invoice_line_properties",
-            ids["received_invoice_line_properties"][0],
+            "line_properties",
+            ids["line_properties"][0],
         )
         .await;
         assert_eq!(property["Value"], "Blue");
         assert_eq!(
             property["Line ID"],
-            ids["received_invoice_lines"][0].to_string()
+            ids["invoice_lines"][0].to_string()
         );
 
         // The same invoice again is refused and kept for review.
@@ -2277,11 +2277,11 @@ mod database {
         );
         let ids = inserted(&credit_note);
         assert_eq!(row(RECEIVED, ids[RECEIVED][0]).await["Type code"], "381");
-        let line = row("received_invoice_lines", ids["received_invoice_lines"][0]).await;
+        let line = row("invoice_lines", ids["invoice_lines"][0]).await;
         assert_eq!(line["Item"], "Returned chair");
         let payment = row(
-            "received_invoice_payments",
-            ids["received_invoice_payments"][0],
+            "invoice_payments",
+            ids["invoice_payments"][0],
         )
         .await;
         assert!(!payment["Due date"].is_empty());

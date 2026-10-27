@@ -141,7 +141,7 @@ class CapabilityBoundaries(unittest.TestCase):
                 source = (SOURCE / relative).read_text().split("\n#[cfg(test)]\nmod tests {", 1)[0]
                 self.assertIsNone(DOMAIN_IMPORT.search(source))
                 self.assertIsNone(DOMAIN_STORAGE.search(source))
-                self.assertNotRegex(source, r"\b(?:accounting_periods|accounting_profile_approvals|journal_line_corrections)\b")
+                self.assertNotRegex(source, r"\b(?:periods|book_approvals|journal_line_corrections)\b")
 
     def test_transactional_journal_operations_cannot_commit_the_callers_transaction(self):
         source = (SOURCE / "accounting/posting/journal.rs").read_text()

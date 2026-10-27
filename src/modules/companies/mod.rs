@@ -71,8 +71,8 @@ impl Capability for CompaniesCapability {
 
     fn row_write_tables(&self) -> &'static [&'static str] {
         match self.0 {
-            CompanyDirectory::SkCz => &["sk_cz_manual_companies"],
-            CompanyDirectory::International => &["manual_companies"],
+            CompanyDirectory::SkCz => &["skcz_manual_firms"],
+            CompanyDirectory::International => &["manual_firms"],
             CompanyDirectory::Unspecified => unreachable!(),
         }
     }
@@ -80,14 +80,14 @@ impl Capability for CompaniesCapability {
     fn reserved_tables(&self) -> &'static [&'static str] {
         match self.0 {
             CompanyDirectory::SkCz => &[
-                "sk_cz_manual_companies",
-                "sk_cz_registry_companies",
-                "sk_cz_company_selections",
+                "skcz_manual_firms",
+                "skcz_registry",
+                "skcz_companies",
             ],
             CompanyDirectory::International => &[
-                "manual_companies",
-                "registry_companies",
-                "company_selections",
+                "manual_firms",
+                "registry",
+                "companies",
             ],
             CompanyDirectory::Unspecified => unreachable!(),
         }

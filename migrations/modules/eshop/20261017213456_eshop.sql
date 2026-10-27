@@ -1,4 +1,4 @@
-CREATE TABLE eshop_connections (
+CREATE TABLE shops (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL UNIQUE REFERENCES schemas(id),
     endpoint TEXT NOT NULL,
@@ -11,7 +11,7 @@ CREATE TABLE eshop_connections (
     row_revision BIGINT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-CREATE TABLE eshop_bindings (
+CREATE TABLE shop_links (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     resource TEXT NOT NULL,
@@ -20,7 +20,7 @@ CREATE TABLE eshop_bindings (
     deleted BOOLEAN NOT NULL DEFAULT FALSE,
     row_revision BIGINT NOT NULL DEFAULT 1
 );
-CREATE TABLE eshop_records (
+CREATE TABLE shop_syncs (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     resource TEXT NOT NULL,
@@ -78,21 +78,21 @@ CREATE TABLE eshop_actions (
 );
 CREATE UNIQUE INDEX eshop_action_pending ON eshop_actions(schema_id, shop_key) WHERE state = 'pending';
 
-CREATE UNIQUE INDEX eshop_binding_resource ON eshop_bindings (schema_id, resource) WHERE NOT deleted;
-CREATE UNIQUE INDEX eshop_binding_table ON eshop_bindings (schema_id, table_id) WHERE NOT deleted;
+CREATE UNIQUE INDEX eshop_binding_resource ON shop_links (schema_id, resource) WHERE NOT deleted;
+CREATE UNIQUE INDEX eshop_binding_table ON shop_links (schema_id, table_id) WHERE NOT deleted;
 
 -- One shop field read from and written to one ERP column. `conversion` is
 -- direct, cents or record_link. A column used by a live row cannot be
 -- removed; removing a column takes its deleted rows along.
-CREATE TABLE eshop_binding_fields (
+CREATE TABLE shop_fields (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
-    binding_id BIGINT NOT NULL REFERENCES eshop_bindings(id),
+    binding_id BIGINT NOT NULL REFERENCES shop_links(id),
     binding_version BIGINT NOT NULL DEFAULT 1,
     field TEXT NOT NULL,
     column_id BIGINT NOT NULL REFERENCES table_definition_columns(id) ON DELETE CASCADE,
     conversion TEXT NOT NULL,
     deleted BOOLEAN NOT NULL DEFAULT FALSE
 );
-CREATE UNIQUE INDEX eshop_binding_field_name ON eshop_binding_fields (binding_id, field) WHERE NOT deleted;
-CREATE UNIQUE INDEX eshop_binding_field_column ON eshop_binding_fields (binding_id, column_id) WHERE NOT deleted;
+CREATE UNIQUE INDEX eshop_binding_field_name ON shop_fields (binding_id, field) WHERE NOT deleted;
+CREATE UNIQUE INDEX eshop_binding_field_column ON shop_fields (binding_id, column_id) WHERE NOT deleted;

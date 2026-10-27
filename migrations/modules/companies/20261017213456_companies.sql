@@ -1,4 +1,4 @@
-CREATE TABLE registry_companies (
+CREATE TABLE registry (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     source INTEGER NOT NULL,
     source_id TEXT NOT NULL,
@@ -11,9 +11,9 @@ CREATE TABLE registry_companies (
     UNIQUE (source, source_id)
 );
 
-CREATE INDEX registry_companies_registration ON registry_companies (registration_number);
+CREATE INDEX registry_companies_registration ON registry (registration_number);
 
-CREATE TABLE manual_companies (
+CREATE TABLE manual_firms (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
@@ -22,10 +22,10 @@ CREATE TABLE manual_companies (
     address TEXT DEFAULT ''
 );
 
-CREATE INDEX manual_companies_profile ON manual_companies (schema_id);
+CREATE INDEX manual_companies_profile ON manual_firms (schema_id);
 
 -- Immutable references let both sources use the ordinary table link machinery.
-CREATE TABLE company_selections (
+CREATE TABLE companies (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     source INTEGER NOT NULL,

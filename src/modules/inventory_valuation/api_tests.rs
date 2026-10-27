@@ -324,7 +324,7 @@ async fn public_opening_adoption_attaches_existing_quantity_without_reposting_it
             .is_err()
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM inventory_pools")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM stock_pools")
             .fetch_one(&pool)
             .await
             .unwrap(),

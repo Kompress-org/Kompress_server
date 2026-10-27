@@ -1,11 +1,11 @@
 Cash rounding (accounting core, EUR)
 
 Configuration uses the existing table-data APIs. No Steel scripts are needed.
-Accountants maintain one accounting_cash_rounding_accounts row per profile:
+Accountants maintain one rounding_accounts row per profile:
   gain_account: link to the rounding income ledger account
   loss_account: link to the rounding expense ledger account
 
-The superadmin maintains accounting_cash_rounding_rules, one row per source table:
+The superadmin maintains rounding_rules, one row per source table:
   table_id: ID of the table with an ACCOUNTING definition
   amount_due_column_id: ID of an EUR MONEY column
   amount_due_link_column_id: optional local invoice LINK column ID; when set,

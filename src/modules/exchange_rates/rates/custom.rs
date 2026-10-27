@@ -9,7 +9,7 @@ use super::{
 };
 use crate::column_types::money::IsoMoney;
 
-pub const CUSTOM_EXCHANGE_RATES_TABLE_NAME: &str = "custom_exchange_rates";
+pub const CUSTOM_EXCHANGE_RATES_TABLE_NAME: &str = "custom_rates";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CustomRateObservation {

@@ -214,7 +214,7 @@ pub(super) async fn quote(
 ) -> Result<Quote, Status> {
     input.validate()?;
     configuration::lock(tx, schema_id).await?;
-    let current: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pricing_bindings WHERE schema_id = $1 AND id = $2 AND row_revision = $3 AND deleted = FALSE AND enabled = TRUE)")
+    let current: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM price_links WHERE schema_id = $1 AND id = $2 AND row_revision = $3 AND deleted = FALSE AND enabled = TRUE)")
         .bind(schema_id).bind(binding.id).bind(binding.revision).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if !current {
         return Err(crate::i18n::status(

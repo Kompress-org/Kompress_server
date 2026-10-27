@@ -557,7 +557,7 @@ mod tests {
             &crate::modules::accounting::capability::AccountingCapability,
         )
         .into_iter()
-        .find(|table| table.name == "currency_revaluation_rules")
+        .find(|table| table.name == "fx_rules")
         .unwrap();
         let spec = declaration.resolve_columns("public", &columns).unwrap();
         assert!(spec.storage.catalog_managed());

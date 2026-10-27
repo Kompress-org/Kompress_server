@@ -47,7 +47,7 @@ pub(super) async fn read(
     {
         rbac::authorize_catalogue_read_on(&mut **tx, role, table).await?;
     }
-    let (name, revision): (String, i64) = sqlx::query_as("SELECT name, row_revision FROM inventory_bindings WHERE schema_id = $1 AND id = $2 AND deleted = FALSE")
+    let (name, revision): (String, i64) = sqlx::query_as("SELECT name, row_revision FROM stock_inputs WHERE schema_id = $1 AND id = $2 AND deleted = FALSE")
         .bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(api::DocumentBinding {
         id: id.to_string(),

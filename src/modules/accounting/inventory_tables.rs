@@ -1,11 +1,11 @@
 use common::field_type::AccountingField;
 use crate::catalog::module_tables::exposure::ExposedTable;
 
-pub(super) const ACCOUNTING_RULES: &str = "inventory_accounting_rules";
-pub(super) const ACCOUNTING_RULE_REVISIONS: &str = "inventory_accounting_rule_revisions";
-pub(super) const ACCOUNTING_OBLIGATIONS: &str = "inventory_accounting_obligations";
-pub(super) const RECOGNITION_RUNS: &str = "inventory_recognition_runs";
-pub(super) const RECOGNITION_ITEMS: &str = "inventory_recognition_items";
+pub(super) const ACCOUNTING_RULES: &str = "stock_rules";
+pub(super) const ACCOUNTING_RULE_REVISIONS: &str = "stock_rule_versions";
+pub(super) const ACCOUNTING_OBLIGATIONS: &str = "stock_obligations";
+pub(super) const RECOGNITION_RUNS: &str = "stock_runs";
+pub(super) const RECOGNITION_ITEMS: &str = "stock_run_items";
 
 pub(super) fn declarations() -> Vec<ExposedTable> {
     vec![

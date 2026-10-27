@@ -11,9 +11,9 @@ pub(super) async fn copy(
     if phase == ProfileCopyPhase::ProfileCreated {
         sqlx::query(
             r#"
-            INSERT INTO currency_rate_sources (schema_id, foreign_currency, source_id, is_default)
+            INSERT INTO rate_sources (schema_id, foreign_currency, source_id, is_default)
             SELECT $1, foreign_currency, source_id, is_default
-            FROM currency_rate_sources
+            FROM rate_sources
             WHERE schema_id = $2 AND deleted = FALSE
             ORDER BY id
             "#,

@@ -44,7 +44,7 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
 
 pub(super) fn global_declarations() -> Vec<ExposedTable> {
     vec![
-        ExposedTable::global("official_direct_rate_observations")
+        ExposedTable::global("official_rates")
             .columns([
                 "source_id",
                 "rate_date",
@@ -60,7 +60,7 @@ pub(super) fn global_declarations() -> Vec<ExposedTable> {
             ])
             .created_at("fetched_at")
             .display_columns(["rate_date", "accounting_currency", "foreign_currency"]),
-        ExposedTable::global("exchange_rate_import_batches")
+        ExposedTable::global("rate_imports")
             .columns([
                 "source_id",
                 "requested_from",

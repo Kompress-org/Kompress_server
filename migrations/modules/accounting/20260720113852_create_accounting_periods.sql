@@ -1,17 +1,17 @@
 CREATE EXTENSION IF NOT EXISTS btree_gist;
 
-CREATE TABLE accounting_periods (
+CREATE TABLE periods (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     period_start DATE NOT NULL,
     period_end DATE NOT NULL,
     period_type TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'open',
-    previous_period_id BIGINT REFERENCES accounting_periods(id),
+    previous_period_id BIGINT REFERENCES periods(id),
     financial_year_id BIGINT,
     UNIQUE (schema_id, id),
     CONSTRAINT accounting_periods_financial_year_fk
-        FOREIGN KEY (schema_id, financial_year_id) REFERENCES accounting_periods(schema_id, id),
+        FOREIGN KEY (schema_id, financial_year_id) REFERENCES periods(schema_id, id),
     closed_at TIMESTAMPTZ,
     closed_by UUID REFERENCES users(id),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -39,27 +39,27 @@ CREATE TABLE accounting_periods (
 );
 
 CREATE INDEX accounting_periods_schema_start_idx
-    ON accounting_periods (schema_id, period_start);
+    ON periods (schema_id, period_start);
 
 CREATE UNIQUE INDEX accounting_periods_one_financial_year_per_profile
-    ON accounting_periods (schema_id)
+    ON periods (schema_id)
     WHERE financial_year_id IS NULL;
 
 CREATE UNIQUE INDEX accounting_periods_one_root_per_scope
-    ON accounting_periods (schema_id, COALESCE(financial_year_id, 0))
+    ON periods (schema_id, COALESCE(financial_year_id, 0))
     WHERE previous_period_id IS NULL;
 
 CREATE UNIQUE INDEX accounting_periods_one_successor_per_scope
-    ON accounting_periods (previous_period_id, COALESCE(financial_year_id, 0))
+    ON periods (previous_period_id, COALESCE(financial_year_id, 0))
     WHERE previous_period_id IS NOT NULL;
 
 -- Frozen per-account totals retain the root-to-leaf path so a closed period's
 -- numbers stay stable if the live account hierarchy is later restructured.
-CREATE TABLE accounting_period_balances (
+CREATE TABLE period_balances (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     period_id BIGINT NOT NULL,
-    FOREIGN KEY (schema_id, period_id) REFERENCES accounting_periods(schema_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (schema_id, period_id) REFERENCES periods(schema_id, id) ON DELETE CASCADE,
     account_segments TEXT[] NOT NULL,
     currency TEXT NOT NULL,
     opening_balance NUMERIC NOT NULL,
@@ -75,6 +75,6 @@ CREATE TABLE accounting_period_balances (
 );
 
 CREATE INDEX accounting_period_balances_account_idx
-    ON accounting_period_balances (account_segments, currency);
+    ON period_balances (account_segments, currency);
 
-CREATE INDEX accounting_period_balances_profile ON accounting_period_balances (schema_id, id);
+CREATE INDEX accounting_period_balances_profile ON period_balances (schema_id, id);

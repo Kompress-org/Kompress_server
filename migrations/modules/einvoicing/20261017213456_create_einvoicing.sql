@@ -64,7 +64,7 @@ CREATE INDEX einvoicing_channels_inbound_mapping_idx ON einvoicing_channels (inb
 -- once it is imported (or its import failed) and archived when that was
 -- asked; only then is it acknowledged, so a receive that stops halfway
 -- finishes it next time.
-CREATE TABLE einvoicing_received (
+CREATE TABLE e_inbox (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     channel_id BIGINT NOT NULL REFERENCES einvoicing_channels(id) ON DELETE CASCADE,
@@ -82,8 +82,8 @@ CREATE TABLE einvoicing_received (
 );
 
 -- Two receives running at once must not keep a document twice.
-CREATE UNIQUE INDEX einvoicing_received_document_key ON einvoicing_received (channel_id, provider_document_id);
-CREATE INDEX einvoicing_received_channel_idx ON einvoicing_received (channel_id, id DESC);
-CREATE INDEX einvoicing_received_schema_idx ON einvoicing_received (schema_id, id DESC);
+CREATE UNIQUE INDEX einvoicing_received_document_key ON e_inbox (channel_id, provider_document_id);
+CREATE INDEX einvoicing_received_channel_idx ON e_inbox (channel_id, id DESC);
+CREATE INDEX einvoicing_received_schema_idx ON e_inbox (schema_id, id DESC);
 
-CREATE INDEX einvoicing_received_import_idx ON einvoicing_received (import_id);
+CREATE INDEX einvoicing_received_import_idx ON e_inbox (import_id);

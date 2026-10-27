@@ -234,7 +234,7 @@ async fn attempt(
     };
     let failed = |error: tonic::Status| (profile.clone(), error);
     let connected: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM eshop_connections WHERE schema_id = $1)")
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM shops WHERE schema_id = $1)")
             .bind(schema)
             .fetch_one(db.pool())
             .await

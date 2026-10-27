@@ -23,7 +23,7 @@ pub(super) async fn source(
     Status,
 > {
     let snapshot: serde_json::Value = sqlx::query_scalar(
-        "SELECT source_snapshot FROM inventory_events WHERE schema_id = $1 AND id = $2",
+        "SELECT source_snapshot FROM stock_moves WHERE schema_id = $1 AND id = $2",
     )
     .bind(schema)
     .bind(event.0)
@@ -195,7 +195,7 @@ pub(super) async fn persist(
     reason: &str,
 ) -> Result<(), Status> {
     for correction in plan.corrections.iter().flatten() {
-        sqlx::query("INSERT INTO inventory_movement_revisions (schema_id, pool_id, event_id, operation_id, calculation_id, actor_id, reason, evidence) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)")
+        sqlx::query("INSERT INTO stock_move_versions (schema_id, pool_id, event_id, operation_id, calculation_id, actor_id, reason, evidence) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)")
             .bind(operation.schema_id).bind(plan.pool_id).bind(correction.before.id.0)
             .bind(operation.id).bind(plan.calculation_id).bind(operation.actor_id).bind(reason)
             .bind(serde_json::to_value(correction).map_err(crate::error::internal)?)
@@ -211,7 +211,7 @@ pub(super) async fn history(
     generation: i64,
 ) -> Result<Vec<(i64, i64, String, PreparedCorrection)>, Status> {
     let rows = sqlx::query("SELECT revision.operation_id, revision.calculation_id, revision.reason, revision.evidence
-        FROM inventory_movement_revisions revision JOIN inventory_calculations calculation ON calculation.id = revision.calculation_id
+        FROM stock_move_versions revision JOIN stock_calcs calculation ON calculation.id = revision.calculation_id
         WHERE revision.schema_id = $1 AND revision.pool_id = $2 AND calculation.expected_generation <= $3
           AND calculation.state IN ('active', 'superseded') ORDER BY calculation.expected_generation, revision.id")
         .bind(schema).bind(pool).bind(generation).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;

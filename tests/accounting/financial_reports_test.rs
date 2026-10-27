@@ -142,7 +142,7 @@ async fn setup_with_period_type(
         &pool,
         PostTableDataRequest {
             profile_name: profile.clone(),
-            table_name: "profit_loss_transfer_rules".into(),
+            table_name: "pl_rules".into(),
             data: HashMap::from([("result_account".into(), crate::common::link_cell(result_account))]),
         },
         &indexer,
@@ -711,7 +711,7 @@ async fn financial_reports_reject_revaluation_and_reversal_journals_as_closing()
     request.basis = FinancialReportBasis::BeforeTechnicalClosing.into();
     request.closing_journals = vec![technical_closing(journal)];
     // Even a journal shaped like a technical transfer must remain when it belongs to revaluation.
-    let run: i64 = sqlx::query_scalar("INSERT INTO accounting_revaluation_runs (period_id, schema_id, journal_id, evidence, created_by) SELECT $1, id, $3, '[]'::jsonb, $4 FROM schemas WHERE name = $2 RETURNING id")
+    let run: i64 = sqlx::query_scalar("INSERT INTO fx_runs (period_id, schema_id, journal_id, evidence, created_by) SELECT $1, id, $3, '[]'::jsonb, $4 FROM schemas WHERE name = $2 RETURNING id")
         .bind(period.id).bind(&profile).bind(journal).bind(actor).fetch_one(&pool).await.unwrap();
     let error = service
         .preview_financial_reports(superadmin_request(request.clone()))
@@ -719,7 +719,7 @@ async fn financial_reports_reject_revaluation_and_reversal_journals_as_closing()
         .unwrap_err();
     assert_eq!(error.code(), Code::FailedPrecondition);
     assert!(error.message().contains("revaluation"));
-    sqlx::query("UPDATE accounting_revaluation_runs SET journal_id = NULL, reversal_journal_id = $2 WHERE id = $1")
+    sqlx::query("UPDATE fx_runs SET journal_id = NULL, reversal_journal_id = $2 WHERE id = $1")
         .bind(run).bind(journal).execute(&pool).await.unwrap();
     assert!(
         service
@@ -920,7 +920,7 @@ async fn financial_reports_combine_months_and_track_every_saved_period_generatio
         i32::from(FinancialReportPeriodState::SameClosedPeriod)
     );
     sqlx::query(
-        "UPDATE accounting_periods SET closed_at = closed_at + INTERVAL '1 second' WHERE id = $1",
+        "UPDATE periods SET closed_at = closed_at + INTERVAL '1 second' WHERE id = $1",
     )
     .bind(first.id)
     .execute(&pool)
@@ -1140,7 +1140,7 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
         .await
         .unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounting_profit_loss_transfer_runs")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM pl_transfers")
             .fetch_one(&pool)
             .await
             .unwrap(),
@@ -1152,11 +1152,11 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
     close_accounting_period(&pool, close.clone(), actor)
         .await
         .unwrap();
-    let first: (i64, i64) = sqlx::query_as("SELECT id, journal_id FROM accounting_profit_loss_transfer_runs WHERE period_id = $1 AND reversed_at IS NULL")
+    let first: (i64, i64) = sqlx::query_as("SELECT id, journal_id FROM pl_transfers WHERE period_id = $1 AND reversed_at IS NULL")
         .bind(annual.id).fetch_one(&pool).await.unwrap();
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM accounting_profit_loss_transfer_runs WHERE period_id = $1"
+            "SELECT COUNT(*) FROM pl_transfers WHERE period_id = $1"
         )
         .bind(annual.id)
         .fetch_one(&pool)
@@ -1216,7 +1216,7 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
         .await
         .unwrap();
     let reversal: i64 = sqlx::query_scalar(
-        "SELECT reversal_journal_id FROM accounting_profit_loss_transfer_runs WHERE id = $1",
+        "SELECT reversal_journal_id FROM pl_transfers WHERE id = $1",
     )
     .bind(first.0)
     .fetch_one(&pool)
@@ -1227,14 +1227,14 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
     assert_eq!(nonzero, 0);
     post(&pool, &profile, actor, "expense1", "custom-expense", "cash").await;
     post(&pool, &profile, actor, "expense2", "custom-expense", "cash").await;
-    let rule_id: i64 = sqlx::query_scalar("SELECT id FROM profit_loss_transfer_rules WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND NOT deleted")
+    let rule_id: i64 = sqlx::query_scalar("SELECT id FROM pl_rules WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND NOT deleted")
         .bind(&profile)
         .fetch_one(&pool).await.unwrap();
     let rule = get_table_data(
         &pool,
         GetTableDataRequest {
             profile_name: profile.clone(),
-            table_name: "profit_loss_transfer_rules".into(),
+            table_name: "pl_rules".into(),
             id: rule_id,
         },
     )
@@ -1246,7 +1246,7 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
         &pool,
         PutTableDataRequest {
             profile_name: profile.clone(),
-            table_name: "profit_loss_transfer_rules".into(),
+            table_name: "pl_rules".into(),
             id: rule_id,
             expected_revision: rule.row_version,
             data: HashMap::from([("result_account".into(), crate::common::link_cell(destination))]),
@@ -1264,7 +1264,7 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
         .unwrap()
         .into_inner();
     assert_eq!(fresh.profit_and_loss.as_ref().unwrap().result.as_ref().unwrap().amount, "-100.00");
-    let second: (i64, serde_json::Value) = sqlx::query_as("SELECT journal_id, evidence FROM accounting_profit_loss_transfer_runs WHERE period_id = $1 AND reversed_at IS NULL")
+    let second: (i64, serde_json::Value) = sqlx::query_as("SELECT journal_id, evidence FROM pl_transfers WHERE period_id = $1 AND reversed_at IS NULL")
         .bind(annual.id).fetch_one(&pool).await.unwrap();
     assert_ne!(second.0, first.1);
     assert_eq!(second.1["result_account"].as_i64(), Some(destination));
@@ -1322,17 +1322,17 @@ async fn profit_loss_rules_use_alias_resolution_and_validate_the_linked_account(
     let (pool, profile, actor, annual, _) =
         setup_with_period_type(AccountingPeriodType::Year).await;
     let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
-    let id: i64 = sqlx::query_scalar("SELECT id FROM profit_loss_transfer_rules WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND NOT deleted")
+    let id: i64 = sqlx::query_scalar("SELECT id FROM pl_rules WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND NOT deleted")
         .bind(&profile)
         .fetch_one(&pool).await.unwrap();
-    let local_storage: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = 'profit_loss_transfer_rules')")
+    let local_storage: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = 'pl_rules')")
         .bind(&profile).fetch_one(&pool).await.unwrap();
     assert!(
         !local_storage,
         "Rules must use migration-owned shared storage"
     );
     let account_version: i64 = sqlx::query_scalar(
-        "SELECT result_account_version FROM profit_loss_transfer_rules WHERE id = $1",
+        "SELECT result_account_version FROM pl_rules WHERE id = $1",
     )
     .bind(id)
     .fetch_one(&pool)
@@ -1346,7 +1346,7 @@ async fn profit_loss_rules_use_alias_resolution_and_validate_the_linked_account(
         &pool,
         GetTableDataRequest {
             profile_name: profile.clone(),
-            table_name: "profit_loss_transfer_rules".into(),
+            table_name: "pl_rules".into(),
             id,
         },
     )
@@ -1357,7 +1357,7 @@ async fn profit_loss_rules_use_alias_resolution_and_validate_the_linked_account(
         &pool,
         DeleteTableDataRequest {
             profile_name: profile.clone(),
-            table_name: "profit_loss_transfer_rules".into(),
+            table_name: "pl_rules".into(),
             record_id: id,
             expected_revision: row.row_version,
         },
@@ -1376,12 +1376,12 @@ async fn profit_loss_rules_use_alias_resolution_and_validate_the_linked_account(
     )
     .await
     .unwrap_err();
-    assert!(error.message().contains("profit_loss_transfer_rules"));
+    assert!(error.message().contains("pl_rules"));
     crate::common::set_single_column_alias(
         &pool,
         crate::common::SingleColumnAliasChange {
             profile_name: profile.clone(),
-            table_name: "profit_loss_transfer_rules".into(),
+            table_name: "pl_rules".into(),
             old_column_name: "result_account".into(),
             new_column_name: "Destination".into(),
         },
@@ -1390,7 +1390,7 @@ async fn profit_loss_rules_use_alias_resolution_and_validate_the_linked_account(
     .unwrap();
     let request = |data| PostTableDataRequest {
         profile_name: profile.clone(),
-        table_name: "profit_loss_transfer_rules".into(),
+        table_name: "pl_rules".into(),
         data,
     };
     for data in [
@@ -1484,14 +1484,14 @@ async fn annual_profit_loss_transfer_refreshes_internal_snapshots_and_rolls_back
     .await
     .unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounting_profit_loss_transfer_runs")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM pl_transfers")
             .fetch_one(&pool)
             .await
             .unwrap(),
         0
     );
     sqlx::query("CREATE FUNCTION reject_profit_loss_snapshot() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'snapshot failure'; END; $$").execute(&pool).await.unwrap();
-    sqlx::query("CREATE TRIGGER reject_profit_loss_snapshot BEFORE INSERT ON accounting_period_balances FOR EACH ROW EXECUTE FUNCTION reject_profit_loss_snapshot()").execute(&pool).await.unwrap();
+    sqlx::query("CREATE TRIGGER reject_profit_loss_snapshot BEFORE INSERT ON period_balances FOR EACH ROW EXECUTE FUNCTION reject_profit_loss_snapshot()").execute(&pool).await.unwrap();
     let close = CloseAccountingPeriodRequest {
         period_id: annual.id,
         revaluation_preview: String::new(),
@@ -1502,7 +1502,7 @@ async fn annual_profit_loss_transfer_refreshes_internal_snapshots_and_rolls_back
             .is_err()
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounting_profit_loss_transfer_runs")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM pl_transfers")
             .fetch_one(&pool)
             .await
             .unwrap(),
@@ -1511,7 +1511,7 @@ async fn annual_profit_loss_transfer_refreshes_internal_snapshots_and_rolls_back
     let source_balance: rust_decimal::Decimal = sqlx::query_scalar("SELECT total FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'sales'")
         .bind(&profile).fetch_one(&pool).await.unwrap();
     assert_eq!(source_balance, rust_decimal::Decimal::from(-100));
-    sqlx::query("DROP TRIGGER reject_profit_loss_snapshot ON accounting_period_balances")
+    sqlx::query("DROP TRIGGER reject_profit_loss_snapshot ON period_balances")
         .execute(&pool)
         .await
         .unwrap();
@@ -1531,15 +1531,15 @@ async fn annual_profit_loss_transfer_refreshes_internal_snapshots_and_rolls_back
     }
     close_accounting_period(&pool, close, actor).await.unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounting_profit_loss_transfer_runs")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM pl_transfers")
             .fetch_one(&pool)
             .await
             .unwrap(),
         1
     );
-    let last: i64 = sqlx::query_scalar("SELECT id FROM accounting_periods WHERE financial_year_id = $1 ORDER BY period_end DESC LIMIT 1")
+    let last: i64 = sqlx::query_scalar("SELECT id FROM periods WHERE financial_year_id = $1 ORDER BY period_end DESC LIMIT 1")
         .bind(annual.id).fetch_one(&pool).await.unwrap();
-    let cleared: String = sqlx::query_scalar("SELECT closing_balance::text FROM accounting_period_balances WHERE period_id = $1 AND account_segments = ARRAY['sales']")
+    let cleared: String = sqlx::query_scalar("SELECT closing_balance::text FROM period_balances WHERE period_id = $1 AND account_segments = ARRAY['sales']")
         .bind(last).fetch_one(&pool).await.unwrap();
     assert_eq!(
         cleared.parse::<rust_decimal::Decimal>().unwrap(),
@@ -1573,7 +1573,7 @@ async fn all_zero_profit_loss_balances_record_a_run_without_empty_journals() {
         .await
         .unwrap();
     close_accounting_period(&pool, close, actor).await.unwrap();
-    let run: (Option<i64>, serde_json::Value) = sqlx::query_as("SELECT journal_id, evidence FROM accounting_profit_loss_transfer_runs WHERE period_id = $1")
+    let run: (Option<i64>, serde_json::Value) = sqlx::query_as("SELECT journal_id, evidence FROM pl_transfers WHERE period_id = $1")
         .bind(annual.id).fetch_one(&pool).await.unwrap();
     assert!(run.0.is_none());
     assert_eq!(run.1["sources"], serde_json::json!([]));
@@ -1586,7 +1586,7 @@ async fn all_zero_profit_loss_balances_record_a_run_without_empty_journals() {
     )
     .await
     .unwrap();
-    let reversed: bool = sqlx::query_scalar("SELECT reversed_at IS NOT NULL AND reversal_journal_id IS NULL FROM accounting_profit_loss_transfer_runs WHERE period_id = $1")
+    let reversed: bool = sqlx::query_scalar("SELECT reversed_at IS NOT NULL AND reversal_journal_id IS NULL FROM pl_transfers WHERE period_id = $1")
         .bind(annual.id).fetch_one(&pool).await.unwrap();
     assert!(reversed);
 }
@@ -1620,7 +1620,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
     post(&pool, &profile, accountant, "cap-entry", "cash", "reserve").await;
     let request = PostTableDataRequest {
         profile_name: profile.clone(),
-        table_name: "accounting_transfer_settings".into(),
+        table_name: "transfer_settings".into(),
         data: HashMap::from([(
             "unrestricted_transfers".into(),
             Value {
@@ -1655,7 +1655,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
         &pool,
         "superadmin",
         &profile,
-        "accounting_transfer_settings",
+        "transfer_settings",
         "update",
     )
     .await
@@ -1675,7 +1675,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
         &pool,
         GetTableDataRequest {
             profile_name: profile.clone(),
-            table_name: "accounting_transfer_settings".into(),
+            table_name: "transfer_settings".into(),
             id: created.inserted_id,
         },
     )
@@ -1683,7 +1683,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
     .unwrap();
     let update = PutTableDataRequest {
         profile_name: profile.clone(),
-        table_name: "accounting_transfer_settings".into(),
+        table_name: "transfer_settings".into(),
         id: created.inserted_id,
         expected_revision: loaded.data["row_revision"].parse::<i64>().unwrap(),
         data: HashMap::from([(
@@ -1728,7 +1728,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
     )
     .await
     .unwrap();
-    let inherited: bool = sqlx::query_scalar("SELECT unrestricted_transfers FROM accounting_transfer_settings WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)")
+    let inherited: bool = sqlx::query_scalar("SELECT unrestricted_transfers FROM transfer_settings WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)")
         .bind(&copied_profile).fetch_one(&pool).await.unwrap();
     assert!(inherited);
     close_accounting_period(
@@ -1761,7 +1761,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
         &pool,
         crate::common::SingleColumnAliasChange {
             profile_name: profile.clone(),
-            table_name: "accounting_closing_accounts".into(),
+            table_name: "closing_accounts".into(),
             old_column_name: "account".into(),
             new_column_name: "1".into(),
         },
@@ -1778,7 +1778,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
                 &pool,
                 PostTableDataRequest {
                     profile_name: profile.clone(),
-                    table_name: "accounting_closing_accounts".into(),
+                    table_name: "closing_accounts".into(),
                     data,
                 },
                 &indexer
@@ -1794,7 +1794,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
             &pool,
             PostTableDataRequest {
                 profile_name: profile.clone(),
-                table_name: "accounting_closing_accounts".into(),
+                table_name: "closing_accounts".into(),
                 data: HashMap::from([("1".into(), crate::common::link_cell(account))]),
             },
             &indexer,
@@ -1818,13 +1818,13 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
         remaining, 0,
         "The unlocked asset and liability balances must close together with revenue"
     );
-    let snapshot: serde_json::Value = sqlx::query_scalar("SELECT policy_snapshot FROM accounting_profit_loss_transfer_runs WHERE period_id = $1 AND reversed_at IS NULL")
+    let snapshot: serde_json::Value = sqlx::query_scalar("SELECT policy_snapshot FROM pl_transfers WHERE period_id = $1 AND reversed_at IS NULL")
         .bind(annual.id).fetch_one(&pool).await.unwrap();
     assert_eq!(
         snapshot,
         serde_json::json!({"unrestricted_transfers": true})
     );
-    let audit: Vec<(serde_json::Value, Uuid)> = sqlx::query_as("SELECT policy, changed_by FROM accounting_transfer_policy_history WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) ORDER BY id")
+    let audit: Vec<(serde_json::Value, Uuid)> = sqlx::query_as("SELECT policy, changed_by FROM transfer_policy_history WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) ORDER BY id")
         .bind(&profile).fetch_all(&pool).await.unwrap();
     assert_eq!(audit.len(), 2);
     assert!(audit.iter().all(|(_, actor)| *actor == admin));
@@ -1834,7 +1834,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
         &pool,
         GetTableDataRequest {
             profile_name: profile.clone(),
-            table_name: "accounting_transfer_settings".into(),
+            table_name: "transfer_settings".into(),
             id: created.inserted_id,
         },
     )
@@ -1874,7 +1874,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
         &pool,
         GetTableDataRequest {
             profile_name: profile.clone(),
-            table_name: "accounting_transfer_settings".into(),
+            table_name: "transfer_settings".into(),
             id: created.inserted_id,
         },
     )
@@ -1884,7 +1884,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
         &pool,
         PutTableDataRequest {
             profile_name: profile.clone(),
-            table_name: "accounting_transfer_settings".into(),
+            table_name: "transfer_settings".into(),
             id: created.inserted_id,
             expected_revision: loaded.data["row_revision"].parse::<i64>().unwrap(),
             data: HashMap::from([(
@@ -1925,7 +1925,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
 async fn transfer_policy_defaults_to_off_and_ignores_old_permission_flags() {
     let (pool, profile, actor, annual, _) =
         setup_with_period_type(AccountingPeriodType::Year).await;
-    sqlx::query("INSERT INTO accounting_transfer_policy (schema_id, close_assets, automatic_closing) SELECT id, TRUE, FALSE FROM schemas WHERE name = $1")
+    sqlx::query("INSERT INTO transfer_policy (schema_id, close_assets, automatic_closing) SELECT id, TRUE, FALSE FROM schemas WHERE name = $1")
         .bind(&profile).execute(&pool).await.unwrap();
     let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
     let cash: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'cash'")
@@ -1934,7 +1934,7 @@ async fn transfer_policy_defaults_to_off_and_ignores_old_permission_flags() {
         &pool,
         PostTableDataRequest {
             profile_name: profile.clone(),
-            table_name: "accounting_closing_accounts".into(),
+            table_name: "closing_accounts".into(),
             data: HashMap::from([("account".into(), crate::common::link_cell(cash))]),
         },
         &indexer,
@@ -1955,7 +1955,7 @@ async fn transfer_policy_defaults_to_off_and_ignores_old_permission_flags() {
     let cash: rust_decimal::Decimal = sqlx::query_scalar("SELECT total FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'cash'")
         .bind(&profile).fetch_one(&pool).await.unwrap();
     assert_eq!(cash, rust_decimal::Decimal::from(100));
-    let snapshot: serde_json::Value = sqlx::query_scalar("SELECT policy_snapshot FROM accounting_profit_loss_transfer_runs WHERE period_id = $1 AND reversed_at IS NULL")
+    let snapshot: serde_json::Value = sqlx::query_scalar("SELECT policy_snapshot FROM pl_transfers WHERE period_id = $1 AND reversed_at IS NULL")
         .bind(annual.id).fetch_one(&pool).await.unwrap();
     assert_eq!(
         snapshot,

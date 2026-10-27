@@ -164,7 +164,7 @@ impl Capability for ExchangeRatesCapability {
                                 | "foreign_units"
                                 | "note"
                         )
-                        .then_some("Core custom_exchange_rates columns cannot be renamed"),
+                        .then_some("Core custom_rates columns cannot be renamed"),
                         remove_error: None,
                         manual_index: Default::default(),
                     },

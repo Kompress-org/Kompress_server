@@ -164,14 +164,14 @@ async fn concurrent_settings_creation_accepts_only_one_profile_configuration(poo
     );
     assert_ne!(first.is_ok(), second.is_ok());
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM inventory_settings")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM stock_settings")
             .fetch_one(&pool)
             .await
             .unwrap(),
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM inventory_policy_revisions")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM stock_policy_versions")
             .fetch_one(&pool)
             .await
             .unwrap(),
@@ -276,7 +276,7 @@ async fn settings_save_is_profile_scoped_validated_and_records_accepted_policy(p
         .unwrap();
     assert_eq!(settings.currency, "EUR");
     let versions: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM inventory_policy_revisions WHERE schema_id = $1")
+        sqlx::query_scalar("SELECT COUNT(*) FROM stock_policy_versions WHERE schema_id = $1")
             .bind(first)
             .fetch_one(&pool)
             .await
@@ -289,7 +289,7 @@ async fn settings_save_is_profile_scoped_validated_and_records_accepted_policy(p
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM inventory_settings WHERE schema_id = $1"
+            "SELECT COUNT(*) FROM stock_settings WHERE schema_id = $1"
         )
         .bind(first)
         .fetch_one(&pool)
@@ -299,7 +299,7 @@ async fn settings_save_is_profile_scoped_validated_and_records_accepted_policy(p
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM inventory_policy_revisions WHERE schema_id = $1"
+            "SELECT COUNT(*) FROM stock_policy_versions WHERE schema_id = $1"
         )
         .bind(first)
         .fetch_one(&pool)
@@ -322,14 +322,14 @@ async fn invalid_currency_rolls_back_source_and_policy_evidence(pool: PgPool) {
         .is_err()
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM inventory_settings")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM stock_settings")
             .fetch_one(&pool)
             .await
             .unwrap(),
         0
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM inventory_policy_revisions")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM stock_policy_versions")
             .fetch_one(&pool)
             .await
             .unwrap(),
@@ -346,7 +346,7 @@ async fn evidence_catalog_rejects_generic_writes_and_filters_other_profiles(pool
     assert!(save(&pool, actor, request).await.is_err());
     let id: i64 = sqlx::query_scalar(
         "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
-         WHERE profile.name = 'inventory_first' AND definition.table_name = 'inventory_policy_revisions'",
+         WHERE profile.name = 'inventory_first' AND definition.table_name = 'stock_policy_versions'",
     ).fetch_one(&pool).await.unwrap();
     save(&pool, actor, settings_request("inventory_second", "EUR"))
         .await

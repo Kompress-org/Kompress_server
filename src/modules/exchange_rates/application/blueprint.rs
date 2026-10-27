@@ -79,7 +79,7 @@ impl ProfileBlueprint for RateBlueprint {
         }
         let target = if let Some(schema_id) = context.target_schema_id {
             let installed: bool = sqlx::query_scalar(
-                "SELECT to_regclass('currency_rate_sources') IS NOT NULL",
+                "SELECT to_regclass('rate_sources') IS NOT NULL",
             )
             .fetch_one(&mut **tx)
             .await

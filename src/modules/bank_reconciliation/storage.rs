@@ -66,7 +66,7 @@ pub(super) async fn binding(
                 binding.iban_column_id, binding.currency_column_id, binding.account_link_column_id,
                 binding.ledger_start_date, binding.ledger_opening_balance,
                 account.iban, account.currency
-         FROM bank_bindings binding
+         FROM bank_links binding
          LEFT JOIN bank_binding_accounts account ON account.binding_id = binding.id
          WHERE binding.schema_id = $1 AND binding.id = $2 AND binding.deleted = FALSE",
     )
@@ -79,7 +79,7 @@ pub(super) async fn binding(
     let sources: Vec<api::SourceBinding> = sqlx::query(
         "SELECT id, row_revision, kind, table_id, amount_column_id, credit_column_id, date_column_id,
                 reference_column_id, counterparty_column_id, account_column_id, currency_column_id, flow
-         FROM bank_binding_sources WHERE schema_id = $1 AND binding_id = $2 AND deleted = FALSE ORDER BY id",
+         FROM bank_sources WHERE schema_id = $1 AND binding_id = $2 AND deleted = FALSE ORDER BY id",
     )
     .bind(schema)
     .bind(id)

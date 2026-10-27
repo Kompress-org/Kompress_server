@@ -1,4 +1,4 @@
-CREATE TABLE posting_templates (
+CREATE TABLE post_templates (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
@@ -6,12 +6,12 @@ CREATE TABLE posting_templates (
     active BOOLEAN NOT NULL DEFAULT FALSE
 );
 
-CREATE INDEX posting_templates_profile ON posting_templates (schema_id, target_table_id);
+CREATE INDEX post_templates_profile ON post_templates (schema_id, target_table_id);
 
-CREATE TABLE posting_template_inputs (
+CREATE TABLE post_inputs (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    template_id BIGINT NOT NULL REFERENCES posting_templates(id),
+    template_id BIGINT NOT NULL REFERENCES post_templates(id),
     template_version BIGINT NOT NULL DEFAULT 1,
     ordinal INTEGER NOT NULL DEFAULT 0,
     key TEXT NOT NULL,
@@ -21,12 +21,12 @@ CREATE TABLE posting_template_inputs (
     target_column_id BIGINT REFERENCES table_definition_columns(id)
 );
 
-CREATE INDEX posting_template_inputs_template ON posting_template_inputs (schema_id, template_id);
+CREATE INDEX post_inputs_template ON post_inputs (schema_id, template_id);
 
-CREATE TABLE posting_template_lines (
+CREATE TABLE post_lines (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    template_id BIGINT NOT NULL REFERENCES posting_templates(id),
+    template_id BIGINT NOT NULL REFERENCES post_templates(id),
     template_version BIGINT NOT NULL DEFAULT 1,
     ordinal INTEGER NOT NULL DEFAULT 0,
     account TEXT,
@@ -36,27 +36,27 @@ CREATE TABLE posting_template_lines (
     when_input TEXT
 );
 
-CREATE INDEX posting_template_lines_template ON posting_template_lines (schema_id, template_id);
+CREATE INDEX post_lines_template ON post_lines (schema_id, template_id);
 
-CREATE TABLE posting_template_values (
+CREATE TABLE post_values (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    template_id BIGINT NOT NULL REFERENCES posting_templates(id),
+    template_id BIGINT NOT NULL REFERENCES post_templates(id),
     template_version BIGINT NOT NULL DEFAULT 1,
-    line_id BIGINT REFERENCES posting_template_lines(id),
+    line_id BIGINT REFERENCES post_lines(id),
     line_version BIGINT,
     column_id BIGINT NOT NULL REFERENCES table_definition_columns(id),
     value TEXT NOT NULL
 );
 
-CREATE INDEX posting_template_values_template ON posting_template_values (schema_id, template_id);
+CREATE INDEX post_values_template ON post_values (schema_id, template_id);
 
 -- Private module storage: one row per applied request, so a retried apply
 -- returns the original rows instead of booking the document twice.
-CREATE TABLE posting_template_applications (
+CREATE TABLE post_runs (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    template_id BIGINT NOT NULL REFERENCES posting_templates(id),
+    template_id BIGINT NOT NULL REFERENCES post_templates(id),
     template_version BIGINT NOT NULL,
     actor_id UUID NOT NULL REFERENCES users(id),
     idempotency_key UUID NOT NULL,
@@ -66,4 +66,4 @@ CREATE TABLE posting_template_applications (
     UNIQUE (actor_id, idempotency_key)
 );
 
-CREATE INDEX posting_template_applications_template ON posting_template_applications (schema_id, template_id);
+CREATE INDEX post_runs_template ON post_runs (schema_id, template_id);

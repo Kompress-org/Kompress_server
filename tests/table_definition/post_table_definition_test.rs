@@ -133,7 +133,7 @@ async fn accounting_system_table_count(pool: &DatabaseContext, profile_name: &st
              AND definition.table_kind = 'system'
              AND definition.table_name IN (
                  'general_ledger', 'journal_lines',
-                 'custom_exchange_rates', 'ledger_accounts'
+                 'custom_rates', 'ledger_accounts'
              )"#,
     )
     .bind(profile_name)
@@ -879,7 +879,7 @@ async fn accounting_system_tables_are_registered_on_activation(#[future] pool: D
         r#"SELECT definition.table_kind
            FROM table_definitions definition
            JOIN schemas profile ON profile.id = definition.schema_id
-           WHERE profile.name = $1 AND definition.table_name = 'custom_exchange_rates'"#,
+           WHERE profile.name = $1 AND definition.table_name = 'custom_rates'"#,
     )
     .bind(&profile_name)
     .fetch_optional(&pool)
@@ -891,7 +891,7 @@ async fn accounting_system_tables_are_registered_on_activation(#[future] pool: D
         &pool,
         PostTableDefinitionRequest {
             profile_name: profile_name.clone(),
-            table_name: "custom_exchange_rates".into(),
+            table_name: "custom_rates".into(),
             columns: vec![
                 ColumnDefinition {
                     name: "rate_date".into(),
@@ -957,7 +957,7 @@ async fn accounting_system_tables_are_registered_on_activation(#[future] pool: D
         r#"SELECT definition.table_kind
            FROM table_definitions definition
            JOIN schemas profile ON profile.id = definition.schema_id
-           WHERE profile.name = $1 AND definition.table_name = 'custom_exchange_rates'"#,
+           WHERE profile.name = $1 AND definition.table_name = 'custom_rates'"#,
     )
     .bind(&profile_name)
     .fetch_one(&pool)
@@ -1025,7 +1025,7 @@ async fn fixture_module_activation_provisions_profiles_and_preserves_existing_me
                    ON profile.id = definition.schema_id
                WHERE profile.name = $1
                    AND definition.table_kind = 'system'
-                   AND definition.table_name IN ('currency_conversions', 'currency_conversion_metadata')
+                   AND definition.table_name IN ('conversions', 'rate_evidence')
                ORDER BY definition.table_name"#,
         )
         .bind(&profile_name)
@@ -1034,7 +1034,7 @@ async fn fixture_module_activation_provisions_profiles_and_preserves_existing_me
         .expect("activated exchange-rate storage must be registered");
         assert_eq!(
             tables,
-            vec!["currency_conversion_metadata", "currency_conversions"]
+            vec!["rate_evidence", "conversions"]
         );
     }
 }

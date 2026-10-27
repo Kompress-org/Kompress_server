@@ -4,7 +4,7 @@ use tonic::Status;
 
 use crate::table_definition::models::{ColumnDeclaration, TableDefinitionRequest};
 
-pub(crate) const TABLE: &str = "currency_revaluation_rules";
+pub(crate) const TABLE: &str = "fx_rules";
 
 pub(crate) async fn provision_currency(
     tx: &mut Transaction<'_, Postgres>,

@@ -30,7 +30,7 @@ pub(super) async fn row<O>(
     let table_id = context.table.table_definition_id;
     let name = context.table.table_name;
     let sources = sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM pricing_sources WHERE schema_id = $1 AND deleted = FALSE
+        "SELECT id FROM sources WHERE schema_id = $1 AND deleted = FALSE
            AND (entry_table_id = $2 OR assignment_table_id = $2) ORDER BY id",
     )
     .bind(schema)
@@ -121,7 +121,7 @@ pub(super) async fn row<O>(
             }
             let duplicate: bool = sqlx::query_scalar(
                 "SELECT EXISTS (
-                     SELECT 1 FROM pricing_sources other JOIN pricing_sources current ON current.id = $2
+                     SELECT 1 FROM sources other JOIN sources current ON current.id = $2
                      WHERE other.schema_id = $1 AND other.id <> $2 AND other.deleted = FALSE
                        AND (other.entry_table_id = current.entry_table_id
                             OR other.assignment_table_id = current.entry_table_id
@@ -171,10 +171,10 @@ pub(super) async fn row<O>(
         tables::BINDINGS => {
             let binding = Binding::load(&mut **tx, schema, id).await?;
             let duplicate: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM pricing_bindings WHERE schema_id = $1 AND sale_table_id = $2 AND price_column_id = $3 AND id <> $4 AND deleted = FALSE AND enabled = TRUE)",
+                "SELECT EXISTS (SELECT 1 FROM price_links WHERE schema_id = $1 AND sale_table_id = $2 AND price_column_id = $3 AND id <> $4 AND deleted = FALSE AND enabled = TRUE)",
             ).bind(schema).bind(binding.table_id).bind(binding.price.id).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             let enabled: bool = sqlx::query_scalar(
-                "SELECT enabled FROM pricing_bindings WHERE schema_id = $1 AND id = $2",
+                "SELECT enabled FROM price_links WHERE schema_id = $1 AND id = $2",
             )
             .bind(schema)
             .bind(id)
@@ -243,7 +243,7 @@ async fn before<O>(
                 "server-386da9bd43d6",
             ));
         }
-        let published: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pricing_list_revisions WHERE schema_id = $1 AND list_id = $2)")
+        let published: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM list_versions WHERE schema_id = $1 AND list_id = $2)")
             .bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if published
             && (context.mutation == RowMutation::Delete
@@ -269,7 +269,7 @@ async fn before<O>(
         if structural {
             let used: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM price_lists WHERE schema_id = $1 AND source_id = $2)
-                     OR EXISTS (SELECT 1 FROM pricing_bindings WHERE schema_id = $1 AND source_id = $2)",
+                     OR EXISTS (SELECT 1 FROM price_links WHERE schema_id = $1 AND source_id = $2)",
             ).bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if used {
                 return Err(crate::i18n::status(
@@ -290,7 +290,7 @@ async fn before<O>(
             })
         });
         if changes_identity {
-            let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pricing_decisions WHERE schema_id = $1 AND binding_id = $2)")
+            let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM price_choices WHERE schema_id = $1 AND binding_id = $2)")
                 .bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if used {
                 return Err(crate::i18n::status(
@@ -301,7 +301,7 @@ async fn before<O>(
         }
     }
     if name == tables::POLICIES && context.mutation == RowMutation::Delete {
-        let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pricing_bindings WHERE schema_id = $1 AND policy_id = $2 AND deleted = FALSE)")
+        let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM price_links WHERE schema_id = $1 AND policy_id = $2 AND deleted = FALSE)")
             .bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if used {
             return Err(crate::i18n::status(

@@ -162,16 +162,16 @@ impl InventoryResult {
             }
         };
         let previous_result: Option<i64> = sqlx::query_scalar(
-            "SELECT id FROM inventory_results WHERE schema_id = $1 AND pool_id = $2 AND event_id = $3 ORDER BY id DESC LIMIT 1",
+            "SELECT id FROM stock_results WHERE schema_id = $1 AND pool_id = $2 AND event_id = $3 ORDER BY id DESC LIMIT 1",
         ).bind(operation.schema_id).bind(calculation.pool_id).bind(self.event.0)
             .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
         let inserted = sqlx::query(
-            "INSERT INTO inventory_results (schema_id, operation_id, calculation_id, pool_id, event_id, previous_result_id,
+            "INSERT INTO stock_results (schema_id, operation_id, calculation_id, pool_id, event_id, previous_result_id,
                  kind, effective_date, effective_instant, quantity_change, acquisition_change, carrying_change, currency, unit,
                  provisional, source_table_id, source_row_id, source_revision, document_number, reason, actor_id)
              SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
                  source_table_id, source_row_id, source_revision, $16, $17, $18
-             FROM inventory_events WHERE schema_id = $1 AND id = $5",
+             FROM stock_moves WHERE schema_id = $1 AND id = $5",
         ).bind(operation.schema_id).bind(operation.id).bind(calculation.id).bind(calculation.pool_id)
             .bind(self.event.0).bind(previous_result).bind(self.kind.storage()).bind(date).bind(instant)
             .bind(self.quantity).bind(*self.acquisition.amount()).bind(*self.carrying.amount())
@@ -258,7 +258,7 @@ impl InventoryResultBinding {
         sqlx::query_as(
             "SELECT binding.id, binding.schema_id, binding.name, binding.source_table_id, binding.result_column_id,
                     binding.posting_column_id, result.physical_name AS result_column, posting.physical_name AS posting_column
-             FROM inventory_result_bindings binding
+             FROM result_outputs binding
              JOIN table_definition_columns result ON result.id = binding.result_column_id
              JOIN table_definition_columns posting ON posting.id = binding.posting_column_id
              WHERE binding.schema_id = $1 AND binding.id = $2",
@@ -273,7 +273,7 @@ impl InventoryResultBinding {
         sqlx::query_as(
             "SELECT binding.id, binding.schema_id, binding.name, binding.source_table_id, binding.result_column_id,
                     binding.posting_column_id, result.physical_name AS result_column, posting.physical_name AS posting_column
-             FROM inventory_result_bindings binding
+             FROM result_outputs binding
              JOIN table_definition_columns result ON result.id = binding.result_column_id
              JOIN table_definition_columns posting ON posting.id = binding.posting_column_id
              WHERE binding.schema_id = $1 AND binding.source_table_id = $2 AND NOT binding.deleted",
@@ -285,7 +285,7 @@ impl InventoryResultBinding {
         schema: i64,
         id: i64,
     ) -> Result<(), Status> {
-        let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_result_uses WHERE schema_id = $1 AND binding_id = $2)")
+        let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM result_uses WHERE schema_id = $1 AND binding_id = $2)")
             .bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if used {
             return Err(Status::failed_precondition(
@@ -316,7 +316,7 @@ impl InventoryResultBinding {
                  JOIN table_definitions target ON target.id = link.linked_table_id
                  JOIN table_definition_columns posting ON posting.id = $4
                  WHERE result.id = $3 AND result.table_definition_id = $2 AND posting.table_definition_id = $2
-                     AND target.schema_id = $1 AND target.canonical_table_name = 'inventory_results' AND NOT target.deleted",
+                     AND target.schema_id = $1 AND target.canonical_table_name = 'stock_results' AND NOT target.deleted",
         ).bind(self.schema_id).bind(self.source_table_id).bind(self.result_column_id).bind(self.posting_column_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
         let posting_type = posting
             .as_ref()
@@ -329,7 +329,7 @@ impl InventoryResultBinding {
             ));
         }
         let duplicate: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM inventory_result_bindings WHERE schema_id = $1 AND source_table_id = $2 AND id <> $3 AND NOT deleted)",
+            "SELECT EXISTS (SELECT 1 FROM result_outputs WHERE schema_id = $1 AND source_table_id = $2 AND id <> $3 AND NOT deleted)",
         ).bind(self.schema_id).bind(self.source_table_id).bind(self.id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if duplicate {
             return Err(Status::already_exists(
@@ -360,7 +360,7 @@ impl InventoryResultBinding {
         context: &RowContext<'_, ()>,
         record: i64,
     ) -> Result<(), Status> {
-        let used: Option<i64> = sqlx::query_scalar("SELECT result_id FROM inventory_result_uses WHERE binding_id = $1 AND table_id = $2 AND record_id = $3")
+        let used: Option<i64> = sqlx::query_scalar("SELECT result_id FROM result_uses WHERE binding_id = $1 AND table_id = $2 AND record_id = $3")
             .bind(self.id).bind(context.table.table_definition_id).bind(record).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
         if context.mutation == RowMutation::Delete {
             if used.is_some() {
@@ -400,7 +400,7 @@ impl InventoryResultBinding {
         let result = result
             .ok_or_else(|| Status::invalid_argument("Select an inventory result before posting"))?;
         let valid: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM inventory_results WHERE schema_id = $1 AND id = $2)",
+            "SELECT EXISTS (SELECT 1 FROM stock_results WHERE schema_id = $1 AND id = $2)",
         )
         .bind(self.schema_id)
         .bind(result)
@@ -412,7 +412,7 @@ impl InventoryResultBinding {
                 "Select an inventory result from this profile",
             ));
         }
-        let duplicate: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_result_uses WHERE binding_id = $1 AND result_id = $2)")
+        let duplicate: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM result_uses WHERE binding_id = $1 AND result_id = $2)")
             .bind(self.id).bind(result).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if duplicate {
             return Err(Status::already_exists(
@@ -422,7 +422,7 @@ impl InventoryResultBinding {
         let actor = context
             .actor_id
             .ok_or_else(|| Status::unauthenticated("An inventory result posting needs an actor"))?;
-        sqlx::query("INSERT INTO inventory_result_uses (schema_id, binding_id, result_id, table_id, record_id, source_revision, actor_id) VALUES ($1, $2, $3, $4, $5, $6, $7)")
+        sqlx::query("INSERT INTO result_uses (schema_id, binding_id, result_id, table_id, record_id, source_revision, actor_id) VALUES ($1, $2, $3, $4, $5, $6, $7)")
             .bind(self.schema_id).bind(self.id).bind(result).bind(context.table.table_definition_id).bind(record).bind(context.revision).bind(actor)
             .execute(&mut **tx).await.map_err(crate::error::internal)?;
         Ok(())

@@ -7,8 +7,8 @@ use crate::currency_conversion::{
     ConversionContext, ConversionRecord, ConversionRequest, ConversionResult,
 };
 
-pub(crate) const CONVERSIONS: &str = "currency_conversions";
-pub(crate) const METADATA: &str = "currency_conversion_metadata";
+pub(crate) const CONVERSIONS: &str = "conversions";
+pub(crate) const METADATA: &str = "rate_evidence";
 
 pub(crate) const SYSTEM_TABLES: &[crate::capabilities::contracts::SystemTablePolicy] = &[
     crate::capabilities::contracts::SystemTablePolicy {

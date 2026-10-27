@@ -305,8 +305,8 @@ async fn alternative_provider_records_its_own_evidence_atomically(pool: sqlx::Pg
     ).fetch_all(&pool).await.unwrap();
     assert_eq!(indexed_tables, vec!["treasury_conversions"]);
     let exchange_storage: bool = sqlx::query_scalar(
-        r#"SELECT to_regclass('exchange_rate_import_batches') IS NOT NULL
-            OR to_regclass('company.currency_conversions') IS NOT NULL"#,
+        r#"SELECT to_regclass('rate_imports') IS NOT NULL
+            OR to_regclass('company.conversions') IS NOT NULL"#,
     )
     .fetch_one(&pool)
     .await

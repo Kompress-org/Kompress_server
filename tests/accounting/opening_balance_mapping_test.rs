@@ -23,9 +23,9 @@ use sqlx::Executor;
 use tonic::Code;
 use uuid::Uuid;
 
-const TRANSFERS: &str = "accounting_carry_forward_transfers";
-const LINES: &str = "accounting_carry_forward_lines";
-const CONDITIONS: &str = "accounting_carry_forward_conditions";
+const TRANSFERS: &str = "carryovers";
+const LINES: &str = "carryover_lines";
+const CONDITIONS: &str = "carryover_conditions";
 
 fn text(value: &str) -> Value {
     Value {
@@ -84,7 +84,7 @@ async fn delete_row(pool: &DatabaseContext, profile_name: &str, table: &str, id:
 /// The profile's transfer; a new one reads the configured predecessor year.
 async fn transfer(pool: &DatabaseContext, profile_name: &str) -> i64 {
     let existing = sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM accounting_carry_forward_transfers
+        "SELECT id FROM carryovers
          WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND deleted = FALSE",
     )
     .bind(profile_name)
@@ -384,7 +384,7 @@ async fn provision_profile(pool: &DatabaseContext, profile_name: &str, create: b
     .await
     .expect("profile metadata must exist");
     sqlx::query(
-        r#"INSERT INTO currency_rate_sources
+        r#"INSERT INTO rate_sources
            (schema_id, foreign_currency, source_id, is_default)
            VALUES ($1, 'CZK', 'ecb', TRUE), ($1, 'USD', 'ecb', TRUE)
            ON CONFLICT DO NOTHING"#,
@@ -425,7 +425,7 @@ async fn set_manual_revaluation(pool: &DatabaseContext, profile_name: &str, acco
             pool,
             PostTableDataRequest {
                 profile_name: profile_name.to_string(),
-                table_name: "currency_revaluation_rules".to_string(),
+                table_name: "fx_rules".to_string(),
                 data: [
                     ("account", crate::common::link_cell(account_id)),
                     ("mode", text("manual")),
@@ -584,7 +584,7 @@ async fn import_ecb_rate(
 ) {
     let payload_hash = "b".repeat(64);
     let batch_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO exchange_rate_import_batches (source_id, requested_from, requested_through, endpoint)
+        r#"INSERT INTO rate_imports (source_id, requested_from, requested_through, endpoint)
            VALUES ('ecb', $1, $1, 'opening-balance-test')
            RETURNING id"#,
     )
@@ -593,7 +593,7 @@ async fn import_ecb_rate(
     .await
     .expect("ECB import batch must be created");
     sqlx::query(
-        r#"INSERT INTO official_direct_rate_observations (
+        r#"INSERT INTO official_rates (
                source_id, rate_date, accounting_currency, accounting_units,
                foreign_currency, foreign_units, source_record_key,
                source_payload_hash, observation_hash, import_batch_id
@@ -609,7 +609,7 @@ async fn import_ecb_rate(
     .await
     .expect("ECB observation must be created");
     sqlx::query(
-        r#"UPDATE exchange_rate_import_batches
+        r#"UPDATE rate_imports
            SET status = 'succeeded', completed_at = CURRENT_TIMESTAMP,
                verified_through_date = requested_through,
                source_payload_hash = $2, observation_count = 1,
@@ -794,7 +794,7 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     assert!(left_behind(&complete).is_empty());
     assert_eq!(landed(&complete, "602"), "-10500");
     let stored = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*)::BIGINT FROM accounting_carry_forward_allocations WHERE target_account = '602'
+        "SELECT COUNT(*)::BIGINT FROM carryover_allocations WHERE target_account = '602'
          AND schema_id = (SELECT id FROM schemas WHERE name = $1)",
     )
     .bind(&target_profile)
@@ -2042,7 +2042,7 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
 
     let nonzero_openings = sqlx::query_as::<_, (Vec<String>, Decimal)>(
         r#"SELECT account_segments, opening_balance
-           FROM accounting_period_balances
+           FROM period_balances
            WHERE period_id = $1 AND opening_balance <> 0
            ORDER BY account_segments"#,
     )
@@ -2058,7 +2058,7 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
         ]
     );
     let allocation_count = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*)::BIGINT FROM accounting_carry_forward_allocations
+        "SELECT COUNT(*)::BIGINT FROM carryover_allocations
          WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)",
     )
     .bind(&target_profile)
