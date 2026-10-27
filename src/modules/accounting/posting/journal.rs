@@ -5,7 +5,8 @@ use crate::column_types::stored_money::{read_money, read_optional_money_pair};
 use crate::currency_conversion::CurrencyConversionOptions;
 use common::proto::komp_ac::accounting::{
     AccountingStatus, CloseJournalRequest, CorrectJournalRequest, GetAccountingStatusRequest,
-    GetJournalRequest, Journal, JournalLine, JournalLineInput, JournalSide, JournalSummary,
+    GetJournalRequest, Journal, JournalLine, JournalLineInput, JournalSide, JournalStatusFilter,
+    JournalSummary,
     ListUnbalancedJournalsRequest, ListUnbalancedJournalsResponse, PostJournalRequest,
     ReopenJournalRequest, SearchJournalsRequest, SearchJournalsResponse,
     SoftDeleteJournalLineRequest, UnbalancedJournalSummary,
@@ -13,6 +14,7 @@ use common::proto::komp_ac::accounting::{
 use common::proto::komp_ac::table_definition::MoneyRounding;
 use common::search::JOURNAL_TABLE_NAME;
 use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::HashSet;
@@ -516,39 +518,85 @@ pub async fn search_journals(
     let page_size = validate_page_size(request.page_size)?;
     let after_journal_id = decode_page_token(&request.page_token)?;
     let name_query = request.name_query.trim();
+    let status = JournalStatusFilter::try_from(request.status)
+        .map_err(|_| Status::invalid_argument("journal status filter is invalid"))?;
+    let status_code: i32 = match status {
+        JournalStatusFilter::Unspecified => 0,
+        JournalStatusFilter::Open => 1,
+        JournalStatusFilter::Closed => 2,
+        JournalStatusFilter::Unbalanced => 3,
+    };
+    let period_from = parse_optional_search_date(&request.period_from, "period_from")?;
+    let period_to = parse_optional_search_date(&request.period_to, "period_to")?;
+    let account = request.account.trim();
+    let account = (!account.is_empty()).then_some(account);
     let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
+    let accounts = resolve_account_tracking_relation(db_pool, &request.profile_name).await?;
     let fetch_limit = i64::from(page_size) + 1;
+    let filters = format!(
+        r#"(STRPOS(LOWER(journal.journal_name), LOWER($1)) > 0
+              OR STRPOS(LOWER(journal.description), LOWER($1)) > 0)
+           AND ($2 = 0
+                OR ($2 = 1 AND journal.closed_at IS NULL)
+                OR ($2 = 2 AND journal.closed_at IS NOT NULL)
+                OR ($2 = 3 AND journal.balance <> 0))
+           AND ($3::DATE IS NULL OR journal.period_end >= $3)
+           AND ($4::DATE IS NULL OR journal.period_start <= $4)
+           AND ($5::TEXT IS NULL OR EXISTS (
+                SELECT 1 FROM {lines} line JOIN {accounts} account ON account.id = line.account_ref
+                WHERE line.journal_entry_id = journal.id AND line.deleted = FALSE
+                  AND (account.full_path = $5 OR LEFT(account.full_path, LENGTH($5) + 1) = $5 || '/')))"#,
+        lines = relations.journal_lines(),
+        accounts = accounts.table(),
+    );
     let total_count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COUNT(*)::BIGINT
-           FROM {}
-           WHERE STRPOS(LOWER(journal_name), LOWER($1)) > 0"#,
+        "SELECT COUNT(*)::BIGINT FROM {} journal WHERE {filters}",
         relations.general_ledger()
     )))
     .bind(name_query)
+    .bind(status_code)
+    .bind(period_from.map(|date| date.to_sqlx()))
+    .bind(period_to.map(|date| date.to_sqlx()))
+    .bind(account)
     .fetch_one(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to count journals: {}", error)))?;
+    // Descending pages start above every id, so an empty cursor means "from the newest".
+    let (cursor, order) = if request.newest_first {
+        (
+            if after_journal_id == 0 { i64::MAX } else { after_journal_id },
+            ("journal.id < $6", "DESC"),
+        )
+    } else {
+        (after_journal_id, ("journal.id > $6", "ASC"))
+    };
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id AS journal_id,
-                  journal_name,
-                  currency,
-                  description,
-                  total_debit,
-                  total_credit,
-                  balance,
-                  active_line_count,
-                  closed_at IS NOT NULL AS closed,
-                  created_at,
-                  accounting_period_id, period_start, period_end
-           FROM {}
-           WHERE STRPOS(LOWER(journal_name), LOWER($1)) > 0
-             AND id > $2
-           ORDER BY id
-           LIMIT $3"#,
-        relations.general_ledger()
+        r#"SELECT journal.id AS journal_id,
+                  journal.journal_name,
+                  journal.currency,
+                  journal.description,
+                  journal.total_debit,
+                  journal.total_credit,
+                  journal.balance,
+                  journal.active_line_count,
+                  journal.closed_at IS NOT NULL AS closed,
+                  journal.created_at,
+                  journal.accounting_period_id, journal.period_start, journal.period_end
+           FROM {} journal
+           WHERE {filters}
+             AND {}
+           ORDER BY journal.id {}
+           LIMIT $7"#,
+        relations.general_ledger(),
+        order.0,
+        order.1,
     )))
     .bind(name_query)
-    .bind(after_journal_id)
+    .bind(status_code)
+    .bind(period_from.map(|date| date.to_sqlx()))
+    .bind(period_to.map(|date| date.to_sqlx()))
+    .bind(account)
+    .bind(cursor)
     .bind(fetch_limit)
     .fetch_all(db_pool)
     .await
@@ -574,6 +622,14 @@ pub async fn search_journals(
         total_count,
         next_page_token,
     })
+}
+
+fn parse_optional_search_date(value: &str, field_name: &str) -> Result<Option<Date>, Status> {
+    if value.trim().is_empty() {
+        return Ok(None);
+    }
+    crate::modules::accounting::periods::lifecycle::parse_accounting_date(value, field_name)
+        .map(Some)
 }
 
 pub async fn get_accounting_status(

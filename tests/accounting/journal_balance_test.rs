@@ -1879,6 +1879,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
             name_query: "sales".to_string(),
             page_size: 50,
             page_token: String::new(),
+            ..Default::default()
         },
     )
     .await
@@ -3244,6 +3245,7 @@ async fn source_dates_resolve_to_journal_period_without_requiring_identical_date
             name_query: "7107".into(),
             page_size: 10,
             page_token: String::new(),
+            ..Default::default()
         },
     )
     .await
