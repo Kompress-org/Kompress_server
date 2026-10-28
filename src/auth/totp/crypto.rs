@@ -103,18 +103,22 @@ pub fn recovery_hash(value: &str) -> Option<Vec<u8>> {
     if canonical.len() != 32 || !canonical.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    Some(Sha256::digest(canonical.as_bytes()).to_vec())
+    Some(hash_recovery_canonical(&canonical))
+}
+fn hash_recovery_canonical(value: &str) -> Vec<u8> {
+    Sha256::digest(value.as_bytes()).to_vec()
 }
 pub fn recovery_codes() -> Result<(Vec<String>, Vec<Vec<u8>>), Status> {
     let mut codes = Vec::new();
     let mut hashes = Vec::new();
     for _ in 0..10 {
         let raw = HEXLOWER.encode(&random::<16>()?).to_ascii_uppercase();
-        hashes.push(recovery_hash(&raw).unwrap());
+        hashes.push(hash_recovery_canonical(&raw));
         codes.push(
-            raw.as_bytes()
+            raw.chars()
+                .collect::<Vec<_>>()
                 .chunks(8)
-                .map(|v| std::str::from_utf8(v).unwrap())
+                .map(|v| v.iter().collect::<String>())
                 .collect::<Vec<_>>()
                 .join("-"),
         );

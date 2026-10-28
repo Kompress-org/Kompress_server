@@ -211,11 +211,15 @@ fn source_error(key: &'static str) -> Status {
 pub(crate) fn source_options(
     aliases: Option<&std::collections::HashMap<String, String>>,
 ) -> Vec<common::proto::komp_ac::table_definition::CompanySourceOption> {
-    CompanyDirectory::VALUES.iter().map(|value| {
+    [
+        (CompanyDirectory::SkCz, "sk_cz"),
+        (CompanyDirectory::International, "international"),
+        (CompanyDirectory::Manual, "manual"),
+    ].into_iter().map(|(directory, value)| {
         common::proto::komp_ac::table_definition::CompanySourceOption {
-            directory: CompanyDirectory::from_value(value).unwrap().into(),
-            value: aliases.and_then(|aliases| aliases.get(*value)).cloned()
-                .unwrap_or_else(|| (*value).into()),
+            directory: directory.into(),
+            value: aliases.and_then(|aliases| aliases.get(value)).cloned()
+                .unwrap_or_else(|| value.into()),
         }
     }).collect()
 }
@@ -288,7 +292,7 @@ pub(crate) async fn enrich_company_sources(
         };
         if let Some(source) = resolve_source(chosen, linked, &enabled)? {
             if chosen.is_none() {
-                data.insert(companion.to_string(), Cell::Text(source.value().unwrap().into()));
+                data.insert(companion.to_string(), Cell::Text(source.value().ok_or_else(|| source_error("server-company-source-invalid-link"))?.into()));
             }
         }
     }
