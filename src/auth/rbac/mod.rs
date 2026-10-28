@@ -61,7 +61,7 @@ pub use guard::{
     role_of,
 };
 pub use objects::{
-    ALL_DATA, ALL_EXCHANGE_RATES, ALL_JOURNALS, DATA_ACTIONS, EXCHANGE_RATE_ACTIONS,
+    ALL_DATA, ALL_EXCHANGE_RATES, ALL_JOURNALS, DATA_ACTIONS, DENY_ACTIONS, EXCHANGE_RATE_ACTIONS,
     INTERNAL_ERROR_DETAILS, MANAGE, STRUCTURAL_ACTIONS, WRITE_ACTIONS, action, area,
     exchange_rate_object, is_exchange_rate_object, is_grantable_object, journal_object,
     object_profile, object_table, profile_object, table_object,

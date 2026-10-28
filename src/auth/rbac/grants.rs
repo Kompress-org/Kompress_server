@@ -210,6 +210,44 @@ mod tests {
     }
 
     #[test]
+    fn denials_are_grantable_on_data_objects_but_not_to_structural_roles_or_rates() {
+        for denial in crate::auth::rbac::objects::DENY_ACTIONS {
+            assert!(
+                validate_grant_rules(ADMIN, "clerk", RoleKind::Data, "data:acme/invoices", denial)
+                    .is_ok(),
+                "{denial}"
+            );
+            assert!(
+                validate_grant_rules(ADMIN, "clerk", RoleKind::Data, "journal:acme", denial)
+                    .is_ok(),
+                "{denial}"
+            );
+            assert!(
+                validate_grant_rules(
+                    SUPERADMIN,
+                    ADMIN,
+                    RoleKind::Structural,
+                    "data:acme/invoices",
+                    denial
+                )
+                .is_err(),
+                "{denial}"
+            );
+            assert!(
+                validate_grant_rules(
+                    ADMIN,
+                    "clerk",
+                    RoleKind::Data,
+                    "exchange-rates:acme",
+                    denial
+                )
+                .is_err(),
+                "{denial}"
+            );
+        }
+    }
+
+    #[test]
     fn internal_error_restrictions_use_role_grants() {
         assert!(
             validate_grant_rules(

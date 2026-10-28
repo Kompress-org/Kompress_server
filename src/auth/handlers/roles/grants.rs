@@ -201,6 +201,7 @@ pub async fn list_grantable_objects(
             .collect(),
         RoleKind::Data => rbac::DATA_ACTIONS
             .iter()
+            .chain(rbac::DENY_ACTIONS.iter())
             .map(|action| (*action).to_string())
             .collect(),
     };

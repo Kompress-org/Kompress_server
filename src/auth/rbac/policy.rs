@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 use crate::auth::error::AuthError;
 use crate::auth::rbac::objects::{
     ALL_DATA, ALL_EXCHANGE_RATES, ALL_JOURNALS, INTERNAL_ERROR_DETAILS, MANAGE, STRUCTURAL_ACTIONS,
-    action, area, internal_error_object, is_grantable_action, is_grantable_object,
+    action, area, deny_of, internal_error_object, is_grantable_action, is_grantable_object,
 };
 use crate::auth::rbac::roles::{ADMIN, RoleKind, SUPERADMIN, is_structural, kind_of};
 
@@ -259,12 +259,25 @@ fn policy() -> Result<Arc<Policy>, AuthError> {
     Ok(Arc::clone(&guard))
 }
 
-/// Raw check: may `role` perform `action` on `object`?
+/// Raw check: may `role` perform `action` on `object`? An allow counts only
+/// when no matching denial (own or inherited) withholds the same action.
 pub fn enforce(role: &str, object: &str, action: &str) -> Result<bool, AuthError> {
-    policy()?
-        .enforcer
-        .enforce((role, object, action))
-        .map_err(|e| AuthError::ConfigError(format!("RBAC enforce error: {e}")))
+    allowed(&policy()?.enforcer, role, object, action)
+}
+
+fn allowed(enforcer: &Enforcer, role: &str, object: &str, action: &str) -> Result<bool, AuthError> {
+    let matches = |act: &str| {
+        enforcer
+            .enforce((role, object, act))
+            .map_err(|e| AuthError::ConfigError(format!("RBAC enforce error: {e}")))
+    };
+    if !matches(action)? {
+        return Ok(false);
+    }
+    match deny_of(action) {
+        Some(denial) => Ok(!matches(denial)?),
+        None => Ok(true),
+    }
 }
 
 pub fn may_lookup_internal_error(role: &str, reference_id: uuid::Uuid) -> Result<bool, AuthError> {
@@ -566,6 +579,46 @@ mod tests {
             !e.enforce(("clerk", "data:acme/invoices", action::DELETE))
                 .unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn a_table_denial_lowers_it_below_the_profile_default() {
+        let e = enforcer_with(
+            &[
+                ("clerk", "data:acme/*", action::READ),
+                ("clerk", "data:acme/*", action::INSERT),
+                ("clerk", "data:acme/*", action::DELETE),
+                ("clerk", "data:acme/invoices", action::DENY_DELETE),
+                ("clerk", "data:acme/invoices", action::DENY_INSERT),
+            ],
+            &[("junior", "clerk")],
+        )
+        .await;
+        for role in ["clerk", "junior"] {
+            assert!(allowed(&e, role, "data:acme/invoices", action::READ).unwrap());
+            assert!(!allowed(&e, role, "data:acme/invoices", action::INSERT).unwrap());
+            assert!(!allowed(&e, role, "data:acme/invoices", action::DELETE).unwrap());
+            // Other and later tables keep following the default.
+            assert!(allowed(&e, role, "data:acme/payments", action::INSERT).unwrap());
+            assert!(allowed(&e, role, "data:acme/anything_new", action::DELETE).unwrap());
+        }
+        // A table denial does not close the profile-wide check.
+        assert!(allowed(&e, "clerk", "data:acme/*", action::INSERT).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_child_role_can_deny_what_its_parent_allows_without_changing_the_parent() {
+        let e = enforcer_with(
+            &[
+                ("clerk", "data:acme/*", action::READ),
+                ("junior", "data:acme/payments", action::DENY_READ),
+            ],
+            &[("junior", "clerk")],
+        )
+        .await;
+        assert!(allowed(&e, "clerk", "data:acme/payments", action::READ).unwrap());
+        assert!(!allowed(&e, "junior", "data:acme/payments", action::READ).unwrap());
+        assert!(allowed(&e, "junior", "data:acme/invoices", action::READ).unwrap());
     }
 
     #[tokio::test]

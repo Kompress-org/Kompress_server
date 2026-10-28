@@ -23,8 +23,13 @@ pub const MANAGE: &str = "manage";
 /// Actions on the data plane.
 pub mod action {
     pub const READ: &str = "read";
-    /// Restricts UUID diagnostic lookup; valid only on diagnostic objects.
+    /// Withholds `read`. On a diagnostic object it restricts UUID lookup.
     pub const DENY_READ: &str = "deny_read";
+    pub const DENY_INSERT: &str = "deny_insert";
+    pub const DENY_UPDATE: &str = "deny_update";
+    pub const DENY_DELETE: &str = "deny_delete";
+    pub const DENY_EXPORT: &str = "deny_export";
+    pub const DENY_IMPORT: &str = "deny_import";
     pub const INSERT: &str = "insert";
     pub const UPDATE: &str = "update";
     pub const DELETE: &str = "delete";
@@ -42,6 +47,31 @@ pub const DATA_ACTIONS: [&str; 6] = [
     action::EXPORT,
     action::IMPORT,
 ];
+
+/// Denials withhold the matching data action on an object even when a wider
+/// grant, or a parent role, allows it. A table can therefore sit below its
+/// profile default while new tables keep following that default.
+pub const DENY_ACTIONS: [&str; 6] = [
+    action::DENY_READ,
+    action::DENY_INSERT,
+    action::DENY_UPDATE,
+    action::DENY_DELETE,
+    action::DENY_EXPORT,
+    action::DENY_IMPORT,
+];
+
+/// The denial that withholds `action`, if the action can be denied.
+pub fn deny_of(action: &str) -> Option<&'static str> {
+    match action {
+        action::READ => Some(action::DENY_READ),
+        action::INSERT => Some(action::DENY_INSERT),
+        action::UPDATE => Some(action::DENY_UPDATE),
+        action::DELETE => Some(action::DENY_DELETE),
+        action::EXPORT => Some(action::DENY_EXPORT),
+        action::IMPORT => Some(action::DENY_IMPORT),
+        _ => None,
+    }
+}
 
 /// Bulk transfer of whole tables, which is its own thing to hold rather than
 /// something `read` and `insert` imply.
@@ -94,7 +124,7 @@ pub fn is_grantable_action(object: &str, action: &str) -> bool {
     if is_internal_error_object(object) {
         action == action::DENY_READ
     } else {
-        DATA_ACTIONS.contains(&action)
+        DATA_ACTIONS.contains(&action) || DENY_ACTIONS.contains(&action)
     }
 }
 
