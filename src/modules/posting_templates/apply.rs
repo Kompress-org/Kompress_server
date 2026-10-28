@@ -95,7 +95,32 @@ pub(super) async fn preview(
     tx.rollback().await.map_err(crate::error::internal)?;
     let filled = Filled::parse(&template, &request.document, &request.date, &request.inputs)?;
     let generated = generate(&template, &filled).await?;
+    require_chart_accounts(db, &request.profile_name, &template, &generated).await?;
     Ok(preview_proto(&template, &generated))
+}
+
+/// Applying resolves every account when it inserts the rows. The preview does
+/// the same, so an account outside the chart is reported before anyone applies.
+async fn require_chart_accounts(
+    db: &DatabaseContext,
+    profile_name: &str,
+    template: &Template,
+    generated: &Generated,
+) -> Result<(), Status> {
+    let currency =
+        crate::modules::accounting::accounting_reference_currency(db, template.target.id)
+            .await?
+            .ok_or_else(|| crate::error::internal("Accounting table has no account currency"))?;
+    for row in &generated.rows {
+        crate::modules::accounting::resolve_external_account_id(
+            db,
+            profile_name,
+            &row.line.account().as_external(),
+            &currency,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 pub(super) async fn apply(

@@ -32,7 +32,10 @@ CREATE TABLE post_lines (
     account TEXT,
     account_input TEXT,
     side TEXT NOT NULL,
-    amount TEXT,
+    amount_kind TEXT NOT NULL DEFAULT 'rest',
+    amount_input TEXT,
+    amount_rate NUMERIC,
+    amount_script TEXT,
     when_input TEXT
 );
 

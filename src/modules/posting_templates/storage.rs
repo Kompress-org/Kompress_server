@@ -4,8 +4,8 @@ use tonic::{Code, Status};
 use crate::modules::accounting::posting::AccountPath;
 
 use super::model::{
-    ConstantValue, InputDef, InputKey, InputKind, LineAccount, LineAmount, LineDef, TargetColumn,
-    TargetTable, Template, parse_side,
+    AmountKind, ConstantValue, InputDef, InputKey, InputKind, LineAccount, LineAmount, LineDef,
+    TargetColumn, TargetTable, Template, parse_side,
 };
 use super::script::AmountScript;
 
@@ -162,7 +162,7 @@ pub(super) async fn load(
     .collect::<Result<Vec<_>, Status>>()?;
 
     let lines = sqlx::query(
-        "SELECT id, account, account_input, side, amount, when_input FROM post_lines
+        "SELECT id, account, account_input, side, amount_kind, amount_input, amount_rate, amount_script, when_input FROM post_lines
          WHERE schema_id = $1 AND template_id = $2 AND deleted = FALSE ORDER BY ordinal, id",
     )
     .bind(schema_id)
@@ -234,15 +234,68 @@ fn line(row: &sqlx::postgres::PgRow, scripts: Scripts) -> Result<LineDef, Status
             &row.try_get::<String, _>("side")
                 .map_err(crate::error::internal)?,
         )?,
-        amount: match text("amount")? {
-            Some(script) if scripts == Scripts::Validate => {
-                LineAmount::Script(AmountScript::parse(&script)?)
-            }
-            Some(script) => LineAmount::Script(AmountScript::stored(&script)?),
-            None => LineAmount::Balance,
-        },
+        amount: amount(row, scripts)?,
         when: text("when_input")?
             .map(|key| InputKey::parse(&key))
             .transpose()?,
     })
+}
+
+/// Reads the amount columns of a line. Only the columns of the line's kind may
+/// be filled, so a stale value cannot stay hidden behind another kind.
+fn amount(row: &sqlx::postgres::PgRow, scripts: Scripts) -> Result<LineAmount, Status> {
+    let kind = AmountKind::parse(
+        &row.try_get::<String, _>("amount_kind")
+            .map_err(crate::error::internal)?,
+    )?;
+    let input = optional_text(row, "amount_input")?;
+    let rate = crate::column_types::stored_decimal::read_optional(row, "amount_rate")
+        .map_err(crate::error::internal)?;
+    let script = optional_text(row, "amount_script")?;
+    let filled = [
+        ("amount_input", input.is_some()),
+        ("amount_rate", rate.is_some()),
+        ("amount_script", script.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(name, filled)| filled.then_some(name))
+    .collect::<Vec<_>>();
+    if filled != kind.fields() {
+        return Err(crate::i18n::status_args(
+            Code::InvalidArgument,
+            "server-template-a07c36d5f1b8",
+            &[
+                ("v0", kind.as_str().to_string()),
+                (
+                    "v1",
+                    if kind.fields().is_empty() {
+                        "none".to_string()
+                    } else {
+                        kind.fields().join(", ")
+                    },
+                ),
+            ],
+        ));
+    }
+    Ok(match (kind, input, rate, script) {
+        (AmountKind::Input, Some(input), _, _) => LineAmount::input(InputKey::parse(&input)?)?,
+        (AmountKind::Rate, Some(input), Some(rate), _) => {
+            LineAmount::rate(InputKey::parse(&input)?, rate)?
+        }
+        (AmountKind::Script, _, _, Some(script)) if scripts == Scripts::Validate => {
+            LineAmount::Script(AmountScript::parse(&script)?)
+        }
+        (AmountKind::Script, _, _, Some(script)) => {
+            LineAmount::Script(AmountScript::stored(&script)?)
+        }
+        _ => LineAmount::Balance,
+    })
+}
+
+fn optional_text(row: &sqlx::postgres::PgRow, name: &str) -> Result<Option<String>, Status> {
+    Ok(row
+        .try_get::<Option<String>, _>(name)
+        .map_err(crate::error::internal)?
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty()))
 }

@@ -15,7 +15,7 @@ use crate::modules::accounting::posting::{
 };
 use crate::steel::ScriptValue;
 
-use super::model::{InputKey, InputKind, LineAccount, LineAmount, TargetColumn, Template};
+use super::model::{InputKey, InputKind, LineAccount, TargetColumn, Template};
 use super::script::{INPUT_TABLE, ScriptInputs};
 
 #[derive(Clone, Debug)]
@@ -213,8 +213,8 @@ pub(super) async fn generate(template: &Template, filled: &Filled) -> Result<Gen
                 None => return Err(missing(key)),
             },
         };
-        let amount = match &line.amount {
-            LineAmount::Script(script) => {
+        let amount = match line.amount.script() {
+            Some(script) => {
                 if let Some(key) = script
                     .inputs()
                     .find(|key| !filled.inputs.contains_key(*key))
@@ -223,7 +223,7 @@ pub(super) async fn generate(template: &Template, filled: &Filled) -> Result<Gen
                 }
                 Pending::Ready(script.evaluate(&script_inputs, currency).await?)
             }
-            LineAmount::Balance => Pending::Balance,
+            None => Pending::Balance,
         };
         pending.push((line, account, amount));
     }
@@ -311,7 +311,7 @@ pub(super) async fn check_scripts(template: &Template) -> Result<(), Status> {
         })
         .collect::<Result<ScriptInputs, Status>>()?;
     for line in &template.lines {
-        if let LineAmount::Script(script) = &line.amount {
+        if let Some(script) = line.amount.script() {
             script.evaluate(&inputs, currency).await?;
         }
     }

@@ -7,6 +7,7 @@ pub(super) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::generated(FieldType::PostingTemplates(PostingTemplateField::TableRef)),
     ColumnTypeSpec::generated(FieldType::PostingTemplates(PostingTemplateField::ColumnRef)),
     ColumnTypeSpec::generated(FieldType::PostingTemplates(PostingTemplateField::InputKind)),
+    ColumnTypeSpec::generated(FieldType::PostingTemplates(PostingTemplateField::AmountKind)),
     ColumnTypeSpec::generated(FieldType::PostingTemplates(PostingTemplateField::Side)),
 ];
 
@@ -16,7 +17,9 @@ pub(super) fn storage_type(field_type: &FieldType) -> Option<Storage> {
     };
     match kind {
         PostingTemplateField::TableRef | PostingTemplateField::ColumnRef => Some(Storage::BigInt),
-        PostingTemplateField::InputKind | PostingTemplateField::Side => Some(Storage::Text),
+        PostingTemplateField::InputKind
+        | PostingTemplateField::AmountKind
+        | PostingTemplateField::Side => Some(Storage::Text),
     }
 }
 
@@ -26,6 +29,7 @@ pub(super) fn intrinsic_options(field_type: &FieldType) -> Option<IntrinsicOptio
     };
     let values: &'static [&'static str] = match kind {
         PostingTemplateField::InputKind => super::model::InputKind::STORED,
+        PostingTemplateField::AmountKind => super::model::AmountKind::STORED,
         PostingTemplateField::Side => &["debit", "credit"],
         PostingTemplateField::TableRef | PostingTemplateField::ColumnRef => return None,
     };

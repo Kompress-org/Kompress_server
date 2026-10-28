@@ -7,8 +7,8 @@ use crate::modules::accounting::posting::{AccountPath, AccountSide};
 
 use super::evaluate::{Filled, generate};
 use super::model::{
-    ConstantValue, InputDef, InputKey, InputKind, LineAccount, LineAmount, LineDef, TargetColumn,
-    TargetTable, Template,
+    AmountKind, ConstantValue, InputDef, InputKey, InputKind, LineAccount, LineAmount, LineDef,
+    TargetColumn, TargetTable, Template,
 };
 use super::script::AmountScript;
 
@@ -386,4 +386,57 @@ fn structure_and_completeness_rules() {
 
     assert!(InputKey::parse("9lives").is_err());
     assert!(InputKey::parse("vat_rate").is_ok());
+}
+
+fn typed_invoice() -> Template {
+    let mut template = invoice();
+    template.inputs.pop();
+    template.lines[0].amount = LineAmount::input(InputKey::parse("base").unwrap()).unwrap();
+    template.lines[1].amount =
+        LineAmount::rate(InputKey::parse("base").unwrap(), dec!(0.2)).unwrap();
+    template
+}
+
+#[tokio::test]
+async fn simple_amount_kinds_match_their_scripts() {
+    let template = typed_invoice();
+    template.validate_complete().unwrap();
+    let generated = generate(&template, &fill(&template, &[("base", "10.05")]).unwrap())
+        .await
+        .unwrap();
+    let amounts = generated
+        .rows
+        .iter()
+        .map(|row| row.line.amount())
+        .collect::<Vec<_>>();
+    assert_eq!(amounts, [dec!(10.05), dec!(2.01), dec!(12.06)]);
+}
+
+#[test]
+fn simple_amount_kinds_need_a_money_input() {
+    let mut template = typed_invoice();
+    template.inputs.push(input("count", InputKind::Decimal, true));
+    template.lines[0].amount = LineAmount::input(InputKey::parse("count").unwrap()).unwrap();
+    assert_eq!(
+        template.validate_structure().unwrap_err().code(),
+        Code::InvalidArgument
+    );
+
+    let mut template = typed_invoice();
+    template.lines[1].amount =
+        LineAmount::rate(InputKey::parse("missing").unwrap(), dec!(0.2)).unwrap();
+    assert!(
+        template.validate_structure().is_err(),
+        "the rate's input must be declared"
+    );
+}
+
+#[test]
+fn amount_kinds_name_their_fields() {
+    for stored in AmountKind::STORED {
+        assert_eq!(AmountKind::parse(stored).unwrap().as_str(), *stored);
+    }
+    assert!(AmountKind::parse("Input").is_err());
+    assert_eq!(AmountKind::Rate.fields(), ["amount_input", "amount_rate"]);
+    assert!(AmountKind::Rest.fields().is_empty());
 }

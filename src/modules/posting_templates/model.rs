@@ -5,8 +5,10 @@ use std::collections::BTreeSet;
 
 use common::field_type::FieldType;
 use common::proto::komp_ac::posting_templates as api;
+use rust_decimal::Decimal;
 use tonic::{Code, Status};
 
+use crate::column_types::money::format_decimal;
 use crate::modules::accounting::posting::{AccountPath, AccountSide};
 
 use super::script::AmountScript;
@@ -52,6 +54,52 @@ impl InputKind {
             Self::Date => api::PostingTemplateInputKind::Date,
             Self::Account => api::PostingTemplateInputKind::Account,
             Self::Record => api::PostingTemplateInputKind::Record,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AmountKind {
+    Input,
+    Rate,
+    Rest,
+    Script,
+}
+
+impl AmountKind {
+    pub(super) const STORED: &'static [&'static str] = &["input", "rate", "rest", "script"];
+
+    pub(super) fn parse(value: &str) -> Result<Self, Status> {
+        match value {
+            "input" => Ok(Self::Input),
+            "rate" => Ok(Self::Rate),
+            "rest" => Ok(Self::Rest),
+            "script" => Ok(Self::Script),
+            _ => Err(crate::i18n::status_args(
+                Code::InvalidArgument,
+                "server-template-5e2b8a91c4d7",
+                &[("v0", value.to_string())],
+            )),
+        }
+    }
+
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Input => "input",
+            Self::Rate => "rate",
+            Self::Rest => "rest",
+            Self::Script => "script",
+        }
+    }
+
+    /// The amount columns this kind fills, in the order they are named to the
+    /// user. No other amount column may be set.
+    pub(super) fn fields(self) -> &'static [&'static str] {
+        match self {
+            Self::Input => &["amount_input"],
+            Self::Rate => &["amount_input", "amount_rate"],
+            Self::Rest => &[],
+            Self::Script => &["amount_script"],
         }
     }
 }
@@ -170,11 +218,54 @@ pub(super) enum LineAccount {
     Input(InputKey),
 }
 
+/// The simple kinds carry the script they stand for, so every amount is
+/// computed by the same money builtins and rounding.
 #[derive(Clone, Debug)]
 pub(super) enum LineAmount {
+    /// A money input as entered.
+    Input { key: InputKey, script: AmountScript },
+    /// A money input times a fixed rate.
+    Rate {
+        key: InputKey,
+        rate: Decimal,
+        script: AmountScript,
+    },
     Script(AmountScript),
     /// The amount that makes the generated rows balance.
     Balance,
+}
+
+impl LineAmount {
+    pub(super) fn input(key: InputKey) -> Result<Self, Status> {
+        let script = AmountScript::stored(&format!("${}", key.as_str()))?;
+        Ok(Self::Input { key, script })
+    }
+
+    pub(super) fn rate(key: InputKey, rate: Decimal) -> Result<Self, Status> {
+        let script = AmountScript::stored(&format!(
+            "(money-mul ${} (decimal \"{}\"))",
+            key.as_str(),
+            format_decimal(&rate)
+        ))?;
+        Ok(Self::Rate { key, rate, script })
+    }
+
+    pub(super) fn script(&self) -> Option<&AmountScript> {
+        match self {
+            Self::Input { script, .. } | Self::Rate { script, .. } | Self::Script(script) => {
+                Some(script)
+            }
+            Self::Balance => None,
+        }
+    }
+
+    /// The money input that a simple kind multiplies, if any.
+    fn money_input(&self) -> Option<&InputKey> {
+        match self {
+            Self::Input { key, .. } | Self::Rate { key, .. } => Some(key),
+            Self::Script(_) | Self::Balance => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -271,11 +362,20 @@ impl Template {
                     return Err(undeclared(key.as_str()));
                 }
             }
-            if let LineAmount::Script(script) = &line.amount {
+            if let Some(script) = line.amount.script() {
                 for key in script.inputs() {
                     if self.input(key).is_none() {
                         return Err(undeclared(key.as_str()));
                     }
+                }
+            }
+            if let Some(key) = line.amount.money_input() {
+                if self.input(key).is_some_and(|input| input.kind != InputKind::Money) {
+                    return Err(crate::i18n::status_args(
+                        Code::InvalidArgument,
+                        "server-template-8d41f7b2e960",
+                        &[("v0", key.as_str().to_string())],
+                    ));
                 }
             }
         }

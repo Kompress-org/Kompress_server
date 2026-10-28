@@ -38,12 +38,16 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
                 "account",
                 "account_input",
                 "side",
-                "amount",
+                "amount_kind",
+                "amount_input",
+                "amount_rate",
+                "amount_script",
                 "when_input",
             ])
             .catalog_managed()
             .link("template_id", TEMPLATES, "template_version")
             .logical_type("side", PostingTemplateField::Side)
+            .logical_type("amount_kind", PostingTemplateField::AmountKind)
             .display_columns(["template_id", "ordinal"]),
         ExposedTable::shared(VALUES)
             .columns(["template_id", "line_id", "column_id", "value"])
