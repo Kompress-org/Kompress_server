@@ -598,10 +598,12 @@ mod tests {
                 "missing {field} should be rejected"
             );
         }
-        assert!(serde_json::from_value::<ColumnDeclaration>(serde_json::json!({
-            "name": "Unknown",
-            "field_type": "unknown_future_type",
-        })).is_err());
+        let mut unknown = serde_json::to_value(&column).unwrap();
+        unknown["field_type"] = "unknown_future_type".into();
+        assert!(serde_json::from_value::<ColumnDeclaration>(unknown).is_err());
+        let mut extra = serde_json::to_value(&column).unwrap();
+        extra["unknown_field"] = true.into();
+        assert!(serde_json::from_value::<ColumnDeclaration>(extra).is_err());
     }
 
     fn alias(generated_name: &str, alias: &str) -> GeneratedColumnAlias {
