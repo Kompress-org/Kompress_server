@@ -133,17 +133,11 @@ pub(crate) struct PortableChannel {
     /// Header names; their values are set on the server.
     #[serde(default)]
     pub headers: Vec<String>,
-    /// Blueprints from before protocols posted the XML as is.
-    #[serde(default = "posted_as_is")]
     pub protocol: Protocol,
     #[serde(default)]
     pub participant_id: String,
     #[serde(default)]
     pub inbound_mapping: String,
-}
-
-fn posted_as_is() -> Protocol {
-    Protocol::HttpPost
 }
 
 impl PortableChannel {

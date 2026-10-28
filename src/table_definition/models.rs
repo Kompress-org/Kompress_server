@@ -82,20 +82,15 @@ pub fn read_field_type(row: &sqlx::postgres::PgRow, name: &str) -> Result<FieldT
 /// boundary works on this; [`ColumnDefinition`] carries the type as the text a
 /// client sent and is converted once, by [`ColumnDeclaration::from_request`].
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ColumnDeclaration {
     pub name: String,
     pub field_type: FieldType,
-    #[serde(default)]
     pub rounding: i32,
-    #[serde(default)]
     pub quantity_ledger: bool,
-    #[serde(default)]
     pub currency: String,
-    #[serde(default)]
     pub required: bool,
-    #[serde(default)]
     pub boolean_ledger: i32,
-    #[serde(default)]
     pub linked_value: Option<LinkedValueDefinition>,
 }
 
@@ -573,15 +568,37 @@ mod tests {
     }
 
     #[test]
-    fn stored_declarations_accept_legacy_spelling_and_missing_default_fields() {
-        let column: ColumnDeclaration = serde_json::from_value(serde_json::json!({
+    fn stored_declarations_reject_unknown_types_and_missing_fields() {
+        let value = serde_json::json!({
             "name": "Total",
             "field_type": "NUMERIC",
-        })).unwrap();
+            "rounding": 0,
+            "quantity_ledger": false,
+            "currency": "",
+            "required": false,
+            "boolean_ledger": 0,
+            "linked_value": null,
+        });
+        let column: ColumnDeclaration = serde_json::from_value(value).unwrap();
         assert_eq!(column.field_type, FieldType::Numeric);
         assert!(!column.quantity_ledger);
         assert_eq!(column.boolean_ledger, 0);
         assert_eq!(serde_json::to_value(&column).unwrap()["field_type"], "numeric");
+        for field in [
+            "rounding",
+            "quantity_ledger",
+            "currency",
+            "required",
+            "boolean_ledger",
+            "linked_value",
+        ] {
+            let mut missing = serde_json::to_value(&column).unwrap();
+            missing.as_object_mut().unwrap().remove(field);
+            assert!(
+                serde_json::from_value::<ColumnDeclaration>(missing).is_err(),
+                "missing {field} should be rejected"
+            );
+        }
         assert!(serde_json::from_value::<ColumnDeclaration>(serde_json::json!({
             "name": "Unknown",
             "field_type": "unknown_future_type",

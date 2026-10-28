@@ -5055,7 +5055,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
              JOIN schemas profile ON profile.id = definition.schema_id
              WHERE profile.name = $1 AND binding.owner_module = 'accounting' AND definition.deleted = FALSE",
         ).bind(profile).fetch_all(&pool).await.unwrap();
-        assert_eq!(registered.len(), 22);
+        assert_eq!(registered.len(), 21);
         for (id, table) in registered {
             let source = server::catalog::shared::table_source::load(&pool, id)
                 .await
@@ -5073,7 +5073,6 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
                 table.as_str(),
                 "fx_rules"
                     | "pl_rules"
-                    | "transfer_policy"
                     | "transfer_settings"
                     | "closing_accounts"
                     | "rounding_accounts"

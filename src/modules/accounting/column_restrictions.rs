@@ -10,7 +10,7 @@ pub(crate) async fn load(
     let policy_columns: Vec<i64> = sqlx::query_scalar(
         "SELECT column_definition.id FROM table_definition_columns column_definition
          JOIN table_definitions definition ON definition.id = column_definition.table_definition_id
-         WHERE definition.id = $1 AND definition.canonical_table_name IN ('transfer_policy', 'transfer_settings', 'rounding_rules')",
+         WHERE definition.id = $1 AND definition.canonical_table_name IN ('transfer_settings', 'rounding_rules')",
     ).bind(table_id).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     if !policy_columns.is_empty() {
         return Ok(policy_columns

@@ -7,33 +7,6 @@ use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 
 pub(crate) const TABLE: &str = "transfer_settings";
 pub(crate) const COLUMNS: &[&str] = &["unrestricted_transfers"];
-pub(crate) const LEGACY_TABLE: &str = "transfer_policy";
-// Preserve the old table's contents and blueprint column identities as read-only history.
-pub(crate) const LEGACY_COLUMNS: &[&str] = &[
-    "automatic_closing",
-    "allow_same_account",
-    "allow_different_account",
-    "close_assets",
-    "close_liabilities",
-    "close_expenses",
-    "close_revenue",
-    "close_unclassified",
-    "destination_assets",
-    "destination_liabilities",
-    "destination_expenses",
-    "destination_revenue",
-    "destination_unclassified",
-    "carry_source_assets",
-    "carry_source_liabilities",
-    "carry_source_expenses",
-    "carry_source_revenue",
-    "carry_source_unclassified",
-    "carry_destination_assets",
-    "carry_destination_liabilities",
-    "carry_destination_expenses",
-    "carry_destination_revenue",
-    "carry_destination_unclassified",
-];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct TransferPolicy {

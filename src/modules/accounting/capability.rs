@@ -357,7 +357,6 @@ impl Capability for AccountingCapability {
     fn row_write_tables(&self) -> &'static [&'static str] {
         &[
             super::transfer_policy::TABLE,
-            super::transfer_policy::LEGACY_TABLE,
             super::periods::profit_loss::CLOSING_ACCOUNTS,
             super::inventory_tables::ACCOUNTING_RULES,
             super::GENERAL_LEDGER_TABLE_NAME,
@@ -625,11 +624,6 @@ impl Capability for AccountingCapability {
         ) {
             super::cash_rounding::row(tx, phase, context).await?;
             return Ok(None);
-        }
-        if table.table_name == super::transfer_policy::LEGACY_TABLE {
-            return Err(Status::failed_precondition(
-                "The old transfer policy is read-only; use Settings > Accounting",
-            ));
         }
         if super::periods::balance_carry_forward::CARRY_FORWARD_TABLES.contains(&table.table_name) {
             super::periods::balance_carry_forward::carry_forward_row(tx, phase, context).await?;

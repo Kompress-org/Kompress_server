@@ -24,13 +24,6 @@ pub(super) const SYSTEM_TABLES: &[SystemTablePolicy] = &[
     },
     SystemTablePolicy {
         blocks_deactivation: true,
-        name: super::transfer_policy::LEGACY_TABLE,
-        user_maintained: false,
-        write_error: Some("The old transfer policy is read-only; use Settings > Accounting"),
-        delete_error: Some("Historical transfer policies cannot be deleted"),
-    },
-    SystemTablePolicy {
-        blocks_deactivation: true,
         name: super::periods::profit_loss::CLOSING_ACCOUNTS,
         user_maintained: true,
         write_error: None,
@@ -128,8 +121,7 @@ pub(super) fn column_presentation(context: &ColumnPresentationContext<'_>) -> Co
         required_capability: requires_conversion
             .then_some(crate::capabilities::contracts::ColumnCapability::CurrencyConversion),
         data_type: text.then_some("TEXT"),
-        read_only: context.table_name == super::transfer_policy::LEGACY_TABLE
-            || context.table_name == super::LEDGER_ACCOUNTS_TABLE_NAME
+        read_only: context.table_name == super::LEDGER_ACCOUNTS_TABLE_NAME
             || context.table_name
                 == super::periods::balance_carry_forward::CARRY_FORWARD_ALLOCATIONS,
     }

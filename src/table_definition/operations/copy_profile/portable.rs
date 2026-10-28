@@ -18,8 +18,7 @@ use common::proto::komp_ac::table_definition::{
 use serde::{Deserialize, Serialize};
 
 const FORMAT: &str = "komp-ac-profile-blueprint";
-/// Version 4 removed the ACCOUNTING_TRANSFER column type; older blueprints are
-/// converted by `migrate_accounting_transfer_blueprint`.
+/// The current, and only accepted, profile blueprint contract.
 const VERSION: u32 = 4;
 
 fn is_provisioned_profile_system_table(global: bool, name: &str) -> bool {
@@ -306,139 +305,6 @@ pub async fn import_profile_blueprint(
     })
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LegacyBlueprint {
-    format: String,
-    version: u32,
-    source_profile: String,
-    profile: ProfileContract,
-    tables: Vec<TableContract>,
-    #[serde(default)]
-    reports: Vec<crate::reporting::blueprint::ReportContract>,
-    #[serde(default, deserialize_with = "present_legacy_field")]
-    modules: Option<Vec<String>>,
-    #[serde(default, deserialize_with = "present_legacy_field")]
-    module_tables: Option<Vec<crate::catalog::module_tables::processing::ModuleTableConfiguration>>,
-    #[serde(default, deserialize_with = "present_legacy_field")]
-    templates: Option<Vec<serde_json::Value>>,
-    #[serde(default, deserialize_with = "present_legacy_field")]
-    enabled_templates: Option<Vec<serde_json::Value>>,
-    #[serde(default, deserialize_with = "present_legacy_field")]
-    invoice_bindings: Option<Vec<serde_json::Value>>,
-}
-
-fn present_legacy_field<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
-}
-
-impl LegacyBlueprint {
-    fn upgrade(mut self) -> Result<Blueprint, Status> {
-        let conflict = |detail: &str| {
-            crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-extra-16d57fa4e078",
-                &[
-                    ("v0", format!("{}", self.version)),
-                    ("detail1", format!("{}", detail)),
-                ],
-            )
-        };
-        let has_documents = self.templates.is_some()
-            || self.enabled_templates.is_some()
-            || self.invoice_bindings.is_some();
-        if self.version == 2
-            && (self.modules.is_none() || self.module_tables.is_none() || has_documents)
-        {
-            return Err(conflict(
-                "version 2 requires modules and module_tables, with document settings inside profile",
-            ));
-        }
-        if has_documents {
-            if self.profile.settings.contains_key("documents_typst") {
-                return Err(conflict(
-                    "both top-level templates and profile.documents_typst are present",
-                ));
-            }
-            let mut templates = self
-                .templates
-                .take()
-                .ok_or_else(|| conflict("missing templates"))?;
-            let enabled_templates = self
-                .enabled_templates
-                .take()
-                .ok_or_else(|| conflict("missing enabled_templates"))?;
-            let mut invoice_bindings = self
-                .invoice_bindings
-                .take()
-                .ok_or_else(|| conflict("missing invoice_bindings"))?;
-            for template in &mut templates {
-                let template = template
-                    .as_object_mut()
-                    .ok_or_else(|| conflict("invalid template"))?;
-                if let Some(compiler) = template.remove("compiler_version") {
-                    if template
-                        .get("renderer_version")
-                        .is_some_and(|renderer| renderer != &compiler)
-                    {
-                        return Err(conflict(
-                            "template compiler_version and renderer_version disagree",
-                        ));
-                    }
-                    template.insert("renderer_version".into(), compiler);
-                }
-            }
-            for binding in &mut invoice_bindings {
-                let binding = binding
-                    .as_object_mut()
-                    .ok_or_else(|| conflict("invalid invoice binding"))?;
-                binding
-                    .entry("source_global")
-                    .or_insert(serde_json::Value::Bool(false));
-            }
-            self.profile.settings.insert("documents_typst".into(), serde_json::json!({
-                "templates": templates, "enabled_templates": enabled_templates, "invoice_bindings": invoice_bindings,
-            }));
-        }
-        let modules = self.modules.unwrap_or_else(|| {
-            let mut modules = Vec::new();
-            if self.profile.settings.contains_key("accounting_currency") {
-                modules.push("accounting".into());
-            }
-            if [
-                "enabled_rate_sources",
-                "foreign_currency_sources",
-                "foreign_currency_defaults",
-            ]
-            .iter()
-            .any(|field| self.profile.settings.contains_key(*field))
-            {
-                modules.push("exchange_rates".into());
-            }
-            for module in ["documents_typst", "documents_text"] {
-                if self.profile.settings.contains_key(module) {
-                    modules.push(module.into());
-                }
-            }
-            modules
-        });
-        Ok(Blueprint {
-            format: self.format,
-            version: VERSION,
-            source_profile: self.source_profile,
-            profile: self.profile,
-            tables: self.tables,
-            reports: self.reports,
-            modules,
-            module_tables: self.module_tables.unwrap_or_default(),
-        })
-    }
-}
-
 fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
     if json.len() > 16 * 1024 * 1024 {
         return Err(Status::invalid_argument(crate::i18n::text(
@@ -457,7 +323,7 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
             &[("detail0", format!("{}", error))],
         )
     })?;
-    if header.format != FORMAT || !(1..=VERSION).contains(&header.version) {
+    if header.format != FORMAT || header.version != VERSION {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
             "server-extra-f36070edab95",
@@ -468,210 +334,20 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
             ],
         ));
     }
-    let mut blueprint: Blueprint = if header.version < VERSION {
-        let mut value: Value = serde_json::from_str(json).map_err(crate::error::internal)?;
-        migrate_accounting_transfer_blueprint(&mut value);
-        let legacy: LegacyBlueprint = serde_json::from_value(value).map_err(|error| {
-            crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-extra-60acabdc08ca",
-                &[("detail0", format!("{}", error))],
-            )
-        })?;
-        legacy.upgrade()?
-    } else {
-        serde_json::from_str(json).map_err(|error| {
-            crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-extra-7e2b69d8aa69",
-                &[("detail0", format!("{}", error))],
-            )
-        })?
-    };
+    let mut blueprint: Blueprint = serde_json::from_str(json).map_err(|error| {
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-extra-7e2b69d8aa69",
+            &[("detail0", format!("{}", error))],
+        )
+    })?;
     validate_exact_identifier(&blueprint.source_profile, "Blueprint source profile")?;
     crate::capabilities::registry().normalize_profile_blueprint(&mut blueprint.profile.settings)?;
     for table in &mut blueprint.tables {
         crate::capabilities::registry().normalize_table_blueprint(table)?;
     }
     validate_contract(&blueprint)?;
-    migrate_custom_rate_blueprint(&mut blueprint)?;
-    validate_contract(&blueprint)?;
     Ok(blueprint)
-}
-
-/// Converts the removed ACCOUNTING_TRANSFER columns of an older blueprint. Its
-/// twelve connectors stay as ordinary columns with the same names, order and
-/// scripts; only their types become plain. The `accounting_transfer` table
-/// setting only named those connectors, so nothing else depends on it.
-fn migrate_accounting_transfer_blueprint(blueprint: &mut Value) {
-    let Some(tables) = blueprint.get_mut("tables").and_then(Value::as_array_mut) else {
-        return;
-    };
-    for table in tables {
-        if let Some(settings) = table.as_object_mut() {
-            settings.remove("accounting_transfer");
-        }
-        for key in ["columns", "columns_json", "scripts"] {
-            let Some(columns) = table.get_mut(key).and_then(Value::as_array_mut) else {
-                continue;
-            };
-            let type_key = if key == "scripts" { "target_column_type" } else { "field_type" };
-            for column in columns {
-                let plain = column.get(type_key).and_then(Value::as_str).and_then(plain_transfer_type);
-                if let Some(plain) = plain {
-                    column[type_key] = plain.to_string().into();
-                }
-            }
-        }
-    }
-}
-
-/// Plain type of a removed ACCOUNTING_TRANSFER connector type, matching its
-/// storage: periods were BIGINT, amounts NUMERIC, accounts and currencies TEXT.
-fn plain_transfer_type(field_type: &str) -> Option<FieldType> {
-    let field_type = field_type.to_ascii_lowercase();
-    Some(match field_type.strip_prefix("accounting_transfer_")? {
-        "source_period" | "target_period" => FieldType::BigInt,
-        "source_number" | "target_number" => FieldType::Numeric,
-        _ => FieldType::Text,
-    })
-}
-
-fn migrate_custom_rate_blueprint(blueprint: &mut Blueprint) -> Result<(), Status> {
-    use crate::catalog::module_tables::processing::{
-        ModuleColumnConfiguration, ModuleTableConfiguration,
-    };
-    let Some(index) = blueprint
-        .tables
-        .iter()
-        .position(|table| !table.global && table.name == "custom_rates")
-    else {
-        return Ok(());
-    };
-    let table = &blueprint.tables[index];
-    let transition = |field: &str| {
-        crate::i18n::status_args(
-            tonic::Code::FailedPrecondition,
-            "server-extra-eb9dbe3d56b8",
-            &[("v0", format!("{}", field))],
-        )
-    };
-    if blueprint
-        .module_tables
-        .iter()
-        .any(|table| table.table == "custom_rates")
-    {
-        return Err(transition("duplicate declaration"));
-    }
-    if table.root_table.is_some() {
-        return Err(transition("root_table"));
-    }
-    if table.default_currency.is_some() {
-        return Err(transition("default_currency"));
-    }
-    if !table.settings.is_empty() {
-        return Err(transition("settings"));
-    }
-    if table.indexes_json != serde_json::json!([]) {
-        return Err(transition("indexes_json"));
-    }
-    if !table.links.is_empty() || !table.projections.is_empty() {
-        return Err(transition("links/projections"));
-    }
-    if !table.scripts.is_empty() {
-        return Err(transition("scripts"));
-    }
-    let expected = [
-        ("rate_date", FieldType::Date),
-        ("accounting_currency", FieldType::Text),
-        ("accounting_units", FieldType::Numeric),
-        ("foreign_currency", FieldType::Text),
-        ("foreign_units", FieldType::Numeric),
-        ("note", FieldType::Text),
-    ];
-    if table.columns.len() != expected.len() {
-        return Err(transition("columns"));
-    }
-    let mut physical_names = HashMap::new();
-    let mut columns = Vec::new();
-    for (name, kind) in expected {
-        let column = table
-            .columns
-            .iter()
-            .find(|column| column.display_name == name)
-            .ok_or_else(|| transition(&format!("columns.{name}")))?;
-        if column.field_type != kind
-            || column.rounding != MoneyRounding::None
-            || column.currency.is_some()
-            || column.generated_from_physical_column.is_some()
-            || column.invoice_template_managed
-            || column.quantity_ledger
-            || column.boolean_ledger != 0
-        {
-            return Err(transition(&format!("columns.{name}")));
-        }
-        physical_names.insert(column.physical_name.clone(), name.to_string());
-        columns.push(ModuleColumnConfiguration {
-            physical_name: name.into(),
-            field_type: column.field_type.clone(),
-            alias: column.display_name.clone(),
-            required_override: None,
-            hidden_from_forms: column.hidden_from_forms,
-            option_aliases: column.option_aliases.clone(),
-        });
-    }
-    let mut validations = table.validations.clone();
-    for validation in &mut validations {
-        validation.data_key = physical_names
-            .get(&validation.data_key)
-            .ok_or_else(|| transition("validations.data_key"))?
-            .clone();
-        let config = validation
-            .config
-            .as_object_mut()
-            .ok_or_else(|| transition("validations.config"))?;
-        if config.contains_key("data_key") {
-            config.insert("data_key".into(), validation.data_key.clone().into());
-        }
-        if config.contains_key("dataKey") {
-            config.insert("dataKey".into(), validation.data_key.clone().into());
-        }
-        if let Some(required) = config.get("required").and_then(serde_json::Value::as_bool) {
-            if validation.data_key != "note" && !required {
-                return Err(transition("validations.required"));
-            }
-            columns
-                .iter_mut()
-                .find(|column| column.physical_name == validation.data_key)
-                .unwrap()
-                .required_override = Some(required);
-        }
-    }
-    let configuration = ModuleTableConfiguration {
-        module: "exchange_rates".into(),
-        table: table.name.clone(),
-        columns,
-        row_display_override: Some(table.row_display_columns.clone()),
-        validations,
-        scripts: vec![],
-    };
-    for source in &mut blueprint.tables {
-        for projection in &mut source.projections {
-            if source.links.iter().any(|link| {
-                link.physical_column == projection.link_physical_column
-                    && !link.target_global
-                    && link.target_table == "custom_rates"
-            }) {
-                projection.source_physical_column = physical_names
-                    .get(&projection.source_physical_column)
-                    .ok_or_else(|| transition("projection source"))?
-                    .clone();
-            }
-        }
-    }
-    blueprint.tables.remove(index);
-    blueprint.module_tables.push(configuration);
-    Ok(())
 }
 
 fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
@@ -2854,221 +2530,20 @@ mod tests {
         );
     }
 
-    fn legacy_custom_rates() -> TableContract {
-        let mut source = table("custom_rates", true);
-        let definitions = [
-            ("rate_date", FieldType::Date),
-            ("accounting_currency", FieldType::Text),
-            ("accounting_units", FieldType::Numeric),
-            ("foreign_currency", FieldType::Text),
-            ("foreign_units", FieldType::Numeric),
-            ("note", FieldType::Text),
-        ];
-        source.columns_json = serde_json::to_value(
-            definitions
-                .iter()
-                .map(|(name, kind)| ColumnDefinition {
-                    name: (*name).into(),
-                    field_type: kind.to_string(),
-                    ..Default::default()
-                })
-                .collect::<Vec<_>>(),
-        )
-        .unwrap();
-        source.columns = definitions
-            .iter()
-            .enumerate()
-            .map(|(index, (name, kind))| ColumnContract {
-                ordinal: index as i32 + 1,
-                physical_name: (index + 1).to_string(),
-                display_name: (*name).into(),
-                field_type: kind.clone(),
-                rounding: MoneyRounding::None,
-                currency: None,
-                generated_from_physical_column: None,
-                generated_role: None,
-                hidden_from_forms: false,
-                invoice_template_managed: false,
-                quantity_ledger: false,
-                boolean_ledger: 0,
-                option_aliases: vec![],
-            })
-            .collect();
-        source.row_display_columns = vec!["foreign_currency".into(), "rate_date".into()];
-        source.validations = vec![ValidationContract {
-            data_key: "6".into(),
-            config: serde_json::json!({"dataKey": "6", "required": true}),
-            locked: true,
-        }];
-        source
-    }
-
     #[test]
-    fn legacy_custom_rate_blueprint_preserves_presentation_and_validation() {
-        let mut source = legacy_custom_rates();
-        source.columns[5].hidden_from_forms = true;
-        source.columns[5].option_aliases.push(OptionAliasContract {
-            canonical_value: "reviewed".into(),
-            display_alias: "Reviewed".into(),
-        });
-        let original = blueprint(vec![source]);
-        let json = serde_json::to_string(&original).unwrap();
-        let migrated = parse_blueprint(&json).unwrap();
-        assert!(migrated.tables.is_empty());
-        let configuration = &migrated.module_tables[0];
-        assert_eq!(configuration.module, "exchange_rates");
-        assert_eq!(configuration.columns[5].physical_name, "note");
-        assert_eq!(configuration.columns[5].required_override, Some(true));
-        assert!(configuration.columns[5].hidden_from_forms);
-        assert_eq!(
-            configuration.columns[5].option_aliases,
-            original.tables[0].columns[5].option_aliases
-        );
-        assert_eq!(
-            configuration.row_display_override.as_ref().unwrap(),
-            &original.tables[0].row_display_columns
-        );
-        assert_eq!(configuration.validations[0].data_key, "note");
-        assert_eq!(
-            configuration.validations[0].config,
-            serde_json::json!({"dataKey": "note", "required": true})
-        );
-        assert!(configuration.validations[0].locked);
-        assert_eq!(
-            parse_blueprint(&serde_json::to_string(&migrated).unwrap()).unwrap(),
-            migrated
-        );
-        assert_eq!(serde_json::to_string(&original).unwrap(), json);
-    }
-
-    #[test]
-    fn legacy_custom_rate_blueprint_reports_ambiguous_contents_without_discarding_them() {
-        let mut source = legacy_custom_rates();
-        source.scripts.push(ScriptContract {
-            target_column: "6".into(),
-            target_column_type: FieldType::Text,
-            script: "return row[\"1\"]".into(),
-            description: Some("Keep this script".into()),
-        });
-        let original = blueprint(vec![source]);
-        let mut candidate = original.clone();
-        let error = migrate_custom_rate_blueprint(&mut candidate).unwrap_err();
-        assert!(error.message().contains("scripts"));
-        assert!(error.message().contains("Your file is unchanged"));
-        assert_eq!(candidate, original);
-    }
-
-    #[test]
-    fn blueprint_compatibility_legacy_versions_preserve_contents_and_supply_only_missing_sections()
-    {
-        let original = blueprint(vec![table("orders", true)]);
-        for version in [1, 2] {
-            let mut legacy = serde_json::to_value(&original).unwrap();
-            legacy["version"] = version.into();
-            legacy.as_object_mut().unwrap().remove("reports");
-            if version == 1 {
-                legacy.as_object_mut().unwrap().remove("module_tables");
-            }
-            assert_eq!(parse_blueprint(&legacy.to_string()).unwrap(), original);
-            legacy["reports"] = serde_json::Value::Null;
-            assert!(parse_blueprint(&legacy.to_string()).is_err());
+    fn blueprint_rejects_unsupported_versions() {
+        for version in [0, 1, 2, 3, VERSION + 1] {
+            let error = parse_blueprint(
+                &serde_json::json!({ "format": FORMAT, "version": version }).to_string(),
+            )
+            .unwrap_err();
+            assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+            assert!(
+                error
+                    .message()
+                    .contains(&format!("supported versions are 1 through {VERSION}"))
+            );
         }
-        let mut current = serde_json::to_value(&original).unwrap();
-        current.as_object_mut().unwrap().remove("reports");
-        assert!(parse_blueprint(&current.to_string()).is_err());
-        current["version"] = 2.into();
-        current.as_object_mut().unwrap().remove("modules");
-        assert!(parse_blueprint(&current.to_string()).is_err());
-        let json = serde_json::to_string(&original)
-            .unwrap()
-            .replace("\"version\":3", "\"version\":2");
-        let duplicate = json.replacen(
-            "\"enabled_rate_sources\":[]",
-            "\"enabled_rate_sources\":[],\"enabled_rate_sources\":[]",
-            1,
-        );
-        assert!(parse_blueprint(&duplicate).is_err());
-    }
-
-    #[test]
-    fn blueprint_compatibility_version_one_documents_preserve_source_and_bindings() {
-        let original = blueprint(Vec::new());
-        let mut legacy = serde_json::to_value(&original).unwrap();
-        legacy["version"] = 1.into();
-        for field in ["modules", "module_tables", "reports"] {
-            legacy.as_object_mut().unwrap().remove(field);
-        }
-        legacy["templates"] = serde_json::json!([]);
-        legacy["enabled_templates"] = serde_json::json!([]);
-        legacy["invoice_bindings"] = serde_json::json!([]);
-        let migrated = parse_blueprint(&legacy.to_string()).unwrap();
-        assert_eq!(
-            migrated.modules,
-            vec!["accounting", "exchange_rates", "documents_typst"]
-        );
-        assert_eq!(
-            migrated.profile.settings["documents_typst"],
-            serde_json::json!({
-                "templates": [], "enabled_templates": [], "invoice_bindings": [],
-            })
-        );
-        assert_eq!(
-            parse_blueprint(&serde_json::to_string(&migrated).unwrap()).unwrap(),
-            migrated
-        );
-        legacy["templates"] = serde_json::json!([{
-            "name": "Invoice", "input_table_name": "invoices", "source_code": "unchanged source",
-            "source_sha256": "unchanged checksum", "compiler_version": "0.13.1",
-        }]);
-        legacy["invoice_bindings"] = serde_json::json!([{
-            "template_name": "Invoice", "table": "invoices", "column": "1", "field_path": "amount",
-        }]);
-        let migrated = serde_json::from_value::<LegacyBlueprint>(legacy.clone())
-            .unwrap()
-            .upgrade()
-            .unwrap();
-        let documents = &migrated.profile.settings["documents_typst"];
-        assert_eq!(documents["templates"][0]["renderer_version"], "0.13.1");
-        assert_eq!(documents["templates"][0]["source_code"], "unchanged source");
-        assert_eq!(
-            documents["templates"][0]["source_sha256"],
-            "unchanged checksum"
-        );
-        assert!(documents["templates"][0].get("compiler_version").is_none());
-        assert_eq!(documents["invoice_bindings"][0]["source_global"], false);
-        assert_eq!(documents["invoice_bindings"][0]["column"], "1");
-        legacy["templates"][0]["renderer_version"] = "different".into();
-        assert!(
-            serde_json::from_value::<LegacyBlueprint>(legacy.clone())
-                .unwrap()
-                .upgrade()
-                .is_err()
-        );
-        legacy["templates"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("renderer_version");
-        legacy["profile"]["documents_typst"] = serde_json::json!({});
-        assert!(
-            serde_json::from_value::<LegacyBlueprint>(legacy)
-                .unwrap()
-                .upgrade()
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn blueprint_compatibility_future_versions_report_supported_range() {
-        let error = parse_blueprint(
-            &serde_json::json!({ "format": FORMAT, "version": VERSION + 1 }).to_string(),
-        )
-        .unwrap_err();
-        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-        assert!(
-            error
-                .message()
-                .contains(&format!("supported versions are 1 through {VERSION}"))
-        );
     }
 
     #[test]
@@ -3086,93 +2561,6 @@ mod tests {
             parse_blueprint(&serialized.to_string()).unwrap_err().code(),
             tonic::Code::InvalidArgument
         );
-    }
-
-    #[test]
-    fn version_three_accounting_transfer_columns_become_plain_columns_with_their_contents() {
-        let connectors = [
-            (
-                "source_period_id",
-                "accounting_transfer_source_period",
-                FieldType::BigInt,
-            ),
-            (
-                "source_account_segments",
-                "accounting_transfer_source_account",
-                FieldType::Text,
-            ),
-            (
-                "source_book_balance",
-                "accounting_transfer_source_number",
-                FieldType::Numeric,
-            ),
-            (
-                "source_book_currency",
-                "accounting_transfer_source_currency",
-                FieldType::Text,
-            ),
-            (
-                "target_period_id",
-                "accounting_transfer_target_period",
-                FieldType::BigInt,
-            ),
-            (
-                "target_book_balance",
-                "accounting_transfer_target_number",
-                FieldType::Numeric,
-            ),
-        ];
-        let mut migrated = table("opening_transfers", true);
-        migrated.columns = connectors
-            .iter()
-            .enumerate()
-            .map(|(index, (name, _, plain))| ColumnContract {
-                ordinal: index as i32 + 1,
-                physical_name: (index + 1).to_string(),
-                display_name: name.to_string(),
-                field_type: plain.clone(),
-                rounding: MoneyRounding::None,
-                currency: None,
-                generated_from_physical_column: None,
-                generated_role: None,
-                hidden_from_forms: false,
-                invoice_template_managed: false,
-                quantity_ledger: false,
-                boolean_ledger: 0,
-                option_aliases: Vec::new(),
-            })
-            .collect();
-        migrated.columns_json = serde_json::to_value(
-            connectors
-                .iter()
-                .map(|(name, _, plain)| ColumnDefinition {
-                    name: name.to_string(),
-                    field_type: plain.to_string(),
-                    ..Default::default()
-                })
-                .collect::<Vec<_>>(),
-        )
-        .unwrap();
-        migrated.scripts = vec![ScriptContract {
-            target_column: "6".into(),
-            target_column_type: FieldType::Numeric,
-            script: "(decimal-mul 2 source_book_balance)".into(),
-            description: Some("doubled".into()),
-        }];
-        let expected = blueprint(vec![migrated]);
-
-        let mut legacy = serde_json::to_value(&expected).unwrap();
-        legacy["version"] = 3.into();
-        for (index, (_, removed, _)) in connectors.iter().enumerate() {
-            legacy["tables"][0]["columns"][index]["field_type"] = (*removed).into();
-            legacy["tables"][0]["columns_json"][index]["field_type"] = (*removed).into();
-        }
-        legacy["tables"][0]["scripts"][0]["target_column_type"] =
-            "accounting_transfer_target_number".into();
-        legacy["tables"][0]["accounting_transfer"] =
-            serde_json::json!({ "columns": ["1", "2", "3", "4", "5", "6"] });
-
-        assert_eq!(parse_blueprint(&legacy.to_string()).unwrap(), expected);
     }
 
     #[test]

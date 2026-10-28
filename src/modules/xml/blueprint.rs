@@ -37,14 +37,8 @@ pub(crate) struct PortableNode {
     pub via_column: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub value: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub repeat_table: String,
-    #[serde(default, skip_serializing_if = "is_both")]
     pub direction: Direction,
-}
-
-fn is_both(direction: &Direction) -> bool {
-    *direction == Direction::Both
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

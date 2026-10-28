@@ -1264,10 +1264,10 @@ mod operation_tests {
                 Some(ModuleColumnRole::new("accounting", role).unwrap())
             );
             assert_eq!(serde_json::to_value(&binding).unwrap(), current);
-            let mut legacy = current.clone();
-            legacy.as_object_mut().unwrap().remove("module_role");
-            legacy["accounting_role"] = serde_json::json!(role);
-            assert!(serde_json::from_value::<InvoiceBindingContract>(legacy).is_err());
+            let mut obsolete = current.clone();
+            obsolete.as_object_mut().unwrap().remove("module_role");
+            obsolete["accounting_role"] = serde_json::json!(role);
+            assert!(serde_json::from_value::<InvoiceBindingContract>(obsolete).is_err());
             for invalid in [role, "accounting:unknown", "unknown:debit"] {
                 let mut invalid_binding = current.clone();
                 invalid_binding["module_role"] = serde_json::json!(invalid);

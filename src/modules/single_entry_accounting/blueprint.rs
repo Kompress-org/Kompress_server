@@ -25,8 +25,7 @@ use crate::column_types::money::normalize_currency_code;
 
 const FIELD: &str = super::ID;
 
-/// Version 1 is the first contract; version 2 adds the accounting currency.
-/// `decode` migrates older versions and keeps reading them.
+/// The current, and only accepted, single-entry setup contract.
 const VERSION: u32 = 2;
 
 pub(crate) struct SingleEntryBlueprint;
@@ -280,25 +279,14 @@ fn decode(settings: &BlueprintSettings) -> Result<Contract, Status> {
         .get(FIELD)
         .ok_or_else(|| Status::invalid_argument("The blueprint has no single-entry setup"))?;
     let version = value.get("version").cloned().unwrap_or_default();
-    if !version
-        .as_u64()
-        .is_some_and(|version| (1..=u64::from(VERSION)).contains(&version))
-    {
+    if version.as_u64() != Some(u64::from(VERSION)) {
         return Err(Status::failed_precondition(format!(
-            "Unsupported single-entry setup version {version}; this server reads versions 1 to {VERSION}"
+            "Unsupported single-entry setup version {version}; this server reads version {VERSION}"
         )));
     }
-    let mut value = value.clone();
-    // Version 1 books were always kept in EUR.
-    if let Some(object) = value.as_object_mut().filter(|_| version == 1) {
-        object
-            .entry("accounting_currency")
-            .or_insert_with(|| "EUR".into());
-    }
-    let mut contract: Contract = serde_json::from_value(value).map_err(|error| {
+    let mut contract: Contract = serde_json::from_value(value.clone()).map_err(|error| {
         Status::invalid_argument(format!("Invalid single-entry setup: {error}"))
     })?;
-    contract.version = VERSION;
     contract.accounting_currency = normalize_currency_code(&contract.accounting_currency)?;
     contract.order()?;
     Ok(contract.normalized())
@@ -737,10 +725,10 @@ async fn import(
 mod tests {
     use super::*;
 
-    /// A version 1 setup as it is written to blueprint files. It must stay
-    /// readable by every later server.
-    const VERSION_ONE: &str = r#"{
-        "version": 1,
+    /// A current setup as it is written to blueprint files.
+    const CURRENT_SETUP: &str = r#"{
+        "version": 2,
+        "accounting_currency": "EUR",
         "settings": { "allow_reopening": false, "transit_row": 3 },
         "lines": [
             { "statement": "income_and_expenses", "form_row": 1, "label": "Príjmy", "section": "income", "parts": [] },
@@ -768,19 +756,19 @@ mod tests {
         BlueprintSettings::from([(FIELD.into(), value)])
     }
 
-    fn version_one() -> serde_json::Value {
-        serde_json::from_str(VERSION_ONE).unwrap()
+    fn current_setup() -> serde_json::Value {
+        serde_json::from_str(CURRENT_SETUP).unwrap()
     }
 
     fn rejected(change: impl FnOnce(&mut serde_json::Value)) -> bool {
-        let mut value = version_one();
+        let mut value = current_setup();
         change(&mut value);
         decode(&settings(value)).is_err()
     }
 
     #[test]
-    fn version_one_setups_stay_readable_and_round_trip() {
-        let contract = decode(&settings(version_one())).unwrap();
+    fn current_setups_round_trip() {
+        let contract = decode(&settings(current_setup())).unwrap();
         assert_eq!(
             (contract.version, contract.accounting_currency.as_str()),
             (VERSION, "EUR")
@@ -794,7 +782,7 @@ mod tests {
         assert_eq!(decode(&encoded).unwrap(), contract);
         assert_eq!(
             SingleEntryBlueprint
-                .normalize(settings(version_one()))
+                .normalize(settings(current_setup()))
                 .unwrap(),
             encoded
         );
@@ -802,7 +790,7 @@ mod tests {
 
     #[test]
     fn equal_setups_compare_equal_in_any_order() {
-        let mut shuffled = version_one();
+        let mut shuffled = current_setup();
         shuffled["lines"].as_array_mut().unwrap().reverse();
         shuffled["categories"].as_array_mut().unwrap().reverse();
         shuffled["lines"][3]["parts"]
@@ -811,13 +799,13 @@ mod tests {
             .reverse();
         assert_eq!(
             decode(&settings(shuffled)).unwrap(),
-            decode(&settings(version_one())).unwrap()
+            decode(&settings(current_setup())).unwrap()
         );
     }
 
     #[test]
     fn totals_are_created_after_their_parts() {
-        let contract = decode(&settings(version_one())).unwrap();
+        let contract = decode(&settings(current_setup())).unwrap();
         let order = contract.order().unwrap();
         let position = |row| {
             order
@@ -873,6 +861,7 @@ mod tests {
 
     #[test]
     fn invalid_setups_are_rejected_before_import() {
+        assert!(rejected(|value| value["version"] = 1.into()));
         assert!(rejected(|value| value["version"] = 3.into()));
         assert!(rejected(|value| value["version"] = 0.into()));
         assert!(rejected(|value| value["extra"] = true.into()));
@@ -922,19 +911,18 @@ mod tests {
     }
 
     #[test]
-    fn version_two_names_a_valid_accounting_currency() {
+    fn the_setup_names_a_valid_accounting_currency() {
         let current = |currency: Option<&str>| {
-            let mut value = version_one();
-            value["version"] = 2.into();
+            let mut value = current_setup();
             if let Some(currency) = currency {
                 value["accounting_currency"] = currency.into();
             }
             decode(&settings(value))
         };
         assert_eq!(current(Some("CZK")).unwrap().accounting_currency, "CZK");
-        assert!(current(None).is_err(), "only version 1 implies EUR");
+        assert!(current(None).is_err(), "the currency is required");
         assert!(current(Some("XYZ")).is_err());
-        let mut explicit = version_one();
+        let mut explicit = current_setup();
         explicit["accounting_currency"] = "USD".into();
         assert_eq!(
             decode(&settings(explicit)).unwrap().accounting_currency,
@@ -944,21 +932,13 @@ mod tests {
 
     #[test]
     fn the_setup_currency_is_the_planned_accounting_currency() {
-        let mut value = version_one();
-        value["version"] = 2.into();
+        let mut value = current_setup();
         value["accounting_currency"] = "CZK".into();
         assert_eq!(
             SingleEntryBlueprint
                 .accounting_currency(&settings(value))
                 .unwrap(),
             Some(rusty_money::iso::CZK)
-        );
-        assert_eq!(
-            SingleEntryBlueprint
-                .accounting_currency(&settings(version_one()))
-                .unwrap(),
-            Some(rusty_money::iso::EUR),
-            "version 1 books were kept in EUR",
         );
     }
 
@@ -988,6 +968,6 @@ mod tests {
             revaluation_rules: Vec::new(),
         };
         assert!(empty.is_empty());
-        assert!(!decode(&settings(version_one())).unwrap().is_empty());
+        assert!(!decode(&settings(current_setup())).unwrap().is_empty());
     }
 }

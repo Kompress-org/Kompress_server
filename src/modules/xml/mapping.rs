@@ -13,9 +13,7 @@ use super::path::{Name, Path};
 #[serde(rename_all = "snake_case")]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 pub(crate) enum Direction {
-    /// Blueprints have always accepted an empty direction as `both`.
     #[default]
-    #[serde(alias = "")]
     Both,
     Export,
     Import,

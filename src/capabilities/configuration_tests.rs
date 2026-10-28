@@ -1571,68 +1571,6 @@ async fn blueprint_module_operations_restore_rates_and_reject_stale_plans(pool: 
     )
     .unwrap();
     let exported: serde_json::Value = serde_json::from_str(&blueprint.blueprint_json).unwrap();
-    let mut legacy = exported.clone();
-    legacy["module_tables"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|table| {
-            !matches!(
-                table["table"].as_str(),
-                Some("transfer_settings" | "closing_accounts")
-            )
-        });
-    let historical_policy = legacy["module_tables"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|table| table["table"] == "transfer_policy")
-        .unwrap()
-        .clone();
-    let legacy_json = serde_json::to_string(&legacy).unwrap();
-    let legacy_plan = crate::table_definition::plan_profile_blueprint_import(
-        &db,
-        PlanProfileBlueprintImportRequest {
-            target_profile_name: "legacy_transfer_settings".into(),
-            blueprint_json: legacy_json.clone(),
-        },
-    )
-    .await
-    .unwrap();
-    assert!(legacy_plan.can_import);
-    crate::table_definition::import_profile_blueprint(
-        &db,
-        ImportProfileBlueprintRequest {
-            target_profile_name: "legacy_transfer_settings".into(),
-            blueprint_json: legacy_json,
-            expected_plan_sha256: legacy_plan.plan_sha256,
-        },
-        uuid::Uuid::nil(),
-    )
-    .await
-    .unwrap();
-    let restored_legacy: serde_json::Value = serde_json::from_str(
-        &crate::table_definition::export_profile_blueprint(
-            &db,
-            ExportProfileBlueprintRequest {
-                profile_name: "legacy_transfer_settings".into(),
-                table_names: vec!["notes".into()],
-            },
-        )
-        .await
-        .unwrap()
-        .blueprint_json,
-    )
-    .unwrap();
-    assert_eq!(
-        restored_legacy["module_tables"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|table| table["table"] == "transfer_policy")
-            .unwrap(),
-        &historical_policy
-    );
-
     assert_eq!(existing["modules"], exported["modules"]);
     assert_eq!(
         existing["profile"]["accounting_currency"],

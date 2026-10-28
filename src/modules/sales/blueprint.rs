@@ -12,10 +12,8 @@ pub(crate) struct SalesBlueprint;
 pub(super) struct PortableBinding {
     table: String,
     state_column: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    customer_column: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    total_column: Option<String>,
+    customer_column: String,
+    total_column: String,
     kind: api::DocumentKind,
     lines: Vec<PortableLine>,
 }
@@ -28,20 +26,14 @@ struct PortableLine {
 
 impl PortableBinding {
     fn business_columns(&self) -> Result<(&str, &str), Status> {
-        match (
-            self.customer_column.as_deref(),
-            self.total_column.as_deref(),
-        ) {
-            (Some(customer), Some(total))
-                if !customer.trim().is_empty() && !total.trim().is_empty() =>
-            {
-                Ok((customer, total))
-            }
-            _ => Err(crate::i18n::status_args(
+        if !self.customer_column.trim().is_empty() && !self.total_column.trim().is_empty() {
+            Ok((&self.customer_column, &self.total_column))
+        } else {
+            Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-7ce563d49a6e",
                 &[("v0", format!("{}", self.table))],
-            )),
+            ))
         }
     }
 }
@@ -101,7 +93,7 @@ async fn capture(
             .bind(table_id).bind(binding.state_column_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         let mut business_columns = Vec::new();
         for id in [binding.customer_column_id, binding.total_column_id] {
-            business_columns.push(Some(
+            business_columns.push(
                 sqlx::query_scalar::<_, String>(
                     "SELECT display_name FROM table_definition_columns WHERE id = $1",
                 )
@@ -109,7 +101,7 @@ async fn capture(
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(crate::error::internal)?,
-            ));
+            );
         }
         let mut lines = Vec::new();
         for link in &binding.line_link_column_ids {
@@ -519,22 +511,18 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn old_blueprints_need_no_sales_configuration() {
+    fn absent_sales_rules_are_empty() {
         assert!(decode(&BlueprintSettings::new()).unwrap().is_empty());
     }
 
     #[test]
-    fn legacy_bindings_preserve_contents_and_explain_the_required_mapping() {
+    fn bindings_require_business_columns() {
         let value = json!([{"table":"quotes","state_column":"state","kind":"Quote","lines":[]}]);
-        let bindings = decode(&BlueprintSettings::from([(
+        assert!(decode(&BlueprintSettings::from([(
             "sales_rules".into(),
-            value.clone(),
+            value,
         )]))
-        .unwrap();
-        assert_eq!(serde_json::to_value(&bindings).unwrap(), value);
-        let error = bindings[0].business_columns().unwrap_err();
-        assert!(error.message().contains("customer_column and total_column"));
-        assert!(error.message().contains("quotes"));
+        .is_err());
     }
 
     #[test]

@@ -730,7 +730,6 @@ async fn financial_reports_reject_revaluation_and_reversal_journals_as_closing()
             .contains("revaluation")
     );
 }
-
 #[tokio::test]
 #[serial_test::serial]
 async fn financial_reports_use_one_connection_for_preview_finalize_get_and_list() {
@@ -1314,7 +1313,6 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
             .is_err()
     );
 }
-
 #[tokio::test]
 #[serial_test::serial]
 async fn profit_loss_rules_use_alias_resolution_and_validate_the_linked_account() {
@@ -1917,48 +1915,5 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
         cash,
         rust_decimal::Decimal::from(200),
         "Off must restore the previous setup even when additional selections exist"
-    );
-}
-
-#[tokio::test]
-#[serial_test::serial]
-async fn transfer_policy_defaults_to_off_and_ignores_old_permission_flags() {
-    let (pool, profile, actor, annual, _) =
-        setup_with_period_type(AccountingPeriodType::Year).await;
-    sqlx::query("INSERT INTO transfer_policy (schema_id, close_assets, automatic_closing) SELECT id, TRUE, FALSE FROM schemas WHERE name = $1")
-        .bind(&profile).execute(&pool).await.unwrap();
-    let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
-    let cash: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'cash'")
-        .bind(&profile).fetch_one(&pool).await.unwrap();
-    let error = server::tables_data::post_table_data(
-        &pool,
-        PostTableDataRequest {
-            profile_name: profile.clone(),
-            table_name: "closing_accounts".into(),
-            data: HashMap::from([("account".into(), crate::common::link_cell(cash))]),
-        },
-        &indexer,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(error.code(), Code::FailedPrecondition);
-    close_accounting_period(
-        &pool,
-        CloseAccountingPeriodRequest {
-            period_id: annual.id,
-            revaluation_preview: String::new(),
-        },
-        actor,
-    )
-    .await
-    .unwrap();
-    let cash: rust_decimal::Decimal = sqlx::query_scalar("SELECT total FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'cash'")
-        .bind(&profile).fetch_one(&pool).await.unwrap();
-    assert_eq!(cash, rust_decimal::Decimal::from(100));
-    let snapshot: serde_json::Value = sqlx::query_scalar("SELECT policy_snapshot FROM pl_transfers WHERE period_id = $1 AND reversed_at IS NULL")
-        .bind(annual.id).fetch_one(&pool).await.unwrap();
-    assert_eq!(
-        snapshot,
-        serde_json::json!({"unrestricted_transfers": false})
     );
 }

@@ -21,7 +21,6 @@ pub(crate) const CATALOG_TABLES: &[&str] = &[
     "pl_transfers",
     "pl_rules",
     "fx_rules",
-    "transfer_policy",
     "transfer_policy_history",
     "transfer_settings",
     "closing_accounts",
@@ -74,9 +73,6 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
             .logical_type("payment_method_column_id", AccountingField::ColumnRef),
         ExposedTable::shared(super::transfer_policy::TABLE)
             .columns(super::transfer_policy::COLUMNS.iter().copied())
-            .catalog_managed(),
-        ExposedTable::shared(super::transfer_policy::LEGACY_TABLE)
-            .columns(super::transfer_policy::LEGACY_COLUMNS.iter().copied())
             .catalog_managed(),
         ExposedTable::shared(super::periods::profit_loss::CLOSING_ACCOUNTS)
             .columns(["account"])

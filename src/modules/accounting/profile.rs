@@ -307,11 +307,6 @@ pub(super) async fn delete(
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-    sqlx::query("DELETE FROM transfer_policy WHERE schema_id = $1")
-        .bind(schema_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?;
     sqlx::query("DELETE FROM profile_account_definitions WHERE schema_id = $1")
         .bind(schema_id)
         .execute(&mut **tx)
