@@ -4,7 +4,7 @@ use tonic::Status;
 pub fn is_user_maintained_system_table(table_name: &str) -> bool {
     crate::capabilities::registry()
         .system_table_policy(table_name)
-        .is_some_and(|policy| policy.user_maintained)
+        .is_some_and(|policy| policy.access == crate::capabilities::contracts::SystemAccess::Editable)
 }
 
 pub fn validate_user_maintained_system_table_write<'a>(

@@ -56,7 +56,7 @@ pub(crate) async fn guard_mutation(
     table_id: i64,
 ) -> Result<(), Status> {
     let schema = sqlx::query_scalar::<_, i64>(
-        "SELECT schema_id FROM table_definitions WHERE id = $1 AND canonical_table_name IN ($2, $3) AND table_kind = 'system'",
+        "SELECT schema_id FROM table_definitions WHERE id = $1 AND canonical_table_name IN ($2, $3) AND table_kind <> 'dynamic'",
     ).bind(table_id).bind(super::profit_loss_setup::TABLE).bind(CLOSING_ACCOUNTS).fetch_optional(&mut **tx).await.map_err(db)?;
     if let Some(schema) = schema {
         super::lifecycle::lock_schema_periods_exclusive(tx, schema).await?;

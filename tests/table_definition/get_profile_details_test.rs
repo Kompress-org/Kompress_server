@@ -110,7 +110,7 @@ async fn creating_an_ordinary_profile_table_does_not_enable_accounting() {
     assert_eq!(managed_tables.len(), 1);
     assert!(managed_tables.iter().all(|table| {
         table.table_kind
-            == common::proto::komp_ac::table_definition::ManagedTableKind::System as i32
+            != common::proto::komp_ac::table_definition::ManagedTableKind::Dynamic as i32
             && table
                 .column_behaviors
                 .values()
@@ -302,9 +302,9 @@ async fn get_profile_details_returns_tables_and_scripts() {
         .iter()
         .find(|table| table.name == "quantity_ledger")
         .expect("new profiles retain their managed quantity ledger");
-    assert_eq!(
+    assert_ne!(
         quantity_ledger.table_kind,
-        common::proto::komp_ac::table_definition::ManagedTableKind::System as i32
+        common::proto::komp_ac::table_definition::ManagedTableKind::Dynamic as i32
     );
 
     let insert = format!(r#"INSERT INTO "{profile_name}"."customers" DEFAULT VALUES"#);

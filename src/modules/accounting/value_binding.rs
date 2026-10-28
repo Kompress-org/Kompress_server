@@ -80,7 +80,7 @@ pub(crate) async fn load_account_binding(
              ON column_definition.table_definition_id = definition.id
             AND column_definition.physical_name = 'account_ref'
            WHERE definition.id = $1
-             AND definition.table_kind = 'system'
+             AND definition.table_kind <> 'dynamic'
              AND definition.table_name = $2
            UNION ALL
            SELECT column_definition.display_name, column_definition.display_name, column_definition.physical_name, TRUE, column_definition.field_type

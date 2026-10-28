@@ -695,7 +695,7 @@ async fn migration_backed_custom_rate_columns_drive_profile_scoped_lookup() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(metadata.0, "system");
+    assert_ne!(metadata.0, "dynamic");
     assert_eq!(
         metadata.1,
         vec![

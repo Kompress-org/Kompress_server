@@ -591,7 +591,7 @@ async fn activation_failure_keeps_completed_migrations_but_rolls_back_selection(
     sqlx::query(
         "INSERT INTO table_definitions
             (id, schema_id, table_name, table_kind, columns, indexes, deleted)
-        VALUES (10, 2, 'conversions', 'system', '[]', '[]', TRUE)",
+        VALUES (10, 2, 'conversions', 'system_locked', '[]', '[]', TRUE)",
     )
     .execute(&pool)
     .await
@@ -766,7 +766,7 @@ async fn accounting_definition_conflict_rolls_back_provisioning(pool: sqlx::PgPo
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO table_definitions (id, schema_id, table_name, table_kind, columns, indexes, deleted) VALUES (10, 2, 'ledger_accounts', 'system', '[]', '[]', TRUE)")
+    sqlx::query("INSERT INTO table_definitions (id, schema_id, table_name, table_kind, columns, indexes, deleted) VALUES (10, 2, 'ledger_accounts', 'system_locked', '[]', '[]', TRUE)")
         .execute(&pool).await.unwrap();
     let db = DatabaseContext::new(pool.clone());
     let error = set_configuration(&db, request("first", &["accounting"]))

@@ -60,7 +60,7 @@ CREATE TABLE table_definitions (
     canonical_table_name TEXT GENERATED ALWAYS AS (lower(table_name)) STORED,
     columns JSONB NOT NULL,
     indexes JSONB NOT NULL,
-    table_kind TEXT NOT NULL DEFAULT 'dynamic' CHECK (table_kind IN ('dynamic', 'system')),
+    table_kind TEXT NOT NULL DEFAULT 'dynamic' CHECK (table_kind IN ('dynamic', 'system_editable', 'system_locked')),
     is_global BOOLEAN NOT NULL DEFAULT FALSE,
     default_currency TEXT,
     row_display_columns TEXT[] NOT NULL DEFAULT '{}'

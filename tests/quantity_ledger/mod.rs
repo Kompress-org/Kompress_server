@@ -83,7 +83,7 @@ async fn quantity_entries_keep_running_balance_in_one_system_table() {
     .fetch_one(&pool)
     .await
     .expect("quantity ledger metadata must exist");
-    assert_eq!(metadata.get::<String, _>("table_kind"), "system");
+    assert_ne!(metadata.get::<String, _>("table_kind"), "dynamic");
     assert_eq!(
         metadata.get::<Vec<String>, _>("row_display_columns"),
         ["name"]

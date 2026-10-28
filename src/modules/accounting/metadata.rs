@@ -3,7 +3,7 @@ use sqlx::PgPool;
 use tonic::Status;
 
 use crate::capabilities::contracts::{
-    ColumnPresentation, ColumnPresentationContext, SystemTablePolicy,
+    ColumnPresentation, ColumnPresentationContext, SystemAccess, SystemTablePolicy,
 };
 use crate::table_definition::models::ColumnSemantics;
 
@@ -11,70 +11,70 @@ pub(super) const SYSTEM_TABLES: &[SystemTablePolicy] = &[
     SystemTablePolicy {
         blocks_deactivation: true,
         name: super::cash_rounding::ACCOUNTS,
-        user_maintained: true,
+        access: SystemAccess::Editable,
         write_error: None,
         delete_error: None,
     },
     SystemTablePolicy {
         blocks_deactivation: true,
         name: super::cash_rounding::RULES,
-        user_maintained: true,
+        access: SystemAccess::Editable,
         write_error: None,
         delete_error: None,
     },
     SystemTablePolicy {
         blocks_deactivation: true,
         name: super::periods::profit_loss::CLOSING_ACCOUNTS,
-        user_maintained: true,
+        access: SystemAccess::Editable,
         write_error: None,
         delete_error: None,
     },
     SystemTablePolicy {
         blocks_deactivation: true,
         name: super::transfer_policy::TABLE,
-        user_maintained: true,
+        access: SystemAccess::Editable,
         write_error: None,
         delete_error: Some("Change the accounting transfer policy instead of deleting it"),
     },
     SystemTablePolicy {
         blocks_deactivation: true,
         name: super::periods::profit_loss_setup::TABLE,
-        user_maintained: true,
+        access: SystemAccess::Editable,
         write_error: None,
         delete_error: None,
     },
     SystemTablePolicy {
         blocks_deactivation: true,
         name: super::LEDGER_ACCOUNTS_TABLE_NAME,
-        user_maintained: false,
+        access: SystemAccess::Locked,
         write_error: Some("Accounts are generated from saved ACCOUNT table rows"),
         delete_error: Some("Account rows cannot be deleted"),
     },
     SystemTablePolicy {
         blocks_deactivation: true,
         name: super::periods::revaluation_setup::TABLE,
-        user_maintained: true,
+        access: SystemAccess::Editable,
         write_error: None,
         delete_error: None,
     },
     SystemTablePolicy {
         blocks_deactivation: true,
         name: super::periods::balance_carry_forward::CARRY_FORWARD_TRANSFERS,
-        user_maintained: true,
+        access: SystemAccess::Editable,
         write_error: None,
         delete_error: None,
     },
     SystemTablePolicy {
         blocks_deactivation: true,
         name: super::periods::balance_carry_forward::CARRY_FORWARD_LINES,
-        user_maintained: true,
+        access: SystemAccess::Editable,
         write_error: None,
         delete_error: None,
     },
     SystemTablePolicy {
         blocks_deactivation: true,
         name: super::periods::balance_carry_forward::CARRY_FORWARD_CONDITIONS,
-        user_maintained: true,
+        access: SystemAccess::Editable,
         write_error: None,
         delete_error: None,
     },

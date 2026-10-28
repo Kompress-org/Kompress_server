@@ -106,7 +106,7 @@ pub(crate) async fn journal_lines_definition_id(
            FROM table_definitions
            WHERE schema_id = $1
              AND table_name = $2
-             AND table_kind = 'system'"#,
+             AND table_kind <> 'dynamic'"#,
     )
     .bind(relations.schema_id())
     .bind(JOURNAL_LINES_TABLE_NAME)
@@ -139,7 +139,7 @@ pub(super) async fn resolve_accounting_relations(
              ON definition.schema_id = schema_meta.id
            WHERE schema_meta.name = $1
              AND definition.table_name IN ($2, $3)
-             AND definition.table_kind = 'system' AND definition.deleted = FALSE
+             AND definition.table_kind <> 'dynamic' AND definition.deleted = FALSE
            GROUP BY schema_meta.id, schema_meta.name, namespace.nspname
            HAVING COUNT(DISTINCT definition.table_name) = 2"#,
     )
@@ -193,7 +193,7 @@ pub(crate) async fn find_accounting_relations_in_transaction(
              ON definition.schema_id = schema_meta.id
            WHERE schema_meta.name = $1
              AND definition.table_name IN ($2, $3)
-             AND definition.table_kind = 'system' AND definition.deleted = FALSE
+             AND definition.table_kind <> 'dynamic' AND definition.deleted = FALSE
            GROUP BY schema_meta.id, schema_meta.name, namespace.nspname
            HAVING COUNT(DISTINCT definition.table_name) = 2"#,
     )
@@ -221,7 +221,7 @@ pub(crate) async fn resolve_accounting_relations_for_schema_id(
              ON definition.schema_id = schema_meta.id
            WHERE schema_meta.id = $1
              AND definition.table_name IN ($2, $3)
-             AND definition.table_kind = 'system' AND definition.deleted = FALSE
+             AND definition.table_kind <> 'dynamic' AND definition.deleted = FALSE
            GROUP BY schema_meta.id, schema_meta.name, namespace.nspname
            HAVING COUNT(DISTINCT definition.table_name) = 2"#,
     )

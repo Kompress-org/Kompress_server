@@ -130,7 +130,7 @@ async fn accounting_system_table_count(pool: &DatabaseContext, profile_name: &st
            FROM table_definitions definition
            JOIN schemas profile ON profile.id = definition.schema_id
            WHERE profile.name = $1
-             AND definition.table_kind = 'system'
+             AND definition.table_kind <> 'dynamic'
              AND definition.table_name IN (
                  'general_ledger', 'journal_lines',
                  'custom_rates', 'ledger_accounts'
@@ -148,7 +148,7 @@ async fn quantity_ledger_table_count(pool: &DatabaseContext, profile_name: &str)
            FROM table_definitions definition
            JOIN schemas profile ON profile.id = definition.schema_id
            WHERE profile.name = $1
-             AND definition.table_kind = 'system'
+             AND definition.table_kind <> 'dynamic'
              AND definition.table_name = 'quantity_ledger'"#,
     )
     .bind(profile_name)
@@ -885,7 +885,7 @@ async fn accounting_system_tables_are_registered_on_activation(#[future] pool: D
     .fetch_optional(&pool)
     .await
     .unwrap();
-    assert_eq!(custom_rate_kind.as_deref(), Some("system"));
+    assert_ne!(custom_rate_kind.as_deref(), Some("dynamic"));
 
     let generic_creation_error = post_table_definition(
         &pool,
@@ -963,7 +963,7 @@ async fn accounting_system_tables_are_registered_on_activation(#[future] pool: D
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(custom_rate_kind, "system");
+    assert_ne!(custom_rate_kind, "dynamic");
 }
 
 #[tokio::test]
@@ -1024,7 +1024,7 @@ async fn fixture_module_activation_provisions_profiles_and_preserves_existing_me
                JOIN schemas profile
                    ON profile.id = definition.schema_id
                WHERE profile.name = $1
-                   AND definition.table_kind = 'system'
+                   AND definition.table_kind <> 'dynamic'
                    AND definition.table_name IN ('conversions', 'rate_evidence')
                ORDER BY definition.table_name"#,
         )

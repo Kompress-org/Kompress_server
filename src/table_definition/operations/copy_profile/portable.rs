@@ -974,7 +974,7 @@ async fn build_blueprint(
                     ],
                 ));
             };
-            if target_kind == ManagedTableKind::System
+            if target_kind.is_system()
                 && target_schema == profile_name
                 && (module_ids.contains_key(&target_id)
                     || is_provisioned_profile_system_table(false, &target_name))

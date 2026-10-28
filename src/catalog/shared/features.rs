@@ -29,7 +29,7 @@ pub(crate) struct CatalogFeatures {
     catalog_managed: bool,
     managed_deletion: bool,
     managed_history: bool,
-    user_maintained: bool,
+    editable_system: bool,
     write_error: Option<&'static str>,
     delete_error: Option<&'static str>,
 }
@@ -45,7 +45,7 @@ impl CatalogFeatures {
                 .is_some_and(|storage| storage.deletion == DeletionPolicy::ManagedSoftDelete),
             managed_history: storage
                 .is_none_or(|storage| storage.history == HistoryPolicy::ManagedVersions),
-            user_maintained: policy.as_ref().is_some_and(|policy| policy.user_maintained),
+            editable_system: kind == ManagedTableKind::SystemEditable,
             write_error: policy.as_ref().and_then(|policy| policy.write_error),
             delete_error: policy.as_ref().and_then(|policy| policy.delete_error),
         }
@@ -60,7 +60,7 @@ impl CatalogFeatures {
                     && if self.bound_storage {
                         self.catalog_managed
                     } else {
-                        self.dynamic || self.user_maintained
+                        self.dynamic || self.editable_system
                     }
             }
             CatalogFeature::DeleteRows => {
@@ -68,7 +68,7 @@ impl CatalogFeatures {
                     && if self.bound_storage {
                         self.managed_deletion
                     } else {
-                        self.dynamic || self.user_maintained
+                        self.dynamic || self.editable_system
                     }
             }
             CatalogFeature::ArchiveRows => {
@@ -179,7 +179,7 @@ mod tests {
         actual.sort();
         assert_eq!(actual, expected);
         let dynamic = CatalogFeatures::new(ManagedTableKind::Dynamic, "feature_fixture", None);
-        let mut read_only = CatalogFeatures::new(ManagedTableKind::System, "feature_fixture", None);
+        let mut read_only = CatalogFeatures::new(ManagedTableKind::SystemLocked, "feature_fixture", None);
         read_only.bound_storage = true;
         read_only.managed_history = false;
         assert!(read_only.supports(CatalogFeature::ResetModuleDefaults));
@@ -187,7 +187,7 @@ mod tests {
         assert!(!read_only.supports(CatalogFeature::RowDisplayColumns));
         assert!(!read_only.supports(CatalogFeature::WriteRows));
         assert!(!dynamic.supports(CatalogFeature::ResetModuleDefaults));
-        let mut managed = CatalogFeatures::new(ManagedTableKind::System, "feature_fixture", None);
+        let mut managed = CatalogFeatures::new(ManagedTableKind::SystemLocked, "feature_fixture", None);
         managed.bound_storage = true;
         managed.catalog_managed = true;
         managed.managed_deletion = true;
@@ -206,7 +206,7 @@ mod tests {
 
     #[test]
     fn module_settings_do_not_grant_structure_changes() {
-        let mut policy = CatalogFeatures::new(ManagedTableKind::System, "feature_fixture", None);
+        let mut policy = CatalogFeatures::new(ManagedTableKind::SystemLocked, "feature_fixture", None);
         policy.bound_storage = true;
         policy.catalog_managed = true;
         assert!(policy.supports(CatalogFeature::WriteRows));

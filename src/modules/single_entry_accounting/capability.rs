@@ -3,7 +3,7 @@ use tonic::Status;
 
 use crate::capabilities::contracts::{
     Capability, DefinitionContext, DefinitionPhase, ModuleContext, RowContext, RowMutation,
-    RowPhase, SystemTablePolicy,
+    RowPhase, SystemAccess, SystemTablePolicy,
 };
 use crate::catalog::module_tables::exposure::ExposedTable;
 
@@ -28,7 +28,7 @@ const fn policy(name: &'static str) -> SystemTablePolicy {
     SystemTablePolicy {
         name,
         blocks_deactivation: false,
-        user_maintained: false,
+        access: SystemAccess::Locked,
         write_error: Some("Use the single-entry accounting operations to change this book"),
         delete_error: Some("Accounting evidence must be corrected through its module"),
     }

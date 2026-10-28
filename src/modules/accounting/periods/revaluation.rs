@@ -239,7 +239,7 @@ async fn rules_table_schema(
            FROM table_definitions
            WHERE id = $1
              AND table_name = $2
-             AND table_kind = 'system'"#,
+             AND table_kind <> 'dynamic'"#,
     )
     .bind(table_id)
     .bind(super::revaluation_setup::TABLE)

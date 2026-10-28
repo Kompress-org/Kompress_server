@@ -123,10 +123,17 @@ pub(crate) struct ColumnPresentationContext<'a> {
     pub logical_type: Option<&'a FieldType>,
 }
 
+/// Whether the accountant edits the rows of a system table or only reads them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SystemAccess {
+    Editable,
+    Locked,
+}
+
 pub(crate) struct SystemTablePolicy {
     pub blocks_deactivation: bool,
     pub name: &'static str,
-    pub user_maintained: bool,
+    pub access: SystemAccess,
     pub write_error: Option<&'static str>,
     pub delete_error: Option<&'static str>,
 }

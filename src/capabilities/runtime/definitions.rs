@@ -204,7 +204,7 @@ impl CapabilityRegistry {
         let mut presentation = super::ColumnPresentation::default();
         presentation.read_only = super::registry()
             .system_table_policy(context.table_name)
-            .is_some_and(|policy| !policy.user_maintained);
+            .is_some_and(|policy| policy.access == super::SystemAccess::Locked);
         for entry in &self.entries {
             let next = entry.column_presentation(context);
             presentation.read_only |= next.read_only;

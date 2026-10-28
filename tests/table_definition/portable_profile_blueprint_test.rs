@@ -595,5 +595,5 @@ async fn portable_import_registers_account_catalog_and_ledger_foreign_key() {
              AND LOWER(account_column.field_type) = 'account'"#,
     ).bind(&target_profile).bind(ACCOUNT_TABLE).fetch_one(&target_pool).await
         .expect("imported account registration and ledger foreign key");
-    assert_eq!(linked_table, ("ledger_accounts".into(), "system".into()));
+    assert_eq!(linked_table, ("ledger_accounts".into(), "system_locked".into()));
 }

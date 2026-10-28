@@ -427,9 +427,9 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
         .unwrap()
         .into_inner();
     assert_eq!(catalog.tables.len(), 1);
-    assert_eq!(
+    assert_ne!(
         catalog.tables[0].table_kind,
-        td::ManagedTableKind::System as i32
+        td::ManagedTableKind::Dynamic as i32
     );
     assert!(!catalog.tables[0].global);
     let structure = server::table_structure::get_table_structure(

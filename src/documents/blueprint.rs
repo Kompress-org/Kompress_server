@@ -721,7 +721,7 @@ async fn load_template_contracts(
     Status,
 > {
     let has_enabled_table = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND table_kind = 'system')",
+        "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND table_kind <> 'dynamic')",
     ).bind(schema_id).bind(crate::documents::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME)
         .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect enabled templates"))?;
     if !has_enabled_table {
@@ -845,7 +845,7 @@ async fn plan_document_configuration(
 ) -> Result<(), Status> {
     let has_table = if let Some(schema_id) = schema_id {
         sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND table_kind = 'system')",
+            "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND table_kind <> 'dynamic')",
         ).bind(schema_id).bind(crate::documents::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME)
             .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect destination enabled templates"))?
     } else {

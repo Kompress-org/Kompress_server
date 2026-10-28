@@ -59,7 +59,7 @@ async fn copying_an_accounting_table_copies_its_system_infrastructure() {
                JOIN schemas profile ON profile.id = definition.schema_id
                WHERE profile.name = $1
                  AND definition.table_name = 'quantity_ledger'
-                 AND definition.table_kind = 'system'
+                 AND definition.table_kind <> 'dynamic'
            )"#,
     )
     .bind(&target_profile)

@@ -383,7 +383,7 @@ async fn changing_defaults_does_not_touch_existing_profiles_even_with_conflictin
         .unwrap();
     sqlx::query(
         "INSERT INTO table_definitions (schema_id, table_name, table_kind, columns, indexes, deleted)
-         SELECT id, 'conversions', 'system', '[]', '[]', TRUE FROM schemas WHERE name = 'second'",
+         SELECT id, 'conversions', 'system_locked', '[]', '[]', TRUE FROM schemas WHERE name = 'second'",
     ).execute(&pool).await.unwrap();
     let before = [
         profile_snapshot(&db, "first").await,

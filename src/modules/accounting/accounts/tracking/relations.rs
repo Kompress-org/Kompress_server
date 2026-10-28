@@ -61,7 +61,7 @@ where
            JOIN table_definitions definition ON definition.schema_id = schema_meta.id
            WHERE schema_meta.name = $1
              AND definition.table_name = $2
-             AND definition.table_kind = 'system' AND definition.deleted = FALSE"#,
+             AND definition.table_kind <> 'dynamic' AND definition.deleted = FALSE"#,
     )
     .bind(profile_name)
     .bind(LEDGER_ACCOUNTS_TABLE_NAME)

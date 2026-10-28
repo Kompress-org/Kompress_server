@@ -218,7 +218,7 @@ fn table_order(table: &CatalogTable) -> u8 {
 
     match table.table_kind {
         ManagedTableKind::Dynamic => 1,
-        ManagedTableKind::System => 2,
+        ManagedTableKind::SystemEditable | ManagedTableKind::SystemLocked => 2,
     }
 }
 
@@ -241,11 +241,11 @@ mod tests {
     #[test]
     fn orders_global_then_user_then_system_tables() {
         let mut tables = vec![
-            table("system_b", ManagedTableKind::System, false),
+            table("system_b", ManagedTableKind::SystemLocked, false),
             table("user_b", ManagedTableKind::Dynamic, false),
             table("global_b", ManagedTableKind::Dynamic, true),
-            table("global_a", ManagedTableKind::System, true),
-            table("system_a", ManagedTableKind::System, false),
+            table("global_a", ManagedTableKind::SystemLocked, true),
+            table("system_a", ManagedTableKind::SystemLocked, false),
             table("user_a", ManagedTableKind::Dynamic, false),
         ];
 

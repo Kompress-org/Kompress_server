@@ -185,7 +185,7 @@ async fn setup(pool: &sqlx::PgPool) -> Uuid {
             indexes: Vec::new(),
             links: Vec::new(),
             row_display_columns: vec!["converted_amount".into()],
-            table_kind: ManagedTableKind::System,
+            table_kind: ManagedTableKind::SystemLocked,
         },
     )
     .await

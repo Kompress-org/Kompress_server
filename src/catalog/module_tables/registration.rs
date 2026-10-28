@@ -330,7 +330,13 @@ async fn register_storage(
             indexes: Vec::new(),
             links: Vec::new(),
             row_display_columns: configuration.row_display_columns.clone(),
-            table_kind: ManagedTableKind::System,
+            table_kind: match crate::capabilities::registry().system_table_policy(&spec.name) {
+                Some(policy) if policy.access == crate::capabilities::contracts::SystemAccess::Editable => {
+                    ManagedTableKind::SystemEditable
+                }
+                None if spec.storage.catalog_managed() => ManagedTableKind::SystemEditable,
+                _ => ManagedTableKind::SystemLocked,
+            },
         };
         create_catalog_entry(tx, &definition, ValidationPolicy::None).await?
     };

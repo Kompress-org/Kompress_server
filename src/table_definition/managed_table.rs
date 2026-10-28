@@ -12,15 +12,21 @@ use crate::catalog::shared::object_naming::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ManagedTableKind {
     Dynamic,
-    System,
+    SystemEditable,
+    SystemLocked,
 }
 
 impl ManagedTableKind {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Dynamic => "dynamic",
-            Self::System => "system",
+            Self::SystemEditable => "system_editable",
+            Self::SystemLocked => "system_locked",
         }
+    }
+
+    pub(crate) fn is_system(self) -> bool {
+        self != Self::Dynamic
     }
 }
 
@@ -30,7 +36,8 @@ impl TryFrom<String> for ManagedTableKind {
     fn try_from(value: String) -> Result<Self, Self::Error> {
         match value.as_str() {
             "dynamic" => Ok(Self::Dynamic),
-            "system" => Ok(Self::System),
+            "system_editable" => Ok(Self::SystemEditable),
+            "system_locked" => Ok(Self::SystemLocked),
             _ => Err(anyhow::anyhow!("Unknown managed table kind '{value}'")),
         }
     }
@@ -50,7 +57,8 @@ impl From<ManagedTableKind> for common::proto::komp_ac::table_definition::Manage
     fn from(kind: ManagedTableKind) -> Self {
         match kind {
             ManagedTableKind::Dynamic => Self::Dynamic,
-            ManagedTableKind::System => Self::System,
+            ManagedTableKind::SystemEditable => Self::SystemEditable,
+            ManagedTableKind::SystemLocked => Self::SystemLocked,
         }
     }
 }

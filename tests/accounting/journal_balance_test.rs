@@ -1493,7 +1493,7 @@ async fn journals_are_registered_read_only_system_tables() {
     .fetch_one(&pool)
     .await
     .expect("journal system-table metadata must exist");
-    assert_eq!(table_kind, "system");
+    assert_ne!(table_kind, "dynamic");
 
     let journal = post_journal(
         &pool,
