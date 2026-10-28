@@ -2,6 +2,7 @@ use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use std::collections::BTreeMap;
 
 use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Row, Transaction};
@@ -497,11 +498,11 @@ async fn post_transfer(
                 }
             });
         let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {} (schema_id, journal_entry_id, line_number, account_ref, side, amount, description, original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id", relations.journal_lines_storage(),
+            "INSERT INTO {} (schema_id, journal_entry_id, line_number, account_ref, side, amount, description, original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id, posting_date) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id", relations.journal_lines_storage(),
         ))).bind(relations.schema_id()).bind(journal).bind(i32::try_from(index + 1).map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-718c6afaef6f"))?)
             .bind(account).bind(side).bind(*amount.amount()).bind(&description)
             .bind(original.map(|money| money.currency().iso_alpha_code)).bind(original.map(|money| *money.amount()))
-            .bind(original.map(|_| run)).bind(original.map(|_| evidence_table))
+            .bind(original.map(|_| run)).bind(original.map(|_| evidence_table)).bind(date.to_sqlx())
             .fetch_one(&mut **tx).await.map_err(db)?;
         ids.push(id);
     }

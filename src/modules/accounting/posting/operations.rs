@@ -2,6 +2,7 @@
 
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
@@ -520,7 +521,7 @@ async fn persist_posting(
     source_row_revision: i64,
     account_id: i64,
     accounting_currency: &str,
-    conversion_basis_date: Date,
+    posting_date: Date,
     posting: &ValidatedPosting,
     component: SourceComponent,
     conversion_options: Option<CurrencyConversionOptions>,
@@ -550,7 +551,7 @@ async fn persist_posting(
         line_id,
         &line.money(),
         accounting_currency,
-        conversion_basis_date,
+        posting_date,
         conversion_options,
         selected_by_user_id,
     )
@@ -559,8 +560,9 @@ async fn persist_posting(
         r#"INSERT INTO {}
            (schema_id, id, journal_entry_id, line_number, source_table_definition_id,
             source_record_id, source_row_revision, account_ref, side, amount, description,
-            original_amount, original_currency, conversion_evidence_id, conversion_table_definition_id, source_component)
-           VALUES ({profile_id}, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)"#,
+            original_amount, original_currency, conversion_evidence_id, conversion_table_definition_id, source_component,
+            posting_date)
+           VALUES ({profile_id}, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)"#,
         relations.journal_lines_storage(),
         profile_id = relations.schema_id()
     )))
@@ -579,6 +581,7 @@ async fn persist_posting(
     .bind(prepared_amount.conversion_evidence_id)
     .bind(prepared_amount.conversion_table_definition_id)
     .bind(component.storage())
+    .bind(posting_date.to_sqlx())
     .execute(&mut **tx)
     .await
     .map_err(|error| journal_mutation_error("create accounting journal line", error))?;

@@ -221,6 +221,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
             .columns([
                 "journal_entry_id",
                 "line_number",
+                "posting_date",
                 "source_table_definition_id",
                 "source_record_id",
                 "source_row_revision",

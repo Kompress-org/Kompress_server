@@ -256,8 +256,9 @@ async fn post_journal_changes(
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO {}
                (schema_id, id, journal_entry_id, line_number, account_ref, side, amount, description,
-                original_amount, original_currency, conversion_evidence_id, conversion_table_definition_id)
-               VALUES ({profile_id}, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
+                original_amount, original_currency, conversion_evidence_id, conversion_table_definition_id,
+                posting_date)
+               VALUES ({profile_id}, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"#,
             relations.journal_lines_storage(),
             profile_id = relations.schema_id()
         )))
@@ -272,6 +273,7 @@ async fn post_journal_changes(
         .bind(prepared_amount.original.map(|money| money.currency().iso_alpha_code))
         .bind(prepared_amount.conversion_evidence_id)
         .bind(prepared_amount.conversion_table_definition_id)
+        .bind(transaction_date.to_sqlx())
         .execute(&mut **tx)
         .await
         .map_err(|error| journal_mutation_error("post journal line", error))?;
@@ -581,7 +583,11 @@ pub async fn search_journals(
                   journal.active_line_count,
                   journal.closed_at IS NOT NULL AS closed,
                   journal.created_at,
-                  journal.accounting_period_id, journal.period_start, journal.period_end
+                  journal.accounting_period_id, journal.period_start, journal.period_end,
+                  (SELECT MIN(line.posting_date) FROM {lines} line
+                    WHERE line.journal_entry_id = journal.id AND line.deleted = FALSE) AS first_posting_date,
+                  (SELECT MAX(line.posting_date) FROM {lines} line
+                    WHERE line.journal_entry_id = journal.id AND line.deleted = FALSE) AS last_posting_date
            FROM {} journal
            WHERE {filters}
              AND {}
@@ -590,6 +596,7 @@ pub async fn search_journals(
         relations.general_ledger(),
         order.0,
         order.1,
+        lines = relations.journal_lines(),
     )))
     .bind(name_query)
     .bind(status_code)
@@ -1035,8 +1042,9 @@ pub async fn correct_journal(
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO {}
                (schema_id, id, journal_entry_id, line_number, account_ref, side, amount, description,
-                original_amount, original_currency, conversion_evidence_id, conversion_table_definition_id)
-               VALUES ({profile_id}, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
+                original_amount, original_currency, conversion_evidence_id, conversion_table_definition_id,
+                posting_date)
+               VALUES ({profile_id}, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"#,
             relations.journal_lines_storage(),
             profile_id = relations.schema_id()
         )))
@@ -1051,6 +1059,7 @@ pub async fn correct_journal(
         .bind(prepared.original.map(|money| money.currency().iso_alpha_code))
         .bind(prepared.conversion_evidence_id)
         .bind(prepared.conversion_table_definition_id)
+        .bind(correction_date.to_sqlx())
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("insert corrected journal line", error))?;
@@ -1538,6 +1547,7 @@ async fn load_journal(
                   line.amount, line.description, line.deleted,
                   line.created_at,
                   line.deleted_at,
+                  line.posting_date,
                   COALESCE(source_table.table_name, '') AS source_table_name,
                   line.source_record_id, line.source_row_revision,
                   line.original_amount, line.original_currency,
@@ -1600,6 +1610,7 @@ async fn load_journal(
             deleted,
             created_at: timestamp_text(&row, "created_at", row_error)?,
             deleted_at: optional_timestamp_text(&row, "deleted_at", row_error)?,
+            posting_date: date_text(&row, "posting_date", row_error)?,
             source_table_name: row.try_get("source_table_name").map_err(row_error)?,
             source_record_id: row
                 .try_get::<Option<i64>, _>("source_record_id")
@@ -1751,6 +1762,8 @@ fn journal_summary_from_row(row: sqlx::postgres::PgRow) -> Result<JournalSummary
             .map_err(journal_search_row_error)?,
         period_start: date_text(&row, "period_start", journal_search_row_error)?,
         period_end: date_text(&row, "period_end", journal_search_row_error)?,
+        first_posting_date: optional_date_text(&row, "first_posting_date", journal_search_row_error)?,
+        last_posting_date: optional_date_text(&row, "last_posting_date", journal_search_row_error)?,
     })
 }
 
@@ -1785,6 +1798,16 @@ fn date_text(
 ) -> Result<String, Status> {
     row.try_get::<jiff_sqlx::Date, _>(column)
         .map(|date| date.to_jiff().to_string())
+        .map_err(map_error)
+}
+
+fn optional_date_text(
+    row: &sqlx::postgres::PgRow,
+    column: &str,
+    map_error: fn(sqlx::Error) -> Status,
+) -> Result<String, Status> {
+    row.try_get::<Option<jiff_sqlx::Date>, _>(column)
+        .map(|date| date.map(|date| date.to_jiff().to_string()).unwrap_or_default())
         .map_err(map_error)
 }
 
