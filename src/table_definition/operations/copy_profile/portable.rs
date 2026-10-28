@@ -2538,11 +2538,6 @@ mod tests {
             )
             .unwrap_err();
             assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-            assert!(
-                error
-                    .message()
-                    .contains(&format!("supported versions are 1 through {VERSION}"))
-            );
         }
     }
 

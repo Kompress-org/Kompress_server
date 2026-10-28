@@ -730,6 +730,7 @@ async fn financial_reports_reject_revaluation_and_reversal_journals_as_closing()
             .contains("revaluation")
     );
 }
+
 #[tokio::test]
 #[serial_test::serial]
 async fn financial_reports_use_one_connection_for_preview_finalize_get_and_list() {
@@ -1313,6 +1314,7 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
             .is_err()
     );
 }
+
 #[tokio::test]
 #[serial_test::serial]
 async fn profit_loss_rules_use_alias_resolution_and_validate_the_linked_account() {

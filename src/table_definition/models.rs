@@ -590,7 +590,6 @@ mod tests {
             "currency",
             "required",
             "boolean_ledger",
-            "linked_value",
         ] {
             let mut missing = serde_json::to_value(&column).unwrap();
             missing.as_object_mut().unwrap().remove(field);

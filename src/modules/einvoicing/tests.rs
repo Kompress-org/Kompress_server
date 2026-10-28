@@ -1748,12 +1748,14 @@ mod database {
         );
     }
 
-    /// Blueprints from before protocols keep posting the XML as is.
     #[test]
-    fn older_blueprint_channels_post_as_is() {
+    fn blueprint_channels_require_an_explicit_protocol() {
+        assert!(serde_json::from_str::<crate::modules::einvoicing::blueprint::PortableChannel>(
+            r#"{"name": "eFaktúra", "format": "F", "mapping": "M", "endpoint": "", "headers": ["authorization"]}"#,
+        ).is_err());
         let channel: crate::modules::einvoicing::blueprint::PortableChannel =
             serde_json::from_str(
-                r#"{"name": "eFaktúra", "format": "F", "mapping": "M", "endpoint": "", "headers": ["authorization"]}"#,
+                r#"{"name": "eFaktúra", "format": "F", "mapping": "M", "endpoint": "", "headers": ["authorization"], "protocol": "http_post"}"#,
             )
             .unwrap();
         assert_eq!(

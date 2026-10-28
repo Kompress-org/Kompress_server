@@ -650,7 +650,6 @@ async fn accounting_activation_registers_empty_profile_scoped_catalogs(pool: sql
                 "book_approvals",
                 "pl_transfers",
                 "fx_runs",
-                "transfer_policy",
                 "transfer_policy_history",
                 "transfer_settings",
                 "fx_rules",

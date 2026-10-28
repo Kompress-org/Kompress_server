@@ -916,6 +916,8 @@ mod tests {
             let mut value = current_setup();
             if let Some(currency) = currency {
                 value["accounting_currency"] = currency.into();
+            } else {
+                value.as_object_mut().unwrap().remove("accounting_currency");
             }
             decode(&settings(value))
         };
