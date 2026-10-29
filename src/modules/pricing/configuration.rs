@@ -85,7 +85,7 @@ pub(super) async fn row<O>(
                 if Publication::parse(
                     &row.try_get::<String, _>("publication")
                         .map_err(crate::error::internal)?,
-                )? != Publication::Draft
+                )? == Publication::Retired
                 {
                     return Err(crate::i18n::status(
                         tonic::Code::FailedPrecondition,
@@ -97,6 +97,7 @@ pub(super) async fn row<O>(
         return Ok(());
     }
     if context.mutation == RowMutation::Delete {
+        go_live(tx, context, &sources).await?;
         return Ok(());
     }
     let id = record_id(context)?;
@@ -190,6 +191,7 @@ pub(super) async fn row<O>(
         }
         _ => {}
     }
+    let sources_snapshot = sources.clone();
     for source_id in sources {
         let source = PriceSource::load(&mut **tx, schema, source_id).await?;
         if source.table_id == table_id {
@@ -212,6 +214,60 @@ pub(super) async fn row<O>(
         } else if let Some(assignments) = AssignmentSource::load(&mut **tx, schema, &source).await?
         {
             assignments.read(&mut **tx, schema, source_id).await?;
+        }
+    }
+    go_live(tx, context, &sources_snapshot).await?;
+    Ok(())
+}
+
+/// Saved entries are live at once: the list is published if it was still a
+/// draft, and a new revision captures its entries. A list left without entries
+/// has nothing live until one is added again.
+async fn go_live<O>(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &RowContext<'_, O>,
+    sources: &[i64],
+) -> Result<(), Status> {
+    let schema = context.table.schema_id;
+    let table_id = context.table.table_definition_id;
+    for source_id in sources {
+        let source = PriceSource::load(&mut **tx, schema, *source_id).await?;
+        if source.table_id != table_id {
+            continue;
+        }
+        let mut lists = Vec::new();
+        for row in [context.previous, context.changes].into_iter().flatten() {
+            if let Some(value) = row.get(&source.list.physical) {
+                if let Some(id) = crate::tables_data::operations::link_projections::link_row_id(
+                    value,
+                    &source.list.alias,
+                )? {
+                    lists.push(id);
+                }
+            }
+        }
+        lists.sort_unstable();
+        lists.dedup();
+        for list in lists {
+            let publication: String = sqlx::query_scalar("SELECT publication FROM price_lists WHERE schema_id = $1 AND id = $2 AND deleted = FALSE FOR UPDATE")
+                .bind(schema).bind(list).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            match Publication::parse(&publication)? {
+                Publication::Retired => continue,
+                Publication::Draft => {
+                    sqlx::query("UPDATE price_lists SET publication = $3 WHERE schema_id = $1 AND id = $2")
+                        .bind(schema).bind(list).bind(Publication::Published.as_str())
+                        .execute(&mut **tx).await.map_err(crate::error::internal)?;
+                }
+                Publication::Published => {}
+            }
+            if source.entries(&mut **tx, list).await?.is_empty() {
+                revisions::withdraw(tx, schema, list).await?;
+            } else {
+                let actor = context.actor_id.ok_or_else(|| {
+                    crate::i18n::status(tonic::Code::Unauthenticated, "server-1db1f3296df5")
+                })?;
+                revisions::publish(tx, schema, list, actor).await?;
+            }
         }
     }
     Ok(())
