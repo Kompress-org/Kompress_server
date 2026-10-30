@@ -6,11 +6,19 @@ use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
         ProfileTreeResponse,
-        profile_tree_response::{Dependency, Profile},
+        profile_tree_response::{Dependency, EnabledModules, Profile},
     },
 };
 use sqlx::{PgPool, Row};
+use std::collections::HashMap;
 use tonic::{Request, Response, Status};
+
+async fn enabled_modules_of(db_pool: &PgPool, profile: &str) -> Result<EnabledModules, Status> {
+    let selected = crate::capabilities::for_profile(db_pool, profile).await?;
+    Ok(EnabledModules {
+        module_ids: selected.ids().into_iter().map(str::to_string).collect(),
+    })
+}
 
 /// The profile tree is the map a client navigates by, so it is filtered rather
 /// than refused: a data role sees exactly the tables it may read or bulk
@@ -25,6 +33,7 @@ pub async fn get_profile_tree(
     let sees_every_table = rbac::enforce(&role, rbac::area::TABLE, rbac::MANAGE)
         .map_err(|e| crate::error::internal(e.to_string()))?;
     let mut profiles = Vec::new();
+    let mut enabled_modules = HashMap::new();
 
     let schema_records = sqlx::query_as::<_, (i64, String)>(
         "SELECT id, name FROM schemas WHERE name <> $1 ORDER BY name",
@@ -140,14 +149,23 @@ pub async fn get_profile_tree(
             .await?;
         order_tables(&mut proto_tables);
 
+        enabled_modules.insert(
+            schema.1.clone(),
+            enabled_modules_of(db_pool, &schema.1).await?,
+        );
         profiles.push(Profile {
             name: schema.1,
             tables: proto_tables.into_iter().map(Into::into).collect(),
         });
     }
+    enabled_modules.insert(
+        GLOBAL_SCHEMA_NAME.to_string(),
+        enabled_modules_of(db_pool, GLOBAL_SCHEMA_NAME).await?,
+    );
 
     Ok(Response::new(ProfileTreeResponse {
         profiles,
         shared_profile_name: GLOBAL_SCHEMA_NAME.to_string(),
+        enabled_modules,
     }))
 }
