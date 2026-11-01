@@ -789,7 +789,7 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
         &pool,
         PostTableDefinitionRequest {
             profile_name: profile.clone(),
-            table_name: "sources".into(),
+            table_name: "projection_sources".into(),
             columns: vec![
                 column("phone", "phone"),
                 column("iban", "iban"),
@@ -806,7 +806,7 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
         &pool,
         PostTableDataRequest {
             profile_name: profile.clone(),
-            table_name: "sources".into(),
+            table_name: "projection_sources".into(),
             data: HashMap::from([
                 ("phone".into(), text("+421905123456")),
                 ("phone_ext".into(), text("123")),
@@ -818,10 +818,10 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
     )
     .await
     .unwrap();
-    let stock_physical = resolve_db_column_name(&pool, &profile, "sources", "stock").await;
-    let flag_physical = resolve_db_column_name(&pool, &profile, "sources", "flag").await;
+    let stock_physical = resolve_db_column_name(&pool, &profile, "projection_sources", "stock").await;
+    let flag_physical = resolve_db_column_name(&pool, &profile, "projection_sources", "flag").await;
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE \"{profile}\".sources SET \"{stock_physical}\" = 12, \"{flag_physical}\" = TRUE WHERE id = $1",
+        "UPDATE \"{profile}\".projection_sources SET \"{stock_physical}\" = 12, \"{flag_physical}\" = TRUE WHERE id = $1",
     ))).bind(source.inserted_id).execute(&pool).await.unwrap();
     let archived_partner = archive_table_data(
         &pool,
@@ -854,7 +854,7 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
             profile_name: profile.clone(),
             table_name: "copies".into(),
             columns: vec![
-                column("source", "link(sources)"),
+                column("source", "link(projection_sources)"),
                 linked_value("phone", "source", "phone"),
                 linked_value("iban", "source", "iban"),
                 linked_value("stock", "source", "stock"),
@@ -1052,7 +1052,7 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
         PostTableDefinitionRequest {
             profile_name: profile.clone(),
             table_name: "backfilled".into(),
-            columns: vec![column("source", "link(sources)")],
+            columns: vec![column("source", "link(projection_sources)")],
             ..Default::default()
         },
     )
@@ -1073,7 +1073,7 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
         &pool,
         GetTableDataRequest {
             profile_name: profile.clone(),
-            table_name: "sources".into(),
+            table_name: "projection_sources".into(),
             id: source.inserted_id,
         },
     )
@@ -1083,7 +1083,7 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
         &pool,
         ArchiveTableDataRequest {
             profile_name: profile.clone(),
-            table_name: "sources".into(),
+            table_name: "projection_sources".into(),
             id: source.inserted_id,
             expected_revision: current_source.data["row_revision"].parse().unwrap(),
         },
@@ -1095,7 +1095,7 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
         &pool,
         PutTableDataRequest {
             profile_name: profile.clone(),
-            table_name: "sources".into(),
+            table_name: "projection_sources".into(),
             id: source.inserted_id,
             expected_revision: archived_source.row_revision,
             data: HashMap::from([

@@ -105,6 +105,7 @@ async fn company_sources_follow_modules_enabled_later_and_manual_scope_is_separa
             .await.unwrap().into_inner().suggestions.is_empty());
     }
     let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer.clone() };
+    let writer = support::data_writer(&pool, &["directories"]).await;
     let manual_id: i64 = sqlx::query_scalar("SELECT id FROM company_directory WHERE source = $1 ORDER BY id LIMIT 1")
         .bind(CompanySource::Manual as i32).fetch_one(&pool).await.unwrap();
     let manual_revision: i64 = sqlx::query_scalar("SELECT row_revision FROM company_directory WHERE id = $1")
@@ -113,23 +114,23 @@ async fn company_sources_follow_modules_enabled_later_and_manual_scope_is_separa
         profile_name: "directories".into(), table_name: "company_directory".into(),
         id: manual_id, expected_revision: manual_revision, data,
     };
-    assert_eq!(rows.put_table_data(request(actor, update(HashMap::from([
+    assert_eq!(rows.put_table_data(request(writer, update(HashMap::from([
         ("source".into(), crate::test_support::integer_cell(CompanySource::Gleif as i64)),
     ])))).await.unwrap_err().code(), Code::PermissionDenied);
-    assert_eq!(rows.put_table_data(request(actor, update(HashMap::from([
+    assert_eq!(rows.put_table_data(request(writer, update(HashMap::from([
         ("source_id".into(), text("changed")),
     ])))).await.unwrap_err().code(), Code::PermissionDenied);
     for (column, value) in [("name", ""), ("name", "bad\nname"), ("country_code", "sk")] {
-        assert_eq!(rows.put_table_data(request(actor, update(HashMap::from([
+        assert_eq!(rows.put_table_data(request(writer, update(HashMap::from([
             (column.into(), text(value)),
         ])))).await.unwrap_err().code(), Code::InvalidArgument);
     }
-    let updated = rows.put_table_data(request(actor, update(HashMap::from([
+    let updated = rows.put_table_data(request(writer, update(HashMap::from([
         ("address".into(), text("Updated manual address")),
         ("source".into(), crate::test_support::integer_cell(CompanySource::Manual as i64)),
         ("source_id".into(), text("")),
     ])))).await.unwrap().into_inner();
-    rows.delete_table_data(request(actor, data::DeleteTableDataRequest {
+    rows.delete_table_data(request(writer, data::DeleteTableDataRequest {
         profile_name: "directories".into(), table_name: "company_directory".into(),
         record_id: manual_id, expected_revision: updated.row_revision,
     })).await.unwrap();
