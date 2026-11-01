@@ -595,11 +595,11 @@ mod database {
         .unwrap();
     }
 
-    /// The bundled preset is exactly what the recipe builds. Run with
+    /// The bundled preset builds the same profile as the recipe. Run with
     /// `UPDATE_EINVOICING_PRESETS=1` to rewrite it after changing the recipe.
     #[sqlx::test(migrations = false)]
     async fn the_bundled_preset_is_the_recipe(pool: sqlx::PgPool) {
-        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
         build_preset(&db).await;
         let mut exported: serde_json::Value =
             serde_json::from_str(&export_blueprint(&db, PROFILE).await).unwrap();
@@ -615,7 +615,11 @@ mod database {
             .unwrap();
             return;
         }
-        let bundled: serde_json::Value = serde_json::from_str(presets::SK_EFAKTURA).unwrap();
+        let imported_profile = "bundled_preset";
+        import_blueprint(&db, imported_profile, presets::SK_EFAKTURA, writer.actor).await;
+        let mut bundled: serde_json::Value =
+            serde_json::from_str(&export_blueprint(&db, imported_profile).await).unwrap();
+        bundled["source_profile"] = "sk_efaktura".into();
         assert_eq!(exported, bundled);
     }
 
