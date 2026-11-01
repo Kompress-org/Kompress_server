@@ -37,11 +37,12 @@ CREATE TRIGGER single_entry_form_lines_bump_revision BEFORE UPDATE ON se_form_li
 FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision();
 
 CREATE TABLE se_form_parts (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     line_id BIGINT NOT NULL,
     part_id BIGINT NOT NULL,
     subtract BOOLEAN NOT NULL,
-    PRIMARY KEY (schema_id, line_id, part_id),
+    UNIQUE (schema_id, line_id, part_id),
     FOREIGN KEY (schema_id, line_id) REFERENCES se_form_lines(schema_id, id),
     FOREIGN KEY (schema_id, part_id) REFERENCES se_form_lines(schema_id, id)
 );
