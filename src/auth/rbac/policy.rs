@@ -280,6 +280,47 @@ fn allowed(enforcer: &Enforcer, role: &str, object: &str, action: &str) -> Resul
     }
 }
 
+/// Whether the rule behind a decision belongs to the role itself (`Some(true)`),
+/// is inherited (`Some(false)`), or no rule decides it (`None`). `allowed` is the
+/// outcome being explained: an allow looks for the grant, a refusal for its deny.
+pub(crate) fn direct_decision(
+    role: &str,
+    object: &str,
+    action: &str,
+    allowed: bool,
+) -> Result<Option<bool>, AuthError> {
+    let policy = policy()?;
+    let effective = if allowed { Some(action) } else { deny_of(action) };
+    let Some(effective) = effective else {
+        return Ok(None);
+    };
+    let mut roles = vec![role.to_owned()];
+    let mut index = 0;
+    while index < roles.len() {
+        let current = roles[index].clone();
+        for edge in &policy.grouping {
+            if edge.len() == 2 && edge[0] == current && !roles.contains(&edge[1]) {
+                roles.push(edge[1].clone());
+            }
+        }
+        index += 1;
+    }
+    let mut inherited = false;
+    for rule in &policy.policies {
+        if let [subject, pattern, verb] = rule.as_slice()
+            && roles.contains(subject)
+            && verb == effective
+            && casbin::function_map::key_match(object, pattern)
+        {
+            if subject == role {
+                return Ok(Some(true));
+            }
+            inherited = true;
+        }
+    }
+    Ok(inherited.then_some(false))
+}
+
 pub fn may_lookup_internal_error(role: &str, reference_id: uuid::Uuid) -> Result<bool, AuthError> {
     internal_error_access(&policy()?.enforcer, role, reference_id)
 }
@@ -345,7 +386,29 @@ mod tests {
     use super::*;
     use crate::auth::rbac::guard::reject_structural_write;
     use crate::auth::rbac::objects::{DATA_ACTIONS, WRITE_ACTIONS};
-    use crate::auth::rbac::roles::GUEST;
+    use crate::auth::rbac::roles::{GUEST, MAX_INHERITANCE_STEPS};
+
+    /// Fails if a Casbin upgrade moves the depth the role cap is built on.
+    #[tokio::test]
+    async fn casbin_follows_inheritance_exactly_to_the_role_depth_cap() {
+        let chain: Vec<String> = (0..=MAX_INHERITANCE_STEPS + 1)
+            .map(|step| format!("level{step}"))
+            .collect();
+        let links: Vec<(&str, &str)> = chain
+            .windows(2)
+            .map(|pair| (pair[0].as_str(), pair[1].as_str()))
+            .collect();
+        let e = enforcer_with(
+            &[
+                (chain[MAX_INHERITANCE_STEPS].as_str(), "data:p/within", action::READ),
+                (chain[MAX_INHERITANCE_STEPS + 1].as_str(), "data:p/beyond", action::READ),
+            ],
+            &links,
+        )
+        .await;
+        assert!(e.enforce((chain[0].as_str(), "data:p/within", action::READ)).unwrap());
+        assert!(!e.enforce((chain[0].as_str(), "data:p/beyond", action::READ)).unwrap());
+    }
 
     /// Builds an enforcer from the base policy alone, with the given stored
     /// grants layered on, without touching a database.

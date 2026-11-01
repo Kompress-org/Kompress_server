@@ -79,6 +79,21 @@ pub async fn add_role(
                     &[("v0", format!("{}", actor)), ("v1", format!("{}", parent))],
                 ));
             }
+            // A role's parent never changes after creation, so a chain's depth
+            // is fixed and this walk cannot race another request.
+            let mut steps = 1;
+            let mut ancestor = stored.parent;
+            while let Some(next) = ancestor {
+                steps += 1;
+                if steps > rbac::roles::MAX_INHERITANCE_STEPS {
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-role-inheritance-too-deep",
+                        &[("v0", rbac::roles::MAX_INHERITANCE_STEPS.to_string())],
+                    ));
+                }
+                ancestor = load_role(pool, &next).await?.parent;
+            }
             Some(parent)
         }
     };

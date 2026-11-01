@@ -1414,6 +1414,7 @@ server-template-d44e3f4d322b = Role '{ $v0 }' holds no '{ $v1 }' grant on '{ $v2
 server-template-e927b7623722 = Profile '{ $v0 }' not found
 server-template-1786647a53e2 = Role '{ $v0 }' does not exist
 server-template-9dfb3ca63e92 = Role name must contain between 1 and { $v0 } characters
+server-role-inheritance-too-deep = A role may inherit through at most { $v0 } levels
 server-template-246ca6e1fa44 = Role '{ $v0 }' may not revoke the sessions of a user who holds the role '{ $v1 }'
 server-template-492b932a50ca = Role '{ $v0 }' may not assign the role '{ $v1 }'
 server-template-0293e4568791 = Role '{ $v0 }' may not change a user who holds the role '{ $v1 }'

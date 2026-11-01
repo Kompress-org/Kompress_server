@@ -83,6 +83,11 @@ pub async fn authorize_area<T>(
     authorize(pool, request, area, MANAGE).await
 }
 
+/// The decision [`authorize_area`] makes, for an already-loaded role.
+pub fn may_manage_area(role: &str, area: &str) -> Result<bool, Status> {
+    enforce(role, area, MANAGE).map_err(|e| crate::error::internal(e.to_string()))
+}
+
 /// Whether the role may retrieve a diagnostic by its exact reference.
 pub fn may_lookup_internal_error(role: &str, reference_id: uuid::Uuid) -> Result<bool, Status> {
     super::policy::may_lookup_internal_error(role, reference_id)
@@ -102,7 +107,7 @@ pub fn may_lookup_internal_error(role: &str, reference_id: uuid::Uuid) -> Result
 /// asks for `insert`. Updating and deleting stay refused for both structural
 /// roles -- rewriting data that is already there is what the two planes exist
 /// to keep apart.
-pub(super) fn reject_structural_write(role: &str, action: &str) -> Result<(), Status> {
+pub(crate) fn reject_structural_write(role: &str, action: &str) -> Result<(), Status> {
     if role == SUPERADMIN && action == action::INSERT {
         return Ok(());
     }
@@ -272,6 +277,39 @@ pub async fn authorize_table_for_role(
     } else {
         Err(denied(role, &object, action))
     }
+}
+
+/// Which of `actions` [`authorize_table_for_role`] would allow on one table,
+/// resolving the table once. A missing table allows nothing.
+pub async fn allowed_table_actions<'a>(
+    pool: &PgPool,
+    role: &str,
+    profile: &str,
+    table: &str,
+    actions: &[&'a str],
+) -> Result<Vec<&'a str>, Status> {
+    let Some(object) = resolve_table_object(pool, profile, table).await? else {
+        return Ok(Vec::new());
+    };
+    let mut allowed = Vec::new();
+    for &action in actions {
+        // Only this pair needs the configuration-table lookup in the guard.
+        let decision = if role == SUPERADMIN && action == action::UPDATE {
+            match authorize_table_for_role(pool, role, profile, table, action).await {
+                Ok(()) => true,
+                Err(status) if status.code() == tonic::Code::PermissionDenied => false,
+                Err(status) => return Err(status),
+            }
+        } else {
+            reject_structural_write(role, action).is_ok()
+                && enforce(role, &object, action)
+                    .map_err(|e| crate::error::internal(e.to_string()))?
+        };
+        if decision {
+            allowed.push(action);
+        }
+    }
+    Ok(allowed)
 }
 
 pub(crate) async fn authorize_table_read_for_role(

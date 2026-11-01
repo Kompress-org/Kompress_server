@@ -15,6 +15,8 @@ embedded-postgres = ["dep:postgresql_embedded", "postgresql_embedded/bundled"]
 portable-postgres = ["dep:postgresql_embedded", "dep:flate2", "dep:tar", "dep:tempfile"]
 
 [dependencies]
+ui-guide = { path = "../ui-guide", default-features = false }
+fluent-syntax = "0.12.0"
 fluent-templates = "0.14.0"
 common = { path = "../common" }
 search = { path = "../search", optional = true }

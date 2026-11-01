@@ -1414,6 +1414,7 @@ server-template-d44e3f4d322b = Role „{ $v0 }“ nemá oprávnění „{ $v1 }�
 server-template-e927b7623722 = Profil „{ $v0 }“ nebyl nalezen
 server-template-1786647a53e2 = Role „{ $v0 }“ neexistuje
 server-template-9dfb3ca63e92 = Název role musí obsahovat 1 až { $v0 } znaků
+server-role-inheritance-too-deep = Role může dědit nejvýše přes { $v0 } úrovní
 server-template-246ca6e1fa44 = Role „{ $v0 }“ nesmí odvolat relace uživatele s rolí „{ $v1 }“
 server-template-492b932a50ca = Role „{ $v0 }“ nesmí přiřadit roli „{ $v1 }“
 server-template-0293e4568791 = Role „{ $v0 }“ nesmí změnit uživatele s rolí „{ $v1 }“

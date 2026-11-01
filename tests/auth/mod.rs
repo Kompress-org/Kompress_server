@@ -756,3 +756,42 @@ async fn a_token_minted_after_a_revocation_is_accepted() {
         .await
         .expect("a freshly minted token must be accepted");
 }
+
+#[tokio::test]
+async fn add_role_refuses_inheritance_deeper_than_casbin_follows() {
+    use common::proto::komp_ac::auth::AddRoleRequest;
+    use server::auth::handlers::roles::add_role;
+    use server::auth::middleware::AuthenticatedUser;
+    use server::auth::rbac::roles::MAX_INHERITANCE_STEPS;
+
+    let pool = setup_isolated_db().await;
+    let _ = rbac::init_rbac(&pool).await;
+    let add = |name: String, parent: String| {
+        let user = Uuid::new_v4();
+        let mut request = authenticated_request(user, AddRoleRequest { name, parent });
+        request.extensions_mut().insert(AuthenticatedUser {
+            id: user,
+            role: "admin".to_string(),
+        });
+        add_role(&pool, request)
+    };
+
+    add("level0".to_string(), String::new()).await.unwrap();
+    for step in 1..=MAX_INHERITANCE_STEPS {
+        add(format!("level{step}"), format!("level{}", step - 1))
+            .await
+            .unwrap();
+    }
+
+    let too_deep = format!("level{}", MAX_INHERITANCE_STEPS + 1);
+    let error = add(too_deep.clone(), format!("level{MAX_INHERITANCE_STEPS}"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), Code::InvalidArgument);
+    let created: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM roles WHERE name = $1)")
+        .bind(&too_deep)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!created);
+}

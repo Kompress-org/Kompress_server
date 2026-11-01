@@ -16,6 +16,11 @@ pub const STRUCTURAL_ROLES: [&str; 2] = [SUPERADMIN, ADMIN];
 /// Roles that cannot be renamed, deleted, or reparented through the API.
 pub const BUILT_IN_ROLES: [&str; 3] = [SUPERADMIN, ADMIN, GUEST];
 
+/// How many parent steps a role may sit below the top of its chain. Casbin's
+/// role manager stops following inheritance after this many, so anything deeper
+/// would silently lose its inherited grants and denials.
+pub const MAX_INHERITANCE_STEPS: usize = 9;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoleKind {
     Structural,

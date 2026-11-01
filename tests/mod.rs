@@ -18,3 +18,4 @@ pub mod table_script;
 pub mod table_structure;
 pub mod table_validation;
 pub mod tables_data;
+pub mod ui_assistance;

@@ -1414,6 +1414,7 @@ server-template-d44e3f4d322b = A(z) „{ $v0 }” szerepkörnek nincs „{ $v1 }
 server-template-e927b7623722 = A(z) „{ $v0 }” profil nem található
 server-template-1786647a53e2 = A(z) „{ $v0 }” szerepkör nem létezik
 server-template-9dfb3ca63e92 = A szerepkör nevének 1–{ $v0 } karakterből kell állnia
+server-role-inheritance-too-deep = Egy szerepkör legfeljebb { $v0 } szinten keresztül örökölhet
 server-template-246ca6e1fa44 = A(z) „{ $v0 }” szerepkör nem vonhatja vissza a(z) „{ $v1 }” szerepkörű felhasználó munkameneteit
 server-template-492b932a50ca = A(z) „{ $v0 }” szerepkör nem rendelheti hozzá a(z) „{ $v1 }” szerepkört
 server-template-0293e4568791 = A(z) „{ $v0 }” szerepkör nem módosíthatja a(z) „{ $v1 }” szerepkörű felhasználót

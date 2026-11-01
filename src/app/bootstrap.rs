@@ -171,6 +171,9 @@ pub async fn run_server(
     };
 
     let server = Server::builder()
+        .add_service(auth_layer.wrap(common::proto::komp_ac::ui_assistance::ui_assistance_server::UiAssistanceServer::new(
+            crate::ui_assistance::grpc::UiAssistanceService::new(db_pool.clone()))
+            .max_decoding_message_size(64 * 1024)))
         .add_service(
             auth_layer.wrap(TableStructureServiceServer::new(TableStructureHandler {
                 db_pool: db_pool.clone(),

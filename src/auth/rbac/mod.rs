@@ -54,7 +54,7 @@ pub mod roles;
 
 pub use grants::validate_grant_rules;
 pub use guard::{
-    authorize, authorize_area, authorize_exchange_rates, authorize_journal,
+    allowed_table_actions, authorize, authorize_area, may_manage_area, authorize_exchange_rates, authorize_journal,
     authorize_journal_for_role, authorize_table, authorize_table_for_role,
     authorize_table_for_role_any, claims, may_lookup_internal_error, may_read_any_in_profile,
     may_read_table, may_read_table_definition, may_see_table_definition, resolve_table_object,
