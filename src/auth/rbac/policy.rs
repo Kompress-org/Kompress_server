@@ -325,6 +325,19 @@ pub fn may_lookup_internal_error(role: &str, reference_id: uuid::Uuid) -> Result
     internal_error_access(&policy()?.enforcer, role, reference_id)
 }
 
+/// [`may_lookup_internal_error`] for internal errors as a whole. A deny on one
+/// reference id does not change this answer.
+pub fn may_lookup_internal_errors(role: &str) -> Result<bool, AuthError> {
+    if is_structural(role) {
+        return Ok(true);
+    }
+    let denied = policy()?
+        .enforcer
+        .enforce((role, INTERNAL_ERROR_DETAILS, action::DENY_READ))
+        .map_err(|error| AuthError::ConfigError(format!("RBAC enforce error: {error}")))?;
+    Ok(!denied)
+}
+
 fn internal_error_access(
     enforcer: &Enforcer,
     role: &str,

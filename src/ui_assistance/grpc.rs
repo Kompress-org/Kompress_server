@@ -119,9 +119,10 @@ impl UiAssistance for UiAssistanceService {
             .ok_or_else(|| invalid(()))?
             .try_into()
             .map_err(invalid)?;
+        let client = ProtoEnum(payload.client_kind).try_into().map_err(invalid)?;
         let table = optional_name(payload.table)?;
         Ok(Response::new(
-            guidance::blocked(&ctx, &target, table.as_ref()).into(),
+            guidance::blocked(&ctx, &target, client, table.as_ref()).into(),
         ))
     }
 

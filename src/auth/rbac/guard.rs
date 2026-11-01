@@ -95,6 +95,11 @@ pub fn may_lookup_internal_error(role: &str, reference_id: uuid::Uuid) -> Result
         .map_err(|error| crate::error::internal(error.to_string()))
 }
 
+pub fn may_lookup_internal_errors(role: &str) -> Result<bool, Status> {
+    super::policy::may_lookup_internal_errors(role)
+        .map_err(|error| crate::error::internal(error.to_string()))
+}
+
 /// Rejects any attempt to write row data from a structural role. This is the
 /// invariant that makes the two planes real, so it is checked in code rather
 /// than expressed as policy.

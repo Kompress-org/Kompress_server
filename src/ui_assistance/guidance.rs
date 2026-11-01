@@ -300,9 +300,7 @@ fn missing(ctx: &PermissionContext, requirement: &Requirement, reasons: &mut Vec
     let remediation = match reason.kind {
         BlockReasonKind::ModuleDisabled => DestinationId::ProfileSettings,
         BlockReasonKind::MissingPermission => DestinationId::Permissions,
-        BlockReasonKind::PeriodClosedGeneric | BlockReasonKind::Precondition => {
-            DestinationId::Accounting
-        }
+        BlockReasonKind::Precondition => DestinationId::Accounting,
     };
     let catalog = catalog::data::seed();
     reason.remediation = catalog
@@ -312,21 +310,48 @@ fn missing(ctx: &PermissionContext, requirement: &Requirement, reasons: &mut Vec
         .map(|d| d.destination.clone());
     reasons.push(reason);
 }
+/// What can be said about a precondition from here. Most depend on state the
+/// request does not name, such as which period a posting falls in.
+fn precondition_is_met(
+    ctx: &PermissionContext,
+    id: PreconditionId,
+    table: Option<&UserText>,
+) -> Option<bool> {
+    match id {
+        // The request carried a session.
+        PreconditionId::LoggedIn => Some(true),
+        PreconditionId::ProfileSelected => Some(ctx.visible),
+        PreconditionId::TableSelected => Some(table.is_some_and(|name| ctx.table(name).is_some())),
+        _ => None,
+    }
+}
 pub(super) fn blocked(
     ctx: &PermissionContext,
     target: &g::BlockTarget,
+    client: ClientKind,
     table: Option<&UserText>,
 ) -> g::BlockExplanation {
     let mut reasons = Vec::new();
+    let mut to_check = Vec::new();
     let catalog = catalog::data::seed();
-    for workflow in catalog.workflows.iter().filter(|workflow| match target {
-        g::BlockTarget::Workflow(id) => workflow.id == *id,
-        g::BlockTarget::Action(id) => workflow.variants.iter().any(|v| {
-            v.steps
-                .iter()
-                .any(|s| matches!(s, StepKind::Action(action) if action == id))
-        }),
-    }) {
+    for workflow in &catalog.workflows {
+        let variants: Vec<_> = workflow
+            .variants
+            .iter()
+            .filter(|v| {
+                v.client == client
+                    && match target {
+                        g::BlockTarget::Workflow(id) => workflow.id == *id,
+                        g::BlockTarget::Action(id) => v
+                            .steps
+                            .iter()
+                            .any(|s| matches!(s, StepKind::Action(action) if action == id)),
+                    }
+            })
+            .collect();
+        if variants.is_empty() {
+            continue;
+        }
         missing(ctx, &contextual(&workflow.requirement, table), &mut reasons);
         for blocker in &workflow.blockers {
             let mut blocker = blocker.clone();
@@ -340,22 +365,22 @@ pub(super) fn blocked(
             }
             reasons.push(blocker);
         }
-        for id in workflow
-            .variants
-            .iter()
-            .flat_map(|variant| &variant.preconditions)
-        {
-            reasons.push(g::BlockReason {
-                kind: if *id == PreconditionId::PeriodOpen {
-                    BlockReasonKind::PeriodClosedGeneric
-                } else {
-                    BlockReasonKind::Precondition
-                },
-                precondition: Some(*id),
-                module: None,
-                required_permission: None,
-                remediation: None,
-            });
+        for id in variants.iter().flat_map(|v| v.preconditions.iter().copied()) {
+            match precondition_is_met(ctx, id, table) {
+                Some(true) => {}
+                Some(false) => reasons.push(g::BlockReason {
+                    kind: BlockReasonKind::Precondition,
+                    precondition: Some(id),
+                    module: None,
+                    required_permission: None,
+                    remediation: None,
+                }),
+                None => {
+                    if !to_check.contains(&id) {
+                        to_check.push(id);
+                    }
+                }
+            }
         }
     }
     reasons.dedup_by(|a, b| {
@@ -369,7 +394,7 @@ pub(super) fn blocked(
                     .as_ref()
                     .map(|p| (&p.resource.kind, &p.resource.table, p.action))
     });
-    g::BlockExplanation { reasons }
+    g::BlockExplanation { reasons, to_check }
 }
 pub(super) fn help(ctx: &PermissionContext, query: &str) -> g::HelpResults {
     let catalog = catalog::data::seed();
@@ -436,6 +461,45 @@ mod ui_guide_tests {
                 }
             }
         }
+    }
+
+    /// Only what is known to be false may read as a blocker, and only this client's steps count.
+    #[test]
+    fn blocked_separates_confirmed_from_unverifiable() {
+        let names = names();
+        let ctx = PermissionContext::for_tests(&names, true);
+        let table = UserText::new("alpha");
+        let catalog = catalog::data::seed();
+        let mut saw_to_check = false;
+        for workflow in &catalog.workflows {
+            for client in [ClientKind::Tui, ClientKind::Gui] {
+                let target = g::BlockTarget::Workflow(workflow.id);
+                let answer = blocked(&ctx, &target, client, Some(&table));
+                assert!(
+                    answer.reasons.iter().all(|reason| reason.precondition.is_none()),
+                    "{:?} {client:?}",
+                    workflow.id
+                );
+                let declared: Vec<PreconditionId> = workflow
+                    .variants
+                    .iter()
+                    .filter(|v| v.client == client)
+                    .flat_map(|v| v.preconditions.iter().copied())
+                    .collect();
+                for id in &answer.to_check {
+                    assert!(declared.contains(id), "{:?} {client:?} {id:?}", workflow.id);
+                }
+                assert!(!answer.to_check.contains(&PreconditionId::LoggedIn));
+                saw_to_check |= !answer.to_check.is_empty();
+                if declared.contains(&PreconditionId::TableSelected) {
+                    let answer = blocked(&ctx, &target, client, None);
+                    assert!(answer.reasons.iter().any(|reason| {
+                        reason.precondition == Some(PreconditionId::TableSelected)
+                    }));
+                }
+            }
+        }
+        assert!(saw_to_check);
     }
 
     #[test]

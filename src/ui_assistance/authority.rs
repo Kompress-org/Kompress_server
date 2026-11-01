@@ -184,6 +184,10 @@ pub(super) async fn explain(
                 rbac::enforce(target.as_str(), &object, action.as_str()).map_err(internal)?
             }
         }
+        // Reading internal errors is allowed by default and restricted by a deny.
+        ResourceKind::Diagnostics if action == PermissionAction::Read => {
+            rbac::may_lookup_internal_errors(target.as_str())?
+        }
         ResourceKind::StructuralArea
         | ResourceKind::ExchangeRates
         | ResourceKind::Diagnostics

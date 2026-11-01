@@ -266,6 +266,7 @@ impl Fixture {
                         profile: profile(),
                         target: Some(p::BlockTarget { target: Some(p::block_target::Target::Workflow(workflow)) }),
                         table: Some(text(table)),
+                        client_kind: p::ClientKind::Tui as i32,
                     })));
                 }
             }
@@ -712,6 +713,60 @@ async fn ui_guide_diagnostics_report_broken_modules() {
         .await
         .unwrap_err();
     assert_eq!(other.code(), tonic::Code::Internal);
+}
+
+/// Indexes are stored by display name. A physical name in the list is not a match.
+#[tokio::test]
+#[serial(db)]
+async fn ui_guide_schema_finds_indexes_by_display_name() {
+    let fx = Fixture::new().await;
+    fx.reload().await;
+    sqlx::query(
+        "UPDATE table_definitions SET indexes = $1 WHERE table_name = $2 AND schema_id = $3",
+    )
+    .bind(serde_json::json!(["note", "1"]))
+    .bind(VISIBLE)
+    .bind(fx.helper.schema_id)
+    .execute(&fx.helper.pool)
+    .await
+    .unwrap();
+    let schema = fx.schema(rbac::ADMIN, VISIBLE).await;
+    let indexed: Vec<_> = schema
+        .indexes
+        .iter()
+        .flat_map(|index| &index.columns)
+        .map(|column| column.untrusted_user_text.as_str())
+        .collect();
+    assert_eq!(indexed, ["note"]);
+}
+
+/// Internal errors are readable by default and restricted by a deny, so the
+/// explanation has to say what the real lookup would do.
+#[tokio::test]
+#[serial(db)]
+async fn ui_guide_diagnostics_authority_matches_the_lookup() {
+    let fx = Fixture::new().await;
+    let plain = "ui_guide_plain";
+    let restricted = "ui_guide_restricted";
+    fx.role(plain, None, &[]).await;
+    fx.role(
+        restricted,
+        None,
+        &[(rbac::INTERNAL_ERROR_DETAILS.to_string(), rbac::action::DENY_READ)],
+    )
+    .await;
+    let any_error = uuid::Uuid::new_v4();
+    for (role, expected, origin) in [
+        (plain, true, p::DecisionOrigin::None),
+        (restricted, false, p::DecisionOrigin::Direct),
+    ] {
+        let authority = fx
+            .authority(rbac::ADMIN, role, p::ResourceKind::Diagnostics, None, p::PermissionAction::Read)
+            .await;
+        assert_eq!(authority.allowed, expected, "{role}");
+        assert_eq!(authority.origin, origin as i32, "{role}");
+        assert_eq!(rbac::may_lookup_internal_error(role, any_error).unwrap(), expected, "{role}");
+    }
 }
 
 #[tokio::test]

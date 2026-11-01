@@ -150,12 +150,13 @@ pub(super) async fn schema(
             .await
             .map_err(internal)?;
     let indexes: Vec<String> = serde_json::from_value(indexes).map_err(internal)?;
-    let names = sqlx::query_as::<_, (String, String)>("SELECT physical_name, display_name FROM table_definition_columns WHERE table_definition_id = $1")
+    // Stored as display names, the way `generate_index_sql` reads them.
+    let names = sqlx::query_scalar::<_, String>("SELECT display_name FROM table_definition_columns WHERE table_definition_id = $1")
         .bind(table.id).fetch_all(pool).await.map_err(internal)?;
     for index in indexes {
-        if let Some((_, alias)) = names.iter().find(|(physical, _)| physical == &index) {
+        if names.contains(&index) {
             output.indexes.push(g::SchemaIndex {
-                columns: vec![UserText::new(alias)],
+                columns: vec![UserText::new(&index)],
             });
         }
     }
