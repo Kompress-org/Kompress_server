@@ -1686,9 +1686,11 @@ fn foreign_posting(
             account: ["501".to_string()].join("/"),
             amount: money("100", "USD"),
             description: String::new(),
-            conversion_options: select_saved_custom.then(|| {
+            conversion_options: Some(if select_saved_custom {
                 server::modules::exchange_rates::conversion_options(saved_custom_selection())
                     .unwrap()
+            } else {
+                crate::common::official_rate_options()
             }),
         }],
     }

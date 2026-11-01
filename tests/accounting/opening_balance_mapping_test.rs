@@ -1332,7 +1332,13 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
         "CZKOPEN",
         "2027-01-15",
         "CZK",
-        lines("311", "602", "26000", "CZK"),
+        lines("311", "602", "26000", "CZK")
+            .into_iter()
+            .map(|line| JournalLineInput {
+                conversion_options: Some(crate::common::official_rate_options()),
+                ..line
+            })
+            .collect(),
         accountant_id,
     )
     .await;

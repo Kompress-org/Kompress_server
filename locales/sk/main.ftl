@@ -2605,3 +2605,5 @@ server-company-source-invalid = Vyberte platný zdroj firmy
 server-company-source-mismatch = Prepojená firma nepatrí do vybraného zdroja
 server-company-source-disabled = Modul poskytovateľa vybraného zdroja firiem nie je v tomto profile zapnutý
 server-company-source-invalid-link = Prepojená firma v tomto profile neexistuje alebo má neplatný zdroj
+
+server-template-c5f60a2e91d8 = Pre túto sumu v { $v0 } treba zvoliť kurz; server ho nevyberá sám

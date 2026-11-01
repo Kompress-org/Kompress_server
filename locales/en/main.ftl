@@ -2605,3 +2605,5 @@ server-company-source-invalid = Choose a valid company source
 server-company-source-mismatch = The linked company does not belong to the selected source
 server-company-source-disabled = The provider module for the selected company source is not enabled in this profile
 server-company-source-invalid-link = The linked company does not exist in this profile or has an invalid source
+
+server-template-c5f60a2e91d8 = A rate must be chosen for this { $v0 } amount; the server does not pick one

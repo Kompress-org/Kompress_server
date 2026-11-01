@@ -61,6 +61,7 @@ pub async fn post_after_insert(
         source_record_id,
         source_row_revision,
         conversion_options,
+        None,
         selected_by_user_id,
         None,
     )
@@ -76,6 +77,7 @@ async fn post_source(
     source_record_id: i64,
     source_row_revision: i64,
     conversion_options: Option<CurrencyConversionOptions>,
+    recorded_options: Option<CurrencyConversionOptions>,
     selected_by_user_id: Option<Uuid>,
     original_journal_id: Option<i64>,
 ) -> Result<Option<i64>, Status> {
@@ -138,6 +140,9 @@ async fn post_source(
     )
     .await?;
     let accounting_currency = accounting_currency(tx, &relations).await?;
+    // A save that names no rate keeps the one this record already uses.
+    let conversion_options =
+        conversion_options.or(recorded_options.filter(|_| currency != accounting_currency));
     let journal_id = resolve_mutable_journal(
         tx,
         &relations,
@@ -247,6 +252,18 @@ pub async fn repost_after_update(
         "SELECT DISTINCT journal_entry_id FROM {} WHERE source_table_definition_id = $1 AND source_record_id = $2 AND deleted = FALSE", relations.journal_lines()
     )))
     .bind(table_definition_id).bind(source_record_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    let recorded_evidence_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "SELECT conversion_evidence_id FROM {} WHERE source_table_definition_id = $1 AND source_record_id = $2 AND source_component = $3 AND conversion_evidence_id IS NOT NULL AND deleted = FALSE",
+        relations.journal_lines()
+    )))
+    .bind(table_definition_id).bind(source_record_id).bind(SourceComponent::Primary.storage()).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    let recorded_options = match recorded_evidence_id {
+        Some(evidence_id) => {
+            crate::currency_conversion::recorded_options(tx, relations.profile_name(), evidence_id)
+                .await?
+        }
+        None => None,
+    };
     super::journal::soft_delete_source_lines(tx, table_definition_id, source_record_id).await?;
     let posted_journal_id = post_source(
         tx,
@@ -257,6 +274,7 @@ pub async fn repost_after_update(
         source_record_id,
         source_row_revision,
         conversion_options,
+        recorded_options,
         selected_by_user_id,
         original_journal_id,
     )

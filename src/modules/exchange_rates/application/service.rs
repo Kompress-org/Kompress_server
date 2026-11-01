@@ -4,7 +4,7 @@ use tonic::Status;
 use super::capability::ExchangeRatesCapability;
 use crate::currency_conversion::{
     ConversionContext, ConversionDetails, ConversionQuote, ConversionRecord, ConversionRequest,
-    ConversionResult, CurrencyConversion,
+    ConversionResult, CurrencyConversion, CurrencyConversionOptions,
 };
 
 impl CurrencyConversion for ExchangeRatesCapability {
@@ -93,6 +93,15 @@ impl CurrencyConversion for ExchangeRatesCapability {
                 }),
             },
         })
+    }
+
+    async fn recorded_options(
+        &self,
+        connection: &mut PgConnection,
+        profile_name: &str,
+        evidence_id: i64,
+    ) -> Result<Option<CurrencyConversionOptions>, Status> {
+        super::storage::recorded_options(connection, profile_name, evidence_id).await
     }
 
     async fn validate_currency(

@@ -2605,3 +2605,5 @@ server-company-source-invalid = Válasszon érvényes cégforrást
 server-company-source-mismatch = A kapcsolt cég nem a kiválasztott forráshoz tartozik
 server-company-source-disabled = A kiválasztott cégforrás szolgáltatói modulja nincs engedélyezve ebben a profilban
 server-company-source-invalid-link = A kapcsolt cég nem létezik ebben a profilban, vagy érvénytelen a forrása
+
+server-template-c5f60a2e91d8 = Ehhez a(z) { $v0 } összeghez árfolyamot kell választani; a szerver nem választ magától

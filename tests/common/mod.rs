@@ -854,6 +854,22 @@ pub async fn close_balance_only_fixture(
 }
 
 /// A money amount as a request carries it.
+/// The official rate of the publication before the transaction date, named explicitly.
+pub fn official_rate_options() -> common::proto::komp_ac::common::CurrencyConversionOptions {
+    use common::proto::komp_ac::exchange_rates::{
+        ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
+    };
+    server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
+        date_rule: ExchangeRateDateRule::PreviousPublication as i32,
+        source: ExchangeRateSource::Official as i32,
+        specific_rate_date: None,
+        manual_foreign_units: None,
+        reason: String::new(),
+        rate_source_id: None,
+    })
+    .unwrap()
+}
+
 pub fn money(amount: &str, currency: &str) -> Option<::common::proto::komp_ac::common::Money> {
     Some(::common::proto::komp_ac::common::Money {
         amount: amount.to_string(),
