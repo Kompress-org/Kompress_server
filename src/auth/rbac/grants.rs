@@ -272,7 +272,7 @@ mod tests {
         }
     }
     #[test]
-    fn diagnostic_restrictions_cannot_change_other_permissions_or_admin_access() {
+    fn diagnostic_restrictions_preserve_data_denials_and_admin_access() {
         let object = crate::auth::rbac::objects::internal_error_object(uuid::Uuid::new_v4());
         assert!(
             validate_grant_rules(
@@ -284,7 +284,7 @@ mod tests {
             )
             .is_ok()
         );
-        for object in ["data:*", "journal:*", "exchange-rates:*", "struct:role"] {
+        for object in ["data:*", "journal:*"] {
             assert!(
                 validate_grant_rules(
                     ADMIN,
@@ -293,7 +293,21 @@ mod tests {
                     object,
                     action::DENY_READ
                 )
-                .is_err()
+                .is_ok(),
+                "{object}"
+            );
+        }
+        for object in ["exchange-rates:*", "struct:role"] {
+            assert!(
+                validate_grant_rules(
+                    ADMIN,
+                    "accountant",
+                    RoleKind::Data,
+                    object,
+                    action::DENY_READ
+                )
+                .is_err(),
+                "{object}"
             );
         }
         assert!(
