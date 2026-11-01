@@ -600,6 +600,18 @@ mod database {
     #[sqlx::test(migrations = false)]
     async fn the_bundled_preset_is_the_recipe(pool: sqlx::PgPool) {
         let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        // `setup` inserts the profile directly, while an import into a new
+        // profile provisions the quantity ledger as a real profile has it.
+        let schema: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
+            .bind(PROFILE)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        crate::quantity_ledger::provision_quantity_ledger_system_table(&mut tx, schema, PROFILE)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
         build_preset(&db).await;
         let mut exported: serde_json::Value =
             serde_json::from_str(&export_blueprint(&db, PROFILE).await).unwrap();
