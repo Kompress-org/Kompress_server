@@ -2053,18 +2053,35 @@ mod database {
         use crate::modules::xml::service as xml_service;
 
         let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
-        let owners: Vec<String> = sqlx::query_scalar(
-            "SELECT binding.owner_module FROM table_definitions definition
+        let tables: Vec<String> = sqlx::query_scalar(
+            "SELECT definition.table_name FROM table_definitions definition
+             JOIN schemas profile ON profile.id = definition.schema_id
              JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-             WHERE definition.table_name LIKE 'received\\_%' AND definition.deleted = FALSE",
+             WHERE profile.name = $1 AND binding.owner_module = 'einvoicing' AND definition.deleted = FALSE
+             ORDER BY definition.table_name",
         )
+        .bind(PROFILE)
         .fetch_all(&pool)
         .await
         .unwrap();
-        assert_eq!(owners.len(), 13);
-        assert!(
-            owners.iter().all(|owner| owner == "einvoicing"),
-            "{owners:?}"
+        assert_eq!(
+            tables,
+            [
+                "attachments",
+                "e_inbox",
+                "inbox_invoices",
+                "invoice_charges",
+                "invoice_lines",
+                "invoice_payments",
+                "invoice_refs",
+                "line_charges",
+                "line_classes",
+                "line_properties",
+                "seller_ids",
+                "seller_tax_ids",
+                "tax_totals",
+                "vat_breakdown",
+            ]
         );
         let mut names = xml_service::list_mappings(&db, PROFILE)
             .await

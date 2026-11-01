@@ -778,7 +778,7 @@ pub(crate) mod database {
                 },
                 api::XmlMappingNode {
                     path: "Line".into(),
-                    repeat_table: "invoice_lines".into(),
+                    repeat_table: "xml_test_invoice_lines".into(),
                     column: "Invoice".into(),
                     ..Default::default()
                 },
@@ -822,7 +822,7 @@ pub(crate) mod database {
         .await;
         create_table(
             &db,
-            "invoice_lines",
+            "xml_test_invoice_lines",
             &[
                 ("Invoice", "link(invoices)"),
                 ("Item", "text"),
@@ -845,7 +845,7 @@ pub(crate) mod database {
         for (item, qty) in [("Consulting", "2.5"), ("Travel", "1")] {
             insert(
                 &db,
-                "invoice_lines",
+                "xml_test_invoice_lines",
                 &[
                     ("Invoice", &invoice.to_string()),
                     ("Item", item),
@@ -873,7 +873,7 @@ pub(crate) mod database {
         assert_eq!(stored.data["Total"], "123.40");
 
         // Mappings follow columns by identity.
-        rename(&db, "invoice_lines", "Item", "Description").await;
+        rename(&db, "xml_test_invoice_lines", "Item", "Description").await;
         assert_eq!(export(&db, "Simple invoice", invoice).await, EXPECTED);
         let described = service::get_mapping(&db, PROFILE, "Simple invoice")
             .await
@@ -1107,7 +1107,7 @@ pub(crate) mod database {
         .await;
         create_table(
             &db,
-            "invoice_lines",
+            "xml_test_invoice_lines",
             &[
                 ("Invoice", "link(invoices)"),
                 ("Item", "text"),
@@ -1129,7 +1129,7 @@ pub(crate) mod database {
         let portable = &blueprint["profile"]["xml_mappings"][0];
         assert_eq!(portable["name"], "Simple invoice");
         assert_eq!(portable["nodes"][2]["via_column"], "Customer");
-        assert_eq!(portable["nodes"][5]["repeat_table"], "invoice_lines");
+        assert_eq!(portable["nodes"][5]["repeat_table"], "xml_test_invoice_lines");
 
         let plan = crate::table_definition::plan_profile_blueprint_import(
             &db,
