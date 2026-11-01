@@ -181,7 +181,7 @@ pub(super) async fn save_cash_account(
             .fetch_one(&mut *connection).await.map_err(crate::error::internal)?
     };
     let account = storage::cash_account(connection, schema, id, None).await?;
-    sqlx::query("INSERT INTO se_cash_history (schema_id, account_id, snapshot, changed_by) VALUES ($1, $2, $3, $4)")
+    sqlx::query("INSERT INTO se_cash_history (schema_id, cash_account_id, snapshot, changed_by) VALUES ($1, $2, $3, $4)")
         .bind(schema).bind(id).bind(serde_json::to_value(&account).map_err(crate::error::internal)?).bind(actor)
         .execute(connection).await.map_err(crate::error::internal)?;
     Ok(account)

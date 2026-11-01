@@ -595,11 +595,23 @@ mod database {
         .unwrap();
     }
 
-    /// The bundled preset is exactly what the recipe builds. Run with
+    /// The bundled preset builds the same profile as the recipe. Run with
     /// `UPDATE_EINVOICING_PRESETS=1` to rewrite it after changing the recipe.
     #[sqlx::test(migrations = false)]
     async fn the_bundled_preset_is_the_recipe(pool: sqlx::PgPool) {
-        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        // `setup` inserts the profile directly, while an import into a new
+        // profile provisions the quantity ledger as a real profile has it.
+        let schema: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
+            .bind(PROFILE)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        crate::quantity_ledger::provision_quantity_ledger_system_table(&mut tx, schema, PROFILE)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
         build_preset(&db).await;
         let mut exported: serde_json::Value =
             serde_json::from_str(&export_blueprint(&db, PROFILE).await).unwrap();
@@ -615,7 +627,11 @@ mod database {
             .unwrap();
             return;
         }
-        let bundled: serde_json::Value = serde_json::from_str(presets::SK_EFAKTURA).unwrap();
+        let imported_profile = "bundled_preset";
+        import_blueprint(&db, imported_profile, presets::SK_EFAKTURA, writer.actor).await;
+        let mut bundled: serde_json::Value =
+            serde_json::from_str(&export_blueprint(&db, imported_profile).await).unwrap();
+        bundled["source_profile"] = "sk_efaktura".into();
         assert_eq!(exported, bundled);
     }
 
@@ -2053,18 +2069,35 @@ mod database {
         use crate::modules::xml::service as xml_service;
 
         let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
-        let owners: Vec<String> = sqlx::query_scalar(
-            "SELECT binding.owner_module FROM table_definitions definition
+        let tables: Vec<String> = sqlx::query_scalar(
+            "SELECT definition.table_name FROM table_definitions definition
+             JOIN schemas profile ON profile.id = definition.schema_id
              JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-             WHERE definition.table_name LIKE 'received\\_%' AND definition.deleted = FALSE",
+             WHERE profile.name = $1 AND binding.owner_module = 'einvoicing' AND definition.deleted = FALSE
+             ORDER BY definition.table_name",
         )
+        .bind(PROFILE)
         .fetch_all(&pool)
         .await
         .unwrap();
-        assert_eq!(owners.len(), 13);
-        assert!(
-            owners.iter().all(|owner| owner == "einvoicing"),
-            "{owners:?}"
+        assert_eq!(
+            tables,
+            [
+                "attachments",
+                "e_inbox",
+                "inbox_invoices",
+                "invoice_charges",
+                "invoice_lines",
+                "invoice_payments",
+                "invoice_refs",
+                "line_charges",
+                "line_classes",
+                "line_properties",
+                "seller_ids",
+                "seller_tax_ids",
+                "tax_totals",
+                "vat_breakdown",
+            ]
         );
         let mut names = xml_service::list_mappings(&db, PROFILE)
             .await

@@ -1034,7 +1034,7 @@ async fn fixture_module_activation_provisions_profiles_and_preserves_existing_me
         .expect("activated exchange-rate storage must be registered");
         assert_eq!(
             tables,
-            vec!["rate_evidence", "conversions"]
+            vec!["conversions", "rate_evidence"]
         );
     }
 }

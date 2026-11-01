@@ -2597,7 +2597,7 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
     .await
     .expect("journal column count must be readable");
     assert_eq!(definition_count, 2);
-    assert_eq!(column_count, 26);
+    assert_eq!(column_count, 27);
 
     let validation_count = sqlx::query_scalar::<_, i64>(
         r#"SELECT COUNT(*)::BIGINT

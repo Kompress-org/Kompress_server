@@ -578,17 +578,26 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
             .await
             .unwrap();
     assert_eq!(original_value, dec!(50));
-    assert!(
-        update(
-            &pool,
-            &fixture,
-            "stock_results",
-            original_result,
-            HashMap::from([("reason".into(), string("Overwritten"))])
-        )
-        .await
-        .is_err()
-    );
+    // Results are immutable and carry no `row_revision`, so `update` cannot
+    // read one; the revision here only has to pass the request check.
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    let overwrite = crate::tables_data::operations::put_table_data::put_table_data_for_actor_timezone(
+        &pool,
+        data::PutTableDataRequest {
+            profile_name: "inventory_first".into(),
+            table_name: "stock_results".into(),
+            id: original_result,
+            data: HashMap::from([("reason".into(), string("Overwritten"))]),
+            expected_revision: 1,
+        },
+        fixture.operation.actor_id,
+        &indexer,
+        "UTC",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(overwrite.code(), tonic::Code::FailedPrecondition);
     let uses: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM result_uses WHERE schema_id = $1")
             .bind(fixture.operation.schema_id)

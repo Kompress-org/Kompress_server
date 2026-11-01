@@ -157,8 +157,8 @@ impl Capability for SingleEntryAccountingCapability {
                 ])
                 .display_by("posting_id"),
             ExposedTable::shared("se_cash_history")
-                .columns(["account_id", "snapshot", "changed_by", "changed_at"])
-                .display_by("account_id"),
+                .columns(["cash_account_id", "snapshot", "changed_by", "changed_at"])
+                .display_by("cash_account_id"),
             ExposedTable::shared("se_category_history")
                 .columns(["category_id", "snapshot", "changed_by", "changed_at"])
                 .display_by("category_id"),
