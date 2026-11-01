@@ -758,6 +758,7 @@ async fn a_token_minted_after_a_revocation_is_accepted() {
 }
 
 #[tokio::test]
+#[serial(db)]
 async fn add_role_refuses_inheritance_deeper_than_casbin_follows() {
     use common::proto::komp_ac::auth::AddRoleRequest;
     use server::auth::handlers::roles::add_role;

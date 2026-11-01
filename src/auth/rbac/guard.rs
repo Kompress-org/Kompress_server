@@ -5,6 +5,7 @@
 // engine underneath stays an implementation detail.
 
 use sqlx::PgPool;
+use std::collections::HashSet;
 use tonic::{Request, Status};
 
 use crate::auth::jwt::Claims;
@@ -187,8 +188,13 @@ pub async fn may_see_table_definition(
     let Some(object) = table_definition_object(pool, table_definition_id).await? else {
         return Ok(false);
     };
+    may_see_object(role, &object)
+}
+
+/// The decision [`may_see_table_definition`] makes, for an already-resolved object.
+pub fn may_see_object(role: &str, object: &str) -> Result<bool, Status> {
     for act in [action::READ, action::EXPORT, action::IMPORT] {
-        if enforce(role, &object, act).map_err(|error| crate::error::internal(error.to_string()))? {
+        if enforce(role, object, act).map_err(|error| crate::error::internal(error.to_string()))? {
             return Ok(true);
         }
     }
@@ -245,6 +251,10 @@ pub async fn authorize_table<T>(
     authorize_table_for_role(pool, &role, profile, table, action).await
 }
 
+/// The accounting storage relations that make a table a configuration table.
+const CONFIGURATION_RELATIONS: [&str; 3] =
+    ["transfer_settings", "rounding_rules", "rounding_accounts"];
+
 /// Checks a table family root against an already-loaded role.
 pub async fn authorize_table_for_role(
     pool: &PgPool,
@@ -260,9 +270,9 @@ pub async fn authorize_table_for_role(
              JOIN table_storage_bindings storage ON storage.table_definition_id = definition.id
              WHERE profile.name = $1 AND definition.canonical_table_name = $2
                AND storage.owner_module = 'accounting'
-               AND storage.storage->>'relation' IN ('transfer_settings', 'rounding_rules', 'rounding_accounts')
+               AND storage.storage->>'relation' = ANY($3)
                AND NOT definition.deleted)",
-        ).bind(profile).bind(common::alias::canonical_table_name(table)).fetch_one(pool).await.map_err(crate::error::internal)?;
+        ).bind(profile).bind(common::alias::canonical_table_name(table)).bind(&CONFIGURATION_RELATIONS[..]).fetch_one(pool).await.map_err(crate::error::internal)?;
         if configuration {
             return Ok(());
         }
@@ -279,32 +289,40 @@ pub async fn authorize_table_for_role(
     }
 }
 
-/// Which of `actions` [`authorize_table_for_role`] would allow on one table,
-/// resolving the table once. A missing table allows nothing.
-pub async fn allowed_table_actions<'a>(
-    pool: &PgPool,
+/// The canonical names of a profile's configuration tables, the ones superadmin
+/// may update under the exception in [`authorize_table_for_role`].
+pub async fn configuration_tables(pool: &PgPool, profile: &str) -> Result<HashSet<String>, Status> {
+    let names = sqlx::query_scalar::<_, String>(
+        "SELECT definition.canonical_table_name FROM table_definitions definition
+         JOIN schemas profile ON profile.id = definition.schema_id
+         JOIN table_storage_bindings storage ON storage.table_definition_id = definition.id
+         WHERE profile.name = $1
+           AND storage.owner_module = 'accounting'
+           AND storage.storage->>'relation' = ANY($2)
+           AND NOT definition.deleted",
+    )
+    .bind(profile)
+    .bind(&CONFIGURATION_RELATIONS[..])
+    .fetch_all(pool)
+    .await
+    .map_err(crate::error::internal)?;
+    Ok(names.into_iter().collect())
+}
+
+/// Which of `actions` [`authorize_table_for_role`] would allow on a table, given
+/// its resolved `object` and whether it is in [`configuration_tables`].
+pub fn allowed_table_actions<'a>(
     role: &str,
-    profile: &str,
-    table: &str,
+    object: &str,
+    configuration: bool,
     actions: &[&'a str],
 ) -> Result<Vec<&'a str>, Status> {
-    let Some(object) = resolve_table_object(pool, profile, table).await? else {
-        return Ok(Vec::new());
-    };
     let mut allowed = Vec::new();
     for &action in actions {
-        // Only this pair needs the configuration-table lookup in the guard.
-        let decision = if role == SUPERADMIN && action == action::UPDATE {
-            match authorize_table_for_role(pool, role, profile, table, action).await {
-                Ok(()) => true,
-                Err(status) if status.code() == tonic::Code::PermissionDenied => false,
-                Err(status) => return Err(status),
-            }
-        } else {
-            reject_structural_write(role, action).is_ok()
-                && enforce(role, &object, action)
-                    .map_err(|e| crate::error::internal(e.to_string()))?
-        };
+        let decision = (role == SUPERADMIN && action == action::UPDATE && configuration)
+            || (reject_structural_write(role, action).is_ok()
+                && enforce(role, object, action)
+                    .map_err(|e| crate::error::internal(e.to_string()))?);
         if decision {
             allowed.push(action);
         }

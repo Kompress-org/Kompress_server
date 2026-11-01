@@ -70,9 +70,7 @@ pub(super) fn modules(ctx: &PermissionContext, module: Option<ModuleId>) -> g::M
             .collect(),
     }
 }
-pub(super) async fn diagnostics(
-    pool: &PgPool,
-    profile: &str,
+pub(super) fn diagnostics(
     ctx: &PermissionContext,
     component: Option<DiagnosticComponent>,
 ) -> g::Diagnostics {
@@ -82,11 +80,7 @@ pub(super) async fn diagnostics(
     if !ctx.permits(&Requirement::StructuralRole) {
         return output;
     }
-    for id in [
-        DiagnosticComponent::Server,
-        DiagnosticComponent::Database,
-        DiagnosticComponent::Modules,
-    ] {
+    for id in DiagnosticComponent::ALL.iter().copied() {
         if component.is_some_and(|requested| requested != id) {
             continue;
         }
@@ -95,14 +89,7 @@ pub(super) async fn diagnostics(
             continue;
         }
         let healthy = match id {
-            DiagnosticComponent::Server => true,
-            DiagnosticComponent::Database => sqlx::query_scalar::<_, i32>("SELECT 1")
-                .fetch_one(pool)
-                .await
-                .is_ok(),
-            DiagnosticComponent::Modules => crate::capabilities::for_profile(pool, profile)
-                .await
-                .is_ok(),
+            DiagnosticComponent::Modules => ctx.modules_healthy,
         };
         output.components.push(g::ComponentHealth {
             component: id,

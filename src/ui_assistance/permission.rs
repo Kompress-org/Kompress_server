@@ -15,12 +15,31 @@ pub(super) struct Table {
     pub kind: TableKind,
 }
 
-/// Per-table action checks cost database lookups, so only the tools that evaluate
-/// catalog requirements ask for them. Without them a table requirement is denied.
+#[derive(sqlx::FromRow)]
+struct TableRow {
+    id: i64,
+    table_name: String,
+    canonical_table_name: String,
+    table_kind: String,
+    owner: String,
+    root_table: String,
+    is_global: bool,
+}
+
+/// Only the tools that evaluate catalog requirements need per-table actions.
+/// Without them a table requirement is denied.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum TableActions {
     Load,
     Skip,
+}
+
+/// What to do when a profile's modules cannot be loaded. Most tools must fail:
+/// an empty module set would wrongly tell the user that a module is off.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ModuleFailure {
+    Fail,
+    Report,
 }
 
 pub(super) struct PermissionContext {
@@ -29,6 +48,7 @@ pub(super) struct PermissionContext {
     pub visible: bool,
     pub tables: Vec<Table>,
     pub modules: HashSet<ModuleId>,
+    pub modules_healthy: bool,
     areas: HashSet<StructArea>,
     journal: HashSet<PermissionAction>,
     table_actions: HashMap<String, HashSet<PermissionAction>>,
@@ -64,11 +84,13 @@ impl PermissionContext {
         role: &str,
         profile: &str,
         table_actions: TableActions,
+        module_failure: ModuleFailure,
     ) -> Result<Self, Status> {
         let mut context = Self {
             visible: false,
             tables: Vec::new(),
             modules: HashSet::new(),
+            modules_healthy: true,
             areas: HashSet::new(),
             journal: HashSet::new(),
             table_actions: HashMap::new(),
@@ -107,13 +129,21 @@ impl PermissionContext {
             || !context.journal.is_empty()
             || context.areas.contains(&StructArea::Table);
         if context.visible {
-            context.modules = crate::capabilities::for_profile(pool, profile)
-                .await
-                .map_err(internal)?
-                .ids()
-                .into_iter()
-                .filter_map(|id| id.parse().ok())
-                .collect();
+            match crate::capabilities::for_profile(pool, profile).await {
+                Ok(registry) => {
+                    context.modules = registry
+                        .ids()
+                        .into_iter()
+                        .filter_map(|id| id.parse().ok())
+                        .collect();
+                }
+                Err(status) if module_failure == ModuleFailure::Report => {
+                    // Keeps the detail server-side; the caller only learns it failed.
+                    let _ = internal(status);
+                    context.modules_healthy = false;
+                }
+                Err(status) => return Err(internal(status)),
+            }
         }
         Ok(context)
     }
@@ -127,10 +157,15 @@ impl PermissionContext {
         table_actions: TableActions,
     ) -> Result<(), Status> {
         let sees_every_table = self.areas.contains(&StructArea::Table);
-        let records = sqlx::query_as::<_, (i64, String, String)>(
-            "SELECT definition.id, definition.table_name, definition.table_kind
+        // Everything the per-table checks need comes from this one read, so a
+        // profile's table count does not multiply its queries.
+        let records = sqlx::query_as::<_, TableRow>(
+            "SELECT definition.id, definition.table_name, definition.canonical_table_name,
+                    definition.table_kind, definition.is_global, owner.name AS owner,
+                    COALESCE(root.table_name, definition.table_name) AS root_table
              FROM table_definitions definition
              JOIN schemas owner ON owner.id = definition.schema_id
+             LEFT JOIN table_definitions root ON root.id = definition.root_table_definition_id
              WHERE definition.deleted = FALSE AND (owner.name = $1 OR definition.is_global = TRUE)
              ORDER BY definition.table_name",
         )
@@ -138,23 +173,46 @@ impl PermissionContext {
         .fetch_all(pool)
         .await
         .map_err(internal)?;
+        let configuration = if table_actions == TableActions::Load && self.superadmin {
+            rbac::configuration_tables(pool, profile).await?
+        } else {
+            HashSet::new()
+        };
+        // A name means what `resolve_table_object` says: the profile's own table
+        // wins over a global one.
+        let mut resolved: HashMap<&str, String> = HashMap::new();
+        for record in &records {
+            if !record.is_global || !resolved.contains_key(record.canonical_table_name.as_str()) {
+                resolved.insert(
+                    &record.canonical_table_name,
+                    rbac::table_object(&record.owner, &record.root_table),
+                );
+            }
+        }
         let actions: Vec<&str> = PermissionAction::ALL.iter().map(|a| a.as_str()).collect();
-        for (id, name, kind) in records {
-            if !sees_every_table && !rbac::may_see_table_definition(pool, role, id).await? {
+        for record in &records {
+            let own_object = rbac::table_object(&record.owner, &record.root_table);
+            if !sees_every_table && !rbac::may_see_object(role, &own_object)? {
                 continue;
             }
             if table_actions == TableActions::Load {
-                let allowed = rbac::allowed_table_actions(pool, role, profile, &name, &actions)
-                    .await?
-                    .into_iter()
-                    .filter_map(|action| action.parse().ok())
-                    .collect();
-                self.table_actions.insert(name.clone(), allowed);
+                let canonical = record.canonical_table_name.as_str();
+                let object = resolved.get(canonical).unwrap_or(&own_object);
+                let allowed = rbac::allowed_table_actions(
+                    role,
+                    object,
+                    configuration.contains(canonical),
+                    &actions,
+                )?
+                .into_iter()
+                .filter_map(|action| action.parse().ok())
+                .collect();
+                self.table_actions.insert(record.table_name.clone(), allowed);
             }
             self.tables.push(Table {
-                id,
-                name,
-                kind: table_kind(kind)?,
+                id: record.id,
+                name: record.table_name.clone(),
+                kind: table_kind(record.table_kind.clone())?,
             });
         }
         Ok(())
@@ -192,5 +250,47 @@ impl PermissionContext {
             .filter(|t| UserText::new(&t.name) == *name);
         let first = tables.next();
         if tables.next().is_some() { None } else { first }
+    }
+}
+
+#[cfg(test)]
+impl PermissionContext {
+    /// A caller who holds everything, or nothing beyond being logged in.
+    pub(super) fn for_tests(names: &[String], privileged: bool) -> Self {
+        let tables: Vec<Table> = names
+            .iter()
+            .enumerate()
+            .map(|(id, name)| Table {
+                id: id as i64,
+                name: name.clone(),
+                kind: TableKind::Dynamic,
+            })
+            .collect();
+        let actions = || -> HashSet<PermissionAction> {
+            if privileged {
+                PermissionAction::ALL.iter().copied().collect()
+            } else {
+                HashSet::new()
+            }
+        };
+        Self {
+            visible: true,
+            table_actions: names.iter().map(|name| (name.clone(), actions())).collect(),
+            tables,
+            modules: if privileged {
+                ModuleId::ALL.iter().copied().collect()
+            } else {
+                HashSet::new()
+            },
+            modules_healthy: true,
+            areas: if privileged {
+                StructArea::ALL.iter().copied().collect()
+            } else {
+                HashSet::new()
+            },
+            journal: actions(),
+            structural: privileged,
+            superadmin: privileged,
+        }
     }
 }

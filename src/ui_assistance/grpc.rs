@@ -1,6 +1,6 @@
 use super::{
     accounting, authority, errors, guidance, invalid, metadata,
-    permission::{PermissionContext, TableActions},
+    permission::{ModuleFailure, PermissionContext, TableActions},
 };
 use common::proto::komp_ac::ui_assistance::{self as p, ui_assistance_server::UiAssistance};
 use common::ui_assistance::ProtoEnum;
@@ -26,7 +26,14 @@ impl UiAssistanceService {
         table_actions: TableActions,
     ) -> Result<(String, PermissionContext), Status> {
         let role = crate::auth::rbac::role_of(&self.pool, request).await?;
-        let context = PermissionContext::load(&self.pool, &role, profile, table_actions).await?;
+        let context = PermissionContext::load(
+            &self.pool,
+            &role,
+            profile,
+            table_actions,
+            ModuleFailure::Fail,
+        )
+        .await?;
         Ok((role, context))
     }
 }
@@ -242,7 +249,16 @@ impl UiAssistance for UiAssistanceService {
         request: Request<p::DiagnosticSummaryRequest>,
     ) -> Result<Response<p::Diagnostics>, Status> {
         let profile = request.get_ref().profile.clone();
-        let (_, ctx) = self.context(&request, &profile, TableActions::Skip).await?;
+        let role = crate::auth::rbac::role_of(&self.pool, &request).await?;
+        // The one tool whose answer is that the modules do not load.
+        let ctx = PermissionContext::load(
+            &self.pool,
+            &role,
+            &profile,
+            TableActions::Skip,
+            ModuleFailure::Report,
+        )
+        .await?;
         let component = request
             .into_inner()
             .component
@@ -252,7 +268,6 @@ impl UiAssistance for UiAssistanceService {
         if !ctx.permits(&ui_guide::catalog::Requirement::StructuralRole) {
             return Err(super::denied());
         }
-        let summary = accounting::diagnostics(&self.pool, &profile, &ctx, component).await;
-        Ok(Response::new(summary.into()))
+        Ok(Response::new(accounting::diagnostics(&ctx, component).into()))
     }
 }

@@ -9,114 +9,143 @@ use ui_guide::{
 };
 
 pub(super) fn tables(ctx: &PermissionContext) -> g::Tables {
-    g::Tables {
-        tables: if ctx.visible {
-            ctx.tables
-                .iter()
-                .map(|table| g::VisibleTable {
-                    name: UserText::new(&table.name),
-                    kind: table.kind,
-                })
-                .collect()
-        } else {
-            Vec::new()
-        },
+    let tables = if ctx.visible {
+        ctx.tables
+            .iter()
+            .map(|table| g::VisibleTable {
+                name: UserText::new(&table.name),
+                kind: table.kind,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let (tables, truncated) = g::fit_listing(tables);
+    g::Tables { tables, truncated }
+}
+fn table_reference(name: &UserText) -> DestinationRef {
+    DestinationRef {
+        id: DestinationId::Table,
+        table: Some(name.clone()),
     }
 }
-pub(super) fn catalog(ctx: &PermissionContext) -> Catalog {
-    let mut catalog = catalog::data::seed();
-    for table in &ctx.tables {
-        let name = UserText::new(&table.name);
-        // Avoid an ambiguous truncated identifier.
-        if ctx.table(&name).is_none() {
-            continue;
-        }
-        let reference = DestinationRef {
-            id: DestinationId::Table,
-            table: Some(name.clone()),
-        };
-        // Table instances were already filtered with may_see_table_definition.
-        let requirement = Requirement::Authenticated;
-        for (client, page, origin) in [
-            (ClientKind::Tui, PageKind::TableForm, DestinationId::Intro),
-            (ClientKind::Gui, PageKind::TableForm, DestinationId::Tables),
-        ] {
-            // One node supports both clients; the page is payload-free TableForm.
-            if client == ClientKind::Tui {
-                if let Ok(label_key) = FluentKey::new("nav-tables") {
-                    catalog.destinations.push(Destination {
-                        destination: reference.clone(),
-                        page,
-                        label_key,
-                        labels: DestinationLabels {
-                            en: "Table",
-                            sk: "Tabuľka",
-                            cs: "Tabulka",
-                        },
-                        clients: vec![ClientKind::Tui, ClientKind::Gui],
-                        requirement: requirement.clone(),
-                    });
-                }
-            }
-            if client == ClientKind::Tui {
-                let edges: Vec<_> = catalog
-                    .destinations
-                    .iter()
-                    .filter(|d| {
-                        d.destination != reference
-                            && d.destination.table.is_none()
-                            && d.clients.contains(&ClientKind::Tui)
-                            && catalog.edges.iter().any(|e| {
-                                e.from == d.destination && e.client == ClientKind::Tui
-                            })
-                    })
-                    .map(|d| catalog::data::tui_open_table(&d.destination, &reference))
-                    .collect();
-                catalog.edges.extend(edges);
-                catalog.edges.extend(catalog::data::tui_anywhere_edges(&reference));
-                continue;
-            }
-            // client-gui2/src/pages/TablesPage.tsx:182.
-            catalog.edges.push(Edge {
-                from: catalog::data::reference(origin),
-                to: reference.clone(),
-                client,
-                step: StepKind::instruction(InstructionId::GuiOpenTable),
-                instruction: None,
-                then: None,
-                requirement: requirement.clone(),
-            });
-            // Reuse only already-verified outgoing shell navigation from the origin.
-            let outgoing: Vec<_> = catalog
-                .edges
-                .iter()
-                .filter(|edge| {
-                    edge.from == catalog::data::reference(origin)
-                        && edge.client == client
-                        && edge.to.id != DestinationId::Table
+/// One node supports both clients; the page is payload-free TableForm.
+fn add_table_destination(catalog: &mut Catalog, reference: &DestinationRef) {
+    if let Ok(label_key) = FluentKey::new("nav-tables") {
+        catalog.destinations.push(Destination {
+            destination: reference.clone(),
+            page: PageKind::TableForm,
+            label_key,
+            labels: DestinationLabels {
+                en: "Table",
+                sk: "Tabuľka",
+                cs: "Tabulka",
+            },
+            clients: vec![ClientKind::Tui, ClientKind::Gui],
+            // Table instances were already filtered with may_see_table_definition.
+            requirement: Requirement::Authenticated,
+        });
+    }
+}
+fn add_table_edges(catalog: &mut Catalog, reference: &DestinationRef) {
+    let edges: Vec<_> = catalog
+        .destinations
+        .iter()
+        .filter(|d| {
+            d.destination != *reference
+                && d.destination.table.is_none()
+                && d.clients.contains(&ClientKind::Tui)
+                && catalog.edges.iter().any(|e| {
+                    e.from == d.destination && e.client == ClientKind::Tui
                 })
-                .cloned()
-                .collect();
-            for mut edge in outgoing {
-                edge.from = reference.clone();
-                catalog.edges.push(edge);
-            }
+        })
+        .map(|d| catalog::data::tui_open_table(&d.destination, reference))
+        .collect();
+    catalog.edges.extend(edges);
+    catalog.edges.extend(catalog::data::tui_anywhere_edges(reference));
+    let origin = catalog::data::reference(DestinationId::Tables);
+    // client-gui2/src/pages/TablesPage.tsx:182.
+    catalog.edges.push(Edge {
+        from: origin.clone(),
+        to: reference.clone(),
+        client: ClientKind::Gui,
+        step: StepKind::instruction(InstructionId::GuiOpenTable),
+        instruction: None,
+        then: None,
+        requirement: Requirement::Authenticated,
+    });
+    // Reuse only already-verified outgoing shell navigation from the origin.
+    let outgoing: Vec<_> = catalog
+        .edges
+        .iter()
+        .filter(|edge| {
+            edge.from == origin
+                && edge.client == ClientKind::Gui
+                && edge.to.id != DestinationId::Table
+        })
+        .cloned()
+        .collect();
+    for mut edge in outgoing {
+        edge.from = reference.clone();
+        catalog.edges.push(edge);
+    }
+}
+/// The names worth a node: an ambiguous truncated identifier is left out.
+fn table_names(ctx: &PermissionContext) -> impl Iterator<Item = UserText> + '_ {
+    ctx.tables
+        .iter()
+        .map(|table| UserText::new(&table.name))
+        .filter(|name| ctx.table(name).is_some())
+}
+/// Every table as a destination, after the pages. Searching needs no edges.
+fn searchable_catalog(ctx: &PermissionContext) -> Catalog {
+    let mut catalog = catalog::data::seed();
+    for name in table_names(ctx) {
+        add_table_destination(&mut catalog, &table_reference(&name));
+    }
+    catalog
+}
+/// Only the tables a route can touch: where it starts, where it ends, and one
+/// stepping stone. Steps never name a table in between, so any one will do.
+fn routable_catalog(
+    ctx: &PermissionContext,
+    from_table: Option<&UserText>,
+    destination: &DestinationRef,
+) -> Catalog {
+    let mut catalog = catalog::data::seed();
+    let stepping_stone = table_names(ctx).next();
+    let mut names: Vec<&UserText> = Vec::new();
+    for name in stepping_stone
+        .iter()
+        .chain(from_table)
+        .chain(destination.table.as_ref())
+    {
+        if ctx.table(name).is_some() && !names.contains(&name) {
+            names.push(name);
         }
+    }
+    for name in names {
+        let reference = table_reference(name);
+        add_table_destination(&mut catalog, &reference);
+        add_table_edges(&mut catalog, &reference);
     }
     catalog
 }
 pub(super) fn find(ctx: &PermissionContext, query: &str, client: ClientKind) -> g::Destinations {
-    let catalog = catalog(ctx);
+    let catalog = searchable_catalog(ctx);
+    let matches = catalog
+        .search(query, client, |r| ctx.permits(r))
+        .into_iter()
+        .map(|d| g::DestinationMatch {
+            destination: d.destination.clone(),
+            label_key: d.label_key.clone(),
+            label: d.label(None).to_owned(),
+        })
+        .collect();
+    let (destinations, truncated) = g::fit_listing(matches);
     g::Destinations {
-        destinations: catalog
-            .search(query, client, |r| ctx.permits(r))
-            .into_iter()
-            .map(|d| g::DestinationMatch {
-                destination: d.destination.clone(),
-                label_key: d.label_key.clone(),
-                label: d.label(None).to_owned(),
-            })
-            .collect(),
+        destinations,
+        truncated,
     }
 }
 pub(super) fn route(
@@ -136,7 +165,23 @@ pub(super) fn route(
             steps: Vec::new(),
         };
     }
-    let mut catalog = catalog(ctx);
+    route_on(
+        routable_catalog(ctx, from_table, destination),
+        ctx,
+        page,
+        from_table,
+        destination,
+        client,
+    )
+}
+fn route_on(
+    mut catalog: Catalog,
+    ctx: &PermissionContext,
+    page: PageKind,
+    from_table: Option<&UserText>,
+    destination: &DestinationRef,
+    client: ClientKind,
+) -> g::Route {
     // From one table straight to another, added only here since it is one edge per pair.
     if client == ClientKind::Tui && from_table.is_some() && destination.table.is_some() {
         let from = DestinationRef {
@@ -346,5 +391,81 @@ pub(super) fn help(ctx: &PermissionContext, query: &str) -> g::HelpResults {
                 }
             })
             .collect(),
+    }
+}
+#[cfg(test)]
+mod ui_guide_tests {
+    use super::*;
+
+    fn names() -> Vec<String> {
+        ["alpha", "beta", "gamma"].map(String::from).to_vec()
+    }
+
+    /// The route catalog holds only a few tables, so check it against one holding
+    /// them all, for every page, destination and client.
+    #[test]
+    fn routes_match_a_catalog_of_every_table() {
+        let names = names();
+        for privileged in [true, false] {
+            let ctx = PermissionContext::for_tests(&names, privileged);
+            let mut full = searchable_catalog(&ctx);
+            for name in table_names(&ctx) {
+                add_table_edges(&mut full, &table_reference(&name));
+            }
+            let mut destinations: Vec<DestinationRef> = catalog::data::seed()
+                .destinations
+                .iter()
+                .map(|d| d.destination.clone())
+                .collect();
+            destinations.extend(names.iter().map(|n| table_reference(&UserText::new(n))));
+            let beta = UserText::new("beta");
+            for client in [ClientKind::Tui, ClientKind::Gui] {
+                for page in PageKind::ALL.iter().copied() {
+                    for from_table in [None, Some(&beta)] {
+                        for destination in &destinations {
+                            let lean = route(&ctx, page, from_table, destination, client);
+                            let whole =
+                                route_on(full.clone(), &ctx, page, from_table, destination, client);
+                            assert_eq!(
+                                serde_json::to_string(&lean).unwrap(),
+                                serde_json::to_string(&whole).unwrap(),
+                                "{client:?} {page:?} {from_table:?} {destination:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn long_listings_fit_a_message_and_keep_the_pages() {
+        let names: Vec<String> = (0..2000).map(|i| format!("{i:0>120}")).collect();
+        let ctx = PermissionContext::for_tests(&names, true);
+
+        let tables = tables(&ctx);
+        assert!(tables.truncated);
+        assert!(serde_json::to_vec(&tables).unwrap().len() < g::MAX_MESSAGE_BYTES);
+
+        for client in [ClientKind::Tui, ClientKind::Gui] {
+            let found = find(&ctx, "", client);
+            assert!(found.truncated);
+            assert!(serde_json::to_vec(&found).unwrap().len() < g::MAX_MESSAGE_BYTES);
+            let pages = catalog::data::seed()
+                .destinations
+                .iter()
+                .filter(|d| d.clients.contains(&client))
+                .count();
+            assert!(
+                found.destinations[..pages]
+                    .iter()
+                    .all(|d| d.destination.table.is_none())
+            );
+            assert!(found.destinations[pages..].iter().all(|d| d.destination.table.is_some()));
+        }
+
+        let few = PermissionContext::for_tests(&self::names(), true);
+        assert!(!find(&few, "alpha", ClientKind::Tui).truncated);
+        assert!(!super::tables(&few).truncated);
     }
 }

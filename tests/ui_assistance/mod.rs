@@ -631,12 +631,37 @@ async fn ui_guide_table_actions_match_the_guard() {
         ],
     )
     .await;
+    // Superadmin's one write exception has to agree too.
+    sqlx::query(
+        "INSERT INTO table_storage_bindings (table_definition_id, owner_module, storage, defaults)
+         SELECT id, 'accounting', '{\"relation\": \"rounding_rules\"}', '{}'
+         FROM table_definitions WHERE table_name = $1 AND schema_id = $2",
+    )
+    .bind(VISIBLE)
+    .bind(fx.helper.schema_id)
+    .execute(&fx.helper.pool)
+    .await
+    .unwrap();
+    let configuration = rbac::configuration_tables(&fx.helper.pool, fx.profile())
+        .await
+        .unwrap();
+    assert_eq!(configuration.len(), 1);
     let actions: Vec<&str> = t::PermissionAction::ALL.iter().map(|a| a.as_str()).collect();
     for role in [rbac::SUPERADMIN, rbac::ADMIN, rbac::GUEST, limited] {
         for table in [VISIBLE, HIDDEN, "does_not_exist"] {
-            let helper = rbac::allowed_table_actions(&fx.helper.pool, role, fx.profile(), table, &actions)
+            let object = rbac::resolve_table_object(&fx.helper.pool, fx.profile(), table)
                 .await
                 .unwrap();
+            let helper = match object {
+                Some(object) => rbac::allowed_table_actions(
+                    role,
+                    &object,
+                    configuration.contains(table),
+                    &actions,
+                )
+                .unwrap(),
+                None => Vec::new(),
+            };
             for action in &actions {
                 let guard = rbac::authorize_table_for_role(&fx.helper.pool, role, fx.profile(), table, action)
                     .await
@@ -645,6 +670,48 @@ async fn ui_guide_table_actions_match_the_guard() {
             }
         }
     }
+}
+
+/// Broken module configuration is the answer here, not a failed call. Every other
+/// tool still fails, since an empty module set would read as "that module is off".
+#[tokio::test]
+#[serial(db)]
+async fn ui_guide_diagnostics_report_broken_modules() {
+    let fx = Fixture::new().await;
+    fx.reload().await;
+    let summary = || {
+        fx.service.diagnostic_summary(request(
+            rbac::ADMIN,
+            p::DiagnosticSummaryRequest {
+                profile: fx.profile().to_string(),
+                component: None,
+            },
+        ))
+    };
+    let healthy = summary().await.unwrap().into_inner();
+    assert_eq!(healthy.components.len(), 1);
+    assert!(healthy.components[0].healthy);
+
+    sqlx::query("INSERT INTO profile_modules (scope_name, module_id) VALUES ($1, 'no_such_module')")
+        .bind(fx.profile())
+        .execute(&fx.helper.pool)
+        .await
+        .unwrap();
+    let broken = summary().await.unwrap().into_inner();
+    assert_eq!(broken.components.len(), 1);
+    assert!(!broken.components[0].healthy);
+
+    let other = fx
+        .service
+        .list_tables(request(
+            rbac::ADMIN,
+            p::ListTablesRequest {
+                profile: fx.profile().to_string(),
+            },
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(other.code(), tonic::Code::Internal);
 }
 
 #[tokio::test]
