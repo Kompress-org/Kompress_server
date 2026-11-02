@@ -146,6 +146,68 @@ async fn setup_accounting_db(accounts: &[&str]) -> (DatabaseContext, String) {
 
 #[tokio::test]
 #[serial]
+async fn account_catalogue_currency_cannot_be_changed_or_cleared() {
+    use common::proto::komp_ac::tables_data::PutTableDataRequest;
+    use server::tables_data::put_table_data_confirmed_for_timezone;
+
+    let (pool, profile_name) = setup_accounting_db(&["221"]).await;
+    crate::common::set_single_column_alias(
+        &pool,
+        crate::common::SingleColumnAliasChange {
+            profile_name: profile_name.clone(),
+            table_name: "chart_of_accounts".into(),
+            old_column_name: "Account currency".into(),
+            new_column_name: "Mena".into(),
+        },
+    )
+    .await
+    .expect("the account-currency column must be named Mena");
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+    let account_request = GetTableDataByPositionRequest {
+        profile_name: profile_name.clone(),
+        table_name: "chart_of_accounts".into(),
+        position: 1,
+        record_id: 0,
+        navigation_mode: RowNavigationMode::Position as i32,
+    };
+    let account = get_table_data_by_position(&pool, account_request.clone())
+        .await
+        .expect("the existing account must be readable");
+    assert_eq!(account.data["Mena"], "EUR");
+
+    for currency in [text_value("USD"), Value {
+        kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
+    }] {
+        let refused = put_table_data_confirmed_for_timezone(
+            &pool,
+            PutTableDataRequest {
+                profile_name: profile_name.clone(),
+                table_name: "chart_of_accounts".into(),
+                id: account.data["id"].parse().unwrap(),
+                expected_revision: account.data["row_revision"].parse().unwrap(),
+                data: std::collections::HashMap::from([("Mena".into(), currency)]),
+            },
+            &indexer_tx,
+            "UTC",
+            None,
+            vec![profile_name.clone()],
+        )
+        .await
+        .expect_err("an existing account's currency must not change or be cleared");
+        assert_eq!(refused.code(), Code::FailedPrecondition, "{refused}");
+
+        let unchanged = get_table_data_by_position(&pool, account_request.clone())
+            .await
+            .expect("the account must remain readable after a refused edit");
+        assert_eq!(unchanged.data["Mena"], "EUR");
+        assert_eq!(unchanged.data["row_revision"], account.data["row_revision"]);
+    }
+
+    pool.close().await;
+}
+
+#[tokio::test]
+#[serial]
 async fn duplicate_account_path_returns_already_exists() {
     let (pool, profile_name) = setup_accounting_db(&["501/100"]).await;
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);

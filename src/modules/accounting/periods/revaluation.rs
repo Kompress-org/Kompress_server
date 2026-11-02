@@ -325,6 +325,17 @@ pub(crate) async fn guard_config_edit(
     if !config_changed {
         return Ok(());
     }
+    if let Some(column) = columns.get(&FieldType::Accounting(AccountingField::AccountCurrency)) {
+        let cleared = changed(column)
+            && config_text(next.get(column)) == Some("")
+            && config_text(previous.get(column)) != Some("");
+        if cleared {
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-f26ac57e8377",
+            ));
+        }
+    }
     let schema_id = sqlx::query_scalar::<_, i64>(
         "SELECT schema_id FROM profile_account_definitions WHERE table_definition_id = $1",
     )

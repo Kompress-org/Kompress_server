@@ -874,6 +874,15 @@ async fn post_table_data_attempt(
         }
     }
 
+    crate::column_types::row_currency::hold_locked_sources(
+        &mut *tx,
+        table_def.id,
+        &column_mappings,
+        &data,
+        None,
+    )
+    .await?;
+
     // Build parameterized INSERT query with type-safe parameter binding
     let mut params = PgArguments::default();
     let mut columns_list = Vec::new();

@@ -2608,6 +2608,8 @@ server-company-source-invalid-link = The linked company does not exist in this p
 
 server-template-c5f60a2e91d8 = A rate must be chosen for this { $v0 } amount; the server does not pick one
 server-row-currency-locked = The currency in '{ $v0 }' comes from its source and cannot be changed by hand.
+server-row-currency-source-changed = The currency in '{ $v0 }' changed while saving. Save again.
+server-row-currency-source-final = '{ $v0 }' cannot change: rows in '{ $v1 }' already use this currency. Create a new row instead.
 server-row-currency-not-text = The currency in '{ $v0 }' must be a currency code.
 server-row-currency-missing = '{ $v0 }' has an amount, but the row has no currency in '{ $v1 }'.
 server-row-currency-amount-stale = The currency in '{ $v1 }' changed, so '{ $v0 }' must be entered again.

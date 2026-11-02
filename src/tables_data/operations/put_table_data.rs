@@ -911,6 +911,25 @@ async fn put_table_data_attempt_with_transaction(
         )
         .await?;
 
+    crate::column_types::row_currency::hold_locked_sources(
+        &mut tx,
+        table_def.id,
+        &column_mappings,
+        &data,
+        Some(&current_row_data),
+    )
+    .await?;
+    crate::column_types::row_currency::guard_source_currency_change(
+        &mut tx,
+        db_pool,
+        table_def.id,
+        record_id,
+        &column_mappings,
+        &current_row_data,
+        &data,
+    )
+    .await?;
+
     // Build parameterized UPDATE query with type-safe parameter binding
     let mut params = PgArguments::default();
     let mut set_clauses = Vec::new();

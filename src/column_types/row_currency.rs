@@ -601,6 +601,155 @@ pub(crate) async fn settle_row_currencies(
     Ok(())
 }
 
+/// Holds the source row of each locked currency this write takes, and checks
+/// it still gives that currency: it was read before the transaction began. The
+/// key-share lock waits for a source row being edited, yet lets a posting update
+/// the balances of the same account.
+pub(crate) async fn hold_locked_sources(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    table_definition_id: i64,
+    columns: &[TableColumnMapping],
+    data: &PhysicalRow<Cell>,
+    previous: Option<&PhysicalRow<Cell>>,
+) -> Result<(), Status> {
+    let linked_id = |cell: &Cell| match cell {
+        Cell::Link { id, .. } | Cell::Integer(id) => Some(*id),
+        _ => None,
+    };
+    for column in columns {
+        let RowCurrency::Currency {
+            fill: FillRule::LockedToSource { source },
+        } = &column.row_currency
+        else {
+            continue;
+        };
+        let Some(link_id) = data.get(&source.link_column).and_then(linked_id) else {
+            continue;
+        };
+        let held_link = previous
+            .and_then(|previous| previous.get(&source.link_column))
+            .and_then(linked_id);
+        if held_link == Some(link_id) {
+            continue;
+        }
+        let linked_table =
+            linked_table_of(&mut **tx, table_definition_id, &source.link_column).await?;
+        let relation = crate::catalog::shared::table_source::load(&mut **tx, linked_table).await?;
+        let lock = format!(
+            "SELECT 1 FROM {} WHERE id = $1 AND ({}) FOR KEY SHARE",
+            relation.physical_relation(),
+            relation.scope_predicate(),
+        );
+        sqlx::query(sqlx::AssertSqlSafe(lock))
+            .bind(link_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?;
+        let read = format!(
+            "SELECT {}::TEXT FROM {} source WHERE source.id = $1 AND source.deleted = FALSE",
+            quote_identifier(&source.source_column),
+            relation.read_sql(),
+        );
+        let Some(current) = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(read))
+            .bind(link_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?
+        else {
+            continue;
+        };
+        let current = current.filter(|code| !code.is_empty());
+        let taken = match data.get(&column.physical_name) {
+            Some(Cell::Text(code)) if !code.is_empty() => Some(code.as_str()),
+            _ => None,
+        };
+        if current.as_deref() != taken {
+            // Aborted makes the save start over and take the new currency.
+            return Err(crate::i18n::status_args(
+                Code::Aborted,
+                "server-row-currency-source-changed",
+                &[("v0", column.display_name.clone())],
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A source's currency is final once a row locked to it has taken it, even if
+/// that row is deleted later. The caller holds this source row for update, so
+/// every row linking to it has committed or must wait. `pool` sees those rows,
+/// which the caller's serializable snapshot could predate; `tx` sees the ones
+/// written earlier in the same transaction.
+pub(crate) async fn guard_source_currency_change(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    pool: &sqlx::PgPool,
+    table_definition_id: i64,
+    record_id: i64,
+    columns: &[TableColumnMapping],
+    previous: &PhysicalRow<Cell>,
+    changes: &PhysicalRow<Cell>,
+) -> Result<(), Status> {
+    let dependents = sqlx::query_as::<_, (String, i64, String, String, String)>(
+        "SELECT currency.currency_source_column, owner.id, owner.table_name,
+                currency.currency_source_link, currency.physical_name
+         FROM table_definition_columns currency
+         JOIN table_definitions owner ON owner.id = currency.table_definition_id AND owner.deleted = FALSE
+         JOIN table_definition_columns link_column
+           ON link_column.table_definition_id = owner.id
+          AND link_column.physical_name = currency.currency_source_link
+         JOIN table_definition_links link ON link.column_id = link_column.id
+         WHERE currency.currency_fill = $1 AND link.linked_table_id = $2",
+    )
+    .bind(FILL_LOCKED)
+    .bind(table_definition_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Currency source lookup failed: {error}")))?;
+    for (source_column, owner_id, owner_name, link_column, currency_column) in dependents {
+        let changed = changes.get(&source_column).is_some_and(|value| {
+            !value.same_value(previous.get(&source_column).unwrap_or(&Cell::Empty))
+        });
+        if !changed {
+            continue;
+        }
+        let relation = crate::catalog::shared::table_source::load(pool, owner_id)
+            .await?
+            .read_sql();
+        let sql = format!(
+            "SELECT EXISTS (SELECT 1 FROM {relation} linking WHERE linking.{} = $1 AND linking.{} IS NOT NULL)",
+            quote_identifier(&link_column),
+            quote_identifier(&currency_column),
+        );
+        let used_here = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql.clone()))
+            .bind(record_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Currency source use check failed: {error}"))
+            })?;
+        let used = used_here
+            || sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
+                .bind(record_id)
+                .fetch_one(pool)
+                .await
+                .map_err(|error| {
+                    crate::error::internal(format!("Currency source use check failed: {error}"))
+                })?;
+        if used {
+            let label = columns
+                .iter()
+                .find(|column| column.physical_name == source_column)
+                .map_or(source_column.clone(), |column| column.display_name.clone());
+            return Err(crate::i18n::status_args(
+                Code::FailedPrecondition,
+                "server-row-currency-source-final",
+                &[("v0", label), ("v1", owner_name)],
+            ));
+        }
+    }
+    Ok(())
+}
+
 struct CurrentValues {
     currency: Option<String>,
     link: Option<i64>,
