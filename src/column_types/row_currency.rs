@@ -6,6 +6,7 @@
 //! paired with the currency it was written in.
 
 use common::proto::komp_ac::common::CurrencyFill;
+use rusty_money::iso::Currency;
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
@@ -15,6 +16,7 @@ use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::TableColumnMapping;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
+use crate::column_types::money::require_iso_currency_code;
 
 /// Where a column stands in the per-row currency relationship. Columns are
 /// named physically.
@@ -357,7 +359,7 @@ pub(crate) async fn source_currency(
     table_definition_id: i64,
     source: &CurrencySource,
     link_id: i64,
-) -> Result<Option<String>, Status> {
+) -> Result<Option<&'static Currency>, Status> {
     let linked_table = linked_table_of(&mut *connection, table_definition_id, &source.link_column).await?;
     let relation = crate::catalog::shared::table_source::load(&mut *connection, linked_table)
         .await?
@@ -366,14 +368,19 @@ pub(crate) async fn source_currency(
         "SELECT {}::TEXT FROM {relation} source WHERE source.id = $1 AND source.deleted = FALSE",
         quote_identifier(&source.source_column),
     );
-    sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(sql))
+    let stored = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(sql))
         .bind(link_id)
         .fetch_optional(&mut *connection)
         .await
         .map(Option::flatten)
         .map_err(|error| {
             crate::error::internal(format!("Currency source read failed: {error}"))
-        })
+        })?;
+    stored
+        .filter(|code| !code.is_empty())
+        .map(|code| require_iso_currency_code(&code))
+        .transpose()
+        .map_err(crate::error::internal)
 }
 
 /// What a currency column named as a client names it would hold on a row
@@ -383,7 +390,7 @@ pub(crate) async fn resolve_for_link(
     table_definition_id: i64,
     currency_column: &str,
     link_id: i64,
-) -> Result<Option<String>, Status> {
+) -> Result<Option<&'static Currency>, Status> {
     match source_for_column(pool, table_definition_id, currency_column).await? {
         Some(source) => {
             let mut connection = pool.acquire().await.map_err(crate::error::internal)?;
@@ -426,18 +433,18 @@ pub(crate) async fn source_for_column(
 #[derive(Debug, PartialEq, Eq)]
 enum Settled {
     Keep,
-    Set(Option<String>),
+    Set(Option<&'static Currency>),
 }
 
 /// What decides a currency column's value on one write.
 struct Decision<'a> {
     fill: &'a FillRule,
     /// The value sent, when one was. `Some(None)` is a value cleared.
-    given: Option<Option<String>>,
+    given: Option<Option<&'static Currency>>,
     inserting: bool,
     link_changed: bool,
     /// What the source gives for the link the row will have.
-    from_source: Option<String>,
+    from_source: Option<&'static Currency>,
 }
 
 fn settle(decision: Decision<'_>, label: &str) -> Result<Settled, Status> {
@@ -516,7 +523,7 @@ pub(crate) async fn settle_row_currencies(
             None => None,
             Some(cell) if cell.is_empty() => Some(None),
             Some(Cell::Text(code)) => {
-                Some(Some(crate::column_types::money::normalize_currency_code(code)?))
+                Some(Some(require_iso_currency_code(code).map_err(Status::invalid_argument)?))
             }
             Some(_) => {
                 return Err(crate::i18n::status_args(
@@ -543,7 +550,7 @@ pub(crate) async fn settle_row_currencies(
             }
             _ => None,
         };
-        let stored = current.as_ref().and_then(|current| current.currency.clone());
+        let stored = current.as_ref().and_then(|current| current.currency);
         // Sending back what the row already holds changes nothing, even when
         // the source has moved on since: a saved row keeps its currency.
         let given = given
@@ -561,12 +568,14 @@ pub(crate) async fn settle_row_currencies(
         let currency = match settled {
             Settled::Keep => {
                 data.remove(&currency_mapping.physical_name);
-                stored.clone()
+                stored
             },
             Settled::Set(currency) => {
                 data.insert(
                     currency_mapping.physical_name.clone(),
-                    currency.clone().map_or(Cell::Empty, Cell::Text),
+                    currency.map_or(Cell::Empty, |currency| {
+                        Cell::Text(currency.iso_alpha_code.to_string())
+                    }),
                 );
                 currency
             }
@@ -575,8 +584,8 @@ pub(crate) async fn settle_row_currencies(
         for amount in &amounts {
             match data.get(&amount.physical_name) {
                 Some(Cell::Money(money)) => {
-                    let code = money.currency().iso_alpha_code;
-                    match currency.as_deref() {
+                    let money_currency = money.currency();
+                    match currency {
                         None => {
                             return Err(crate::i18n::status_args(
                                 Code::InvalidArgument,
@@ -587,14 +596,14 @@ pub(crate) async fn settle_row_currencies(
                                 ],
                             ));
                         }
-                        Some(currency) if currency != code => {
+                        Some(currency) if currency != money_currency => {
                             return Err(crate::i18n::status_args(
                                 Code::InvalidArgument,
                                 "server-cell-money-currency",
                                 &[
                                     ("v0", amount.display_name.clone()),
-                                    ("v1", currency.to_string()),
-                                    ("v2", code.to_string()),
+                                    ("v1", currency.iso_alpha_code.to_string()),
+                                    ("v2", money_currency.iso_alpha_code.to_string()),
                                 ],
                             ));
                         }
@@ -682,12 +691,18 @@ pub(crate) async fn hold_locked_sources(
         else {
             continue;
         };
-        let current = current.filter(|code| !code.is_empty());
+        let current = current
+            .filter(|code| !code.is_empty())
+            .map(|code| require_iso_currency_code(&code))
+            .transpose()
+            .map_err(crate::error::internal)?;
         let taken = match data.get(&column.physical_name) {
-            Some(Cell::Text(code)) if !code.is_empty() => Some(code.as_str()),
+            Some(Cell::Text(code)) if !code.is_empty() => {
+                Some(require_iso_currency_code(code).map_err(Status::invalid_argument)?)
+            }
             _ => None,
         };
-        if current.as_deref() != taken {
+        if current != taken {
             // Aborted makes the save start over and take the new currency.
             return Err(crate::i18n::status_args(
                 Code::Aborted,
@@ -843,7 +858,7 @@ fn removal_refused(removed: String, table: String, column: String) -> Status {
 }
 
 struct CurrentValues {
-    currency: Option<String>,
+    currency: Option<&'static Currency>,
     link: Option<i64>,
     /// The amount columns holding a value.
     amounts: Vec<String>,
@@ -896,7 +911,12 @@ async fn current_values(
         }
     }
     Ok(CurrentValues {
-        currency: row.try_get("__currency").map_err(crate::error::internal)?,
+        currency: row
+            .try_get::<Option<String>, _>("__currency")
+            .map_err(crate::error::internal)?
+            .map(|code| require_iso_currency_code(&code))
+            .transpose()
+            .map_err(crate::error::internal)?,
         link: match source {
             Some(_) => row.try_get("__link").map_err(crate::error::internal)?,
             None => None,
@@ -934,17 +954,21 @@ mod tests {
         settle(
             Decision {
                 fill,
-                given: given.map(|given| given.map(str::to_owned)),
+                given: given.map(|given| given.map(iso)),
                 inserting,
                 link_changed,
-                from_source: from_source.map(str::to_owned),
+                from_source: from_source.map(iso),
             },
             "Mena",
         )
     }
 
+    fn iso(code: &str) -> &'static Currency {
+        require_iso_currency_code(code).unwrap()
+    }
+
     fn set(code: &str) -> Settled {
-        Settled::Set(Some(code.to_string()))
+        Settled::Set(Some(iso(code)))
     }
 
     #[test]

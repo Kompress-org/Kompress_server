@@ -387,7 +387,14 @@ async fn load_source_posting(
         .map_err(|error| crate::error::internal(format!("Failed to read row currency: {error}")))?
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-a1fda2dbe788"))?;
     let currency = currency.as_str();
-    if account_denomination_currency != currency {
+    let debit = read_optional_money(&row, "debit", currency)?;
+    let credit = read_optional_money(&row, "credit", currency)?;
+    let row_iso = crate::column_types::money::require_iso_currency_code(currency)
+        .map_err(crate::error::internal)?;
+    if crate::column_types::money::require_iso_currency_code(&account_denomination_currency)
+        .map_err(crate::error::internal)?
+        != row_iso
+    {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
             "server-template-4b4d82dcb8c8",
@@ -399,8 +406,6 @@ async fn load_source_posting(
         ));
     }
     let account = resolve_posted_account(tx, profile_name, account_id).await?;
-    let debit = read_optional_money(&row, "debit", currency)?;
-    let credit = read_optional_money(&row, "credit", currency)?;
 
     // A row's debit and credit are two columns of one movement, so a zero typed
     // beside the amount that carries the row is not a posting on that side. Only

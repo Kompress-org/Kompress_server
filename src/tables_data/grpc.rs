@@ -684,7 +684,8 @@ impl TablesData for TablesDataService {
         )
         .await?;
         Ok(Response::new(ResolveRowCurrencyResponse {
-            currency: currency.unwrap_or_default(),
+            currency: currency
+                .map_or_else(String::new, |currency| currency.iso_alpha_code.to_string()),
         }))
     }
 
