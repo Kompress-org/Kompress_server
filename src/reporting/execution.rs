@@ -868,6 +868,7 @@ mod tests {
             physical_schema: "profile".into(),
             source: None,
             links: vec![],
+            excluded_money_columns: vec![],
             columns: vec![AnalyticsColumnMetadata {
                 physical_name: "1".into(),
                 display_name: "Issued".into(),

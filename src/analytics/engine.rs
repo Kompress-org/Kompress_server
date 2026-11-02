@@ -740,6 +740,7 @@ mod tests {
                 })
                 .collect(),
             links: vec![],
+            excluded_money_columns: vec![],
         };
         let context = SessionContext::new();
         let original = alias_view(&context, source, &table).unwrap();
@@ -979,6 +980,7 @@ mod tests {
                 option_aliases: HashMap::new(),
             }],
             links: Vec::new(),
+            excluded_money_columns: vec![],
         };
         let context = SessionContext::new();
         context
@@ -1038,6 +1040,7 @@ mod tests {
                 physical_name: "1".to_string(),
                 display_name: "invoice_total".to_string(),
             }],
+            excluded_money_columns: vec![],
         };
         let context = SessionContext::new();
         let view = alias_view(&context, provider, &table).unwrap();
@@ -1089,6 +1092,7 @@ mod tests {
                 option_aliases: HashMap::new(),
             }],
             links: Vec::new(),
+            excluded_money_columns: vec![],
         };
         let context = SessionContext::new();
         crate::analytics::money::register_currency_keeping_aggregates(&context).unwrap();
@@ -1142,6 +1146,7 @@ mod tests {
                 option_aliases: HashMap::from([("draft".to_string(), "Rozpracované".to_string())]),
             }],
             links: Vec::new(),
+            excluded_money_columns: vec![],
         };
         let context = SessionContext::new();
         let view = alias_view(&context, provider, &table).unwrap();

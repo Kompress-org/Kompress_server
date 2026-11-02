@@ -32,6 +32,9 @@ pub struct AnalyticsTableMetadata {
     pub(crate) source: Option<crate::catalog::shared::table_source::TableSource>,
     pub columns: Vec<AnalyticsColumnMetadata>,
     pub links: Vec<AnalyticsLinkMetadata>,
+    /// Aliases of money columns whose currency varies by row. They are not in
+    /// `columns`, so queries cannot read them.
+    pub excluded_money_columns: Vec<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -52,6 +55,7 @@ struct ColumnRow {
     #[sqlx(try_from = "String")]
     rounding: MoneyRounding,
     currency: Option<String>,
+    per_row_money: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -107,9 +111,10 @@ pub async fn load_profile_catalog(
     } else {
         sqlx::query_as::<_, ColumnRow>(
             r#"
-            SELECT id, table_definition_id, physical_name, display_name, field_type, rounding, currency
+            SELECT id, table_definition_id, physical_name, display_name, field_type, rounding, currency,
+                   currency_column IS NOT NULL AS per_row_money
             FROM table_definition_columns
-            WHERE table_definition_id = ANY($1) AND currency_column IS NULL
+            WHERE table_definition_id = ANY($1)
             ORDER BY table_definition_id, ordinal
             "#,
         )
@@ -159,6 +164,7 @@ pub async fn load_profile_catalog(
     };
 
     let mut columns_by_table = HashMap::<i64, Vec<AnalyticsColumnMetadata>>::new();
+    let mut excluded_money_by_table = HashMap::<i64, Vec<String>>::new();
     let mut option_aliases_by_column = HashMap::<i64, HashMap<String, String>>::new();
     for (column_id, value, alias) in option_alias_rows {
         option_aliases_by_column
@@ -167,6 +173,13 @@ pub async fn load_profile_catalog(
             .insert(value, alias);
     }
     for row in column_rows {
+        if row.per_row_money {
+            excluded_money_by_table
+                .entry(row.table_definition_id)
+                .or_default()
+                .push(row.display_name);
+            continue;
+        }
         let currency = row
             .currency
             .as_deref()
@@ -212,6 +225,7 @@ pub async fn load_profile_catalog(
             source: Some(source),
             columns: columns_by_table.remove(&row.id).unwrap_or_default(),
             links: links_by_table.remove(&row.id).unwrap_or_default(),
+            excluded_money_columns: excluded_money_by_table.remove(&row.id).unwrap_or_default(),
         });
     }
     Ok(tables)

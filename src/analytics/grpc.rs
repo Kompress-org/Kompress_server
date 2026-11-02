@@ -181,6 +181,7 @@ fn catalog_table(table: &AnalyticsTableMetadata) -> AnalyticsTable {
                 required: false,
             })
             .collect(),
+        excluded_money_columns: table.excluded_money_columns.clone(),
     }
 }
 
@@ -478,6 +479,7 @@ mod tests {
                 physical_name: "1".to_string(),
                 display_name: "customer".to_string(),
             }],
+            excluded_money_columns: vec![],
         });
 
         assert_eq!(
@@ -508,6 +510,7 @@ mod tests {
                 option_aliases: HashMap::new(),
             }],
             links: vec![],
+            excluded_money_columns: vec![],
         });
 
         assert_eq!(
@@ -518,6 +521,22 @@ mod tests {
                 .collect::<Vec<_>>(),
             [None, Some("EUR"), None]
         );
+    }
+
+    #[test]
+    fn catalog_names_money_columns_it_excludes_without_making_them_columns() {
+        let table = catalog_table(&AnalyticsTableMetadata {
+            id: 1,
+            table_name: "invoice".to_string(),
+            physical_schema: "billing".to_string(),
+            source: None,
+            columns: vec![],
+            links: vec![],
+            excluded_money_columns: vec!["price".to_string()],
+        });
+
+        assert_eq!(table.excluded_money_columns, ["price"]);
+        assert!(!table.columns.iter().any(|column| column.name == "price"));
     }
 
     #[test]
