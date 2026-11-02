@@ -41,6 +41,13 @@ impl CurrencyConversion for ExchangeRatesCapability {
             true,
         )
         .await?;
+        self.validate_currency(
+            connection,
+            &request.profile_name,
+            request.target_currency,
+            true,
+        )
+        .await?;
         let selection = super::resolve_exchange_rate_selection(
             super::options::selection_for_request(request)?,
             request.basis_date,
@@ -48,16 +55,17 @@ impl CurrencyConversion for ExchangeRatesCapability {
         .map_err(error)?;
         let date_rule = selection.date_rule();
         let source = selection.source();
-        let conversion = super::convert_to_accounting_with_selection_on_connection(
+        let conversion = super::convert_with_selection_on_connection(
             connection,
             &request.profile_name,
             request.original,
+            super::CurrencyCode::from_iso(request.target_currency),
             selection,
         )
         .await
         .map_err(error)?
         .rounded(request.rounding);
-        let converted = conversion.accounting_money();
+        let converted = conversion.converted_money();
         if converted.currency() != request.target_currency {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
@@ -73,8 +81,21 @@ impl CurrencyConversion for ExchangeRatesCapability {
                 method: conversion.determination_method().to_string(),
                 context: conversion.context().database_name().to_string(),
                 rate_date: conversion.rate_date(),
-                target_units: conversion.quote().map(|quote| quote.accounting_units()),
-                source_units: conversion.quote().map(|quote| quote.foreign_units()),
+                // Converted = original * target_units / source_units, in either direction.
+                target_units: conversion.quote().map(|quote| {
+                    if quote.accounting_currency().as_iso() == request.target_currency {
+                        quote.accounting_units()
+                    } else {
+                        quote.foreign_units()
+                    }
+                }),
+                source_units: conversion.quote().map(|quote| {
+                    if quote.accounting_currency().as_iso() == request.target_currency {
+                        quote.foreign_units()
+                    } else {
+                        quote.accounting_units()
+                    }
+                }),
                 reason: conversion.selection_reason().to_string(),
                 evidence: serde_json::json!({
                     "version": 1,

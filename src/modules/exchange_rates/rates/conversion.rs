@@ -10,14 +10,14 @@ pub(crate) async fn convert_official_on_connection(
     connection: &mut PgConnection,
     source_id: &str,
     accounting_currency: CurrencyCode,
+    foreign_currency: CurrencyCode,
     original_money: IsoMoney,
     context: DirectConversionContext,
 ) -> Result<DirectConversion, ExchangeRateError> {
-    let foreign_currency = CurrencyCode::from_iso(original_money.currency());
     if foreign_currency == accounting_currency {
         return Ok(DirectConversion {
             original_money,
-            accounting_money: original_money,
+            converted_money: original_money,
             rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
             context,
             rate: ConversionRate::SameCurrency,
@@ -48,10 +48,10 @@ pub(crate) async fn convert_official_on_connection(
             crate::i18n::text("server-final-7644f84b0529").into(),
         ));
     }
-    let accounting_money = official.quote.convert(original_money)?;
+    let converted_money = official.quote.convert(original_money)?;
     Ok(DirectConversion {
         original_money,
-        accounting_money,
+        converted_money,
         rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
         context,
         rate: ConversionRate::Official(official),

@@ -21,6 +21,7 @@ pub async fn convert_official(
         &mut connection,
         source_id,
         accounting_currency,
+        CurrencyCode::from_iso(original_money.currency()),
         original_money,
         context,
     )
@@ -52,7 +53,7 @@ pub async fn convert_with_custom_rate(
     if accounting == foreign {
         return Ok(DirectConversion {
             original_money,
-            accounting_money: original_money,
+            converted_money: original_money,
             rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
             context,
             rate: ConversionRate::SameCurrency,
@@ -74,16 +75,20 @@ pub async fn convert_with_custom_rate(
         profile_name,
         &source_id,
         accounting,
+        foreign,
         original_money,
         context,
     )
     .await
 }
 
-pub(crate) async fn convert_to_accounting_with_selection_on_connection(
+/// Rates are quoted against the accounting currency, so one side must be it.
+/// There are no chained rates.
+pub(crate) async fn convert_with_selection_on_connection(
     connection: &mut PgConnection,
     profile_name: &str,
     original_money: IsoMoney,
+    target_currency: CurrencyCode,
     selection: ResolvedExchangeRateSelection,
 ) -> Result<DirectConversion, ExchangeRateError> {
     let profile = sqlx::query("SELECT accounting_currency FROM schemas WHERE name = $1")
@@ -99,7 +104,7 @@ pub(crate) async fn convert_to_accounting_with_selection_on_connection(
             .as_str(),
     )?;
     let original_currency = CurrencyCode::from_iso(original_money.currency());
-    if original_currency == accounting_currency {
+    if original_currency == target_currency {
         if selection.source == ExchangeRateSource::Manual {
             return Err(invalid(
                 crate::i18n::text("server-extra-37e1299bbf26").as_str(),
@@ -107,7 +112,7 @@ pub(crate) async fn convert_to_accounting_with_selection_on_connection(
         }
         return Ok(DirectConversion {
             original_money,
-            accounting_money: original_money,
+            converted_money: original_money,
             rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
             context: selection.context,
             rate: ConversionRate::SameCurrency,
@@ -115,11 +120,25 @@ pub(crate) async fn convert_to_accounting_with_selection_on_connection(
             source_id: String::new(),
         });
     }
+    let foreign_currency = if target_currency == accounting_currency {
+        original_currency
+    } else if original_currency == accounting_currency {
+        target_currency
+    } else {
+        return Err(invalid(&crate::i18n::text_args(
+            "server-conversion-no-rate-pair",
+            &[
+                ("v0", original_currency.to_string()),
+                ("v1", target_currency.to_string()),
+                ("v2", accounting_currency.to_string()),
+            ],
+        )));
+    };
     let (source_id, source_override) = super::settings_read::resolve_profile_source(
         &mut *connection,
         profile_name,
         accounting_currency,
-        original_currency,
+        foreign_currency,
         selection.requested_source_id.as_deref(),
     )
     .await?;
@@ -134,6 +153,7 @@ pub(crate) async fn convert_to_accounting_with_selection_on_connection(
                 connection,
                 &source_id,
                 accounting_currency,
+                foreign_currency,
                 original_money,
                 selection.context,
             )
@@ -145,6 +165,7 @@ pub(crate) async fn convert_to_accounting_with_selection_on_connection(
                 profile_name,
                 &source_id,
                 accounting_currency,
+                foreign_currency,
                 original_money,
                 selection.context,
             )
@@ -157,14 +178,14 @@ pub(crate) async fn convert_to_accounting_with_selection_on_connection(
             let quote = DirectQuote::new(
                 accounting_currency,
                 Decimal::ONE,
-                original_currency,
+                foreign_currency,
                 selection.manual_foreign_units.ok_or_else(|| {
                     invalid(crate::i18n::text("server-extra-0c4f4754b597").as_str())
                 })?,
             )?;
             DirectConversion {
                 original_money,
-                accounting_money: quote.convert(original_money)?,
+                converted_money: quote.convert(original_money)?,
                 rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
                 context: selection.context,
                 rate: ConversionRate::Manual(ManualRateObservation { rate_date, quote }),

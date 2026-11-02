@@ -595,7 +595,7 @@ async fn eur_amounts_pass_through_untouched_without_coverage() {
     .await
     .unwrap();
     assert_eq!(
-        *conversion.accounting_money().amount(),
+        *conversion.converted_money().amount(),
         dec!(123.456)
     );
     assert_eq!(conversion.original_currency().code(), "EUR");

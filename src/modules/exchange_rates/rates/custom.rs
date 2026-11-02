@@ -26,10 +26,10 @@ pub(crate) async fn convert_with_custom_rate_on_connection(
     profile_name: &str,
     source_id: &str,
     accounting_currency: CurrencyCode,
+    foreign_currency: CurrencyCode,
     original_money: IsoMoney,
     context: DirectConversionContext,
 ) -> Result<DirectConversion, ExchangeRateError> {
-    let foreign_currency = CurrencyCode::from_iso(original_money.currency());
     let provider = source(source_id).ok_or_else(|| {
         ExchangeRateError::InvalidRateSelection(crate::i18n::text_args(
             "server-final-e5c35f56fff1",
@@ -49,10 +49,10 @@ pub(crate) async fn convert_with_custom_rate_on_connection(
         currency: foreign_currency.code().to_string(),
         date: rate_date,
     })?;
-    let accounting_money = custom.quote.convert(original_money)?;
+    let converted_money = custom.quote.convert(original_money)?;
     Ok(DirectConversion {
         original_money,
-        accounting_money,
+        converted_money,
         rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
         context,
         rate: ConversionRate::SavedCustom(custom),

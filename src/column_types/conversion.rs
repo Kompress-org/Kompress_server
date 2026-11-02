@@ -142,13 +142,27 @@ pub(crate) fn validate_declared(
             [declared.amount_column.clone(), declared.date_column.clone()],
         ));
     }
-    if accounting_currency != Some(declared.target_currency.iso_alpha_code) {
+    // Rates are quoted against the accounting currency, so one side must be it.
+    // A per-row amount has no fixed currency here; its save checks the row's.
+    let target = declared.target_currency.iso_alpha_code;
+    let fixed_amount_currency = columns
+        .iter()
+        .find(|column| canonical_alias(&column.name) == canonical_alias(&declared.amount_column))
+        .filter(|column| !column.has_row_currency())
+        .map(|column| column.currency.as_str())
+        .filter(|currency| !currency.is_empty());
+    let has_rate = accounting_currency.is_some_and(|accounting| {
+        target == accounting
+            || fixed_amount_currency
+                .is_none_or(|currency| currency == accounting || currency == target)
+    });
+    if !has_rate {
         return Err(status(
             "server-conversion-target",
             [
                 declared.amount_column.clone(),
                 accounting_currency.unwrap_or_default().to_string(),
-                declared.target_currency.iso_alpha_code.to_string(),
+                target.to_string(),
             ],
         ));
     }
@@ -372,10 +386,8 @@ impl SavedConversion {
 /// What a row's stored values make of a conversion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Outcome {
-    /// No amount, so nothing to convert.
+    /// No amount, or already in the target currency: nothing to convert.
     Empty,
-    /// Already in the target currency: no rate is involved.
-    Copied(Decimal),
     Convert {
         amount: Decimal,
         date: Date,
@@ -395,7 +407,7 @@ fn outcome(
         .as_deref()
         .ok_or_else(|| crate::error::internal("A stored amount has no currency"))?;
     if currency == conversion.target.iso_alpha_code {
-        return Ok(Outcome::Copied(amount));
+        return Ok(Outcome::Empty);
     }
     let date = saved.date.ok_or_else(|| {
         names(&conversion.amount)
@@ -515,7 +527,6 @@ pub(crate) async fn settle(
         let names = |name: &str| Ok(context.names.alias(name)?.to_string());
         let write = match outcome(conversion, saved, names)? {
             Outcome::Empty => (None, None),
-            Outcome::Copied(amount) => (Some(amount), None),
             Outcome::Convert { amount, date } => {
                 let currency = saved
                     .currency
@@ -675,10 +686,17 @@ mod tests {
     }
 
     #[test]
-    fn the_target_must_be_the_accounting_currency() {
-        let columns = [date_column(true)];
-        assert!(validate_declared(&quote("Quote date"), &columns, Some("CZK")).is_err());
-        assert!(validate_declared(&quote("Quote date"), &columns, None).is_err());
+    fn one_side_of_a_conversion_must_be_the_accounting_currency() {
+        let priced_in = |currency: &str| {
+            let mut price = ColumnDeclaration::new("Price", FieldType::Money);
+            price.currency = currency.into();
+            [date_column(true), price]
+        };
+        let target_eur = quote("Quote date");
+        assert!(validate_declared(&target_eur, &priced_in("CZK"), Some("CZK")).is_ok());
+        assert!(validate_declared(&target_eur, &priced_in("USD"), Some("EUR")).is_ok());
+        assert!(validate_declared(&target_eur, &priced_in("USD"), Some("CZK")).is_err());
+        assert!(validate_declared(&target_eur, &priced_in("USD"), None).is_err());
     }
 
     #[test]
@@ -688,12 +706,9 @@ mod tests {
     }
 
     #[test]
-    fn an_amount_already_in_the_target_is_copied_without_a_rate() {
+    fn an_amount_already_in_the_target_has_nothing_to_convert() {
         let saved = saved(Some("950"), "EUR", None);
-        assert_eq!(
-            outcome(&fixed_usd(), &saved, names).unwrap(),
-            Outcome::Copied(Decimal::from(950))
-        );
+        assert_eq!(outcome(&fixed_usd(), &saved, names).unwrap(), Outcome::Empty);
     }
 
     #[test]

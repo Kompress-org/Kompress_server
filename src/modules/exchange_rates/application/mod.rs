@@ -18,7 +18,7 @@ mod tables;
 
 use super::rates::*;
 use availability::{require_enabled_anywhere, require_operation_enabled};
-use conversion::convert_to_accounting_with_selection_on_connection;
+use conversion::convert_with_selection_on_connection;
 pub use conversion::{convert_official, convert_with_custom_rate};
 pub use custom_table::ACTIVE_RATE_INDEX;
 use custom_table::{

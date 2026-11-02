@@ -73,7 +73,7 @@ pub enum ConversionRate {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirectConversion {
     pub(in crate::modules::exchange_rates) original_money: IsoMoney,
-    pub(in crate::modules::exchange_rates) accounting_money: IsoMoney,
+    pub(in crate::modules::exchange_rates) converted_money: IsoMoney,
     pub(in crate::modules::exchange_rates) rounding:
         common::proto::komp_ac::table_definition::MoneyRounding,
     pub(in crate::modules::exchange_rates) context: DirectConversionContext,
@@ -89,8 +89,8 @@ impl DirectConversion {
     pub fn original_currency(&self) -> CurrencyCode {
         CurrencyCode::from_iso(self.original_money.currency())
     }
-    pub fn accounting_money(&self) -> IsoMoney {
-        crate::column_types::money::round_money(self.accounting_money, self.rounding)
+    pub fn converted_money(&self) -> IsoMoney {
+        crate::column_types::money::round_money(self.converted_money, self.rounding)
     }
     pub fn rounded(
         mut self,
@@ -102,8 +102,8 @@ impl DirectConversion {
     pub(crate) fn rounding(&self) -> common::proto::komp_ac::table_definition::MoneyRounding {
         self.rounding
     }
-    pub fn accounting_currency(&self) -> CurrencyCode {
-        CurrencyCode::from_iso(self.accounting_money.currency())
+    pub fn converted_currency(&self) -> CurrencyCode {
+        CurrencyCode::from_iso(self.converted_money.currency())
     }
     pub fn context(&self) -> DirectConversionContext {
         self.context

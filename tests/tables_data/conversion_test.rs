@@ -232,10 +232,14 @@ impl Fixture {
 
     /// The converted amount and the proof link stored on a row.
     async fn stored(&self, table: &str, id: i64) -> (Option<String>, Option<i64>) {
+        self.stored_as(table, id, "Price in EUR").await
+    }
+
+    async fn stored_as(&self, table: &str, id: i64, converted: &str) -> (Option<String>, Option<i64>) {
         let names = load_display_to_physical_map(&self.pool, &self.profile, table).await;
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT trim_scale("{}")::TEXT AS converted, "{}" AS link FROM "{}"."{}" WHERE id = $1"#,
-            names["Price in EUR"], names["Price in EUR conversion"], self.profile, table,
+            names[converted], names[&format!("{converted} conversion")], self.profile, table,
         )))
         .bind(id)
         .fetch_one(&self.pool)
@@ -382,7 +386,88 @@ async fn a_saved_row_carries_its_converted_amount_and_the_proof_of_it() {
 
 #[tokio::test]
 #[serial]
-async fn an_amount_already_in_the_target_is_copied_with_no_proof() {
+async fn accounting_currency_converts_to_a_foreign_target_with_proof() {
+    let fixture = Fixture::new().await;
+    fixture
+        .create("offers", vec![quote_date(), converted_price("EUR", "CZK")])
+        .await
+        .unwrap();
+    publish_ecb_rate(&fixture.pool, "2026-10-30", "CZK", "25").await;
+    let row = || {
+        vec![
+            ("Quote date", temporal_cell("2026-11-02")),
+            ("Price", money_cell("100.00", "EUR")),
+        ]
+    };
+
+    let (official, _) = fixture.post("offers", row(), None).await.unwrap();
+    let (converted, link) = fixture.stored_as("offers", official, "Price in CZK").await;
+    assert_eq!(converted.as_deref(), Some("2500"));
+    let proof = sqlx::query(
+        "SELECT conversion.original_currency, conversion.converted_currency,
+                trim_scale(evidence.target_units)::TEXT AS target_units,
+                trim_scale(evidence.source_units)::TEXT AS source_units
+         FROM conversions conversion
+         JOIN rate_evidence evidence ON evidence.id = conversion.metadata_id
+         WHERE conversion.id = $1",
+    )
+    .bind(link.expect("the row links to its proof"))
+    .fetch_one(&fixture.pool)
+    .await
+    .unwrap();
+    assert_eq!(proof.get::<String, _>("original_currency"), "EUR");
+    assert_eq!(proof.get::<String, _>("converted_currency"), "CZK");
+    assert_eq!(proof.get::<String, _>("target_units"), "25");
+    assert_eq!(proof.get::<String, _>("source_units"), "1");
+
+    // A manual rate is still foreign units per one accounting unit.
+    let (manual, _) = fixture
+        .post("offers", row(), Some(manual_rate("24")))
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.stored_as("offers", manual, "Price in CZK").await.0.as_deref(),
+        Some("2400")
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn a_per_row_amount_needs_the_accounting_currency_on_one_side() {
+    let fixture = Fixture::new().await;
+    let mut price = converted_price("", "CZK");
+    price.row_currency = Some(RowCurrencyDefinition {
+        fill: CurrencyFill::Manual as i32,
+        ..Default::default()
+    });
+    fixture.create("offers", vec![quote_date(), price]).await.unwrap();
+    let row = |currency: &str| {
+        vec![
+            ("Quote date", temporal_cell("2026-11-02")),
+            ("currency", text(currency)),
+            ("Price", money_cell("100.00", currency)),
+        ]
+    };
+
+    let refused = fixture
+        .post("offers", row("USD"), Some(manual_rate("24")))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Code::InvalidArgument);
+
+    let (id, _) = fixture
+        .post("offers", row("EUR"), Some(manual_rate("24")))
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.stored_as("offers", id, "Price in CZK").await.0.as_deref(),
+        Some("2400")
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn an_amount_already_in_the_target_stays_empty_with_no_proof() {
     let fixture = Fixture::new().await;
     let mut price = converted_price("", "EUR");
     price.row_currency = Some(RowCurrencyDefinition {
@@ -403,7 +488,7 @@ async fn an_amount_already_in_the_target_is_copied_with_no_proof() {
         )
         .await
         .unwrap();
-    assert_eq!(fixture.stored("quotes", id).await, (Some("950".into()), None));
+    assert_eq!(fixture.stored("quotes", id).await, (None, None));
     assert_eq!(fixture.conversion_count().await, 0);
 }
 
@@ -476,7 +561,7 @@ async fn a_table_can_only_declare_a_conversion_it_can_carry() {
             .await,
         "server-conversion-date",
     );
-    // Only the accounting currency, for now.
+    // One side must be the accounting currency.
     refused(
         fixture
             .create("d", vec![quote_date(), converted_price("USD", "CZK")])
