@@ -2620,7 +2620,5 @@ server-row-currency-source = Zdroj měny „{ $v0 }“ nelze použít: musí to 
 server-row-currency-or-fixed = Sloupec „{ $v0 }“ nemůže mít pevnou měnu i měnu na řádek.
 server-row-currency-shared = Peněžní sloupce se společným sloupcem měny „{ $v0 }“ musí mít stejný způsob vyplňování.
 server-row-currency-projection = Sloupec „{ $v0 }“ má měnu na řádek, nelze jej kopírovat přes odkaz.
-server-row-currency-switch-mixed = Sloupec „{ $v0 }“ obsahuje více měn nebo jinou měnu než { $v1 }.
-server-row-currency-switch-accounting = Měna účetních částek vždy pochází z účtu.
 
 server-script-row-money = Sloupec '{ $v0 }' používá měnu řádku a skripty jej nemohou číst.

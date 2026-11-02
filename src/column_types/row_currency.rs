@@ -343,13 +343,13 @@ pub(crate) async fn linked_table_of(
 
 /// The currency `source` gives a row linking to `link_id`.
 pub(crate) async fn source_currency(
-    executor: impl sqlx::PgExecutor<'_> + Copy,
+    connection: &mut sqlx::PgConnection,
     table_definition_id: i64,
     source: &CurrencySource,
     link_id: i64,
 ) -> Result<Option<String>, Status> {
-    let linked_table = linked_table_of(executor, table_definition_id, &source.link_column).await?;
-    let relation = crate::catalog::shared::table_source::load(executor, linked_table)
+    let linked_table = linked_table_of(&mut *connection, table_definition_id, &source.link_column).await?;
+    let relation = crate::catalog::shared::table_source::load(&mut *connection, linked_table)
         .await?
         .read_sql();
     let sql = format!(
@@ -358,7 +358,7 @@ pub(crate) async fn source_currency(
     );
     sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(sql))
         .bind(link_id)
-        .fetch_optional(executor)
+        .fetch_optional(&mut *connection)
         .await
         .map(Option::flatten)
         .map_err(|error| {
@@ -375,7 +375,10 @@ pub(crate) async fn resolve_for_link(
     link_id: i64,
 ) -> Result<Option<String>, Status> {
     match source_for_column(pool, table_definition_id, currency_column).await? {
-        Some(source) => source_currency(pool, table_definition_id, &source, link_id).await,
+        Some(source) => {
+            let mut connection = pool.acquire().await.map_err(crate::error::internal)?;
+            source_currency(&mut connection, table_definition_id, &source, link_id).await
+        }
         None => Ok(None),
     }
 }
@@ -467,7 +470,7 @@ fn settle(decision: Decision<'_>, label: &str) -> Result<Settled, Status> {
 /// Decides each currency column of a row being written and checks the row's
 /// amounts against it. `current_row` is the row's id when updating.
 pub(crate) async fn settle_row_currencies(
-    pool: &sqlx::PgPool,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     table_definition_id: i64,
     qualified_table: &str,
     columns: &[TableColumnMapping],
@@ -487,7 +490,7 @@ pub(crate) async fn settle_row_currencies(
         let current = match current_row {
             Some(id) => Some(
                 current_values(
-                    pool,
+                    tx,
                     qualified_table,
                     &currency_mapping.physical_name,
                     fill.source(),
@@ -526,7 +529,7 @@ pub(crate) async fn settle_row_currencies(
         };
         let from_source = match (fill.source(), link_id) {
             (Some(source), Some(link_id)) => {
-                source_currency(pool, table_definition_id, source, link_id).await?
+                source_currency(&mut **tx, table_definition_id, source, link_id).await?
             }
             _ => None,
         };
@@ -613,7 +616,7 @@ pub(crate) async fn settle_row_currencies(
 }
 
 /// Holds the source row of each locked currency this write takes, and checks
-/// it still gives that currency: it was read before the transaction began. The
+/// it still gives the currency read earlier in the transaction. The
 /// key-share lock waits for a source row being edited, yet lets a posting update
 /// the balances of the same account.
 pub(crate) async fn hold_locked_sources(
@@ -837,7 +840,7 @@ struct CurrentValues {
 }
 
 async fn current_values(
-    pool: &sqlx::PgPool,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     qualified_table: &str,
     currency_column: &str,
     source: Option<&CurrencySource>,
@@ -863,7 +866,7 @@ async fn current_values(
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
     let Some(row) = row else {

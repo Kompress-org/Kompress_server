@@ -683,7 +683,7 @@ async fn put_table_data_attempt_with_transaction(
         )
         .await?;
     crate::column_types::row_currency::settle_row_currencies(
-        db_pool,
+        &mut *tx,
         table_def.id,
         &qualified_table,
         &column_mappings,

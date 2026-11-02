@@ -616,33 +616,7 @@ async fn post_table_data_attempt(
         link_display_cache,
     )
     .await?;
-    crate::column_types::row_currency::settle_row_currencies(
-        db_pool,
-        table_def.id,
-        &qualified_table,
-        &column_mappings,
-        &mut data,
-        None,
-    )
-    .await?;
-
-    let system_columns_set: std::collections::HashSet<_> =
-        system_columns.iter().map(|s| s.as_str()).collect();
-
-    let user_columns: Vec<&String> = columns.iter().map(|(name, _)| name).collect();
-    for key in data.keys() {
-        if !system_columns_set.contains(key.as_str()) && !user_columns.contains(&&key.to_string()) {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-9d4241e07afd",
-                &[("v0", format!("{}", key))],
-            ));
-        }
-    }
-
     let validations = load_runtime_validations(db_pool, table_def.id).await?;
-
-    let mut script_data = data.clone();
 
     // Execute validation scripts and every resulting write in one transaction. Bulk/import
     // callers lend us their transaction; ordinary single-row posts own and commit one here.
@@ -666,6 +640,32 @@ async fn post_table_data_attempt(
             })?;
     }
     let tx = transaction.as_mut();
+
+    crate::column_types::row_currency::settle_row_currencies(
+        &mut *tx,
+        table_def.id,
+        &qualified_table,
+        &column_mappings,
+        &mut data,
+        None,
+    )
+    .await?;
+
+    let system_columns_set: std::collections::HashSet<_> =
+        system_columns.iter().map(|s| s.as_str()).collect();
+
+    let user_columns: Vec<&String> = columns.iter().map(|(name, _)| name).collect();
+    for key in data.keys() {
+        if !system_columns_set.contains(key.as_str()) && !user_columns.contains(&&key.to_string()) {
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-9d4241e07afd",
+                &[("v0", format!("{}", key))],
+            ));
+        }
+    }
+
+    let mut script_data = data.clone();
 
     crate::modules::company_directory::enrich_company_sources(
         &mut *tx, table_def.id, schema_id, &logical_types, &companions, &mut data, None,

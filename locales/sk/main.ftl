@@ -2620,7 +2620,5 @@ server-row-currency-source = Zdroj meny „{ $v0 }“ sa nedá použiť: musí t
 server-row-currency-or-fixed = Stĺpec „{ $v0 }“ nemôže mať pevnú menu aj menu na riadok.
 server-row-currency-shared = Peňažné stĺpce so spoločným stĺpcom meny „{ $v0 }“ musia mať rovnaký spôsob vypĺňania.
 server-row-currency-projection = Stĺpec „{ $v0 }“ má menu na riadok, nedá sa kopírovať cez odkaz.
-server-row-currency-switch-mixed = Stĺpec „{ $v0 }“ obsahuje viac mien alebo inú menu než { $v1 }.
-server-row-currency-switch-accounting = Mena účtovných súm vždy pochádza z účtu.
 
 server-script-row-money = Stĺpec '{ $v0 }' používa menu riadka a skripty ho nemôžu čítať.

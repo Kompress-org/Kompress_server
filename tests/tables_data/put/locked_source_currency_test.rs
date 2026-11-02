@@ -394,3 +394,90 @@ async fn resolving_currency_requires_source_table_read_permission() {
         }
     }
 }
+
+#[tokio::test]
+async fn an_atomic_import_reads_currency_from_its_earlier_source_insert() {
+    use common::proto::komp_ac::tables_data::{
+        BeginTableDataImportRequest, CommitTableDataImportRequest, ImportReferenceMatch,
+        StageTableDataImportRequest, TableDataImportRow,
+        tables_data_server::TablesData,
+    };
+    use server::tables_data::grpc::TablesDataService;
+    use uuid::Uuid;
+
+    fn request<T>(actor: Uuid, value: T) -> tonic::Request<T> {
+        let mut request = tonic::Request::new(value);
+        request.extensions_mut().insert(server::auth::jwt::Claims {
+            sub: actor,
+            exp: i64::MAX,
+            iat: 0,
+            epoch: 0,
+        });
+        request.extensions_mut().insert(server::auth::middleware::AuthenticatedUser {
+            id: actor,
+            role: server::auth::rbac::SUPERADMIN.to_string(),
+        });
+        request
+    }
+
+    let pool = setup_isolated_db().await;
+    let profile = customers_and_invoices(&pool).await;
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
+        .fetch_one(&pool).await.unwrap();
+    let (indexer_tx, _indexer_rx) = mpsc::channel(16);
+    let service = TablesDataService { db_pool: pool.clone(), indexer_tx };
+    let definitions: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT definition.table_name, definition.id, definition.import_revision
+         FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE profile.name = $1 AND definition.table_name IN ('customers', 'invoices')",
+    )
+    .bind(&profile).fetch_all(&pool).await.unwrap();
+    let customer_table = definitions.iter().find(|entry| entry.0 == "customers").unwrap();
+    let source = server::catalog::shared::table_source::load(&*pool, customer_table.1)
+        .await.unwrap();
+    // Reserve a known next id so the staged link uses an id, without needing
+    // a display-name lookup outside the import transaction.
+    let sequence: String = sqlx::query_scalar("SELECT pg_get_serial_sequence($1, 'id')")
+        .bind(source.physical_relation()).fetch_one(&pool).await.unwrap();
+    let customer_id: i64 = sqlx::query_scalar("SELECT nextval($1::regclass)")
+        .bind(&sequence).fetch_one(&pool).await.unwrap();
+    sqlx::query("SELECT setval($1::regclass, $2, FALSE)")
+        .bind(&sequence).bind(customer_id).execute(&pool).await.unwrap();
+    let import_id = service.begin_table_data_import(request(actor, BeginTableDataImportRequest {
+        profile_name: profile.clone(),
+    })).await.unwrap().into_inner().import_id;
+    for (table, data) in [
+        ("customers", row(&[("name", text("Acme")), ("currency", text("CZK"))])),
+        ("invoices", row(&[("customer", Kind::Link(LinkValue { id: customer_id, ..Default::default() }))])),
+    ] {
+        let revision = definitions.iter().find(|entry| entry.0 == table).unwrap().2;
+        service.stage_table_data_import(request(actor, StageTableDataImportRequest {
+            import_id: import_id.clone(),
+            table_name: table.to_string(),
+            expected_table_revision: revision,
+            rows: vec![TableDataImportRow {
+                data,
+                reference_match: ImportReferenceMatch::Key as i32,
+                link_display_columns: Vec::new(),
+            }],
+        })).await.unwrap();
+    }
+    let committed = service.commit_table_data_import(request(actor, CommitTableDataImportRequest {
+        import_id,
+    })).await.expect("the linking insert must see the uncommitted source currency").into_inner();
+    assert_eq!(committed.inserted_rows, 2);
+    let invoice_table = definitions.iter().find(|entry| entry.0 == "invoices").unwrap();
+    let mappings = server::catalog::shared::column_mapping::load_table_column_mappings(
+        &*pool, invoice_table.1, &[],
+    ).await.unwrap();
+    let currency = mappings.iter().find(|column| column.display_name == "mena").unwrap();
+    let source = server::catalog::shared::table_source::load(&*pool, invoice_table.1)
+        .await.unwrap();
+    let saved: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT \"{}\"::TEXT FROM {} WHERE deleted = FALSE",
+        currency.physical_name,
+        source.physical_relation(),
+    ))).fetch_one(&pool).await.unwrap();
+    assert_eq!(saved.as_deref(), Some("CZK"));
+}
