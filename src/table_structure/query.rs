@@ -348,6 +348,7 @@ pub async fn get_table_structure(
             if generated_by_conversion
                 && let Some(behavior) = behaviors.get_mut(&mapping.display_name)
             {
+                behavior.generated = true;
                 behavior.read_only = true;
             }
         }

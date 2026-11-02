@@ -1,8 +1,11 @@
+use common::field_type::FieldType;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 use crate::catalog::shared::cell::Cell;
+use crate::db::DatabaseContext;
+use crate::table_definition::models::{ColumnDeclaration, ExpandedColumn, companion_role};
 
 use super::assignments::AssignmentSource;
 use super::binding::Binding;
@@ -182,6 +185,7 @@ pub(super) async fn row<O>(
             .fetch_one(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
+            check_conversion_link(&mut **tx, context.table.profile_name, binding.price.id).await?;
             if enabled && duplicate {
                 return Err(crate::i18n::status(
                     tonic::Code::AlreadyExists,
@@ -394,4 +398,88 @@ pub(super) fn should_publish(
             }
             RowMutation::Delete => false,
         }
+}
+
+async fn check_conversion_link(
+    connection: &mut sqlx::PgConnection,
+    profile_name: &str,
+    price_column_id: i64,
+) -> Result<Option<(String, String, String)>, Status> {
+    if !crate::capabilities::for_profile_on(&mut *connection, profile_name)
+        .await?
+        .contains("exchange_rates")
+    {
+        return Ok(None);
+    }
+    let (table_id, table_name, physical, display): (i64, String, String, String) = sqlx::query_as(
+        "SELECT price.table_definition_id, definition.table_name, price.physical_name, price.display_name
+         FROM table_definition_columns price
+         JOIN table_definitions definition ON definition.id = price.table_definition_id
+         WHERE price.id = $1",
+    ).bind(price_column_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
+        &mut *connection,
+        table_id,
+        &[],
+    )
+    .await
+    .map_err(crate::error::internal)?;
+    if columns.iter().any(|column| {
+        column.generated_from_physical_column.as_deref() == Some(physical.as_str())
+            && column.generated_role.as_deref() == Some(companion_role::CONVERSION)
+    }) {
+        return Ok(None);
+    }
+    let name = format!("{display} conversion");
+    if columns.iter().any(|column| {
+        common::alias::canonical_alias(&column.display_name) == common::alias::canonical_alias(&name)
+    }) {
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-34c320955266",
+            &[("v0", name)],
+        ));
+    }
+    Ok(Some((table_name, display, name)))
+}
+
+pub(crate) async fn ensure_conversion_links(
+    db: &DatabaseContext,
+    profile_name: &str,
+) -> Result<(), Status> {
+    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db).await;
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    let modules = crate::capabilities::for_profile_on(&mut *tx, profile_name).await?;
+    if !modules.contains("pricing") || !modules.contains("exchange_rates") {
+        return Ok(());
+    }
+    let prices: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT binding.price_column_id FROM price_links binding
+         JOIN schemas profile ON profile.id = binding.schema_id
+         WHERE profile.name = $1 AND binding.deleted = FALSE ORDER BY binding.price_column_id",
+    ).bind(profile_name).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
+    for price in prices {
+        if let Some((table, display, name)) =
+            check_conversion_link(&mut tx, profile_name, price).await?
+        {
+            crate::table_definition::operations::add_table_columns::add_generated_column(
+                &mut tx,
+                profile_name,
+                &table,
+                ExpandedColumn {
+                    definition: ColumnDeclaration::new(
+                        name,
+                        FieldType::Link(
+                            crate::column_types::conversion::CONVERSIONS_TABLE.to_owned(),
+                        ),
+                    ),
+                    generated_from: Some(display),
+                    generated_role: Some(companion_role::CONVERSION),
+                },
+            )
+            .await?;
+        }
+    }
+    schema_change.commit(tx).await.map_err(crate::error::internal)?;
+    Ok(())
 }

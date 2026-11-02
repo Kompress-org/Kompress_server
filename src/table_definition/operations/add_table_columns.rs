@@ -322,6 +322,25 @@ pub(crate) fn prepare_typed_add_columns(
     })
 }
 
+pub(crate) async fn add_generated_column(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    table_name: &str,
+    column: crate::table_definition::models::ExpandedColumn,
+) -> Result<TableDefinitionResponse, Status> {
+    let generated_from = column.generated_from;
+    let generated_role = column.generated_role;
+    let mut prepared = prepare_typed_add_columns(TableDefinitionRequest {
+        profile_name: profile_name.to_owned(),
+        table_name: table_name.to_owned(),
+        columns: vec![column.definition],
+        ..Default::default()
+    })?;
+    prepared.columns[0].generated_from = generated_from;
+    prepared.columns[0].generated_role = generated_role;
+    execute_add_columns(tx, prepared).await
+}
+
 pub(crate) async fn execute_add_columns(
     tx: &mut Transaction<'_, Postgres>,
     mut prepared: PreparedAddColumns,
@@ -586,15 +605,17 @@ pub(crate) async fn execute_add_columns(
     let indexes_json = serde_json::to_value(&stored_indexes)
         .map_err(|e| crate::error::internal(format!("Failed to serialize table indexes: {}", e)))?;
 
-    let link_schemas = resolved_links
-        .iter()
-        .map(|(column, _, schema)| (column.clone(), schema.clone()))
-        .collect::<std::collections::HashMap<_, _>>();
+    // A module's shared table is not stored in the schema that owns its definition.
+    let mut link_relations = std::collections::HashMap::new();
+    for (column, linked_id, _) in &resolved_links {
+        let target = crate::catalog::shared::table_source::load(&mut **tx, *linked_id).await?;
+        link_relations.insert(column.clone(), target.physical_relation());
+    }
     let alter_sql = generate_alter_table_sql(
         &physical_schema,
         &stored_table_name,
         &additions,
-        &link_schemas,
+        &link_relations,
     );
     sqlx::query(sqlx::AssertSqlSafe(alter_sql.as_str()))
         .execute(&mut **tx)
@@ -615,8 +636,8 @@ pub(crate) async fn execute_add_columns(
     .await
     .map_err(|e| crate::error::internal(format!("Failed to update table definition: {}", e)))?;
 
-    // A companion is only ever generated from a column in the same request, so
-    // its parent's physical name is among the ones just assigned.
+    // A companion's parent is usually in the same request, so its physical name
+    // is among the ones just assigned. Otherwise it is already on the table.
     let physical_by_display = additions
         .iter()
         .map(|column| (column.display_name.as_str(), column.physical_name.as_str()))
@@ -624,14 +645,20 @@ pub(crate) async fn execute_add_columns(
 
     for column in &additions {
         let generated_from_physical_column = match &column.generated_from {
-            Some(parent) => Some(physical_by_display.get(parent.as_str()).copied().ok_or_else(
-                || {
-                    crate::error::internal(format!(
-                        "Column '{}' is generated from '{parent}', which this request does not add",
-                        column.display_name
-                    ))
-                },
-            )?),
+            Some(parent) => match physical_by_display.get(parent.as_str()) {
+                Some(physical) => Some((*physical).to_string()),
+                None => Some(
+                    sqlx::query_scalar::<_, String>(
+                        "SELECT physical_name FROM table_definition_columns
+                         WHERE table_definition_id = $1 AND display_name = $2",
+                    )
+                    .bind(table_def.id)
+                    .bind(parent)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(crate::error::internal)?,
+                ),
+            },
             None => None,
         };
         let row_currency = column.row_currency.stored();
@@ -792,24 +819,23 @@ fn generate_alter_table_sql(
     profile_name: &str,
     table_name: &str,
     additions: &[SqlColumnAddition],
-    link_schemas: &std::collections::HashMap<String, String>,
+    link_relations: &std::collections::HashMap<String, String>,
 ) -> String {
     let clauses = additions
         .iter()
         .map(|column| {
             // A link brings its foreign key with it, exactly as it would had
             // the column been declared when the table was created.
-            if let Some(linked_table) = column.field_type.link_target().map(str::to_owned) {
-                let linked_schema = link_schemas
+            if column.field_type.link_target().is_some() {
+                let linked_relation = link_relations
                     .get(&column.physical_name)
-                    .expect("every prepared link has a resolved schema");
+                    .expect("every prepared link has a resolved relation");
                 return format!(
-                    r#"ADD COLUMN "{}" {} CONSTRAINT "{}" REFERENCES "{}"."{}"(id), ADD COLUMN "{}" BIGINT"#,
+                    r#"ADD COLUMN "{}" {} CONSTRAINT "{}" REFERENCES {}(id), ADD COLUMN "{}" BIGINT"#,
                     column.physical_name,
                     column.sql_type,
                     foreign_key_name(&column.physical_name),
-                    linked_schema,
-                    linked_table,
+                    linked_relation,
                     link_version_column_name(&column.physical_name),
                 );
             }

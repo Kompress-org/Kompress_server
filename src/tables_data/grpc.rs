@@ -231,6 +231,17 @@ pub(crate) async fn load_user_table_preferences(
     })
 }
 
+async fn ensure_pricing_conversion_links(
+    db: &DatabaseContext,
+    profile_name: &str,
+    table_name: &str,
+) -> Result<(), Status> {
+    if common::alias::canonical_table_name(table_name) == "price_links" {
+        crate::modules::pricing::ensure_conversion_links(db, profile_name).await?;
+    }
+    Ok(())
+}
+
 #[tonic::async_trait]
 impl TablesData for TablesDataService {
     async fn post_table_data(
@@ -248,6 +259,7 @@ impl TablesData for TablesDataService {
         let idempotency_key = require_post_operation(&request, Timestamp::now())?;
         let preferences = load_user_table_preferences(&self.db_pool, actor_id).await?;
         let request = request.into_inner();
+        let written_table = (request.profile_name.clone(), request.table_name.clone());
         let response = post_table_data_idempotent_for_timezone(
             &self.db_pool,
             request,
@@ -258,6 +270,7 @@ impl TablesData for TablesDataService {
             Some(&preferences.phone_country),
         )
         .await?;
+        ensure_pricing_conversion_links(&self.db_pool, &written_table.0, &written_table.1).await?;
         Ok(Response::new(response))
     }
 
@@ -290,6 +303,7 @@ impl TablesData for TablesDataService {
             .row_options(&crate::capabilities::RowOptionsRequest::Conversion(
                 selection,
             ))?;
+        let written_table = (row.profile_name.clone(), row.table_name.clone());
         let response = crate::tables_data::operations::post_table_data::post_table_data_idempotent_with_options_for_timezone(
             &self.db_pool,
             row,
@@ -301,6 +315,7 @@ impl TablesData for TablesDataService {
             Some(&preferences.phone_country),
         )
         .await?;
+        ensure_pricing_conversion_links(&self.db_pool, &written_table.0, &written_table.1).await?;
         Ok(Response::new(response))
     }
 
@@ -333,6 +348,7 @@ impl TablesData for TablesDataService {
             .row_options(&crate::capabilities::RowOptionsRequest::Accounting(
                 selection,
             ))?;
+        let written_table = (row.profile_name.clone(), row.table_name.clone());
         let response = crate::tables_data::operations::post_table_data::post_table_data_idempotent_with_options_for_timezone(
             &self.db_pool,
             row,
@@ -344,6 +360,7 @@ impl TablesData for TablesDataService {
             Some(&preferences.phone_country),
         )
         .await?;
+        ensure_pricing_conversion_links(&self.db_pool, &written_table.0, &written_table.1).await?;
         Ok(Response::new(response))
     }
 
@@ -453,6 +470,9 @@ impl TablesData for TablesDataService {
             Some(&preferences.phone_country),
         )
         .await?;
+        for table in &tables {
+            ensure_pricing_conversion_links(&self.db_pool, &profile_name, table).await?;
+        }
         Ok(Response::new(response))
     }
 
@@ -487,6 +507,7 @@ impl TablesData for TablesDataService {
         .await?;
         let preferences = load_user_table_preferences(&self.db_pool, actor_id).await?;
         let request = request.into_inner();
+        let written_table = (request.profile_name.clone(), request.table_name.clone());
         let response = put_table_data_for_actor_timezone(
             &self.db_pool,
             request,
@@ -496,6 +517,7 @@ impl TablesData for TablesDataService {
             Some(&preferences.phone_country),
         )
         .await?;
+        ensure_pricing_conversion_links(&self.db_pool, &written_table.0, &written_table.1).await?;
         Ok(Response::new(response))
     }
 
@@ -527,6 +549,7 @@ impl TablesData for TablesDataService {
             .row_options(&crate::capabilities::RowOptionsRequest::Conversion(
                 selection,
             ))?;
+        let written_table = (update.profile_name.clone(), update.table_name.clone());
         let response = crate::tables_data::operations::put_table_data::put_table_data_with_confirmation_for_timezone(
             &self.db_pool,
             update,
@@ -539,6 +562,7 @@ impl TablesData for TablesDataService {
             Some(actor_id),
         )
         .await?;
+        ensure_pricing_conversion_links(&self.db_pool, &written_table.0, &written_table.1).await?;
         Ok(Response::new(response))
     }
 
@@ -570,6 +594,7 @@ impl TablesData for TablesDataService {
             .row_options(&crate::capabilities::RowOptionsRequest::Accounting(
                 selection,
             ))?;
+        let written_table = (update.profile_name.clone(), update.table_name.clone());
         let response = crate::tables_data::operations::put_table_data::put_table_data_with_confirmation_for_timezone(
             &self.db_pool,
             update,
@@ -582,6 +607,7 @@ impl TablesData for TablesDataService {
             Some(actor_id),
         )
         .await?;
+        ensure_pricing_conversion_links(&self.db_pool, &written_table.0, &written_table.1).await?;
         Ok(Response::new(response))
     }
 
@@ -605,6 +631,7 @@ impl TablesData for TablesDataService {
         let update = request.update.ok_or_else(|| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-b1aac18444bd")
         })?;
+        let written_table = (update.profile_name.clone(), update.table_name.clone());
         let response = put_table_data_confirmed_for_actor_timezone(
             &self.db_pool,
             update,
@@ -615,6 +642,7 @@ impl TablesData for TablesDataService {
             request.expected_affected_profiles,
         )
         .await?;
+        ensure_pricing_conversion_links(&self.db_pool, &written_table.0, &written_table.1).await?;
         Ok(Response::new(response))
     }
 

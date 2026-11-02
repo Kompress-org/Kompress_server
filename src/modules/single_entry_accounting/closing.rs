@@ -6,7 +6,7 @@ use sqlx::{PgConnection, Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
-use super::journal::{self, Header};
+use super::journal::{self, Conversion, Header};
 use super::posting::{Flow, Kind, Line, Plan, Target};
 use super::storage::{Operation, RequestKey};
 use super::{model, statements, storage};
@@ -34,12 +34,15 @@ fn not_revalued(rule: Option<&api::RevaluationRule>) -> bool {
 async fn closing_rate(
     tx: &mut Transaction<'_, Postgres>,
     profile: &str,
+    schema: i64,
+    period_id: i64,
+    actor: Uuid,
     rule: Option<&api::RevaluationRule>,
     request: &api::RevalueRequest,
     accounting: &str,
     balance: IsoMoney,
     ends_on: jiff::civil::Date,
-) -> Result<(IsoMoney, Option<Decimal>, String), Status> {
+) -> Result<(IsoMoney, Option<Decimal>, String, Option<Conversion>), Status> {
     let currency = balance.currency().iso_alpha_code;
     let Some(rule) = rule.filter(|rule| rule.mode == api::RevaluationMode::Automatic as i32) else {
         let rate = model::decimal(&request.exchange_rate, "closing exchange rate")?;
@@ -49,14 +52,16 @@ async fn closing_rate(
             true,
             4096,
         )?;
-        return Ok((model::converted(balance, accounting, rate)?, Some(rate), evidence));
+        return Ok((model::converted(balance, accounting, rate)?, Some(rate), evidence, None));
     };
     if !request.exchange_rate.is_empty() || !request.exchange_rate_evidence.is_empty() {
         return Err(Status::invalid_argument(
             "An automatically valued item takes its closing rate from the rate source",
         ));
     }
-    use crate::currency_conversion::{ClosingRatePolicy, ConversionPurpose, ConversionRequest};
+    use crate::currency_conversion::{
+        ClosingRatePolicy, ConversionContext, ConversionPurpose, ConversionRequest, ConversionTarget,
+    };
     let policy = match model::choice::<api::RatePolicy>(rule.rate_policy, "rate policy")? {
         api::RatePolicy::Published => ClosingRatePolicy::Published,
         api::RatePolicy::Saved => ClosingRatePolicy::Saved,
@@ -69,7 +74,7 @@ async fn closing_rate(
     // The provider's quote supplies the closing rate; the engine values the
     // balance with it as it values an entered rate.
     let original = balance.abs();
-    let conversion = crate::currency_conversion::preview(
+    let receipt = crate::currency_conversion::convert(
         tx,
         &ConversionRequest {
             profile_name: profile.to_string(),
@@ -85,8 +90,16 @@ async fn closing_rate(
             },
             options: None,
         },
+        ConversionContext {
+            actor,
+            target: ConversionTarget::Operation {
+                name: "single_entry_revaluation".to_owned(),
+                reference: format!("{schema}/{period_id}/{}", request.request_key),
+            },
+        },
     )
     .await?;
+    let conversion = receipt.conversion;
     let (Some(accounting_units), Some(units)) = (
         conversion.details.target_units,
         conversion.details.source_units,
@@ -111,7 +124,10 @@ async fn closing_rate(
     } else {
         conversion.converted
     };
-    Ok((value, rate, evidence))
+    Ok((value, rate, evidence, Some(Conversion {
+        evidence_id: receipt.evidence_id,
+        table_definition_id: receipt.table_definition_id,
+    })))
 }
 
 /// Values a foreign cash account or obligation at the closing rate on the
@@ -185,9 +201,12 @@ pub(super) async fn revalue(
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-    let (value, rate, evidence) = closing_rate(
+    let (value, rate, evidence, conversion) = closing_rate(
         tx,
         &profile,
+        schema,
+        period.id,
+        actor,
         rule,
         &request,
         &accounting,
@@ -232,6 +251,7 @@ pub(super) async fn revalue(
         kind: Kind::Revaluation,
         exchange_rate: rate,
         exchange_rate_evidence: evidence,
+        conversion,
         reverses: None,
         closes: None,
     };

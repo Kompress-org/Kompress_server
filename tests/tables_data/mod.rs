@@ -1,6 +1,7 @@
 // tests/tables_data/mod.rs
 
 mod conversion_test;
+mod pricing_conversion_link_test;
 pub mod delete;
 pub mod get;
 pub mod post;

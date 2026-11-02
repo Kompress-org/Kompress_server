@@ -48,6 +48,11 @@ CREATE TABLE se_postings (
     kind TEXT NOT NULL,
     exchange_rate NUMERIC,
     exchange_rate_evidence TEXT NOT NULL DEFAULT '',
+    conversion_evidence_id BIGINT,
+    conversion_table_definition_id BIGINT REFERENCES table_definitions(id),
+    CONSTRAINT se_postings_conversion_complete CHECK (
+        (conversion_evidence_id IS NULL) = (conversion_table_definition_id IS NULL)
+    ),
     reverses_posting_id BIGINT,
     -- A closing operation that completes an earlier posting.
     closes_posting_id BIGINT,

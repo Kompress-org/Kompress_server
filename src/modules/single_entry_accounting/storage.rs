@@ -536,6 +536,8 @@ pub(super) async fn posting(
             .map(|rate| format_decimal(&rate))
             .unwrap_or_default(),
         exchange_rate_evidence: field(&row, "exchange_rate_evidence")?,
+        conversion_evidence_id: field::<Option<i64>>(&row, "conversion_evidence_id")?.unwrap_or_default(),
+        conversion_table_definition_id: field::<Option<i64>>(&row, "conversion_table_definition_id")?.unwrap_or_default(),
         reverses_posting_id: optional_id_text(&row, "reverses_posting_id")?,
         closes_posting_id: optional_id_text(&row, "closes_posting_id")?,
         source: source(&row)?,

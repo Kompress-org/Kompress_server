@@ -11,6 +11,12 @@ use super::model;
 use super::posting::{Flow, Kind, Line, Plan, Posting, Target};
 use super::storage::{self, Operation, Period, RequestKey, Source};
 
+#[derive(Clone, Copy)]
+pub(super) struct Conversion {
+    pub evidence_id: i64,
+    pub table_definition_id: i64,
+}
+
 /// The header of a posting the engine writes.
 pub(super) struct Header {
     pub period_id: i64,
@@ -20,6 +26,7 @@ pub(super) struct Header {
     pub kind: Kind,
     pub exchange_rate: Option<Decimal>,
     pub exchange_rate_evidence: String,
+    pub conversion: Option<Conversion>,
     pub reverses: Option<i64>,
     pub closes: Option<i64>,
 }
@@ -98,6 +105,7 @@ pub(super) async fn record(
             foreign,
             4096,
         )?,
+        conversion: None,
         reverses: None,
         closes: model::optional_id(&input.closes_posting_id, "completed posting")?,
     };
@@ -432,12 +440,13 @@ async fn store(
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO se_postings
            (schema_id, period_id, booked_on, document_number, description, kind, exchange_rate, exchange_rate_evidence,
-            reverses_posting_id, closes_posting_id, source_table_id, source_record_id, source_revision, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id",
+            reverses_posting_id, closes_posting_id, source_table_id, source_record_id, source_revision, created_by, conversion_evidence_id, conversion_table_definition_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id",
     ).bind(schema).bind(header.period_id).bind(header.booked_on.to_sqlx()).bind(&header.document_number).bind(&header.description)
         .bind(header.kind.storage()).bind(header.exchange_rate).bind(&header.exchange_rate_evidence)
         .bind(header.reverses).bind(header.closes)
         .bind(source.map(|value| value.table)).bind(source.map(|value| value.record)).bind(source.map(|value| value.revision)).bind(actor)
+        .bind(header.conversion.map(|value| value.evidence_id)).bind(header.conversion.map(|value| value.table_definition_id))
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     for line in posting.lines() {
         let (cash, transit, obligation, register, category) = match *line.target() {
@@ -666,6 +675,10 @@ async fn reverse_one(
         kind: Kind::Reversal,
         exchange_rate: None,
         exchange_rate_evidence: original.exchange_rate_evidence.clone(),
+        conversion: (original.conversion_evidence_id != 0).then_some(Conversion {
+            evidence_id: original.conversion_evidence_id,
+            table_definition_id: original.conversion_table_definition_id,
+        }),
         reverses: Some(original_id),
         closes: None,
     };

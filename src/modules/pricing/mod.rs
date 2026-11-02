@@ -22,6 +22,7 @@ mod source;
 mod tables;
 
 pub(crate) use capability::PricingCapability;
+pub(crate) use configuration::ensure_conversion_links;
 pub(crate) use options::SaveOptions;
 
 #[cfg(test)]

@@ -135,6 +135,8 @@ impl Capability for SingleEntryAccountingCapability {
                     "kind",
                     "exchange_rate",
                     "exchange_rate_evidence",
+                    "conversion_evidence_id",
+                    "conversion_table_definition_id",
                     "reverses_posting_id",
                     "closes_posting_id",
                     "source_table_id",

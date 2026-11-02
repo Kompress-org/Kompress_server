@@ -3,6 +3,9 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
+use crate::catalog::shared::schema_qualifier::quote_identifier;
+use crate::table_definition::managed_table::link_version_column_name;
+use crate::table_definition::models::companion_role;
 use crate::column_types::money::{IsoMoney, money_from_strings};
 use crate::column_types::stored_money;
 use crate::currency_conversion::{self, ConversionContext, ConversionTarget, RecordReference};
@@ -256,6 +259,14 @@ pub(super) async fn row(
         } else {
             None
         };
+        if accepted.origin != PriceOrigin::Retained {
+            let evidence_id = if accepted.origin == PriceOrigin::Rule {
+                conversion.as_ref().map(|conversion| conversion.row_id)
+            } else {
+                None
+            };
+            set_conversion_link(tx, table, record_id, &binding.price.physical, evidence_id).await?;
+        }
         let list_revision = quote
             .evidence
             .rule
@@ -276,5 +287,36 @@ pub(super) async fn row(
             .bind(currency).bind(accepted.reason).bind(serde_json::to_value(&evidence).map_err(crate::error::internal)?).bind(actor)
             .execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
+    Ok(())
+}
+
+async fn set_conversion_link(
+    tx: &mut Transaction<'_, Postgres>,
+    table: i64,
+    record_id: i64,
+    price: &str,
+    evidence_id: Option<i64>,
+) -> Result<(), Status> {
+    let link: Option<String> = sqlx::query_scalar(
+        "SELECT physical_name FROM table_definition_columns
+         WHERE table_definition_id = $1 AND generated_from_physical_column = $2 AND generated_role = $3",
+    ).bind(table).bind(price).bind(companion_role::CONVERSION)
+        .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    let Some(link) = link else {
+        return Ok(());
+    };
+    let source = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
+    let version = link_version_column_name(&link);
+    let sql = format!(
+        "UPDATE {} SET {} = $2, {} = $3 WHERE id = $1 AND ({}) AND ({} IS DISTINCT FROM $2 OR {} IS DISTINCT FROM $3)",
+        source.physical_relation(),
+        quote_identifier(&link),
+        quote_identifier(&version),
+        source.scope_predicate(),
+        quote_identifier(&link),
+        quote_identifier(&version),
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql)).bind(record_id).bind(evidence_id).bind(evidence_id.map(|_| 1_i64))
+        .execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(())
 }
