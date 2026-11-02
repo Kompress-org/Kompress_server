@@ -750,6 +750,74 @@ pub(crate) async fn guard_source_currency_change(
     Ok(())
 }
 
+/// Refuses removing a column a currency depends on: the link it follows, the
+/// source column it reads, or the currency column of an amount. Columns removed
+/// together do not count as depending on each other.
+pub(crate) async fn guard_column_removal(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    remove_ids: &[i64],
+) -> Result<(), Status> {
+    let dependent = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT removed.display_name, owner.table_name, dependent.display_name
+         FROM table_definition_columns removed
+         JOIN table_definition_columns dependent
+           ON (dependent.table_definition_id = removed.table_definition_id
+               AND removed.physical_name IN (dependent.currency_source_link, dependent.currency_column))
+           OR (dependent.currency_source_column = removed.physical_name
+               AND EXISTS (SELECT 1 FROM table_definition_columns link_column
+                           JOIN table_definition_links link ON link.column_id = link_column.id
+                           WHERE link_column.table_definition_id = dependent.table_definition_id
+                             AND link_column.physical_name = dependent.currency_source_link
+                             AND link.linked_table_id = removed.table_definition_id))
+         JOIN table_definitions owner ON owner.id = dependent.table_definition_id AND owner.deleted = FALSE
+         WHERE removed.id = ANY($1) AND dependent.id <> ALL($1)
+         LIMIT 1",
+    )
+    .bind(remove_ids)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Currency dependency lookup failed: {error}")))?;
+    match dependent {
+        Some((removed, table, column)) => Err(removal_refused(removed, table, column)),
+        None => Ok(()),
+    }
+}
+
+/// Refuses deleting a table another table's currency follows a link into.
+pub(crate) async fn guard_table_removal(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    table_definition_id: i64,
+    table_name: &str,
+) -> Result<(), Status> {
+    let dependent = sqlx::query_as::<_, (String, String)>(
+        "SELECT owner.table_name, currency.display_name
+         FROM table_definition_columns currency
+         JOIN table_definitions owner ON owner.id = currency.table_definition_id AND owner.deleted = FALSE
+         JOIN table_definition_columns link_column
+           ON link_column.table_definition_id = owner.id
+          AND link_column.physical_name = currency.currency_source_link
+         JOIN table_definition_links link ON link.column_id = link_column.id
+         WHERE link.linked_table_id = $1 AND owner.id <> $1
+         LIMIT 1",
+    )
+    .bind(table_definition_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Currency dependency lookup failed: {error}")))?;
+    match dependent {
+        Some((table, column)) => Err(removal_refused(table_name.to_string(), table, column)),
+        None => Ok(()),
+    }
+}
+
+fn removal_refused(removed: String, table: String, column: String) -> Status {
+    crate::i18n::status_args(
+        Code::FailedPrecondition,
+        "server-row-currency-removal",
+        &[("v0", removed), ("v1", table), ("v2", column)],
+    )
+}
+
 struct CurrentValues {
     currency: Option<String>,
     link: Option<i64>,

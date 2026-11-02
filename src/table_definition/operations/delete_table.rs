@@ -94,6 +94,13 @@ pub async fn delete_table(
         &table_name,
     )?;
 
+    crate::column_types::row_currency::guard_table_removal(
+        &mut transaction,
+        table_def_id,
+        &table_name,
+    )
+    .await?;
+
     crate::capabilities::registry()
         .definition(
             &mut transaction,

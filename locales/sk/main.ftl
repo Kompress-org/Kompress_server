@@ -2610,6 +2610,7 @@ server-template-c5f60a2e91d8 = Pre túto sumu v { $v0 } treba zvoliť kurz; serv
 server-row-currency-locked = Mena v stĺpci „{ $v0 }“ pochádza zo zdroja a nedá sa zmeniť ručne.
 server-row-currency-source-changed = Mena v stĺpci „{ $v0 }“ sa počas ukladania zmenila. Uložte znova.
 server-row-currency-source-final = Stĺpec „{ $v0 }“ sa nedá zmeniť: riadky v tabuľke „{ $v1 }“ už túto menu používajú. Vytvorte nový riadok.
+server-row-currency-removal = „{ $v0 }“ sa nedá odstrániť: stĺpec „{ $v2 }“ v tabuľke „{ $v1 }“ od neho závisí kvôli mene. Kaskádové mazanie zatiaľ nie je podporované.
 server-row-currency-not-text = Mena v stĺpci „{ $v0 }“ musí byť kód meny.
 server-row-currency-missing = „{ $v0 }“ má sumu, ale riadok nemá menu v stĺpci „{ $v1 }“.
 server-row-currency-amount-stale = Mena v stĺpci „{ $v1 }“ sa zmenila, „{ $v0 }“ treba zadať znova.

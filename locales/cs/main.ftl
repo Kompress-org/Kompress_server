@@ -2610,6 +2610,7 @@ server-template-c5f60a2e91d8 = Pro tuto částku v { $v0 } je třeba zvolit kurz
 server-row-currency-locked = Měna ve sloupci „{ $v0 }“ pochází ze zdroje a nelze ji změnit ručně.
 server-row-currency-source-changed = Měna ve sloupci „{ $v0 }“ se během ukládání změnila. Uložte znovu.
 server-row-currency-source-final = Sloupec „{ $v0 }“ nelze změnit: řádky v tabulce „{ $v1 }“ už tuto měnu používají. Vytvořte nový řádek.
+server-row-currency-removal = „{ $v0 }“ nelze odstranit: sloupec „{ $v2 }“ v tabulce „{ $v1 }“ na něm závisí kvůli měně. Kaskádové mazání zatím není podporováno.
 server-row-currency-not-text = Měna ve sloupci „{ $v0 }“ musí být kód měny.
 server-row-currency-missing = „{ $v0 }“ má částku, ale řádek nemá měnu ve sloupci „{ $v1 }“.
 server-row-currency-amount-stale = Měna ve sloupci „{ $v1 }“ se změnila, „{ $v0 }“ je třeba zadat znovu.

@@ -2610,6 +2610,7 @@ server-template-c5f60a2e91d8 = Ehhez a(z) { $v0 } összeghez árfolyamot kell v�
 server-row-currency-locked = A(z) „{ $v0 }” pénzneme a forrásból származik, kézzel nem módosítható.
 server-row-currency-source-changed = A(z) „{ $v0 }” pénzneme mentés közben megváltozott. Mentse újra.
 server-row-currency-source-final = A(z) „{ $v0 }” nem módosítható: a(z) „{ $v1 }” sorai már ezt a pénznemet használják. Hozzon létre új sort.
+server-row-currency-removal = A(z) „{ $v0 }” nem távolítható el: a(z) „{ $v1 }” tábla „{ $v2 }” oszlopa a pénzneme miatt függ tőle. A kaszkádolt törlés még nem támogatott.
 server-row-currency-not-text = A(z) „{ $v0 }” értékének pénznemkódnak kell lennie.
 server-row-currency-missing = A(z) „{ $v0 }” összeget tartalmaz, de a sornak nincs pénzneme a(z) „{ $v1 }” oszlopban.
 server-row-currency-amount-stale = A(z) „{ $v1 }” pénzneme megváltozott, a(z) „{ $v0 }” értékét újra meg kell adni.

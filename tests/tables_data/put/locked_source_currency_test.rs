@@ -197,6 +197,7 @@ async fn what_a_currency_depends_on_cannot_be_removed() {
             PutTableDefinitionRequest {
                 profile_name: profile_name.clone(),
                 table_name: table.to_string(),
+                new_table_name: table.to_string(),
                 remove_column_ids: ids,
                 expected_row_version: 1,
                 ..Default::default()
@@ -211,7 +212,7 @@ async fn what_a_currency_depends_on_cannot_be_removed() {
 
     for (table, id) in [("customers", source), ("invoices", link), ("invoices", currency)] {
         let refused = remove(table, vec![id]).await.expect_err("a dependency must stay");
-        assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+        assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{table}: {}", refused.message());
         assert!(refused.message().contains("Cascade"), "{}", refused.message());
     }
 
