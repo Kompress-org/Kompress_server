@@ -36,6 +36,7 @@ async fn create_table(
             columns: vec![ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -218,6 +219,7 @@ async fn accounting_account_link_keeps_its_behavior_after_alias_rename() {
             columns: vec![ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,

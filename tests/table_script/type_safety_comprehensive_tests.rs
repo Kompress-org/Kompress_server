@@ -173,6 +173,7 @@ async fn test_allowed_types_in_math_operations(
         .map(|(name, field_type)| ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -185,6 +186,7 @@ async fn test_allowed_types_in_math_operations(
     columns.push(ColumnDefinition {
         linked_value: None,
         row_currency: None,
+        conversion: None,
         required: false,
         quantity_ledger: false,
         boolean_ledger: 0,
@@ -246,6 +248,7 @@ async fn test_prohibited_types_in_math_operations(
         .map(|(name, field_type)| ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -258,6 +261,7 @@ async fn test_prohibited_types_in_math_operations(
     columns.push(ColumnDefinition {
         linked_value: None,
         row_currency: None,
+        conversion: None,
         required: false,
         quantity_ledger: false,
         boolean_ledger: 0,
@@ -323,6 +327,7 @@ async fn test_prohibited_target_column_types(
         .map(|(name, field_type)| ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -335,6 +340,7 @@ async fn test_prohibited_target_column_types(
     columns.push(ColumnDefinition {
         linked_value: None,
         row_currency: None,
+        conversion: None,
         required: false,
         quantity_ledger: false,
         boolean_ledger: 0,
@@ -383,6 +389,7 @@ async fn test_system_column_restrictions(#[case] target_column: &str, #[case] de
     let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
         linked_value: None,
         row_currency: None,
+        conversion: None,
         required: false,
         quantity_ledger: false,
         boolean_ledger: 0,
@@ -425,6 +432,7 @@ async fn test_comprehensive_type_matrix() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -436,6 +444,7 @@ async fn test_comprehensive_type_matrix() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -447,6 +456,7 @@ async fn test_comprehensive_type_matrix() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -459,6 +469,7 @@ async fn test_comprehensive_type_matrix() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -470,6 +481,7 @@ async fn test_comprehensive_type_matrix() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -481,6 +493,7 @@ async fn test_comprehensive_type_matrix() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -492,6 +505,7 @@ async fn test_comprehensive_type_matrix() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -503,6 +517,7 @@ async fn test_comprehensive_type_matrix() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -515,6 +530,7 @@ async fn test_comprehensive_type_matrix() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -526,6 +542,7 @@ async fn test_comprehensive_type_matrix() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -600,6 +617,7 @@ async fn test_complex_mathematical_expressions() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -611,6 +629,7 @@ async fn test_complex_mathematical_expressions() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -622,6 +641,7 @@ async fn test_complex_mathematical_expressions() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -633,6 +653,7 @@ async fn test_complex_mathematical_expressions() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -678,6 +699,7 @@ async fn test_nonexistent_column_reference() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -689,6 +711,7 @@ async fn test_nonexistent_column_reference() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -736,6 +759,7 @@ async fn test_nonexistent_table_reference() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -747,6 +771,7 @@ async fn test_nonexistent_table_reference() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,

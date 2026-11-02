@@ -23,7 +23,7 @@ pub(super) fn selection_for_request(
     request: &ConversionRequest,
 ) -> Result<Option<ExchangeRateSelection>, Status> {
     match &request.purpose {
-        ConversionPurpose::Posting => request
+        ConversionPurpose::Posting | ConversionPurpose::RowValue => request
             .options
             .as_ref()
             .map(|options| {

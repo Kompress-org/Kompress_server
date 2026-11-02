@@ -532,6 +532,9 @@ async fn post_table_data_attempt(
     // renamed parent, is still found.
     let companions = CompanionColumns::from_mappings(&column_mappings);
     super::link_projections::reject_user_writes(db_pool, table_def.id, &data).await?;
+    let conversions =
+        crate::column_types::conversion::load(db_pool, table_def.id, &column_mappings).await?;
+    crate::column_types::conversion::reject_user_writes(&conversions, &data, &column_names)?;
     enrich_phone_values(&mut data, &logical_types, &companions, phone_country, true)?;
     enrich_iban_values(&mut data, &logical_types, &companions)?;
     validate_credit_card_values(&mut data, &logical_types)?;
@@ -1095,6 +1098,22 @@ async fn post_table_data_attempt(
             crate::error::internal(format!("Failed to store raw temporal value: {}", error))
         })?;
     }
+
+    crate::column_types::conversion::settle(
+        &mut *tx,
+        &conversions,
+        crate::column_types::conversion::SaveContext {
+            profile_name: &profile_name,
+            table_definition_id: table_def.id,
+            source: &source,
+            names: &column_names,
+            record_id: inserted_id,
+            actor: selected_by_user_id,
+            options: capability_values.and_then(|values| values.conversion.as_deref()),
+        },
+        None,
+    )
+    .await?;
 
     let revision_sql = format!(
         "SELECT row_revision FROM {} current_source WHERE id = $1",

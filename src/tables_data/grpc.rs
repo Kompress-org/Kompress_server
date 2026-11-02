@@ -30,7 +30,7 @@ use common::proto::komp_ac::tables_data::{
     DeleteTableDataResponse, GetAdjacentTableDataRequest, GetAdjacentTableDataResponse,
     GetLastTableDataRequest, GetLastTableDataResponse, GetTableDataByPositionRequest,
     GetTableDataCountRequest, GetTableDataRequest, GetTableDataResponse,
-    GetTableDataVersionRequest, PostAccountingTableDataRequest, PostTableDataRequest,
+    GetTableDataVersionRequest, PostAccountingTableDataRequest, PostConvertedTableDataRequest, PostTableDataRequest, PutConvertedTableDataRequest,
     PostTableDataResponse, PutAccountingTableDataRequest, PutTableDataConfirmedRequest,
     PutTableDataRequest, PutTableDataResponse, StageTableDataImportRequest,
     StageTableDataImportResponse, TableUpdateImpactRequest, TableUpdateImpactResponse,
@@ -261,6 +261,49 @@ impl TablesData for TablesDataService {
         Ok(Response::new(response))
     }
 
+    async fn post_converted_table_data(
+        &self,
+        request: Request<PostConvertedTableDataRequest>,
+    ) -> Result<Response<PostTableDataResponse>, Status> {
+        let row = request.get_ref().row.as_ref().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-4c80be225b13")
+        })?;
+        let actor_id = authorize_table_action(
+            &self.db_pool,
+            &request,
+            &row.profile_name,
+            &row.table_name,
+            action::INSERT,
+        )
+        .await?;
+        let idempotency_key = require_post_operation(&request, Timestamp::now())?;
+        let preferences = load_user_table_preferences(&self.db_pool, actor_id).await?;
+        let request = request.into_inner();
+        let row = request.row.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-4c80be225b13")
+        })?;
+        let selection = request.conversion_options.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-626549e9da69")
+        })?;
+        let options = crate::capabilities::for_profile(&self.db_pool, &row.profile_name)
+            .await?
+            .row_options(&crate::capabilities::RowOptionsRequest::Conversion(
+                selection,
+            ))?;
+        let response = crate::tables_data::operations::post_table_data::post_table_data_idempotent_with_options_for_timezone(
+            &self.db_pool,
+            row,
+            Some(options),
+            actor_id,
+            idempotency_key,
+            &self.indexer_tx,
+            &preferences.timezone,
+            Some(&preferences.phone_country),
+        )
+        .await?;
+        Ok(Response::new(response))
+    }
+
     async fn post_accounting_table_data(
         &self,
         request: Request<PostAccountingTableDataRequest>,
@@ -451,6 +494,49 @@ impl TablesData for TablesDataService {
             &self.indexer_tx,
             &preferences.timezone,
             Some(&preferences.phone_country),
+        )
+        .await?;
+        Ok(Response::new(response))
+    }
+
+    async fn put_converted_table_data(
+        &self,
+        request: Request<PutConvertedTableDataRequest>,
+    ) -> Result<Response<PutTableDataResponse>, Status> {
+        let update = request.get_ref().update.as_ref().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-f474cd7e646b")
+        })?;
+        let actor_id = authorize_table_action(
+            &self.db_pool,
+            &request,
+            &update.profile_name,
+            &update.table_name,
+            action::UPDATE,
+        )
+        .await?;
+        let preferences = load_user_table_preferences(&self.db_pool, actor_id).await?;
+        let request = request.into_inner();
+        let update = request.update.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-f474cd7e646b")
+        })?;
+        let selection = request.conversion_options.ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-626549e9da69")
+        })?;
+        let options = crate::capabilities::for_profile(&self.db_pool, &update.profile_name)
+            .await?
+            .row_options(&crate::capabilities::RowOptionsRequest::Conversion(
+                selection,
+            ))?;
+        let response = crate::tables_data::operations::put_table_data::put_table_data_with_confirmation_for_timezone(
+            &self.db_pool,
+            update,
+            &self.indexer_tx,
+            &preferences.timezone,
+            Some(&preferences.phone_country),
+            request.confirmed,
+            request.expected_affected_profiles,
+            Some(options),
+            Some(actor_id),
         )
         .await?;
         Ok(Response::new(response))

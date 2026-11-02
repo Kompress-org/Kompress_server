@@ -181,6 +181,7 @@ async fn create_accounting_table(pool: &DatabaseContext, profile_name: &str, tab
             columns: vec![ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -689,6 +690,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
             columns: vec![ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -877,6 +879,7 @@ async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
             columns: vec![ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -987,6 +990,7 @@ async fn rate_fixture() -> RateFixture {
             columns: vec![ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1242,6 +1246,7 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
             columns: vec![ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1389,6 +1394,7 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
             columns: vec![ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,

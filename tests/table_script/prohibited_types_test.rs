@@ -148,6 +148,7 @@ async fn test_reject_bigint_target_column() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -159,6 +160,7 @@ async fn test_reject_bigint_target_column() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -205,6 +207,7 @@ async fn test_reject_date_target_column() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -216,6 +219,7 @@ async fn test_reject_date_target_column() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -262,6 +266,7 @@ async fn test_reject_timestamptz_target_column() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -273,6 +278,7 @@ async fn test_reject_timestamptz_target_column() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -319,6 +325,7 @@ async fn test_reject_text_in_mathematical_operations() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -330,6 +337,7 @@ async fn test_reject_text_in_mathematical_operations() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -341,6 +349,7 @@ async fn test_reject_text_in_mathematical_operations() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -389,6 +398,7 @@ async fn test_reject_boolean_in_mathematical_operations() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -400,6 +410,7 @@ async fn test_reject_boolean_in_mathematical_operations() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -411,6 +422,7 @@ async fn test_reject_boolean_in_mathematical_operations() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -459,6 +471,7 @@ async fn test_reject_bigint_in_mathematical_operations() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -470,6 +483,7 @@ async fn test_reject_bigint_in_mathematical_operations() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -518,6 +532,7 @@ async fn test_allow_valid_script_with_allowed_types() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -529,6 +544,7 @@ async fn test_allow_valid_script_with_allowed_types() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -540,6 +556,7 @@ async fn test_allow_valid_script_with_allowed_types() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -551,6 +568,7 @@ async fn test_allow_valid_script_with_allowed_types() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -598,6 +616,7 @@ async fn test_allow_integer_and_numeric_in_math_operations() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -609,6 +628,7 @@ async fn test_allow_integer_and_numeric_in_math_operations() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -620,6 +640,7 @@ async fn test_allow_integer_and_numeric_in_math_operations() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -686,6 +707,7 @@ async fn test_script_without_table_links_should_fail() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -697,6 +719,7 @@ async fn test_script_without_table_links_should_fail() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -716,6 +739,7 @@ async fn test_script_without_table_links_should_fail() {
         vec![ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -763,6 +787,7 @@ async fn test_script_with_table_links_should_succeed() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -774,6 +799,7 @@ async fn test_script_with_table_links_should_succeed() {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -793,6 +819,7 @@ async fn test_script_with_table_links_should_succeed() {
         vec![ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,

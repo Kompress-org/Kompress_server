@@ -2626,3 +2626,11 @@ server-script-row-money = Column '{ $v0 }' uses per-row currency and cannot be r
 server-row-currency-invalid = Column '{ $v0 }' has an invalid currency setup.
 
 server-row-currency-other-column = Column '{ $v0 }' has its currency per row, so it can only use its own currency column.
+
+server-conversion-not-money = Only money columns can be converted: '{ $v0 }'.
+server-conversion-global = Global tables cannot convert money: '{ $v0 }'.
+server-conversion-date = '{ $v0 }' converts using the date in '{ $v1 }', which must be a required date column of this table.
+server-conversion-target = '{ $v0 }' can only convert to the accounting currency { $v1 }, not { $v2 }.
+server-conversion-generated = '{ $v0 }' is filled by the server when the row is saved.
+server-conversion-no-date = '{ $v0 }' needs a date in '{ $v1 }' to convert.
+server-conversion-removal = Cannot remove '{ $v0 }': the conversion of '{ $v1 }' depends on it.

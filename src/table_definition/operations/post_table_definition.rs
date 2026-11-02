@@ -39,6 +39,7 @@ pub(crate) struct PreparedTableDefinition {
     capability_state: Vec<crate::capabilities::ModuleDefinition>,
     required_modules: Vec<&'static str>,
     prepared_modules: Vec<&'static str>,
+    conversions: Vec<crate::column_types::conversion::DeclaredConversion>,
 }
 
 type SqlColumnDefinition = ManagedColumnDefinition;
@@ -408,6 +409,7 @@ fn prepare_table_definition_with_scope(
         .map(|column| column.name.clone())
         .collect::<HashSet<_>>();
     modules.definition_column_names(&capability_state, &mut requested_column_names);
+    let conversions = crate::column_types::conversion::declared(&request.columns, global)?;
     let columns = expand_generated_columns_with_modules(request.columns, &aliases, modules)?;
     // A link is a column like any other, so it is picked out of the column list
     // rather than declared beside it. Two links to one table are simply two
@@ -521,6 +523,7 @@ fn prepare_table_definition_with_scope(
             boolean_ledger: col_def.boolean_ledger,
             linked_value: None,
             row_currency: None,
+            conversion: None,
         });
     }
 
@@ -608,6 +611,7 @@ fn prepare_table_definition_with_scope(
         capability_state,
         required_modules,
         prepared_modules: modules.ids(),
+        conversions,
     })
 }
 
@@ -693,6 +697,7 @@ pub(crate) async fn execute_table_definition(
         capability_state,
         required_modules,
         prepared_modules,
+        conversions,
     } = prepared;
     crate::capabilities::runtime::configuration::lock_configuration(tx).await?;
     let selected_modules = crate::capabilities::runtime::configuration::selection_for_creation_on(
@@ -861,6 +866,14 @@ pub(crate) async fn execute_table_definition(
         table_kind: ManagedTableKind::Dynamic,
     };
     let created_table = create_managed_table(tx, &managed_table).await?;
+    crate::column_types::conversion::record_declared(
+        tx,
+        created_table.table_definition_id,
+        schema_id,
+        &conversions,
+        &managed_table.stored_columns,
+    )
+    .await?;
     crate::column_types::row_currency::validate_table(
         &mut **tx,
         created_table.table_definition_id,
@@ -962,6 +975,7 @@ mod tests {
                 required: false,
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
             }],
             ..Default::default()
         }
@@ -994,6 +1008,7 @@ mod tests {
                 required: false,
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
             }],
             ..money_request()
         })
@@ -1158,6 +1173,7 @@ mod tests {
                 required: true,
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
             }],
             ..Default::default()
         })
@@ -1182,6 +1198,7 @@ mod tests {
                 required: false,
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
             }],
             ..Default::default()
         })
@@ -1417,6 +1434,7 @@ mod tests {
                 required: false,
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
             }],
             ..money_request()
         })
@@ -1481,6 +1499,7 @@ mod tests {
                 required: false,
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
             }],
             generated_aliases: vec![
                 GeneratedColumnAlias {
@@ -1557,6 +1576,7 @@ mod tests {
                 required: false,
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
             }],
             generated_aliases: vec![GeneratedColumnAlias {
                 generated_name: "balance".into(),
@@ -1590,6 +1610,7 @@ mod tests {
                 required: false,
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
             }],
             ..Default::default()
         })
@@ -1636,6 +1657,7 @@ mod tests {
                     required: false,
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                 }],
                 indexes: vec![definition_name.into()],
                 ..Default::default()
@@ -1666,6 +1688,7 @@ mod tests {
                     required: false,
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                 },
                 ColumnDeclaration {
                     name: "ucet".into(),
@@ -1677,6 +1700,7 @@ mod tests {
                     required: false,
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                 },
             ],
             ..Default::default()
@@ -1705,6 +1729,7 @@ mod tests {
                 required: false,
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
             }],
             ..Default::default()
         })
@@ -1730,6 +1755,7 @@ mod tests {
                     required: false,
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                 },
                 ColumnDeclaration {
                     name: "name".into(),
@@ -1741,6 +1767,7 @@ mod tests {
                     required: false,
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                 },
             ],
             ..Default::default()
@@ -1767,6 +1794,7 @@ mod tests {
                 required: false,
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
             }],
             ..Default::default()
         })
@@ -1791,6 +1819,7 @@ mod tests {
                 required: false,
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
             }],
             ..Default::default()
         })
@@ -1818,6 +1847,7 @@ mod tests {
                 required: false,
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
             }],
             ..Default::default()
         })
@@ -1856,6 +1886,7 @@ mod tests {
                 required: false,
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
             }],
             ..Default::default()
         })
@@ -1878,6 +1909,7 @@ mod tests {
             required: false,
             linked_value: None,
             row_currency: None,
+            conversion: None,
         }
     }
 

@@ -1,4 +1,5 @@
 pub(crate) mod column_text;
+pub(crate) mod conversion;
 pub(crate) mod credit_card;
 pub(crate) mod email_address;
 pub(crate) mod gtin;

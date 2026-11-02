@@ -36,6 +36,16 @@ impl Capability for ExchangeRatesCapability {
         super::currency_sources::COLUMN_TYPES
     }
 
+    fn uses_definition(&self, request: &crate::table_definition::models::TableDefinitionRequest) -> bool {
+        request.columns.iter().any(|column| {
+            column.conversion.is_some()
+                || self
+                    .column_types()
+                    .iter()
+                    .any(|spec| spec.describes(&column.field_type))
+        })
+    }
+
     fn storage_type(&self, field_type: &FieldType) -> Option<Storage> {
         super::currency_sources::storage_type(field_type)
     }

@@ -19,7 +19,7 @@ async fn test_table_with_foreign_keys(#[future] pool: DatabaseContext) {
         profile_name: profile_name.clone(),
         table_name: parent_table.to_string(),
         columns: vec![
-            ColumnDefinition { linked_value: None, row_currency: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".to_string(),
+            ColumnDefinition { linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".to_string(),
                 field_type: "text".to_string(),
                 currency: String::new(),
             }
@@ -40,7 +40,7 @@ async fn test_table_with_foreign_keys(#[future] pool: DatabaseContext) {
         profile_name: profile_name.clone(),
         table_name: child_table.to_string(),
         columns: vec![
-        ColumnDefinition { linked_value: None, row_currency: None, required: false,
+        ColumnDefinition { linked_value: None, row_currency: None, conversion: None, required: false,
             name: parent_table.to_string(),
             field_type: format!("link({})", parent_table),
             rounding: 0,
@@ -48,7 +48,7 @@ async fn test_table_with_foreign_keys(#[future] pool: DatabaseContext) {
             boolean_ledger: 0,
             currency: String::new(),
         },
-        ColumnDefinition { linked_value: None, row_currency: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "description".to_string(),
+        ColumnDefinition { linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "description".to_string(),
                 field_type: "text".to_string(),
                 currency: String::new(),
             },
@@ -137,7 +137,7 @@ async fn test_multiple_foreign_keys(#[future] pool: DatabaseContext) {
             profile_name: profile_name.clone(),
             table_name: table_name.to_string(),
             columns: vec![
-                ColumnDefinition { linked_value: None, row_currency: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".to_string(),
+                ColumnDefinition { linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".to_string(),
                     field_type: "text".to_string(),
                     currency: String::new(),
                 }
@@ -158,7 +158,7 @@ async fn test_multiple_foreign_keys(#[future] pool: DatabaseContext) {
         profile_name: profile_name.clone(),
         table_name: "posts".to_string(),
         columns: vec![
-        ColumnDefinition { linked_value: None, row_currency: None, required: false,
+        ColumnDefinition { linked_value: None, row_currency: None, conversion: None, required: false,
             name: "users".into(),
             field_type: "link(users)".into(),
             rounding: 0,
@@ -166,7 +166,7 @@ async fn test_multiple_foreign_keys(#[future] pool: DatabaseContext) {
             boolean_ledger: 0,
             currency: String::new(),
         },
-        ColumnDefinition { linked_value: None, row_currency: None, required: false,
+        ColumnDefinition { linked_value: None, row_currency: None, conversion: None, required: false,
             name: "categories".into(),
             field_type: "link(categories)".into(),
             rounding: 0,
@@ -174,7 +174,7 @@ async fn test_multiple_foreign_keys(#[future] pool: DatabaseContext) {
             boolean_ledger: 0,
             currency: String::new(),
         },
-        ColumnDefinition { linked_value: None, row_currency: None, required: false,
+        ColumnDefinition { linked_value: None, row_currency: None, conversion: None, required: false,
             name: "tags".into(),
             field_type: "link(tags)".into(),
             rounding: 0,
@@ -182,7 +182,7 @@ async fn test_multiple_foreign_keys(#[future] pool: DatabaseContext) {
             boolean_ledger: 0,
             currency: String::new(),
         },
-        ColumnDefinition { linked_value: None, row_currency: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "title".to_string(),
+        ColumnDefinition { linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "title".to_string(),
                 field_type: "text".to_string(),
                 currency: String::new(),
             },
@@ -268,7 +268,7 @@ async fn test_table_with_nullable_foreign_key(#[future] pool: DatabaseContext) {
         profile_name: profile_name.clone(),
         table_name: "companies".to_string(),
         columns: vec![
-            ColumnDefinition { linked_value: None, row_currency: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".to_string(),
+            ColumnDefinition { linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".to_string(),
                 field_type: "text".to_string(),
                 currency: String::new(),
             }
@@ -288,7 +288,7 @@ async fn test_table_with_nullable_foreign_key(#[future] pool: DatabaseContext) {
         profile_name: profile_name.clone(),
         table_name: "employees".to_string(),
         columns: vec![
-        ColumnDefinition { linked_value: None, row_currency: None, required: false,
+        ColumnDefinition { linked_value: None, row_currency: None, conversion: None, required: false,
             name: "companies".into(),
             field_type: "link(companies)".into(),
             rounding: 0,
@@ -296,7 +296,7 @@ async fn test_table_with_nullable_foreign_key(#[future] pool: DatabaseContext) {
             boolean_ledger: 0,
             currency: String::new(),
         },
-        ColumnDefinition { linked_value: None, row_currency: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".to_string(),
+        ColumnDefinition { linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".to_string(),
                 field_type: "text".to_string(),
                 currency: String::new(),
             },
@@ -370,11 +370,11 @@ async fn test_performance_stress_large_dataset(#[future] pool: DatabaseContext) 
         profile_name: profile_name.clone(),
         table_name: table_name.to_string(),
         columns: vec![
-            ColumnDefinition { linked_value: None, row_currency: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "data".to_string(),
+            ColumnDefinition { linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "data".to_string(),
                 field_type: "text".to_string(),
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, row_currency: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "number".to_string(),
+            ColumnDefinition { linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "number".to_string(),
                 field_type: "int".to_string(),
                 currency: String::new(),
             }
@@ -453,7 +453,7 @@ async fn test_maximum_identifier_lengths(#[future] pool: DatabaseContext) {
         profile_name: max_profile_name.clone(),
         table_name: max_table_name.clone(),
         columns: vec![
-            ColumnDefinition { linked_value: None, row_currency: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "c".repeat(63), // Max column name
+            ColumnDefinition { linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "c".repeat(63), // Max column name
                 field_type: "text".to_string(),
                 currency: String::new(),
             }
@@ -511,7 +511,7 @@ async fn test_complex_schema_hierarchy(#[future] pool: DatabaseContext) {
         profile_name: profile_name.clone(),
         table_name: tables[0].to_string(),
         columns: vec![
-            ColumnDefinition { linked_value: None, row_currency: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".to_string(),
+            ColumnDefinition { linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".to_string(),
                 field_type: "text".to_string(),
                 currency: String::new(),
             }
@@ -532,7 +532,7 @@ async fn test_complex_schema_hierarchy(#[future] pool: DatabaseContext) {
             profile_name: profile_name.clone(),
             table_name: tables[i].to_string(),
             columns: vec![
-            ColumnDefinition { linked_value: None, row_currency: None, required: false,
+            ColumnDefinition { linked_value: None, row_currency: None, conversion: None, required: false,
                 name: tables[i-1].to_string(),
                 field_type: format!("link({})", tables[i-1]),
                 rounding: 0,
@@ -540,7 +540,7 @@ async fn test_complex_schema_hierarchy(#[future] pool: DatabaseContext) {
                 boolean_ledger: 0,
                 currency: String::new(),
             },
-            ColumnDefinition { linked_value: None, row_currency: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "data".to_string(),
+            ColumnDefinition { linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "data".to_string(),
                     field_type: "text".to_string(),
                     currency: String::new(),
                 },
@@ -619,7 +619,7 @@ async fn test_concurrent_insert_and_count(#[future] pool: DatabaseContext) {
         profile_name: profile_name.clone(),
         table_name: table_name.to_string(),
         columns: vec![
-            ColumnDefinition { linked_value: None, row_currency: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "value".to_string(),
+            ColumnDefinition { linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "value".to_string(),
                 field_type: "int".to_string(),
                 currency: String::new(),
             }
@@ -727,7 +727,7 @@ async fn test_edge_case_all_records_deleted(#[future] pool: DatabaseContext) {
         profile_name: profile_name.clone(),
         table_name: table_name.to_string(),
         columns: vec![
-            ColumnDefinition { linked_value: None, row_currency: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "data".to_string(),
+            ColumnDefinition { linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "data".to_string(),
                 field_type: "text".to_string(),
                 currency: String::new(),
             }
@@ -791,7 +791,7 @@ async fn test_cross_schema_isolation(#[future] pool: DatabaseContext) {
             profile_name: profile_name.clone(),
             table_name: table_name.to_string(),
             columns: vec![
-                ColumnDefinition { linked_value: None, row_currency: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "data".to_string(),
+                ColumnDefinition { linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "data".to_string(),
                     field_type: "text".to_string(),
                     currency: String::new(),
                 }

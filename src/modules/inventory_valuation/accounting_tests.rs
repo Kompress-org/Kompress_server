@@ -380,6 +380,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
                 source_column: source.into(),
             }),
             row_currency: None,
+            conversion: None,
             ..Default::default()
         });
     }

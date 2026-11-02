@@ -136,6 +136,26 @@ pub(crate) async fn store_table_script(
             &[("v0", format!("{}", request.target_column))],
         ));
     }
+    let target_is_conversion = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+             SELECT 1 FROM table_definition_conversions conversion
+             JOIN table_definition_columns target
+               ON target.id IN (conversion.converted_column_id, conversion.link_column_id)
+             WHERE target.table_definition_id = $1 AND target.physical_name = $2
+         )",
+    )
+    .bind(table_def.id)
+    .bind(&request.target_column)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    if target_is_conversion {
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-294fd4d93c2b",
+            &[("v0", format!("{}", request.target_column))],
+        ));
+    }
     let target_currency = (!target_column.currency.is_empty()).then_some(target_column.currency.clone());
 
     let target_physical_column = request.target_column.clone();

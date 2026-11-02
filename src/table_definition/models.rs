@@ -11,7 +11,7 @@ use common::alias::canonical_alias;
 use common::field_type::{FieldType, ParseFieldTypeError, ParseFieldTypeErrorKind};
 use common::proto::komp_ac::table_definition::{
     BooleanLedgerOperator, ColumnDefinition, GeneratedColumnAlias, LinkedValueDefinition,
-    MoneyRounding, PostTableDefinitionRequest, RowCurrencyDefinition,
+    ConversionDefinition, MoneyRounding, PostTableDefinitionRequest, RowCurrencyDefinition,
 };
 
 /// The PostgreSQL type a column of this type is created as. `None` is a
@@ -95,6 +95,9 @@ pub struct ColumnDeclaration {
     /// What a request asks for. A stored declaration leaves this out: the
     /// relationship lives on the column rows, by physical name.
     pub row_currency: Option<RowCurrencyDefinition>,
+    /// What a request asks for. A stored declaration leaves this out: the
+    /// conversion lives in `table_definition_conversions`.
+    pub conversion: Option<ConversionDefinition>,
 }
 
 impl ColumnDeclaration {
@@ -111,6 +114,7 @@ impl ColumnDeclaration {
             boolean_ledger: 0,
             linked_value: None,
             row_currency: None,
+            conversion: None,
         }
     }
 
@@ -130,6 +134,7 @@ impl ColumnDeclaration {
             boolean_ledger: column.boolean_ledger,
             linked_value: column.linked_value,
             row_currency: column.row_currency,
+            conversion: column.conversion,
         })
     }
 
@@ -145,6 +150,7 @@ impl ColumnDeclaration {
             boolean_ledger: self.boolean_ledger,
             linked_value: self.linked_value.clone(),
             row_currency: self.row_currency.clone(),
+            conversion: self.conversion.clone(),
         }
     }
 }
@@ -279,6 +285,10 @@ pub mod companion_role {
     pub const BBAN: &str = "bban";
     pub const BANK_IDENTIFIER: &str = "bank_identifier";
     pub const BRANCH_IDENTIFIER: &str = "branch_identifier";
+    /// A money column's amount in the currency it converts to.
+    pub const CONVERTED: &str = "converted";
+    /// The link to the conversion proving that amount.
+    pub const CONVERSION: &str = "conversion";
 }
 
 /// The companions a PHONE column brings: the name each one takes by default,
@@ -501,7 +511,19 @@ pub(crate) fn expand_generated_columns_with_modules(
             expanded.extend(domain_columns);
             continue;
         }
+        let conversion = column.conversion.clone();
         expanded.push(ExpandedColumn::declared(column));
+        if let Some(conversion) = conversion {
+            expanded.extend(crate::column_types::conversion::expand(
+                &source_name,
+                &field_type,
+                &conversion,
+                aliases,
+                &requested_names,
+                &mut generated_names,
+                &mut claimed,
+            )?);
+        }
         let companions = match field_type {
             FieldType::Phone => Some(phone_companion_fields(&source_name).to_vec()),
             FieldType::Iban => Some(iban_companion_fields(&source_name).to_vec()),

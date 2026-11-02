@@ -42,6 +42,7 @@ async fn setup_test_environment(pool: &DatabaseContext) -> (String, String, i64)
         columns: vec![ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,

@@ -78,6 +78,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
             columns: vec![ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -104,6 +105,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     name: "item".into(),
                     field_type: "link(item)".into(),
@@ -115,6 +117,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -126,6 +129,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,

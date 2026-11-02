@@ -77,6 +77,7 @@ async fn table_definition(
                 TableColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -88,6 +89,7 @@ async fn table_definition(
                 TableColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -99,6 +101,7 @@ async fn table_definition(
                 TableColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -110,6 +113,7 @@ async fn table_definition(
                 TableColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,

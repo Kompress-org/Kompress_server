@@ -323,6 +323,9 @@ async fn execute_copy_profile(
     }
 
     copy_link_projections(tx, &table_id_map).await?;
+    for (source_table_id, target_table_id) in &table_id_map {
+        crate::column_types::conversion::copy_table(tx, *source_table_id, *target_table_id).await?;
+    }
 
     for table in &source_tables {
         let columns = load_column_mappings(tx, table.id).await?;

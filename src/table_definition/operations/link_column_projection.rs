@@ -462,6 +462,7 @@ async fn resolve_source_column(
                 source_column: projection.source_column,
             }),
             row_currency: None,
+            conversion: None,
         },
     })
 }
@@ -756,6 +757,7 @@ mod tests {
                 source_column: "Nazov skladu.v2".to_string(),
             }),
             row_currency: None,
+            conversion: None,
             ..Default::default()
         })
         .unwrap();
@@ -773,6 +775,7 @@ mod tests {
                 source_column: "value".into(),
             }),
             row_currency: None,
+            conversion: None,
             ..Default::default()
         };
         let ordered = order_projections(vec![
@@ -799,11 +802,13 @@ mod tests {
                 source_column: "address".into(),
             }),
             row_currency: None,
+            conversion: None,
             ..Default::default()
         };
         let mut invalid = vec![ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             ..valid.clone()
         }];
         invalid.push(ColumnDefinition {
@@ -841,6 +846,7 @@ mod tests {
                     source_column: source.into(),
                 }),
                 row_currency: None,
+                conversion: None,
                 ..valid.clone()
             });
         }

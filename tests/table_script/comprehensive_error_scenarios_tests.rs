@@ -164,6 +164,7 @@ async fn test_comprehensive_error_scenarios(
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -175,6 +176,7 @@ async fn test_comprehensive_error_scenarios(
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -186,6 +188,7 @@ async fn test_comprehensive_error_scenarios(
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -197,6 +200,7 @@ async fn test_comprehensive_error_scenarios(
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -208,6 +212,7 @@ async fn test_comprehensive_error_scenarios(
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -219,6 +224,7 @@ async fn test_comprehensive_error_scenarios(
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -230,6 +236,7 @@ async fn test_comprehensive_error_scenarios(
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -241,6 +248,7 @@ async fn test_comprehensive_error_scenarios(
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -252,6 +260,7 @@ async fn test_comprehensive_error_scenarios(
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -263,6 +272,7 @@ async fn test_comprehensive_error_scenarios(
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -312,6 +322,7 @@ async fn test_malformed_script_scenarios(#[case] script: &str, #[case] descripti
     let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
         linked_value: None,
         row_currency: None,
+        conversion: None,
         required: false,
         quantity_ledger: false,
         boolean_ledger: 0,
@@ -348,6 +359,7 @@ async fn test_advanced_validation_scenarios(#[case] script: &str, #[case] descri
     let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
         linked_value: None,
         row_currency: None,
+        conversion: None,
         required: false,
         quantity_ledger: false,
         boolean_ledger: 0,
@@ -439,6 +451,7 @@ async fn test_circular_dependency_is_recorded() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -450,6 +463,7 @@ async fn test_circular_dependency_is_recorded() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -466,6 +480,7 @@ async fn test_circular_dependency_is_recorded() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -477,6 +492,7 @@ async fn test_circular_dependency_is_recorded() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -536,6 +552,7 @@ async fn test_edge_case_identifiers(#[case] identifier: String, #[case] descript
     let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
         linked_value: None,
         row_currency: None,
+        conversion: None,
         required: false,
         quantity_ledger: false,
         boolean_ledger: 0,
@@ -584,6 +601,7 @@ async fn test_sql_injection_prevention() {
     let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
         linked_value: None,
         row_currency: None,
+        conversion: None,
         required: false,
         quantity_ledger: false,
         boolean_ledger: 0,
@@ -645,6 +663,7 @@ async fn test_performance_with_deeply_nested_expressions() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -656,6 +675,7 @@ async fn test_performance_with_deeply_nested_expressions() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -715,6 +735,7 @@ async fn test_concurrent_script_creation() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -726,6 +747,7 @@ async fn test_concurrent_script_creation() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -737,6 +759,7 @@ async fn test_concurrent_script_creation() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -748,6 +771,7 @@ async fn test_concurrent_script_creation() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -823,6 +847,7 @@ async fn test_error_message_localization_and_clarity() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -834,6 +859,7 @@ async fn test_error_message_localization_and_clarity() {
         ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,

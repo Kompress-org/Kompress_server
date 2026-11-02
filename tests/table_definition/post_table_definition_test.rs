@@ -45,6 +45,7 @@ async fn pool_with_preexisting_table(#[future] pool: DatabaseContext) -> Databas
         columns: vec![ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -198,6 +199,7 @@ async fn test_create_table_success(#[future] pool: DatabaseContext) {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -209,6 +211,7 @@ async fn test_create_table_success(#[future] pool: DatabaseContext) {
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -284,6 +287,7 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: Data
         columns: vec![ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             name: "customers".into(),
             field_type: "link(customers)".into(),
@@ -389,6 +393,7 @@ async fn test_fail_on_invalid_column_type(#[future] pool: DatabaseContext) {
         columns: vec![ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -425,6 +430,7 @@ async fn test_fail_on_index_for_nonexistent_column(#[future] pool: DatabaseConte
         columns: vec![ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -463,6 +469,7 @@ async fn test_fail_on_link_to_nonexistent_table(#[future] pool: DatabaseContext)
         columns: vec![ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             name: "missing".into(),
             field_type: "link(i_do_not_exist)".into(),
@@ -527,6 +534,7 @@ async fn test_fail_on_invalid_column_names(#[future] pool: DatabaseContext) {
             columns: vec![ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -559,6 +567,7 @@ async fn test_fail_on_system_column_name(#[future] pool: DatabaseContext) {
         columns: vec![ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -598,6 +607,7 @@ async fn accounting_table_rejects_user_account_column(#[future] pool: DatabaseCo
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -609,6 +619,7 @@ async fn accounting_table_rejects_user_account_column(#[future] pool: DatabaseCo
             ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -646,6 +657,7 @@ async fn test_invalid_characters_are_rejected(#[future] pool: DatabaseContext) {
         columns: vec![ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -685,6 +697,7 @@ async fn test_unicode_characters_are_rejected(#[future] pool: DatabaseContext) {
         columns: vec![ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -723,6 +736,7 @@ async fn test_sql_injection_attempts_are_rejected(#[future] pool: DatabaseContex
         columns: vec![ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,

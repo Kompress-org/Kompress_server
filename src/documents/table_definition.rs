@@ -823,6 +823,7 @@ mod tests {
             boolean_ledger: 0,
             linked_value: None,
             row_currency: None,
+            conversion: None,
         }
     }
 

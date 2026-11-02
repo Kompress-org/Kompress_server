@@ -2626,3 +2626,11 @@ server-script-row-money = A(z) '{ $v0 }' oszlop soronkénti pénznemet használ,
 server-row-currency-invalid = A(z) '{ $v0 }' oszlop pénznem-beállítása érvénytelen.
 
 server-row-currency-other-column = A(z) '{ $v0 }' oszlop pénzneme soronként van megadva, ezért csak a saját pénznemoszlopát használhatja.
+
+server-conversion-not-money = Csak pénzoszlopok válthatók át: '{ $v0 }'.
+server-conversion-global = A globális táblák nem válthatnak át pénzt: '{ $v0 }'.
+server-conversion-date = A(z) '{ $v0 }' átváltása a(z) '{ $v1 }' dátumát használja, amelynek a tábla kötelező dátumoszlopának kell lennie.
+server-conversion-target = A(z) '{ $v0 }' csak a(z) { $v1 } számviteli pénznemre váltható át, nem { $v2 } pénznemre.
+server-conversion-generated = A(z) '{ $v0 }' oszlopot a szerver tölti ki a sor mentésekor.
+server-conversion-no-date = A(z) '{ $v0 }' átváltásához dátum kell a(z) '{ $v1 }' oszlopban.
+server-conversion-removal = A(z) '{ $v0 }' nem távolítható el: a(z) '{ $v1 }' átváltása függ tőle.

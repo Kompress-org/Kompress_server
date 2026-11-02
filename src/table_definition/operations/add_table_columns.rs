@@ -70,6 +70,7 @@ pub(crate) struct PreparedAddColumns {
     columns: Vec<PreparedColumn>,
     required_modules: Vec<&'static str>,
     indexes: Vec<String>,
+    conversions: Vec<crate::column_types::conversion::DeclaredConversion>,
 }
 
 pub async fn add_table_columns(
@@ -227,6 +228,7 @@ pub(crate) fn prepare_typed_add_columns(
     // produce are the PHONE and IBAN companions -- which carry their own
     // provenance, and so may be named by the request like any other column.
     let aliases = GeneratedAliases::new(&request.generated_aliases)?;
+    let conversions = crate::column_types::conversion::declared(&columns, false)?;
     let requested_columns = expand_generated_columns(columns, &aliases)?;
     let mut seen_columns = HashSet::new();
     let mut columns = Vec::with_capacity(requested_columns.len());
@@ -316,6 +318,7 @@ pub(crate) fn prepare_typed_add_columns(
         columns,
         required_modules,
         indexes,
+        conversions,
     })
 }
 
@@ -573,6 +576,7 @@ pub(crate) async fn execute_add_columns(
             boolean_ledger: column.boolean_ledger,
             linked_value: None,
             row_currency: None,
+            conversion: None,
         });
     }
     stored_indexes.extend(prepared.indexes.iter().cloned());
@@ -752,6 +756,14 @@ pub(crate) async fn execute_add_columns(
         .map_err(|error| {
             crate::error::internal(format!("Failed to enqueue table search reindex: {error}"))
         })?;
+    crate::column_types::conversion::record_declared(
+        tx,
+        table_def.id,
+        resolved.schema_id,
+        &prepared.conversions,
+        &stored_columns,
+    )
+    .await?;
     crate::column_types::row_currency::validate_table(&mut **tx, table_def.id).await?;
 
     crate::capabilities::registry()

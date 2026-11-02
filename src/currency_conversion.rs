@@ -25,6 +25,8 @@ pub enum ClosingRatePolicy {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ConversionPurpose {
     Posting,
+    /// Fill a table's converted money column when a row is saved.
+    RowValue,
     /// Value the original money at the request's basis date using this policy.
     ClosingValuation {
         policy: ClosingRatePolicy,

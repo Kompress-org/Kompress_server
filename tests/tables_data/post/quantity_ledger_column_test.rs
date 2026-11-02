@@ -127,6 +127,7 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     name: "name".to_string(),
                     field_type: "text".to_string(),
@@ -138,6 +139,7 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     name: "stock".to_string(),
                     field_type: "int".to_string(),
@@ -276,6 +278,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     name: "name".to_string(),
                     field_type: "text".to_string(),
@@ -287,6 +290,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     name: "stock".to_string(),
                     field_type: "int".to_string(),
@@ -311,6 +315,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     name: product_table.to_string(),
                     field_type: format!("link({})", product_table),
@@ -322,6 +327,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     name: "quantity".to_string(),
                     field_type: "int".to_string(),
@@ -333,6 +339,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     name: "processed".to_string(),
                     field_type: "int".to_string(),
@@ -520,6 +527,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     name: "name".to_string(),
                     field_type: "text".to_string(),
@@ -531,6 +539,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     name: "stock".to_string(),
                     field_type: "int".to_string(),
@@ -555,6 +564,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     name: product_table.to_string(),
                     field_type: format!("link({})", product_table),
@@ -566,6 +576,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     name: "quantity".to_string(),
                     field_type: "int".to_string(),
@@ -577,6 +588,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     name: "processed".to_string(),
                     field_type: "int".to_string(),

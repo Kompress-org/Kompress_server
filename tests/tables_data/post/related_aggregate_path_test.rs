@@ -47,6 +47,7 @@ fn text_column(name: &str) -> ColumnDefinition {
     ColumnDefinition {
         linked_value: None,
         row_currency: None,
+        conversion: None,
         required: false,
         quantity_ledger: false,
         boolean_ledger: 0,
@@ -67,6 +68,7 @@ fn int_column(name: &str) -> ColumnDefinition {
     ColumnDefinition {
         linked_value: None,
         row_currency: None,
+        conversion: None,
         required: false,
         quantity_ledger: false,
         boolean_ledger: 0,
@@ -138,6 +140,7 @@ async fn invoice_and_lines(pool: &DatabaseContext) {
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     name: "patri_k".into(),
                     field_type: "link(invoice)".into(),

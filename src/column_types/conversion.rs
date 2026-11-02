@@ -1,0 +1,776 @@
+//! Money columns converted when a row is saved.
+//!
+//! A converted money column brings two generated columns: its amount in the
+//! target currency, and a link to the conversion proving that amount. Only the
+//! server fills them, in the save's transaction. The value follows the row's
+//! amount, currency and date; it does not move when rates later change.
+
+use std::collections::HashSet;
+
+use common::alias::canonical_alias;
+use common::field_type::FieldType;
+use common::proto::komp_ac::table_definition::{ConversionDefinition, MoneyRounding};
+use jiff::civil::Date;
+use rust_decimal::Decimal;
+use rusty_money::iso::Currency;
+use sqlx::postgres::PgRow;
+use sqlx::{Postgres, Row, Transaction};
+use tonic::{Code, Status};
+use uuid::Uuid;
+
+use crate::catalog::shared::cell::Cell;
+use crate::catalog::shared::column_mapping::TableColumnMapping;
+use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
+use crate::catalog::shared::schema_qualifier::quote_identifier;
+use crate::catalog::shared::table_source::TableSource;
+use crate::column_types::money::{money_from_decimal, require_iso_currency_code};
+use crate::column_types::stored_decimal;
+use crate::currency_conversion::{
+    ConversionContext, ConversionPurpose, ConversionRequest, ConversionTarget,
+    CurrencyConversionOptions, RecordReference,
+};
+use crate::table_definition::managed_table::link_version_column_name;
+use crate::table_definition::models::{
+    ColumnDeclaration, ExpandedColumn, GeneratedAliases, companion_role,
+};
+
+/// The module table the proof link points at.
+const CONVERSIONS_TABLE: &str = "conversions";
+
+/// What a request asks for, naming columns as the request does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DeclaredConversion {
+    pub(crate) amount_column: String,
+    pub(crate) target_currency: &'static Currency,
+    pub(crate) date_column: String,
+}
+
+/// Reads the conversions a request declares.
+pub(crate) fn declared(
+    columns: &[ColumnDeclaration],
+    global: bool,
+) -> Result<Vec<DeclaredConversion>, Status> {
+    columns
+        .iter()
+        .filter_map(|column| column.conversion.as_ref().map(|conversion| (column, conversion)))
+        .map(|(column, conversion)| {
+            if !column.field_type.is_money() {
+                return Err(status("server-conversion-not-money", [column.name.clone()]));
+            }
+            if global {
+                return Err(status("server-conversion-global", [column.name.clone()]));
+            }
+            Ok(DeclaredConversion {
+                amount_column: column.name.clone(),
+                target_currency: require_iso_currency_code(&conversion.target_currency)
+                    .map_err(Status::invalid_argument)?,
+                date_column: conversion.date_column.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The two columns a converted money column generates, right after it.
+pub(crate) fn expand(
+    amount_column: &str,
+    field_type: &FieldType,
+    conversion: &ConversionDefinition,
+    aliases: &GeneratedAliases,
+    requested_names: &HashSet<String>,
+    generated_names: &mut HashSet<String>,
+    claimed: &mut HashSet<String>,
+) -> Result<[ExpandedColumn; 2], Status> {
+    if !field_type.is_money() {
+        return Err(status("server-conversion-not-money", [amount_column.to_string()]));
+    }
+    let target = require_iso_currency_code(&conversion.target_currency)
+        .map_err(Status::invalid_argument)?
+        .iso_alpha_code;
+    let default_name = match conversion.column.trim() {
+        "" => format!("{amount_column} in {target}"),
+        chosen => chosen.to_string(),
+    };
+    let mut generated_name = |default_name: String| {
+        let name = aliases.of(&default_name).to_string();
+        claimed.insert(default_name);
+        let canonical = canonical_alias(&name);
+        if requested_names.contains(&canonical) || !generated_names.insert(canonical) {
+            return Err(crate::i18n::status_args(
+                Code::InvalidArgument,
+                "server-template-34c320955266",
+                &[("v0", name)],
+            ));
+        }
+        Ok(name)
+    };
+    let link_default = format!("{default_name} conversion");
+    let mut converted = ColumnDeclaration::new(generated_name(default_name)?, field_type.clone());
+    converted.currency = target.to_string();
+    converted.rounding = MoneyRounding::HalfUp.into();
+    let link = ColumnDeclaration::new(
+        generated_name(link_default)?,
+        FieldType::Link(CONVERSIONS_TABLE.into()),
+    );
+    Ok([
+        ExpandedColumn {
+            definition: converted,
+            generated_from: Some(amount_column.to_string()),
+            generated_role: Some(companion_role::CONVERTED),
+        },
+        ExpandedColumn {
+            definition: link,
+            generated_from: Some(amount_column.to_string()),
+            generated_role: Some(companion_role::CONVERSION),
+        },
+    ])
+}
+
+/// Checks a declaration against the table it ends up in.
+fn validate_declared(
+    declared: &DeclaredConversion,
+    columns: &[ColumnDeclaration],
+    accounting_currency: Option<&str>,
+) -> Result<(), Status> {
+    let date_is_usable = columns.iter().any(|column| {
+        canonical_alias(&column.name) == canonical_alias(&declared.date_column)
+            && column.field_type == FieldType::Date
+            && column.required
+    });
+    if !date_is_usable {
+        return Err(status(
+            "server-conversion-date",
+            [declared.amount_column.clone(), declared.date_column.clone()],
+        ));
+    }
+    if accounting_currency != Some(declared.target_currency.iso_alpha_code) {
+        return Err(status(
+            "server-conversion-target",
+            [
+                declared.amount_column.clone(),
+                accounting_currency.unwrap_or_default().to_string(),
+                declared.target_currency.iso_alpha_code.to_string(),
+            ],
+        ));
+    }
+    Ok(())
+}
+
+/// Validates and records the declared conversions, once their columns exist.
+pub(crate) async fn record_declared(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    schema_id: i64,
+    declared: &[DeclaredConversion],
+    columns: &[ColumnDeclaration],
+) -> Result<(), Status> {
+    if declared.is_empty() {
+        return Ok(());
+    }
+    let accounting_currency = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT accounting_currency FROM schemas WHERE id = $1",
+    )
+    .bind(schema_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    for conversion in declared {
+        validate_declared(conversion, columns, accounting_currency.as_deref())?;
+        let recorded = sqlx::query(
+            "INSERT INTO table_definition_conversions
+                 (amount_column_id, converted_column_id, link_column_id, date_column_id)
+             SELECT amount.id, converted.id, link.id, date_column.id
+             FROM table_definition_columns amount
+             JOIN table_definition_columns converted
+               ON converted.table_definition_id = amount.table_definition_id
+              AND converted.generated_from_physical_column = amount.physical_name
+              AND converted.generated_role = $4
+             JOIN table_definition_columns link
+               ON link.table_definition_id = amount.table_definition_id
+              AND link.generated_from_physical_column = amount.physical_name
+              AND link.generated_role = $5
+             JOIN table_definition_columns date_column
+               ON date_column.table_definition_id = amount.table_definition_id
+              AND date_column.canonical_display_name = $3
+             WHERE amount.table_definition_id = $1 AND amount.canonical_display_name = $2",
+        )
+        .bind(table_definition_id)
+        .bind(canonical_alias(&conversion.amount_column))
+        .bind(canonical_alias(&conversion.date_column))
+        .bind(companion_role::CONVERTED)
+        .bind(companion_role::CONVERSION)
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        if recorded.rows_affected() != 1 {
+            return Err(crate::error::internal(
+                "A converted money column is missing its generated columns",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Copies a table's conversions onto its copy, whose physical names are the same.
+pub(crate) async fn copy_table(
+    tx: &mut Transaction<'_, Postgres>,
+    source_table_id: i64,
+    target_table_id: i64,
+) -> Result<(), Status> {
+    sqlx::query(
+        "INSERT INTO table_definition_conversions
+             (amount_column_id, converted_column_id, link_column_id, date_column_id)
+         SELECT target_amount.id, target_converted.id, target_link.id, target_date.id
+         FROM table_definition_conversions conversion
+         JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
+         JOIN table_definition_columns converted ON converted.id = conversion.converted_column_id
+         JOIN table_definition_columns link ON link.id = conversion.link_column_id
+         JOIN table_definition_columns date_column ON date_column.id = conversion.date_column_id
+         JOIN table_definition_columns target_amount
+           ON target_amount.table_definition_id = $2 AND target_amount.physical_name = amount.physical_name
+         JOIN table_definition_columns target_converted
+           ON target_converted.table_definition_id = $2 AND target_converted.physical_name = converted.physical_name
+         JOIN table_definition_columns target_link
+           ON target_link.table_definition_id = $2 AND target_link.physical_name = link.physical_name
+         JOIN table_definition_columns target_date
+           ON target_date.table_definition_id = $2 AND target_date.physical_name = date_column.physical_name
+         WHERE amount.table_definition_id = $1",
+    )
+    .bind(source_table_id)
+    .bind(target_table_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    Ok(())
+}
+
+/// Refuses removing a column a conversion needs. An amount may only go together
+/// with the two columns it generated, which may never go without it.
+pub(crate) async fn guard_column_removal(
+    tx: &mut Transaction<'_, Postgres>,
+    remove_ids: &[i64],
+) -> Result<(), Status> {
+    let dependent = sqlx::query_as::<_, (String, String)>(
+        "SELECT removed.display_name, amount.display_name
+         FROM table_definition_conversions conversion
+         JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
+         JOIN table_definition_columns removed
+           ON removed.id IN (conversion.amount_column_id, conversion.converted_column_id,
+                             conversion.link_column_id, conversion.date_column_id)
+         WHERE removed.id = ANY($1)
+           AND NOT (conversion.amount_column_id = ANY($1)
+                    AND conversion.converted_column_id = ANY($1)
+                    AND conversion.link_column_id = ANY($1))
+         LIMIT 1",
+    )
+    .bind(remove_ids)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    match dependent {
+        Some((removed, amount)) => Err(status("server-conversion-removal", [removed, amount])),
+        None => Ok(()),
+    }
+}
+
+/// Whose currency an amount is in, and the columns a save fills from it.
+/// Columns are named physically.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ConversionColumn {
+    amount: String,
+    /// `None` when the amount's currency is fixed.
+    currency_column: Option<String>,
+    fixed_currency: Option<String>,
+    converted: String,
+    link: String,
+    date: String,
+    target: &'static Currency,
+}
+
+/// The conversions of a table. Most tables have none.
+pub(crate) async fn load(
+    executor: impl sqlx::PgExecutor<'_>,
+    table_definition_id: i64,
+    mappings: &[TableColumnMapping],
+) -> Result<Vec<ConversionColumn>, Status> {
+    let rows = sqlx::query_as::<_, (String, String, String, String)>(
+        "SELECT amount.physical_name, converted.physical_name, link.physical_name, date_column.physical_name
+         FROM table_definition_conversions conversion
+         JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
+         JOIN table_definition_columns converted ON converted.id = conversion.converted_column_id
+         JOIN table_definition_columns link ON link.id = conversion.link_column_id
+         JOIN table_definition_columns date_column ON date_column.id = conversion.date_column_id
+         WHERE amount.table_definition_id = $1
+         ORDER BY amount.ordinal",
+    )
+    .bind(table_definition_id)
+    .fetch_all(executor)
+    .await
+    .map_err(crate::error::internal)?;
+    rows.into_iter()
+        .map(|(amount, converted, link, date)| {
+            let mapping = |physical: &str| {
+                mappings
+                    .iter()
+                    .find(|mapping| mapping.physical_name == physical)
+                    .ok_or_else(|| crate::error::internal("A conversion names an unknown column"))
+            };
+            let amount_mapping = mapping(&amount)?;
+            let target = mapping(&converted)?
+                .currency
+                .as_deref()
+                .ok_or_else(|| crate::error::internal("A converted column has no currency"))?;
+            Ok(ConversionColumn {
+                currency_column: amount_mapping.row_currency.currency_column().map(str::to_owned),
+                fixed_currency: amount_mapping.currency.clone(),
+                target: require_iso_currency_code(target).map_err(crate::error::internal)?,
+                amount,
+                converted,
+                link,
+                date,
+            })
+        })
+        .collect()
+}
+
+/// Only the server fills the generated columns.
+pub(crate) fn reject_user_writes(
+    conversions: &[ConversionColumn],
+    data: &PhysicalRow<Cell>,
+    names: &ColumnNames,
+) -> Result<(), Status> {
+    for conversion in conversions {
+        for column in [&conversion.converted, &conversion.link] {
+            if data.contains_key(column) {
+                return Err(status("server-conversion-generated", [names.alias(column)?.to_string()]));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// One conversion's columns as stored on a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SavedConversion {
+    amount: Option<Decimal>,
+    currency: Option<String>,
+    date: Option<Date>,
+    converted: Option<Decimal>,
+    link: Option<i64>,
+}
+
+impl SavedConversion {
+    fn inputs_differ(&self, other: &Self) -> bool {
+        self.amount != other.amount || self.currency != other.currency || self.date != other.date
+    }
+}
+
+/// What a row's stored values make of a conversion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    /// No amount, so nothing to convert.
+    Empty,
+    /// Already in the target currency: no rate is involved.
+    Copied(Decimal),
+    Convert {
+        amount: Decimal,
+        date: Date,
+    },
+}
+
+fn outcome(
+    conversion: &ConversionColumn,
+    saved: &SavedConversion,
+    names: impl Fn(&str) -> Result<String, Status>,
+) -> Result<Outcome, Status> {
+    let Some(amount) = saved.amount else {
+        return Ok(Outcome::Empty);
+    };
+    let currency = saved
+        .currency
+        .as_deref()
+        .ok_or_else(|| crate::error::internal("A stored amount has no currency"))?;
+    if currency == conversion.target.iso_alpha_code {
+        return Ok(Outcome::Copied(amount));
+    }
+    let date = saved.date.ok_or_else(|| {
+        names(&conversion.amount)
+            .and_then(|amount| Ok((amount, names(&conversion.date)?)))
+            .map_or_else(|error| error, |(amount, date)| status("server-conversion-no-date", [amount, date]))
+    })?;
+    Ok(Outcome::Convert { amount, date })
+}
+
+fn read_saved_row(
+    row: &PgRow,
+    index: usize,
+    conversion: &ConversionColumn,
+) -> Result<SavedConversion, sqlx::Error> {
+    Ok(SavedConversion {
+        amount: stored_decimal::read_optional(row, &format!("amount_{index}"))?,
+        currency: match &conversion.currency_column {
+            Some(_) => row.try_get(format!("currency_{index}").as_str())?,
+            None => conversion.fixed_currency.clone(),
+        },
+        date: row
+            .try_get::<Option<jiff_sqlx::Date>, _>(format!("date_{index}").as_str())?
+            .map(|date| date.to_jiff()),
+        converted: stored_decimal::read_optional(row, &format!("converted_{index}"))?,
+        link: row.try_get(format!("link_{index}").as_str())?,
+    })
+}
+
+async fn read_row(
+    tx: &mut Transaction<'_, Postgres>,
+    conversions: &[ConversionColumn],
+    source: &TableSource,
+    record_id: i64,
+) -> Result<(i64, Vec<SavedConversion>), Status> {
+    let columns = conversions
+        .iter()
+        .enumerate()
+        .map(|(index, conversion)| {
+            let currency = conversion
+                .currency_column
+                .as_deref()
+                .map_or("NULL::TEXT".to_string(), quote_identifier);
+            format!(
+                "{} AS amount_{index}, {currency} AS currency_{index}, {} AS date_{index}, {} AS converted_{index}, {} AS link_{index}",
+                quote_identifier(&conversion.amount),
+                quote_identifier(&conversion.date),
+                quote_identifier(&conversion.converted),
+                quote_identifier(&conversion.link),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT row_revision, {columns} FROM {} current_source WHERE id = $1",
+        source.read_sql()
+    )))
+    .bind(record_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let saved = conversions
+        .iter()
+        .enumerate()
+        .map(|(index, conversion)| read_saved_row(&row, index, conversion))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(crate::error::internal)?;
+    let revision = row.try_get("row_revision").map_err(crate::error::internal)?;
+    Ok((revision, saved))
+}
+
+/// The row as it stands before an update, for [`settle`] to compare with.
+pub(crate) async fn read_saved(
+    tx: &mut Transaction<'_, Postgres>,
+    conversions: &[ConversionColumn],
+    source: &TableSource,
+    record_id: i64,
+) -> Result<Vec<SavedConversion>, Status> {
+    if conversions.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(read_row(tx, conversions, source, record_id).await?.1)
+}
+
+pub(crate) struct SaveContext<'a> {
+    pub(crate) profile_name: &'a str,
+    pub(crate) table_definition_id: i64,
+    pub(crate) source: &'a TableSource,
+    pub(crate) names: &'a ColumnNames,
+    pub(crate) record_id: i64,
+    pub(crate) actor: Option<Uuid>,
+    /// The rate this save chose. Without one a row keeps the choice it was
+    /// last converted with, or takes the published rate.
+    pub(crate) options: Option<&'a CurrencyConversionOptions>,
+}
+
+/// Fills the generated columns of a row just written. Runs in the save's
+/// transaction, so a row never has a value without its proof.
+pub(crate) async fn settle(
+    tx: &mut Transaction<'_, Postgres>,
+    conversions: &[ConversionColumn],
+    context: SaveContext<'_>,
+    before: Option<Vec<SavedConversion>>,
+) -> Result<(), Status> {
+    if conversions.is_empty() {
+        return Ok(());
+    }
+    let (revision, current) = read_row(tx, conversions, context.source, context.record_id).await?;
+    // The update below is the row's next revision, and the one holding the value.
+    let revision = revision + 1;
+    let mut writes = Vec::new();
+    for (index, (conversion, saved)) in conversions.iter().zip(&current).enumerate() {
+        let previous = before.as_ref().and_then(|before| before.get(index));
+        let unchanged = previous.is_some_and(|previous| !previous.inputs_differ(saved));
+        if unchanged && context.options.is_none() {
+            continue;
+        }
+        let names = |name: &str| Ok(context.names.alias(name)?.to_string());
+        let write = match outcome(conversion, saved, names)? {
+            Outcome::Empty => (None, None),
+            Outcome::Copied(amount) => (Some(amount), None),
+            Outcome::Convert { amount, date } => {
+                let currency = saved
+                    .currency
+                    .as_deref()
+                    .ok_or_else(|| crate::error::internal("A stored amount has no currency"))?;
+                let options = match context.options {
+                    Some(options) => Some(options.clone()),
+                    // A rate chosen for one currency says nothing about another.
+                    None => match previous
+                        .filter(|previous| previous.currency == saved.currency)
+                        .and_then(|previous| previous.link)
+                    {
+                        Some(evidence_id) => {
+                            crate::currency_conversion::recorded_options(
+                                tx,
+                                context.profile_name,
+                                evidence_id,
+                            )
+                            .await?
+                        }
+                        None => None,
+                    },
+                };
+                let actor = context.actor.ok_or_else(|| {
+                    crate::error::internal("Currency conversion requires an acting user")
+                })?;
+                let receipt = crate::currency_conversion::convert(
+                    tx,
+                    &ConversionRequest {
+                        profile_name: context.profile_name.to_string(),
+                        original: money_from_decimal(amount, currency)
+                            .map_err(crate::error::internal)?,
+                        target_currency: conversion.target,
+                        basis_date: date,
+                        rounding: MoneyRounding::HalfUp,
+                        purpose: ConversionPurpose::RowValue,
+                        options,
+                    },
+                    ConversionContext {
+                        actor,
+                        target: ConversionTarget::Record(RecordReference {
+                            table_definition_id: context.table_definition_id,
+                            record_id: context.record_id,
+                            row_revision: revision,
+                            column_physical_name: conversion.converted.clone(),
+                        }),
+                    },
+                )
+                .await?;
+                (Some(*receipt.conversion.converted.amount()), Some(receipt.evidence_id))
+            }
+        };
+        if write != (saved.converted, saved.link) || write.1.is_some() {
+            writes.push((conversion, write));
+        }
+    }
+    if writes.is_empty() {
+        return Ok(());
+    }
+    let assignments = writes
+        .iter()
+        .enumerate()
+        .map(|(index, (conversion, _))| {
+            let first = index * 3 + 2;
+            format!(
+                "{} = ${first}, {} = ${}, {} = ${}",
+                quote_identifier(&conversion.converted),
+                quote_identifier(&conversion.link),
+                first + 1,
+                quote_identifier(&link_version_column_name(&conversion.link)),
+                first + 2,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "UPDATE {} SET {assignments} WHERE id = $1 AND ({})",
+        context.source.physical_relation(),
+        context.source.scope_predicate(),
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(context.record_id);
+    for (_, (converted, link)) in writes {
+        // Recorded conversions never change, so every link is to their first version.
+        query = query.bind(converted).bind(link).bind(link.map(|_| 1_i64));
+    }
+    query.execute(&mut **tx).await.map_err(crate::error::internal)?;
+    Ok(())
+}
+
+fn status<const N: usize>(key: &'static str, values: [String; N]) -> Status {
+    let args = values
+        .into_iter()
+        .enumerate()
+        .map(|(index, value)| (["v0", "v1", "v2"][index], value))
+        .collect::<Vec<_>>();
+    crate::i18n::status_args(Code::InvalidArgument, key, &args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+
+    fn eur() -> &'static Currency {
+        require_iso_currency_code("EUR").unwrap()
+    }
+
+    fn date_column(required: bool) -> ColumnDeclaration {
+        let mut column = ColumnDeclaration::new("Quote date", FieldType::Date);
+        column.required = required;
+        column
+    }
+
+    fn quote(date_column: &str) -> DeclaredConversion {
+        DeclaredConversion {
+            amount_column: "Price".into(),
+            target_currency: eur(),
+            date_column: date_column.into(),
+        }
+    }
+
+    fn fixed_usd() -> ConversionColumn {
+        ConversionColumn {
+            amount: "1".into(),
+            currency_column: None,
+            fixed_currency: Some("USD".into()),
+            converted: "2".into(),
+            link: "3".into(),
+            date: "4".into(),
+            target: eur(),
+        }
+    }
+
+    fn saved(amount: Option<&str>, currency: &str, date: Option<Date>) -> SavedConversion {
+        SavedConversion {
+            amount: amount.map(|amount| Decimal::from_str(amount).unwrap()),
+            currency: Some(currency.into()),
+            date,
+            converted: None,
+            link: None,
+        }
+    }
+
+    fn names(name: &str) -> Result<String, Status> {
+        Ok(name.to_string())
+    }
+
+    #[test]
+    fn the_date_must_be_a_required_date_column_of_the_table() {
+        let required = [date_column(true)];
+        assert!(validate_declared(&quote("Quote date"), &required, Some("EUR")).is_ok());
+        assert!(validate_declared(&quote("quote DATE"), &required, Some("EUR")).is_ok());
+        assert!(validate_declared(&quote("Other"), &required, Some("EUR")).is_err());
+        assert!(validate_declared(&quote("Quote date"), &[date_column(false)], Some("EUR")).is_err());
+        let text = [ColumnDeclaration::new("Quote date", FieldType::Text)];
+        assert!(validate_declared(&quote("Quote date"), &text, Some("EUR")).is_err());
+    }
+
+    #[test]
+    fn the_target_must_be_the_accounting_currency() {
+        let columns = [date_column(true)];
+        assert!(validate_declared(&quote("Quote date"), &columns, Some("CZK")).is_err());
+        assert!(validate_declared(&quote("Quote date"), &columns, None).is_err());
+    }
+
+    #[test]
+    fn no_amount_leaves_the_conversion_empty() {
+        let saved = saved(None, "USD", None);
+        assert_eq!(outcome(&fixed_usd(), &saved, names).unwrap(), Outcome::Empty);
+    }
+
+    #[test]
+    fn an_amount_already_in_the_target_is_copied_without_a_rate() {
+        let saved = saved(Some("950"), "EUR", None);
+        assert_eq!(
+            outcome(&fixed_usd(), &saved, names).unwrap(),
+            Outcome::Copied(Decimal::from(950))
+        );
+    }
+
+    #[test]
+    fn a_foreign_amount_needs_its_date() {
+        assert!(outcome(&fixed_usd(), &saved(Some("10"), "USD", None), names).is_err());
+        let date = Date::constant(2026, 11, 2);
+        assert_eq!(
+            outcome(&fixed_usd(), &saved(Some("10"), "USD", Some(date)), names).unwrap(),
+            Outcome::Convert { amount: Decimal::from(10), date }
+        );
+    }
+
+    #[test]
+    fn only_the_amount_currency_and_date_ask_for_a_new_conversion() {
+        let date = Date::constant(2026, 11, 2);
+        let before = saved(Some("10.0"), "USD", Some(date));
+        let mut after = saved(Some("10.00"), "USD", Some(date));
+        after.converted = Some(Decimal::from(9));
+        after.link = Some(4);
+        assert!(!before.inputs_differ(&after));
+        assert!(before.inputs_differ(&saved(Some("11"), "USD", Some(date))));
+        assert!(before.inputs_differ(&saved(Some("10"), "CZK", Some(date))));
+        assert!(before.inputs_differ(&saved(Some("10"), "USD", Some(date.tomorrow().unwrap()))));
+    }
+
+    #[test]
+    fn generating_names_both_columns_and_ties_them_to_the_amount() {
+        let aliases = GeneratedAliases::new(&[]).unwrap();
+        let conversion = ConversionDefinition {
+            column: String::new(),
+            target_currency: "EUR".into(),
+            date_column: "Quote date".into(),
+        };
+        let [converted, link] = expand(
+            "Price",
+            &FieldType::Money,
+            &conversion,
+            &aliases,
+            &HashSet::new(),
+            &mut HashSet::new(),
+            &mut HashSet::new(),
+        )
+        .unwrap();
+        assert_eq!(converted.definition.name, "Price in EUR");
+        assert_eq!(converted.definition.currency, "EUR");
+        assert_eq!(converted.generated_role, Some(companion_role::CONVERTED));
+        assert_eq!(link.definition.name, "Price in EUR conversion");
+        assert_eq!(link.definition.field_type, FieldType::Link("conversions".into()));
+        assert_eq!(link.generated_from.as_deref(), Some("Price"));
+    }
+
+    #[test]
+    fn a_generated_name_cannot_take_a_declared_columns_name() {
+        let aliases = GeneratedAliases::new(&[]).unwrap();
+        let conversion = ConversionDefinition {
+            column: "Taken".into(),
+            target_currency: "EUR".into(),
+            date_column: "Quote date".into(),
+        };
+        assert!(
+            expand(
+                "Price",
+                &FieldType::Money,
+                &conversion,
+                &aliases,
+                &HashSet::from([canonical_alias("Taken")]),
+                &mut HashSet::new(),
+                &mut HashSet::new(),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_global_table_cannot_convert() {
+        let mut column = ColumnDeclaration::new("Price", FieldType::Money);
+        column.conversion = Some(ConversionDefinition {
+            column: String::new(),
+            target_currency: "EUR".into(),
+            date_column: "Quote date".into(),
+        });
+        assert!(declared(std::slice::from_ref(&column), true).is_err());
+        assert_eq!(declared(&[column], false).unwrap(), vec![quote("Quote date")]);
+    }
+}

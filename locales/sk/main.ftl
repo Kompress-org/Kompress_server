@@ -2626,3 +2626,11 @@ server-script-row-money = Stĺpec '{ $v0 }' používa menu riadka a skripty ho n
 server-row-currency-invalid = Stĺpec '{ $v0 }' má neplatné nastavenie meny.
 
 server-row-currency-other-column = Stĺpec '{ $v0 }' má menu v každom riadku, môže teda používať iba vlastný stĺpec meny.
+
+server-conversion-not-money = Prepočítať sa dajú iba peňažné stĺpce: '{ $v0 }'.
+server-conversion-global = Globálne tabuľky nemôžu prepočítavať peniaze: '{ $v0 }'.
+server-conversion-date = '{ $v0 }' sa prepočítava podľa dátumu v '{ $v1 }', čo musí byť povinný dátumový stĺpec tejto tabuľky.
+server-conversion-target = '{ $v0 }' sa dá prepočítať iba na účtovnú menu { $v1 }, nie na { $v2 }.
+server-conversion-generated = '{ $v0 }' vypĺňa server pri uložení riadka.
+server-conversion-no-date = '{ $v0 }' potrebuje na prepočet dátum v '{ $v1 }'.
+server-conversion-removal = '{ $v0 }' sa nedá odstrániť: závisí od neho prepočet stĺpca '{ $v1 }'.

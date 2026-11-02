@@ -39,6 +39,7 @@ async fn search2_accepts_aliases_and_rejects_real_column_names() {
             columns: vec![ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -137,6 +138,7 @@ async fn search2_casts_public_link_filters_to_the_physical_bigint_type() {
             vec![ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -223,6 +225,7 @@ async fn registered_search_api_orders_by_alias_and_rejects_a_real_column_name() 
             columns: vec![ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -292,6 +295,7 @@ async fn search_omits_row_and_link_version_columns() {
             vec![ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -306,6 +310,7 @@ async fn search_omits_row_and_link_version_columns() {
             vec![ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,

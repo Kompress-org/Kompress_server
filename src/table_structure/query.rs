@@ -338,6 +338,19 @@ pub async fn get_table_structure(
             .map_err(|e| {
                 crate::error::internal(format!("Failed to load column mappings: {}", e))
             })?;
+        // The server fills a converted money column's generated columns on save.
+        for mapping in &mappings {
+            let generated_by_conversion = matches!(
+                mapping.generated_role.as_deref(),
+                Some(crate::table_definition::models::companion_role::CONVERTED)
+                    | Some(crate::table_definition::models::companion_role::CONVERSION)
+            );
+            if generated_by_conversion
+                && let Some(behavior) = behaviors.get_mut(&mapping.display_name)
+            {
+                behavior.read_only = true;
+            }
+        }
         if mappings.is_empty() && !stored_columns.is_empty() {
             return Err(crate::error::internal(sqlx::Error::RowNotFound));
         }

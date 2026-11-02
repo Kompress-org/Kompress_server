@@ -4433,6 +4433,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
                     source_column: "Target label".into(),
                 }),
                 row_currency: None,
+                conversion: None,
                 ..Default::default()
             }],
             ..Default::default()

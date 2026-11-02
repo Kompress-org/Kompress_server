@@ -174,6 +174,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -185,6 +186,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -196,6 +198,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -207,6 +210,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -219,6 +223,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -230,6 +235,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -242,6 +248,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -253,6 +260,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -264,6 +272,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -276,6 +285,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -287,6 +297,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -298,6 +309,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -376,6 +388,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -387,6 +400,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -398,6 +412,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -409,6 +424,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -420,6 +436,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -431,6 +448,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -442,6 +460,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -501,6 +520,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -512,6 +532,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -523,6 +544,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -534,6 +556,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -545,6 +568,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -556,6 +580,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -604,6 +629,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -615,6 +641,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -626,6 +653,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -668,6 +696,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -679,6 +708,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -699,6 +729,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -710,6 +741,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -816,6 +848,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -827,6 +860,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -883,6 +917,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -894,6 +929,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -905,6 +941,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -916,6 +953,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -996,6 +1034,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -1007,6 +1046,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -1018,6 +1058,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -1029,6 +1070,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -1040,6 +1082,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -1093,6 +1136,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -1104,6 +1148,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -1115,6 +1160,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -1126,6 +1172,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -1137,6 +1184,7 @@ mod integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -1175,6 +1223,7 @@ mod integration_tests {
                 vec![ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -1191,6 +1240,7 @@ mod integration_tests {
                 vec![ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -1300,6 +1350,7 @@ mod integration_tests {
                 vec![ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -1316,6 +1367,7 @@ mod integration_tests {
                 vec![ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -1358,6 +1410,7 @@ mod integration_tests {
                 vec![ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -1374,6 +1427,7 @@ mod integration_tests {
                 vec![ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -1458,6 +1512,7 @@ mod steel_decimal_integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -1469,6 +1524,7 @@ mod steel_decimal_integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -1480,6 +1536,7 @@ mod steel_decimal_integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -1491,6 +1548,7 @@ mod steel_decimal_integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -1586,6 +1644,7 @@ mod steel_decimal_integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -1597,6 +1656,7 @@ mod steel_decimal_integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,
@@ -1608,6 +1668,7 @@ mod steel_decimal_integration_tests {
                     ColumnDefinition {
                         linked_value: None,
                         row_currency: None,
+                        conversion: None,
                         required: false,
                         quantity_ledger: false,
                         boolean_ledger: 0,

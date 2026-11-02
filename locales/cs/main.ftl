@@ -2626,3 +2626,11 @@ server-script-row-money = Sloupec '{ $v0 }' používá měnu řádku a skripty j
 server-row-currency-invalid = Sloupec '{ $v0 }' má neplatné nastavení měny.
 
 server-row-currency-other-column = Sloupec '{ $v0 }' má měnu v každém řádku, může tedy používat pouze vlastní sloupec měny.
+
+server-conversion-not-money = Přepočítat lze jen peněžní sloupce: '{ $v0 }'.
+server-conversion-global = Globální tabulky nemohou přepočítávat peníze: '{ $v0 }'.
+server-conversion-date = '{ $v0 }' se přepočítává podle data v '{ $v1 }', což musí být povinný datumový sloupec této tabulky.
+server-conversion-target = '{ $v0 }' lze přepočítat jen na účetní měnu { $v1 }, ne na { $v2 }.
+server-conversion-generated = '{ $v0 }' vyplňuje server při uložení řádku.
+server-conversion-no-date = '{ $v0 }' potřebuje k přepočtu datum v '{ $v1 }'.
+server-conversion-removal = '{ $v0 }' nelze odstranit: závisí na něm přepočet sloupce '{ $v1 }'.

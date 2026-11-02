@@ -35,6 +35,7 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &s
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -46,6 +47,7 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &s
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -318,6 +320,7 @@ async fn accounting_account_link_alias_is_renameable() {
             columns: vec![ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -522,6 +525,7 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
             columns: vec![ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -882,6 +886,7 @@ async fn a_link_is_aliased_and_renamed_like_any_other_column() {
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -893,6 +898,7 @@ async fn a_link_is_aliased_and_renamed_like_any_other_column() {
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -999,6 +1005,7 @@ async fn a_link_added_to_an_existing_table_creates_its_foreign_key() {
             columns: vec![ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1090,6 +1097,7 @@ async fn a_column_alias_may_end_in_id() {
             columns: vec![ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1138,6 +1146,7 @@ async fn a_link_is_returned_once_and_never_by_its_ordinal() {
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -1149,6 +1158,7 @@ async fn a_link_is_returned_once_and_never_by_its_ordinal() {
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -1233,6 +1243,7 @@ async fn a_table_name_may_end_in_id() {
             columns: vec![ColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1270,6 +1281,7 @@ async fn a_late_link_is_validated_before_the_table_is_altered() {
         columns: vec![ColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -1348,6 +1360,7 @@ async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -1359,6 +1372,7 @@ async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -1370,6 +1384,7 @@ async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
                 ColumnDefinition {
                     linked_value: None,
                     row_currency: None,
+                    conversion: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,

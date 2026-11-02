@@ -406,6 +406,9 @@ async fn put_table_data_attempt_with_transaction(
     // renamed parent, is still found.
     let companions = CompanionColumns::from_mappings(&column_mappings);
     super::link_projections::reject_user_writes(db_pool, table_def.id, &data).await?;
+    let conversions =
+        crate::column_types::conversion::load(db_pool, table_def.id, &column_mappings).await?;
+    crate::column_types::conversion::reject_user_writes(&conversions, &data, &column_names)?;
     enrich_phone_values(&mut data, &logical_types, &companions, phone_country, false)?;
     enrich_iban_values(&mut data, &logical_types, &companions)?;
     validate_credit_card_values(&mut data, &logical_types)?;
@@ -930,6 +933,9 @@ async fn put_table_data_attempt_with_transaction(
     )
     .await?;
 
+    let saved_conversions =
+        crate::column_types::conversion::read_saved(&mut tx, &conversions, &source, record_id).await?;
+
     // Build parameterized UPDATE query with type-safe parameter binding
     let mut params = PgArguments::default();
     let mut set_clauses = Vec::new();
@@ -1121,6 +1127,22 @@ async fn put_table_data_attempt_with_transaction(
             .map_err(|error| crate::error::internal(format!("Failed to clear raw temporal value: {}", error)))?;
         }
     }
+
+    crate::column_types::conversion::settle(
+        &mut tx,
+        &conversions,
+        crate::column_types::conversion::SaveContext {
+            profile_name: &profile_name,
+            table_definition_id: table_def.id,
+            source: &source,
+            names: &column_names,
+            record_id: updated_id,
+            actor: selected_by_user_id,
+            options: capability_values.and_then(|values| values.conversion.as_deref()),
+        },
+        Some(saved_conversions),
+    )
+    .await?;
 
     let revision_sql = format!(
         "SELECT row_revision FROM {} current_source WHERE id = $1",

@@ -132,6 +132,7 @@ async fn existing_table(
         columns: vec![TableColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -239,6 +240,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
         columns: vec![TableColumnDefinition {
             linked_value: None,
             row_currency: None,
+            conversion: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -264,6 +266,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
             TableColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 name: category_table.to_string(),
                 field_type: format!("link({})", category_table),
@@ -275,6 +278,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
             TableColumnDefinition {
                 linked_value: None,
                 row_currency: None,
+                conversion: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
