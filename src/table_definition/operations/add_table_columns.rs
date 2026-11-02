@@ -403,6 +403,11 @@ pub(crate) async fn execute_add_columns(
         .collect::<HashSet<_>>();
     for column in &prepared.columns {
         let shares_currency = matches!(column.row_currency, RowCurrency::Currency { .. })
+            && prepared.columns.iter().any(|amount| {
+                amount.row_currency.currency_column().is_some_and(|currency| {
+                    canonical_alias(currency) == canonical_alias(&column.display_name)
+                })
+            })
             && existing_mappings.iter().any(|mapping| {
                 mapping.field_type == common::field_type::FieldType::Currency
                     && canonical_alias(&mapping.display_name) == canonical_alias(&column.display_name)

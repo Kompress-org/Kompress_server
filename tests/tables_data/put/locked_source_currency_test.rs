@@ -51,7 +51,7 @@ async fn customers_and_invoices(pool: &DatabaseContext) -> String {
         PostTableDefinitionRequest {
             profile_name: profile_name.clone(),
             table_name: "customers".to_string(),
-            columns: vec![column("name", "text"), column("currency", "text")],
+            columns: vec![column("name", "text"), column("currency", "currency")],
             ..Default::default()
         },
     )
@@ -300,7 +300,7 @@ async fn shared_currency_requires_the_same_resolved_source() {
     let profile_name = unique_profile_name();
     post_table_definition(&pool, PostTableDefinitionRequest {
         profile_name: profile_name.clone(), table_name: "customers".to_string(),
-        columns: vec![column("currency", "text"), column("other_currency", "text")],
+        columns: vec![column("currency", "currency"), column("other_currency", "currency")],
         ..Default::default()
     }).await.unwrap();
     let amount = |name: &str, link: &str, source: &str| {
@@ -480,4 +480,94 @@ async fn an_atomic_import_reads_currency_from_its_earlier_source_insert() {
         source.physical_relation(),
     ))).fetch_one(&pool).await.unwrap();
     assert_eq!(saved.as_deref(), Some("CZK"));
+}
+
+#[tokio::test]
+async fn a_currency_source_must_be_a_currency_column() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name();
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile_name.clone(), table_name: "customers".to_string(),
+        columns: vec![column("name", "text")],
+        ..Default::default()
+    }).await.unwrap();
+    let mut price = column("price", "money");
+    price.row_currency = Some(RowCurrencyDefinition {
+        column: "mena".to_string(), fill: CurrencyFill::LockedToSource as i32,
+        source_link_column: "customer".to_string(), source_column: "name".to_string(),
+    });
+    let refused = post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile_name.clone(), table_name: "invoices".to_string(),
+        columns: vec![column("customer", "link(customers)"), price],
+        ..Default::default()
+    }).await.expect_err("a text column cannot give a row its currency");
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+    assert_eq!(refused.message(), server::i18n::text_args(
+        "server-row-currency-source", &[("v0", "name".to_string())],
+    ));
+}
+
+#[tokio::test]
+async fn a_currency_column_holds_only_iso_codes() {
+    let pool = setup_isolated_db().await;
+    let profile_name = customers_and_invoices(&pool).await;
+    let (indexer_tx, _indexer_rx) = mpsc::channel(16);
+    let customer = |currency: &str| PostTableDataRequest {
+        profile_name: profile_name.clone(),
+        table_name: "customers".to_string(),
+        data: row(&[("name", text("Acme")), ("currency", text(currency))]),
+    };
+
+    for wrong in ["Euro", "eur", "Acme"] {
+        post_table_data(&pool, customer(wrong), &indexer_tx)
+            .await
+            .expect_err("a new row cannot hold something that is no ISO code");
+    }
+    let saved = post_table_data(&pool, customer("EUR"), &indexer_tx)
+        .await
+        .expect("an ISO code is a currency");
+    put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "customers".to_string(),
+            id: saved.inserted_id,
+            data: row(&[("currency", text("Euro"))]),
+            expected_revision: saved.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect_err("an edit cannot hold something that is no currency");
+
+    // The locked row takes that currency, so an amount in it fits.
+    post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "invoices".to_string(),
+            data: row(&[
+                ("customer", Kind::Link(LinkValue { id: saved.inserted_id, version: None })),
+                ("price", Kind::Money(common::proto::komp_ac::common::Money {
+                    amount: "100.00".to_string(),
+                    currency: "EUR".to_string(),
+                })),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("the amount is in the customer's currency");
+}
+
+#[tokio::test]
+async fn adding_a_currency_column_that_exists_is_refused() {
+    use common::proto::komp_ac::table_definition::AddTableColumnsRequest;
+    let pool = setup_isolated_db().await;
+    let profile_name = customers_and_invoices(&pool).await;
+    let refused = server::table_definition::add_table_columns(&pool, AddTableColumnsRequest {
+        profile_name, table_name: "customers".to_string(),
+        columns: vec![column("currency", "currency")], ..Default::default()
+    }).await.expect_err("nothing would be added");
+    assert_eq!(refused.code(), tonic::Code::AlreadyExists);
 }

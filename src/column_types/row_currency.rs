@@ -184,7 +184,14 @@ impl RowCurrency {
         definition: Option<&common::proto::komp_ac::table_definition::RowCurrencyDefinition>,
     ) -> Result<Self, Status> {
         let Some(definition) = definition else {
-            return Ok(Self::None);
+            // Every currency column has a fill, so every write settles it.
+            return Ok(if *field_type == common::field_type::FieldType::Currency {
+                Self::Currency {
+                    fill: FillRule::Manual,
+                }
+            } else {
+                Self::None
+            });
         };
         if field_type.is_money() {
             return Ok(Self::Amount {
@@ -233,7 +240,8 @@ impl FillRule {
 }
 
 /// The physical column of `linked_table` a currency source named `source_column`
-/// reads. It must hold text, as every currency code does.
+/// reads. Only a currency column qualifies, because its writes are checked to be
+/// ISO codes, so a row can never take anything else from its source.
 pub(crate) async fn resolve_source_column(
     connection: &mut sqlx::PgConnection,
     linked_table: i64,
@@ -258,9 +266,11 @@ pub(crate) async fn resolve_source_column(
     let row = row.ok_or_else(unusable)?;
     let field_type = crate::table_definition::models::read_field_type(&row, "field_type")
         .map_err(crate::error::internal)?;
-    if crate::column_types::storage::Storage::of(&field_type)
-        != Some(crate::column_types::storage::Storage::Text)
-    {
+    use common::field_type::{AccountingField, FieldType};
+    if !matches!(
+        field_type,
+        FieldType::Currency | FieldType::Accounting(AccountingField::AccountCurrency)
+    ) {
         return Err(unusable());
     }
     row.try_get("physical_name").map_err(crate::error::internal)

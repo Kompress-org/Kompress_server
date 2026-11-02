@@ -49,6 +49,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
                 "total",
                 "denomination_balance",
             ])
+            .logical_type("denomination_currency", common::field_type::FieldType::Currency)
             .display_by("full_path"),
         ExposedTable::shared(super::cash_rounding::ACCOUNTS)
             .columns(["gain_account", "loss_account"])
