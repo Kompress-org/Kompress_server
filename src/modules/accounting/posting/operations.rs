@@ -12,6 +12,8 @@ use crate::currency_conversion::CurrencyConversionOptions;
 
 use crate::column_types::stored_money::read_optional_money;
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
+use crate::table_definition::managed_table::link_version_column_name;
+use crate::table_definition::models::companion_role;
 
 use super::journal::{
     MAX_JOURNAL_NAME_LENGTH, journal_mutation_error, prepare_journal_amount,
@@ -53,7 +55,7 @@ pub async fn post_after_insert(
     conversion_options: Option<CurrencyConversionOptions>,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<Option<i64>, Status> {
-    post_source(
+    let posted_journal_id = post_source(
         tx,
         schema_id,
         table_definition_id,
@@ -66,7 +68,65 @@ pub async fn post_after_insert(
         selected_by_user_id,
         None,
     )
+    .await?;
+    set_conversion_link(tx, schema_id, table_definition_id, source_record_id).await?;
+    Ok(posted_journal_id)
+}
+
+/// Points the row's conversion link at the conversion of its primary journal
+/// line, or empties it when that line needed none. Earlier conversions stay.
+async fn set_conversion_link(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    table_definition_id: i64,
+    source_record_id: i64,
+) -> Result<(), Status> {
+    let link_column = sqlx::query_scalar::<_, String>(
+        r#"SELECT link.physical_name
+           FROM table_accounting_definitions accounting
+           JOIN table_definition_columns link
+             ON link.table_definition_id = accounting.table_definition_id
+            AND link.generated_from_physical_column = accounting.debit_physical_column
+            AND link.generated_role = $2
+           WHERE accounting.table_definition_id = $1"#,
+    )
+    .bind(table_definition_id)
+    .bind(companion_role::CONVERSION)
+    .fetch_optional(&mut **tx)
     .await
+    .map_err(crate::error::internal)?;
+    let Some(link_column) = link_column else {
+        return Ok(());
+    };
+    let relations = resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
+    let evidence_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "SELECT conversion_evidence_id FROM {} WHERE source_table_definition_id = $1 AND source_record_id = $2 AND source_component = $3 AND conversion_evidence_id IS NOT NULL AND deleted = FALSE",
+        relations.journal_lines()
+    )))
+    .bind(table_definition_id)
+    .bind(source_record_id)
+    .bind(SourceComponent::Primary.storage())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let source = crate::catalog::shared::table_source::load(&mut **tx, table_definition_id).await?;
+    let link = quote_identifier(&link_column);
+    // An unchanged link writes nothing, so the row keeps its revision.
+    let sql = format!(
+        "UPDATE {} SET {link} = $2, {} = $3 WHERE id = $1 AND ({}) AND {link} IS DISTINCT FROM $2",
+        source.physical_relation(),
+        quote_identifier(&link_version_column_name(&link_column)),
+        source.scope_predicate(),
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(source_record_id)
+        .bind(evidence_id)
+        // Recorded conversions never change, so every link is to their first version.
+        .bind(evidence_id.map(|_| 1_i64))
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+    Ok(())
 }
 
 async fn post_source(
@@ -292,6 +352,7 @@ pub async fn repost_after_update(
         original_journal_id,
     )
     .await?;
+    set_conversion_link(tx, schema_id, table_definition_id, source_record_id).await?;
     Ok(posted_journal_id)
 }
 

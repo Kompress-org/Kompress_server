@@ -35,7 +35,7 @@ use crate::table_definition::models::{
 };
 
 /// The module table the proof link points at.
-const CONVERSIONS_TABLE: &str = "conversions";
+pub(crate) const CONVERSIONS_TABLE: &str = "conversions";
 
 /// What a request asks for, naming columns as the request does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -334,15 +334,20 @@ pub(crate) async fn load(
 
 /// Only the server fills the generated columns.
 pub(crate) fn reject_user_writes(
-    conversions: &[ConversionColumn],
+    mappings: &[TableColumnMapping],
     data: &PhysicalRow<Cell>,
     names: &ColumnNames,
 ) -> Result<(), Status> {
-    for conversion in conversions {
-        for column in [&conversion.converted, &conversion.link] {
-            if data.contains_key(column) {
-                return Err(status("server-conversion-generated", [names.alias(column)?.to_string()]));
-            }
+    for mapping in mappings {
+        let server_filled = matches!(
+            mapping.generated_role.as_deref(),
+            Some(companion_role::CONVERTED | companion_role::CONVERSION)
+        );
+        if server_filled && data.contains_key(&mapping.physical_name) {
+            return Err(status(
+                "server-conversion-generated",
+                [names.alias(&mapping.physical_name)?.to_string()],
+            ));
         }
     }
     Ok(())

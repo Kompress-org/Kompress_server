@@ -8,7 +8,7 @@ use tonic::Status;
 use crate::capabilities::contracts::ExpansionContext;
 use crate::column_types::registry::ColumnTypeSpec;
 use crate::table_definition::models::{
-    ColumnDeclaration, DEFAULT_CURRENCY_COLUMN, ExpandedColumn,
+    ColumnDeclaration, DEFAULT_CURRENCY_COLUMN, ExpandedColumn, companion_role,
 };
 
 /// The column of `ledger_accounts` holding an account's currency.
@@ -23,6 +23,8 @@ pub const ACCOUNTING_NAME_COLUMN: &str = "name";
 pub const ACCOUNTING_TAX_POINT_DATE_COLUMN: &str = "tax_point_date";
 pub const ACCOUNTING_DEBIT_COLUMN: &str = "debit";
 pub const ACCOUNTING_CREDIT_COLUMN: &str = "credit";
+/// The link to the conversion behind the row's posted amount.
+pub const ACCOUNTING_CONVERSION_COLUMN: &str = "conversion";
 pub fn has_accounting_column(columns: &[ColumnDeclaration]) -> bool {
     columns.iter().any(|column| {
         column.field_type == FieldType::Accounting(AccountingField::Accounting)
@@ -154,6 +156,28 @@ pub(crate) fn expand_column(
             });
             declaration.required = generated_name == ACCOUNT_API_COLUMN;
             expanded.push(ExpandedColumn::declared(declaration));
+        }
+        // Only a profile with exchange rates can post through a conversion.
+        if context.selected_modules.contains(&"exchange_rates") {
+            claimed.insert(ACCOUNTING_CONVERSION_COLUMN.to_string());
+            let name = aliases.of(ACCOUNTING_CONVERSION_COLUMN);
+            if requested_names.contains(&canonical_alias(name))
+                || !generated_names.insert(canonical_alias(name))
+            {
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-34c320955266",
+                    &[("v0", format!("{}", name))],
+                ));
+            }
+            expanded.push(ExpandedColumn {
+                definition: ColumnDeclaration::new(
+                    name,
+                    FieldType::Link(crate::column_types::conversion::CONVERSIONS_TABLE.into()),
+                ),
+                generated_from: Some(aliases.of(ACCOUNTING_DEBIT_COLUMN).to_string()),
+                generated_role: Some(companion_role::CONVERSION),
+            });
         }
         return Ok(Some(expanded));
     }

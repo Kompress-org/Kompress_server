@@ -138,14 +138,15 @@ pub(crate) async fn store_table_script(
     }
     let target_is_conversion = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (
-             SELECT 1 FROM table_definition_conversions conversion
-             JOIN table_definition_columns target
-               ON target.id IN (conversion.converted_column_id, conversion.link_column_id)
+             SELECT 1 FROM table_definition_columns target
              WHERE target.table_definition_id = $1 AND target.physical_name = $2
+               AND target.generated_role IN ($3, $4)
          )",
     )
     .bind(table_def.id)
     .bind(&request.target_column)
+    .bind(crate::table_definition::models::companion_role::CONVERTED)
+    .bind(crate::table_definition::models::companion_role::CONVERSION)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;

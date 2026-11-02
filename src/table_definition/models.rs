@@ -793,7 +793,7 @@ mod tests {
 
         assert_eq!(
             names(&expanded),
-            ["name", "tax_point_date", "md", "dal", "ucet", "currency"]
+            ["name", "tax_point_date", "md", "dal", "ucet", "conversion", "currency"]
         );
         // What a column *is* does not move with its name: the account link is
         // still the link, and is still the one companion a row must have.

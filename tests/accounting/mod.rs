@@ -1,3 +1,4 @@
+mod conversion_link_test;
 mod financial_reports_test;
 mod journal_balance_test;
 mod negative_amount_test;

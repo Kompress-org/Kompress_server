@@ -534,7 +534,7 @@ async fn post_table_data_attempt(
     super::link_projections::reject_user_writes(db_pool, table_def.id, &data).await?;
     let conversions =
         crate::column_types::conversion::load(db_pool, table_def.id, &column_mappings).await?;
-    crate::column_types::conversion::reject_user_writes(&conversions, &data, &column_names)?;
+    crate::column_types::conversion::reject_user_writes(&column_mappings, &data, &column_names)?;
     enrich_phone_values(&mut data, &logical_types, &companions, phone_country, true)?;
     enrich_iban_values(&mut data, &logical_types, &companions)?;
     validate_credit_card_values(&mut data, &logical_types)?;

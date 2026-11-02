@@ -408,7 +408,7 @@ async fn put_table_data_attempt_with_transaction(
     super::link_projections::reject_user_writes(db_pool, table_def.id, &data).await?;
     let conversions =
         crate::column_types::conversion::load(db_pool, table_def.id, &column_mappings).await?;
-    crate::column_types::conversion::reject_user_writes(&conversions, &data, &column_names)?;
+    crate::column_types::conversion::reject_user_writes(&column_mappings, &data, &column_names)?;
     enrich_phone_values(&mut data, &logical_types, &companions, phone_country, false)?;
     enrich_iban_values(&mut data, &logical_types, &companions)?;
     validate_credit_card_values(&mut data, &logical_types)?;
@@ -1148,7 +1148,7 @@ async fn put_table_data_attempt_with_transaction(
         "SELECT row_revision FROM {} current_source WHERE id = $1",
         qualified_table
     );
-    let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
+    let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql.clone()))
         .bind(updated_id)
         .fetch_one(&mut **tx)
         .await
@@ -1171,6 +1171,12 @@ async fn put_table_data_attempt_with_transaction(
             },
         )
         .await?;
+    // Posting can set the row's conversion link.
+    let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
+        .bind(updated_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
     enqueue_search_index_job(
         &mut tx,
         &profile_name,
