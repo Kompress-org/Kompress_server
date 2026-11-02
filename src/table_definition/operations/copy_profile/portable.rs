@@ -49,6 +49,8 @@ struct ProfileContract {
     settings: crate::capabilities::BlueprintSettings,
 }
 
+use crate::capabilities::contracts::ConversionContract;
+
 use crate::capabilities::{
     ColumnContract, LinkContract, OptionAliasContract, ProjectionContract, ScriptContract,
     TableContract, ValidationContract,
@@ -594,6 +596,10 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
                 ));
             }
         }
+        if !table.conversions.is_empty() {
+            selected.require_modules(&["exchange_rates"])?;
+        }
+        validate_conversions(table, &stored, None)?;
         let mut projection_outputs = HashSet::new();
         for projection in &table.projections {
             validate_physical_identifier(
@@ -1241,6 +1247,23 @@ async fn load_table_contract(
             source_physical_column: row.get("source_physical"),
         }).collect::<Vec<_>>();
     projections.sort();
+    let mut conversions = sqlx::query(
+        "SELECT amount.physical_name AS amount, converted.physical_name AS converted,
+                link.physical_name AS link, date_column.physical_name AS date
+         FROM table_definition_conversions conversion
+         JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
+         JOIN table_definition_columns converted ON converted.id = conversion.converted_column_id
+         JOIN table_definition_columns link ON link.id = conversion.link_column_id
+         JOIN table_definition_columns date_column ON date_column.id = conversion.date_column_id
+         WHERE amount.table_definition_id = $1",
+    ).bind(id).fetch_all(&mut **tx).await.map_err(internal("Failed to load blueprint conversions"))?
+        .into_iter().map(|row| ConversionContract {
+            amount_physical_column: row.get("amount"),
+            converted_physical_column: row.get("converted"),
+            link_physical_column: row.get("link"),
+            date_physical_column: row.get("date"),
+        }).collect::<Vec<_>>();
+    conversions.sort();
     let validations = sqlx::query("SELECT data_key, config, locked FROM table_validation_rules WHERE table_def_id = $1 ORDER BY data_key")
         .bind(id).fetch_all(&mut **tx).await.map_err(internal("Failed to load blueprint validations"))?
         .into_iter().map(|row| ValidationContract { data_key: row.get("data_key"), config: row.get("config"), locked: row.get("locked") }).collect();
@@ -1268,6 +1291,7 @@ async fn load_table_contract(
         columns,
         links,
         projections,
+        conversions,
         validations,
         scripts,
         settings,
@@ -1457,6 +1481,15 @@ async fn plan_in_tx(
     let accounting_currency = prospective
         .plan_accounting_currency(tx, target_schema_id, &blueprint.profile.settings)
         .await?;
+    for table in &blueprint.tables {
+        let stored: Vec<ColumnDeclaration> = serde_json::from_value(table.columns_json.clone())
+            .map_err(crate::error::internal)?;
+        validate_conversions(
+            table,
+            &stored,
+            Some(accounting_currency.map(|currency| currency.iso_alpha_code)),
+        )?;
+    }
     let modules = prospective
         .plan_profile_blueprint(
             tx,
@@ -1609,6 +1642,8 @@ fn contract_difference(expected: &TableContract, actual: &TableContract) -> Stri
             "table links differ".to_string()
         } else if expected.projections != actual.projections {
             "linked projections differ".to_string()
+        } else if expected.conversions != actual.conversions {
+            "money conversions differ".to_string()
         } else if expected.validations != actual.validations {
             "field validations differ".to_string()
         } else if expected.scripts != actual.scripts {
@@ -1963,6 +1998,7 @@ async fn apply_blueprint(
     for table in &actually_created {
         let id = table_id(&ids, table.global, &table.name)?;
         insert_projections(tx, id, table, &ids).await?;
+        insert_conversions(tx, id, table).await?;
         let mappings = column_mappings(&table.columns)?;
         let indexes = parse_indexes(&table.indexes_json, &table.name)?;
         let key = (
@@ -2255,6 +2291,77 @@ fn table_id(ids: &HashMap<(bool, String), i64>, global: bool, name: &str) -> Res
         })
 }
 
+fn validate_conversions(
+    table: &TableContract,
+    stored: &[ColumnDeclaration],
+    accounting_currency: Option<Option<&str>>,
+) -> Result<(), Status> {
+    let mut amounts = HashSet::new();
+    for conversion in &table.conversions {
+        let find = |physical: &str| {
+            table.columns.iter().find(|column| column.physical_name == physical)
+                .ok_or_else(|| Status::invalid_argument("Blueprint conversion names a missing column"))
+        };
+        let amount = find(&conversion.amount_physical_column)?;
+        let converted = find(&conversion.converted_physical_column)?;
+        let link = find(&conversion.link_physical_column)?;
+        let date = find(&conversion.date_physical_column)?;
+        if table.global || !amount.field_type.is_money() || !converted.field_type.is_money()
+            || !amounts.insert(&conversion.amount_physical_column)
+            || converted.generated_from_physical_column.as_deref() != Some(amount.physical_name.as_str())
+            || converted.generated_role.as_deref() != Some(crate::table_definition::models::companion_role::CONVERTED)
+            || link.generated_from_physical_column.as_deref() != Some(amount.physical_name.as_str())
+            || link.generated_role.as_deref() != Some(crate::table_definition::models::companion_role::CONVERSION)
+            || !table.links.iter().any(|target| target.physical_column == link.physical_name
+                && !target.target_global && target.target_table == "conversions")
+        {
+            return Err(Status::invalid_argument("Invalid blueprint conversion columns"));
+        }
+        let target_currency = crate::column_types::money::require_iso_currency_code(
+            converted.currency.as_deref().unwrap_or_default(),
+        ).map_err(Status::invalid_argument)?;
+        crate::column_types::conversion::validate_declared(
+            &crate::column_types::conversion::DeclaredConversion {
+                amount_column: amount.display_name.clone(),
+                target_currency,
+                date_column: date.display_name.clone(),
+            },
+            stored,
+            accounting_currency.unwrap_or(Some(target_currency.iso_alpha_code)),
+        )?;
+    }
+    Ok(())
+}
+
+async fn insert_conversions(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    table: &TableContract,
+) -> Result<(), Status> {
+    for conversion in &table.conversions {
+        let inserted = sqlx::query(
+            "INSERT INTO table_definition_conversions
+                 (amount_column_id, converted_column_id, link_column_id, date_column_id)
+             SELECT amount.id, converted.id, link.id, date_column.id
+             FROM table_definition_columns amount
+             JOIN table_definition_columns converted
+               ON converted.table_definition_id = amount.table_definition_id AND converted.physical_name = $3
+             JOIN table_definition_columns link
+               ON link.table_definition_id = amount.table_definition_id AND link.physical_name = $4
+             JOIN table_definition_columns date_column
+               ON date_column.table_definition_id = amount.table_definition_id AND date_column.physical_name = $5
+             WHERE amount.table_definition_id = $1 AND amount.physical_name = $2",
+        ).bind(table_id).bind(&conversion.amount_physical_column)
+            .bind(&conversion.converted_physical_column).bind(&conversion.link_physical_column)
+            .bind(&conversion.date_physical_column).execute(&mut **tx).await
+            .map_err(internal("Failed to import conversion"))?;
+        if inserted.rows_affected() != 1 {
+            return Err(Status::invalid_argument("Blueprint conversion names a missing column"));
+        }
+    }
+    Ok(())
+}
+
 async fn insert_projections(
     tx: &mut Transaction<'_, Postgres>,
     source_table_id: i64,
@@ -2496,6 +2603,7 @@ mod tests {
             columns: Vec::new(),
             links: Vec::new(),
             projections: Vec::new(),
+            conversions: Vec::new(),
             validations: Vec::new(),
             scripts: Vec::new(),
             settings: Default::default(),

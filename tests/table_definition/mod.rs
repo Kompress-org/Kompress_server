@@ -14,3 +14,5 @@ pub mod set_column_form_visibility_test;
 pub mod set_column_required_test;
 pub mod set_row_display_columns_test;
 pub mod set_table_indexes_test;
+
+pub mod portable_conversion_test;

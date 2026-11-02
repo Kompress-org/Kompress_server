@@ -700,6 +700,7 @@ mod tests {
             columns: Vec::new(),
             links: Vec::new(),
             projections: Vec::new(),
+            conversions: Vec::new(),
             validations: Vec::new(),
             scripts: Vec::new(),
             settings: serde_json::from_value(serde_json::json!({ "accounting": null })).unwrap(),

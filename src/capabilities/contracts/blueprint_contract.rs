@@ -16,6 +16,7 @@ pub(crate) struct TableContract {
     pub columns: Vec<ColumnContract>,
     pub links: Vec<LinkContract>,
     pub projections: Vec<ProjectionContract>,
+    pub conversions: Vec<ConversionContract>,
     pub validations: Vec<ValidationContract>,
     pub scripts: Vec<ScriptContract>,
     #[serde(flatten, deserialize_with = "deserialize_blueprint_settings")]
@@ -64,6 +65,15 @@ pub(crate) struct ProjectionContract {
     pub output_physical_column: String,
     pub link_physical_column: String,
     pub source_physical_column: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ConversionContract {
+    pub amount_physical_column: String,
+    pub converted_physical_column: String,
+    pub link_physical_column: String,
+    pub date_physical_column: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

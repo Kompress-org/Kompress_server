@@ -126,7 +126,7 @@ pub(crate) fn expand(
 }
 
 /// Checks a declaration against the table it ends up in.
-fn validate_declared(
+pub(crate) fn validate_declared(
     declared: &DeclaredConversion,
     columns: &[ColumnDeclaration],
     accounting_currency: Option<&str>,
