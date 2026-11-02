@@ -375,35 +375,6 @@ pub(crate) async fn execute_add_columns(
         crate::catalog::shared::column_mapping::load_table_column_mappings(&mut **tx, table_def.id, &[])
             .await
             .map_err(crate::error::internal)?;
-    let mut sharing_refused = None;
-    prepared.columns.retain(|column| {
-        let RowCurrency::Currency { fill } = &column.row_currency else {
-            return true;
-        };
-        let existing = existing_mappings.iter().find(|mapping| {
-            mapping.field_type == common::field_type::FieldType::Currency
-                && canonical_alias(&mapping.display_name) == canonical_alias(&column.display_name)
-        });
-        let Some(existing) = existing else {
-            return true;
-        };
-        let same_fill = matches!(
-            &existing.row_currency,
-            RowCurrency::Currency { fill: existing }
-                if std::mem::discriminant(existing) == std::mem::discriminant(fill)
-        );
-        if !same_fill {
-            sharing_refused = Some(column.display_name.clone());
-        }
-        false
-    });
-    if let Some(name) = sharing_refused {
-        return Err(crate::i18n::status_args(
-            tonic::Code::InvalidArgument,
-            "server-row-currency-shared",
-            &[("v0", name)],
-        ));
-    }
     for column in &mut prepared.columns {
         if column.field_type.is_money() && column.row_currency.currency_column().is_none() {
             column.currency = Some(super::post_table_definition::resolve_money_currency(
@@ -431,7 +402,12 @@ pub(crate) async fn execute_add_columns(
         .map(|column| canonical_alias(&column.name))
         .collect::<HashSet<_>>();
     for column in &prepared.columns {
-        if existing_columns.contains(&canonical_alias(&column.display_name)) {
+        let shares_currency = matches!(column.row_currency, RowCurrency::Currency { .. })
+            && existing_mappings.iter().any(|mapping| {
+                mapping.field_type == common::field_type::FieldType::Currency
+                    && canonical_alias(&mapping.display_name) == canonical_alias(&column.display_name)
+            });
+        if existing_columns.contains(&canonical_alias(&column.display_name)) && !shares_currency {
             return Err(crate::i18n::status_args(
                 tonic::Code::AlreadyExists,
                 "server-template-24c7de2a7783",
@@ -550,6 +526,36 @@ pub(crate) async fn execute_add_columns(
         &resolved_links,
     )
     .await?;
+
+    let mut sharing_refused = None;
+    additions.retain(|column| {
+        let RowCurrency::Currency { fill } = &column.row_currency else {
+            return true;
+        };
+        let existing = existing_mappings.iter().find(|mapping| {
+            mapping.field_type == common::field_type::FieldType::Currency
+                && canonical_alias(&mapping.display_name) == canonical_alias(&column.display_name)
+        });
+        let Some(existing) = existing else {
+            return true;
+        };
+        let same_fill = matches!(
+            &existing.row_currency,
+            RowCurrency::Currency { fill: existing }
+                if existing == fill
+        );
+        if !same_fill {
+            sharing_refused = Some(column.display_name.clone());
+        }
+        false
+    });
+    if let Some(name) = sharing_refused {
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-row-currency-shared",
+            &[("v0", name)],
+        ));
+    }
 
     for column in &additions {
         stored_columns.push(ColumnDeclaration {

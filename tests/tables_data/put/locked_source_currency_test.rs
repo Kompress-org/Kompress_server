@@ -235,3 +235,162 @@ async fn what_a_currency_depends_on_cannot_be_removed() {
         .await
         .expect("nothing depends on the source any more");
 }
+
+#[tokio::test]
+async fn scripts_ignore_unrelated_row_money_but_refuse_reading_it() {
+    use common::proto::komp_ac::table_script::PostTableScriptRequest;
+    let pool = setup_isolated_db().await;
+    let profile_name = customers_and_invoices(&pool).await;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile_name.clone(), table_name: "calculations".to_string(),
+        columns: vec![column("result", "numeric")], ..Default::default()
+    }).await.unwrap();
+    let table_id: i64 = sqlx::query_scalar(
+        "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id WHERE profile.name = $1 AND definition.table_name = $2",
+    ).bind(&profile_name).bind("calculations").fetch_one(&pool).await.unwrap();
+    server::table_script::post_table_script(&pool, PostTableScriptRequest {
+        table_definition_id: table_id, target_column: "result".to_string(),
+        script: "(decimal-add 1 2)".to_string(), description: String::new(),
+    }).await.expect("unrelated per-row money must not block scripts");
+    let table_id: i64 = sqlx::query_scalar(
+        "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id WHERE profile.name = $1 AND definition.table_name = $2",
+    ).bind(&profile_name).bind("invoices").fetch_one(&pool).await.unwrap();
+    let refused = server::table_script::post_table_script(&pool, PostTableScriptRequest {
+        table_definition_id: table_id, target_column: "note".to_string(),
+        script: "(steel_get_column \"invoices\" \"price\")".to_string(), description: String::new(),
+    }).await.expect_err("per-row money cannot be read by scripts");
+    assert!(refused.message().contains("price"), "{}", refused.message());
+    assert!(refused.message().contains("per-row currency"), "{}", refused.message());
+}
+
+#[tokio::test]
+async fn clearing_a_locked_currency_preserves_the_currency_and_amount() {
+    use common::proto::komp_ac::common::Money;
+    use common::proto::komp_ac::tables_data::GetTableDataRequest;
+    let pool = setup_isolated_db().await;
+    let profile_name = customers_and_invoices(&pool).await;
+    let (indexer_tx, _indexer_rx) = mpsc::channel(16);
+    let customer = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile_name.clone(), table_name: "customers".to_string(),
+        data: row(&[("currency", text("EUR"))]),
+    }, &indexer_tx).await.unwrap();
+    let invoice = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile_name.clone(), table_name: "invoices".to_string(),
+        data: row(&[
+            ("customer", Kind::Link(LinkValue { id: customer.inserted_id, version: None })),
+            ("price", Kind::Money(Money { amount: "12.50".to_string(), currency: "EUR".to_string() })),
+        ]),
+    }, &indexer_tx).await.unwrap();
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile_name.clone(), table_name: "invoices".to_string(),
+        id: invoice.inserted_id, expected_revision: invoice.row_revision,
+        data: HashMap::from([("mena".to_string(), Value { kind: Some(Kind::Empty(Default::default())) })]),
+    }, &indexer_tx).await.expect("empty input must preserve locked currency");
+    let saved = server::tables_data::get_table_data(&pool, GetTableDataRequest {
+        profile_name, table_name: "invoices".to_string(), id: invoice.inserted_id,
+    }).await.unwrap();
+    assert_eq!(saved.data["mena"], "EUR");
+    assert_eq!(saved.data["price"], "12.50");
+}
+
+#[tokio::test]
+async fn shared_currency_requires_the_same_resolved_source() {
+    use common::proto::komp_ac::table_definition::AddTableColumnsRequest;
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name();
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile_name.clone(), table_name: "customers".to_string(),
+        columns: vec![column("currency", "text"), column("other_currency", "text")],
+        ..Default::default()
+    }).await.unwrap();
+    let amount = |name: &str, link: &str, source: &str| {
+        let mut amount = column(name, "money");
+        amount.row_currency = Some(RowCurrencyDefinition {
+            column: "mena".to_string(), fill: CurrencyFill::DefaultFromSource as i32,
+            source_link_column: link.to_string(), source_column: source.to_string(),
+        });
+        amount
+    };
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile_name.clone(), table_name: "invoices".to_string(),
+        columns: vec![column("customer", "link(customers)"), column("other_customer", "link(customers)"), amount("price", "customer", "currency")],
+        ..Default::default()
+    }).await.unwrap();
+    for (name, link, source, allowed) in [
+        ("same", "customer", "currency", true),
+        ("different_column", "customer", "other_currency", false),
+        ("different_link", "other_customer", "currency", false),
+    ] {
+        let result = server::table_definition::add_table_columns(&pool, AddTableColumnsRequest {
+            profile_name: profile_name.clone(), table_name: "invoices".to_string(),
+            columns: vec![amount(name, link, source)], ..Default::default()
+        }).await;
+        if allowed {
+            result.expect("same resolved source must share the currency");
+        } else {
+            let refused = result.expect_err("different source cannot share the currency");
+            assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+            assert_eq!(refused.message(), server::i18n::text_args(
+                "server-row-currency-shared", &[("v0", "mena".to_string())],
+            ));
+        }
+        let result = post_table_definition(&pool, PostTableDefinitionRequest {
+            profile_name: profile_name.clone(), table_name: format!("new_{name}"),
+            columns: vec![column("customer", "link(customers)"), column("other_customer", "link(customers)"),
+                amount("price", "customer", "currency"), amount(name, link, source)],
+            ..Default::default()
+        }).await;
+        if allowed {
+            result.expect("new table may share the same currency source");
+        } else {
+            let refused = result.expect_err("new table cannot share conflicting sources");
+            assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+            assert_eq!(refused.message(), server::i18n::text_args(
+                "server-row-currency-shared", &[("v0", "mena".to_string())],
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn resolving_currency_requires_source_table_read_permission() {
+    use common::proto::komp_ac::tables_data::{ResolveRowCurrencyRequest, resolve_row_currency_request};
+    use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
+    use server::auth::rbac;
+    let pool = setup_isolated_db().await;
+    let profile_name = customers_and_invoices(&pool).await;
+    let (indexer_tx, _indexer_rx) = mpsc::channel(16);
+    let customer = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile_name.clone(), table_name: "customers".to_string(),
+        data: row(&[("currency", text("EUR"))]),
+    }, &indexer_tx).await.unwrap();
+    let role = format!("currency-reader-{profile_name}");
+    sqlx::query("INSERT INTO roles (name, kind, built_in) VALUES ($1, 'data', FALSE)")
+        .bind(&role).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ($1, $2, 'read')")
+        .bind(&role).bind(rbac::table_object(&profile_name, "invoices")).execute(&pool).await.unwrap();
+    let _ = rbac::init_rbac(&pool).await;
+    rbac::reload(&pool).await.unwrap();
+    let service = server::tables_data::grpc::TablesDataService { db_pool: pool.clone(), indexer_tx };
+    for allowed in [false, true] {
+        if allowed {
+            sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ($1, $2, 'read')")
+                .bind(&role).bind(rbac::table_object(&profile_name, "customers")).execute(&pool).await.unwrap();
+            rbac::reload(&pool).await.unwrap();
+        }
+        let mut request = crate::common::superadmin_request(ResolveRowCurrencyRequest {
+            profile_name: profile_name.clone(), table_name: "invoices".to_string(),
+            currency_column: "mena".to_string(),
+            link: Some(resolve_row_currency_request::Link::LinkId(customer.inserted_id)),
+        });
+        request.extensions_mut().insert(server::auth::middleware::AuthenticatedUser {
+            id: uuid::Uuid::nil(), role: role.clone(),
+        });
+        let result = service.resolve_row_currency(request).await;
+        if allowed {
+            assert_eq!(result.unwrap().into_inner().currency, "EUR");
+        } else {
+            assert_eq!(result.unwrap_err().code(), tonic::Code::PermissionDenied);
+        }
+    }
+}

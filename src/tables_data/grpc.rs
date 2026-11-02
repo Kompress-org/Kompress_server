@@ -641,6 +641,29 @@ impl TablesData for TablesDataService {
         )
         .await?;
         let request = request.into_inner();
+        if let Some(source) = crate::column_types::row_currency::source_for_column(
+            &self.db_pool,
+            resolved.table_definition_id,
+            &request.currency_column,
+        ).await? {
+            let source_table = crate::column_types::row_currency::linked_table_of(
+                &self.db_pool,
+                resolved.table_definition_id,
+                &source.link_column,
+            ).await?;
+            let (profile, table) = sqlx::query_as::<_, (String, String)>(
+                "SELECT profile.name, definition.table_name FROM table_definitions definition
+                 JOIN schemas profile ON profile.id = definition.schema_id WHERE definition.id = $1",
+            )
+            .bind(source_table)
+            .fetch_one(&self.db_pool)
+            .await
+            .map_err(crate::error::internal)?;
+            rbac::guard::authorize_table_read_for_role(
+                &self.db_pool, &role, &profile, &table,
+            ).await?;
+        }
+
         let link_id = match request.link {
             Some(resolve_row_currency_request::Link::LinkId(id)) => id,
             Some(resolve_row_currency_request::Link::AccountPath(path)) => {

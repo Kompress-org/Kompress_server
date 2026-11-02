@@ -374,6 +374,17 @@ pub(crate) async fn resolve_for_link(
     currency_column: &str,
     link_id: i64,
 ) -> Result<Option<String>, Status> {
+    match source_for_column(pool, table_definition_id, currency_column).await? {
+        Some(source) => source_currency(pool, table_definition_id, &source, link_id).await,
+        None => Ok(None),
+    }
+}
+
+pub(crate) async fn source_for_column(
+    pool: &sqlx::PgPool,
+    table_definition_id: i64,
+    currency_column: &str,
+) -> Result<Option<CurrencySource>, Status> {
     let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
         pool,
         table_definition_id,
@@ -395,10 +406,7 @@ pub(crate) async fn resolve_for_link(
     let RowCurrency::Currency { fill } = &column.row_currency else {
         return Ok(None);
     };
-    match fill.source() {
-        Some(source) => source_currency(pool, table_definition_id, source, link_id).await,
-        None => Ok(None),
-    }
+    Ok(fill.source().cloned())
 }
 
 /// Which currency a row ends up with.
@@ -538,7 +546,10 @@ pub(crate) async fn settle_row_currencies(
             &currency_mapping.display_name,
         )?;
         let currency = match settled {
-            Settled::Keep => stored.clone(),
+            Settled::Keep => {
+                data.remove(&currency_mapping.physical_name);
+                stored.clone()
+            },
             Settled::Set(currency) => {
                 data.insert(
                     currency_mapping.physical_name.clone(),

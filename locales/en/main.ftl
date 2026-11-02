@@ -2622,3 +2622,5 @@ server-row-currency-shared = Money columns sharing the currency column '{ $v0 }'
 server-row-currency-projection = Column '{ $v0 }' has its currency per row, so it cannot be copied through a link.
 server-row-currency-switch-mixed = Column '{ $v0 }' holds more than one currency, or a currency other than { $v1 }.
 server-row-currency-switch-accounting = The currency of accounting amounts always comes from the account.
+
+server-script-row-money = Column '{ $v0 }' uses per-row currency and cannot be read by scripts.

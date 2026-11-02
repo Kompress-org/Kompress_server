@@ -715,12 +715,22 @@ fn validate_referenced_column_type(
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ScriptValueType {
     Money(Option<String>),
+    RowMoney(String),
     Decimal,
     Boolean,
     Other,
     /// What only changes a setting and gives no value, like `set-precision`
     Nothing,
     Unknown,
+}
+
+fn reject_row_money(value: ScriptValueType) -> Result<ScriptValueType, String> {
+    match value {
+        ScriptValueType::RowMoney(column) => Err(crate::i18n::text_args(
+            "server-script-row-money", &[("v0", column)],
+        )),
+        value => Ok(value),
+    }
 }
 
 fn is_generic_arithmetic(function: &str) -> bool {
@@ -853,7 +863,8 @@ fn infer_call_type(
             return column_types
                 .get(&(literal(1)?, literal(2)?))
                 .cloned()
-                .ok_or_else(|| "Referenced column metadata is unavailable".to_string());
+                .ok_or_else(|| "Referenced column metadata is unavailable".to_string())
+                .and_then(reject_row_money);
         }
         "steel_related_aggregate" => {
             let operation = literal(1)?
@@ -871,7 +882,8 @@ fn infer_call_type(
             return column_types
                 .get(&(literal(2)?, literal(3)?))
                 .cloned()
-                .ok_or_else(|| "Aggregate column metadata is unavailable".to_string());
+                .ok_or_else(|| "Aggregate column metadata is unavailable".to_string())
+                .and_then(reject_row_money);
         }
         "steel_related_count_rows" => return Ok(ScriptValueType::Decimal),
         "steel_related_exists" => return Ok(ScriptValueType::Boolean),
@@ -1126,6 +1138,11 @@ pub(crate) async fn validate_money_expression(
         let columns: Value = row.try_get("columns").map_err(|error| {
             crate::error::internal(format!("Failed to read money column metadata: {}", error))
         })?;
+        let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
+            &mut *connection,
+            row.try_get("id").map_err(crate::error::internal)?,
+            &[],
+        ).await.map_err(crate::error::internal)?;
         for column in physical_validation_columns(
             &mut *connection,
             row.try_get("id").map_err(crate::error::internal)?,
@@ -1134,6 +1151,11 @@ pub(crate) async fn validate_money_expression(
         .await
         .map_err(|error| crate::error::internal(format!("Invalid column metadata: {}", error)))?
         {
+            if let Some(mapping) = mappings.iter().find(|mapping| mapping.physical_name == column.name
+                && mapping.row_currency.currency_column().is_some()) {
+                column_types.insert((table.clone(), column.name), ScriptValueType::RowMoney(mapping.display_name.clone()));
+                continue;
+            }
             let value_type = if column.field_type.is_money() {
                 ScriptValueType::Money(Some(
                     (!column.currency.is_empty())

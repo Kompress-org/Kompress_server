@@ -2622,3 +2622,5 @@ server-row-currency-shared = A(z) „{ $v0 }” közös pénznemoszlopot haszná
 server-row-currency-projection = A(z) „{ $v0 }” pénzneme soronkénti, ezért hivatkozáson át nem másolható.
 server-row-currency-switch-mixed = A(z) „{ $v0 }” több pénznemet vagy { $v1 } helyett mást tartalmaz.
 server-row-currency-switch-accounting = A könyvelési összegek pénzneme mindig a számláról származik.
+
+server-script-row-money = A(z) '{ $v0 }' oszlop soronkénti pénznemet használ, ezért szkriptek nem olvashatják.
