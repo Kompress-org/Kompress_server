@@ -2110,6 +2110,7 @@ async fn verify_applied_tables(
                 &[("v0", format!("{}", expected.name))],
             )
         })?;
+        crate::column_types::row_currency::validate_table(&mut **tx, actual_id).await?;
         let actual = load_table_contract(tx, actual_id, false).await?;
         let mut expected = expected.clone();
         expected.create = false;
@@ -2326,6 +2327,11 @@ async fn insert_scripts(
                 "server-extra-95756254be3b",
             )));
         }
+        crate::table_script::validation::refuse_prohibited_target(
+            &script.target_column,
+            &script.target_column_type,
+        )
+        .map_err(Status::invalid_argument)?;
         crate::table_script::operations::post::store_table_script(
             tx,
             crate::table_script::operations::post::ScriptDefinition {

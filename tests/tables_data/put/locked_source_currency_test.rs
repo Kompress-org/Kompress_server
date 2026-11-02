@@ -571,3 +571,88 @@ async fn adding_a_currency_column_that_exists_is_refused() {
     }).await.expect_err("nothing would be added");
     assert_eq!(refused.code(), tonic::Code::AlreadyExists);
 }
+
+#[tokio::test]
+async fn a_blueprint_cannot_bring_a_bad_currency_setup() {
+    use common::proto::komp_ac::table_definition::{
+        ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,
+        PlanProfileBlueprintImportRequest,
+    };
+    use serde_json::{Value as Json, json};
+    use server::table_definition::{
+        export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import,
+    };
+
+    fn column_named<'a>(blueprint: &'a mut Json, table: &str, name: &str) -> &'a mut Json {
+        blueprint["tables"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|candidate| candidate["name"] == table)
+            .unwrap()["columns"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|candidate| candidate["display_name"] == name)
+            .unwrap()
+    }
+
+    let pool = setup_isolated_db().await;
+    let profile_name = customers_and_invoices(&pool).await;
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let exported: Json = serde_json::from_str(
+        &export_profile_blueprint(&pool, ExportProfileBlueprintRequest {
+            profile_name,
+            table_names: vec!["customers".to_string(), "invoices".to_string()],
+        })
+        .await
+        .unwrap()
+        .blueprint_json,
+    )
+    .unwrap();
+    let name_column = column_named(&mut exported.clone(), "customers", "name")["physical_name"].clone();
+    let tampered: [(&str, Box<dyn Fn(&mut Json)>); 3] = [
+        ("a text source", Box::new(move |blueprint| {
+            column_named(blueprint, "invoices", "mena")["row_currency"]["fill"]["source"]
+                ["source_column"] = name_column.clone();
+        })),
+        ("a currency column without a fill", Box::new(|blueprint| {
+            column_named(blueprint, "customers", "currency")["row_currency"] = json!({"kind": "none"});
+        })),
+        ("an amount in a column that is no currency", Box::new(|blueprint| {
+            let customer = column_named(blueprint, "invoices", "customer")["physical_name"].clone();
+            column_named(blueprint, "invoices", "price")["row_currency"]["currency_column"] = customer;
+        })),
+    ];
+
+    let import = |blueprint: Json| {
+        let pool = &pool;
+        async move {
+            let target = unique_profile_name();
+            crate::common::enable_profile_modules(pool, &target, &[]).await;
+            let blueprint_json = blueprint.to_string();
+            let plan = plan_profile_blueprint_import(pool, PlanProfileBlueprintImportRequest {
+                target_profile_name: target.clone(),
+                blueprint_json: blueprint_json.clone(),
+            })
+            .await?;
+            import_profile_blueprint(pool, ImportProfileBlueprintRequest {
+                target_profile_name: target,
+                blueprint_json,
+                expected_plan_sha256: plan.plan_sha256,
+            }, actor)
+            .await
+            .map(|_| ())
+        }
+    };
+
+    for (what, tamper) in tampered {
+        let mut blueprint = exported.clone();
+        tamper(&mut blueprint);
+        assert!(import(blueprint).await.is_err(), "{what} must be refused");
+    }
+    import(exported).await.expect("the untouched blueprint must import");
+}

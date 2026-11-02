@@ -2622,3 +2622,7 @@ server-row-currency-shared = A(z) „{ $v0 }” közös pénznemoszlopot haszná
 server-row-currency-projection = A(z) „{ $v0 }” pénzneme soronkénti, ezért hivatkozáson át nem másolható.
 
 server-script-row-money = A(z) '{ $v0 }' oszlop soronkénti pénznemet használ, ezért szkriptek nem olvashatják.
+
+server-row-currency-invalid = A(z) '{ $v0 }' oszlop pénznem-beállítása érvénytelen.
+
+server-row-currency-other-column = A(z) '{ $v0 }' oszlop pénzneme soronként van megadva, ezért csak a saját pénznemoszlopát használhatja.

@@ -861,6 +861,11 @@ pub(crate) async fn execute_table_definition(
         table_kind: ManagedTableKind::Dynamic,
     };
     let created_table = create_managed_table(tx, &managed_table).await?;
+    crate::column_types::row_currency::validate_table(
+        &mut **tx,
+        created_table.table_definition_id,
+    )
+    .await?;
 
     crate::capabilities::registry()
         .definition(

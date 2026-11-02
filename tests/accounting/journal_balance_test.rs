@@ -1146,6 +1146,55 @@ async fn resaving_without_a_choice_keeps_the_manual_rate() {
 
 #[tokio::test]
 #[serial]
+async fn a_saved_rate_is_not_reused_for_another_currency() {
+    let fixture = rate_fixture().await;
+    let usd_account = create_account_fixture(
+        &fixture.pool,
+        crate::common::AccountFixture {
+            profile_name: fixture.profile_name.clone(),
+            account: "221/USD".to_string(),
+            denomination_currency: "USD".to_string(),
+        },
+    )
+    .await
+    .expect("USD account must be created")
+    .account;
+    let posted = fixture
+        .post(Some(manual_rate_options()), Uuid::new_v4())
+        .await
+        .expect("manual rate must post");
+    let (indexer, _receiver) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+    let rejected = put_table_data_for_actor_timezone(
+        &fixture.pool,
+        PutTableDataRequest {
+            profile_name: fixture.profile_name.clone(),
+            table_name: RATE_TABLE.to_string(),
+            id: posted.inserted_id,
+            data: std::collections::HashMap::from([
+                ("account".to_string(), text_value(&usd_account)),
+                ("debit".to_string(), crate::common::money_cell("1000", "USD")),
+            ]),
+            expected_revision: posted.row_revision,
+        },
+        fixture.actor,
+        &indexer,
+        "Europe/Bratislava",
+        Some("SK"),
+    )
+    .await
+    .expect_err("the CZK rate says nothing about USD");
+    assert_eq!(
+        error_reason(&rejected),
+        common::grpc_error::RATE_SELECTION_REQUIRED_REASON
+    );
+    assert_eq!(
+        fixture.posted_amount(posted.inserted_id).await,
+        (dec!(100), "manual".to_string())
+    );
+}
+
+#[tokio::test]
+#[serial]
 async fn a_foreign_save_that_names_no_rate_is_refused() {
     let fixture = rate_fixture().await;
     let rejected = fixture.post(None, Uuid::new_v4()).await.unwrap_err();

@@ -2622,3 +2622,7 @@ server-row-currency-shared = Peněžní sloupce se společným sloupcem měny �
 server-row-currency-projection = Sloupec „{ $v0 }“ má měnu na řádek, nelze jej kopírovat přes odkaz.
 
 server-script-row-money = Sloupec '{ $v0 }' používá měnu řádku a skripty jej nemohou číst.
+
+server-row-currency-invalid = Sloupec '{ $v0 }' má neplatné nastavení měny.
+
+server-row-currency-other-column = Sloupec '{ $v0 }' má měnu v každém řádku, může tedy používat pouze vlastní sloupec měny.

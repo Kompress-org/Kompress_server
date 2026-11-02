@@ -2622,3 +2622,7 @@ server-row-currency-shared = Peňažné stĺpce so spoločným stĺpcom meny „
 server-row-currency-projection = Stĺpec „{ $v0 }“ má menu na riadok, nedá sa kopírovať cez odkaz.
 
 server-script-row-money = Stĺpec '{ $v0 }' používa menu riadka a skripty ho nemôžu čítať.
+
+server-row-currency-invalid = Stĺpec '{ $v0 }' má neplatné nastavenie meny.
+
+server-row-currency-other-column = Stĺpec '{ $v0 }' má menu v každom riadku, môže teda používať iba vlastný stĺpec meny.

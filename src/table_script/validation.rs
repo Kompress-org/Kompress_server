@@ -21,6 +21,8 @@ pub(crate) const SYSTEM_COLUMNS: &[&str] = &["id", "deleted", "created_at", "row
 // Define prohibited data types for Steel script targets (boolean is explicitly allowed)
 const PROHIBITED_TARGET_TYPES: &[&str] = &[
     "BIGINT",
+    "CURRENCY",
+    "ACCOUNT_CURRENCY",
     "PHONE",
     "PHONE_EXTENSION",
     "PHONE_TYPE",
@@ -101,6 +103,8 @@ impl ScriptFieldTypePolicy for FieldType {
                 | FieldType::RawDateTime(_)
                 | FieldType::Duration(_)
                 | FieldType::Period
+                | FieldType::Currency
+                | FieldType::Accounting(common::field_type::AccountingField::AccountCurrency)
         )
     }
 
@@ -463,16 +467,7 @@ pub(crate) fn validate_target_column(
     }
 
     // Check if the target column type is prohibited
-    if is_prohibited_target_type(&column_type) {
-        return Err(crate::i18n::text_args(
-            "server-template-dabf3ca2762c",
-            &[
-                ("v0", format!("{}", target)),
-                ("v1", format!("{}", column_type)),
-                ("v2", format!("{}", PROHIBITED_TARGET_TYPES.join(", "))),
-            ],
-        ));
-    }
+    refuse_prohibited_target(target, &column_type)?;
 
     // Add helpful info for boolean columns
     if column_type == FieldType::Boolean {
@@ -483,6 +478,21 @@ pub(crate) fn validate_target_column(
     }
 
     Ok(column_type)
+}
+
+/// Refuses a script writing to a column it may not write to.
+pub(crate) fn refuse_prohibited_target(target: &str, column_type: &FieldType) -> Result<(), String> {
+    if is_prohibited_target_type(column_type) {
+        return Err(crate::i18n::text_args(
+            "server-template-dabf3ca2762c",
+            &[
+                ("v0", format!("{}", target)),
+                ("v1", format!("{}", column_type)),
+                ("v2", format!("{}", PROHIBITED_TARGET_TYPES.join(", "))),
+            ],
+        ));
+    }
+    Ok(())
 }
 
 /// Check if a data type is prohibited as a Steel script target
@@ -1342,6 +1352,8 @@ mod tests {
             FieldType::Time(common::field_type::FieldPrecision::new(6).unwrap()),
             FieldType::Duration(common::field_type::FieldPrecision::new(6).unwrap()),
             FieldType::Period,
+            FieldType::Currency,
+            FieldType::Accounting(common::field_type::AccountingField::AccountCurrency),
         ] {
             assert!(!is_prohibited_reference_type(&field_type));
             assert!(is_prohibited_target_type(&field_type));

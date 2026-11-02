@@ -241,9 +241,115 @@ impl FillRule {
     }
 }
 
+/// Only a currency column can give a row its currency, because its writes are
+/// checked to be ISO codes, so a row can never take anything else from it.
+fn can_be_currency_source(field_type: &common::field_type::FieldType) -> bool {
+    use common::field_type::{AccountingField, FieldType};
+    matches!(
+        field_type,
+        FieldType::Currency | FieldType::Accounting(AccountingField::AccountCurrency)
+    )
+}
+
+/// The rules a table's currency setup must meet however it got that setup:
+/// created, extended or imported from a blueprint.
+pub(crate) async fn validate_table(
+    connection: &mut sqlx::PgConnection,
+    table_definition_id: i64,
+) -> Result<(), Status> {
+    struct Column {
+        physical_name: String,
+        display_name: String,
+        field_type: common::field_type::FieldType,
+        currency: Option<String>,
+        row_currency: RowCurrency,
+        linked_table: Option<i64>,
+    }
+    let sql = format!(
+        "SELECT physical_name, display_name, field_type, currency, {ROW_CURRENCY_COLUMNS}, linked_table_id
+         FROM table_definition_columns
+         LEFT JOIN table_definition_links ON column_id = table_definition_columns.id
+         WHERE table_definition_id = $1"
+    );
+    let columns = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(table_definition_id)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(crate::error::internal)?
+        .iter()
+        .map(|row| {
+            Ok(Column {
+                physical_name: row.try_get("physical_name")?,
+                display_name: row.try_get("display_name")?,
+                field_type: crate::table_definition::models::read_field_type(row, "field_type")?,
+                currency: row.try_get("currency")?,
+                row_currency: RowCurrency::read(row)?,
+                linked_table: row.try_get("linked_table_id")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()
+        .map_err(crate::error::internal)?;
+
+    for column in &columns {
+        let is_currency = column.field_type == common::field_type::FieldType::Currency;
+        let valid = match &column.row_currency {
+            RowCurrency::None => !is_currency,
+            RowCurrency::Amount { currency_column } => {
+                column.field_type.is_money()
+                    && column.currency.as_deref().unwrap_or_default().is_empty()
+                    && columns.iter().any(|currency| {
+                        currency.physical_name == *currency_column
+                            && matches!(currency.row_currency, RowCurrency::Currency { .. })
+                    })
+            }
+            RowCurrency::Currency { .. } => is_currency,
+        };
+        if !valid {
+            return Err(crate::i18n::status_args(
+                Code::InvalidArgument,
+                "server-row-currency-invalid",
+                &[("v0", column.display_name.clone())],
+            ));
+        }
+        let RowCurrency::Currency { fill } = &column.row_currency else {
+            continue;
+        };
+        let Some(source) = fill.source() else {
+            continue;
+        };
+        let unusable = || {
+            crate::i18n::status_args(
+                Code::InvalidArgument,
+                "server-row-currency-source",
+                &[("v0", source.source_column.clone())],
+            )
+        };
+        let linked_table = columns
+            .iter()
+            .find(|link| link.physical_name == source.link_column)
+            .and_then(|link| link.linked_table)
+            .ok_or_else(unusable)?;
+        let row = sqlx::query(
+            "SELECT field_type FROM table_definition_columns
+             WHERE table_definition_id = $1 AND physical_name = $2",
+        )
+        .bind(linked_table)
+        .bind(&source.source_column)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(crate::error::internal)?
+        .ok_or_else(unusable)?;
+        let field_type = crate::table_definition::models::read_field_type(&row, "field_type")
+            .map_err(crate::error::internal)?;
+        if !can_be_currency_source(&field_type) {
+            return Err(unusable());
+        }
+    }
+    Ok(())
+}
+
 /// The physical column of `linked_table` a currency source named `source_column`
-/// reads. Only a currency column qualifies, because its writes are checked to be
-/// ISO codes, so a row can never take anything else from its source.
+/// reads.
 pub(crate) async fn resolve_source_column(
     connection: &mut sqlx::PgConnection,
     linked_table: i64,
@@ -268,11 +374,7 @@ pub(crate) async fn resolve_source_column(
     let row = row.ok_or_else(unusable)?;
     let field_type = crate::table_definition::models::read_field_type(&row, "field_type")
         .map_err(crate::error::internal)?;
-    use common::field_type::{AccountingField, FieldType};
-    if !matches!(
-        field_type,
-        FieldType::Currency | FieldType::Accounting(AccountingField::AccountCurrency)
-    ) {
+    if !can_be_currency_source(&field_type) {
         return Err(unusable());
     }
     row.try_get("physical_name").map_err(crate::error::internal)

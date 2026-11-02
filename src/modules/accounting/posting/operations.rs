@@ -78,7 +78,7 @@ async fn post_source(
     source_record_id: i64,
     source_row_revision: i64,
     conversion_options: Option<CurrencyConversionOptions>,
-    recorded_options: Option<CurrencyConversionOptions>,
+    recorded_rate: Option<(CurrencyConversionOptions, String)>,
     selected_by_user_id: Option<Uuid>,
     original_journal_id: Option<i64>,
 ) -> Result<Option<i64>, Status> {
@@ -141,9 +141,20 @@ async fn post_source(
     )
     .await?;
     let accounting_currency = accounting_currency(tx, &relations).await?;
-    // A save that names no rate keeps the one this record already uses.
-    let conversion_options =
-        conversion_options.or(recorded_options.filter(|_| currency != accounting_currency));
+    // A save that names no rate keeps the one this record already uses, but a
+    // rate only means something in its own currency, so a new currency needs a
+    // new rate.
+    let iso_currency = |code: &str| {
+        crate::column_types::money::require_iso_currency_code(code).map_err(crate::error::internal)
+    };
+    let row_currency = iso_currency(&currency)?;
+    let mut kept_options = None;
+    if let Some((options, recorded_currency)) = recorded_rate {
+        if iso_currency(&recorded_currency)? == row_currency {
+            kept_options = Some(options);
+        }
+    }
+    let conversion_options = conversion_options.or(kept_options);
     let journal_id = resolve_mutable_journal(
         tx,
         &relations,
@@ -253,15 +264,16 @@ pub async fn repost_after_update(
         "SELECT DISTINCT journal_entry_id FROM {} WHERE source_table_definition_id = $1 AND source_record_id = $2 AND deleted = FALSE", relations.journal_lines()
     )))
     .bind(table_definition_id).bind(source_record_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-    let recorded_evidence_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "SELECT conversion_evidence_id FROM {} WHERE source_table_definition_id = $1 AND source_record_id = $2 AND source_component = $3 AND conversion_evidence_id IS NOT NULL AND deleted = FALSE",
+    let recorded_evidence = sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
+        "SELECT conversion_evidence_id, original_currency FROM {} WHERE source_table_definition_id = $1 AND source_record_id = $2 AND source_component = $3 AND conversion_evidence_id IS NOT NULL AND deleted = FALSE",
         relations.journal_lines()
     )))
     .bind(table_definition_id).bind(source_record_id).bind(SourceComponent::Primary.storage()).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-    let recorded_options = match recorded_evidence_id {
-        Some(evidence_id) => {
+    let recorded_rate = match recorded_evidence {
+        Some((evidence_id, original_currency)) => {
             crate::currency_conversion::recorded_options(tx, relations.profile_name(), evidence_id)
                 .await?
+                .map(|options| (options, original_currency))
         }
         None => None,
     };
@@ -275,7 +287,7 @@ pub async fn repost_after_update(
         source_record_id,
         source_row_revision,
         conversion_options,
-        recorded_options,
+        recorded_rate,
         selected_by_user_id,
         original_journal_id,
     )

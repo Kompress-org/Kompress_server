@@ -19,6 +19,8 @@ pub(super) struct Column {
     pub physical: String,
     pub kind: FieldType,
     pub currency: Option<String>,
+    /// The column holding this amount's currency, when each row has its own.
+    pub own_currency: Option<String>,
     pub linked: Option<i64>,
 }
 
@@ -26,7 +28,7 @@ pub(super) async fn columns(
     connection: &mut PgConnection,
     table: i64,
 ) -> Result<Vec<Column>, Status> {
-    sqlx::query("SELECT c.id, c.display_name, c.physical_name, c.field_type, c.currency, link.linked_table_id
+    sqlx::query("SELECT c.id, c.display_name, c.physical_name, c.field_type, c.currency, c.currency_column, link.linked_table_id
                  FROM table_definition_columns c LEFT JOIN table_definition_links link ON link.column_id = c.id
                  WHERE c.table_definition_id = $1 ORDER BY c.ordinal")
         .bind(table).fetch_all(connection).await.map_err(crate::error::internal)?.iter().map(|row| Ok(Column {
@@ -34,7 +36,9 @@ pub(super) async fn columns(
             physical: row.try_get("physical_name").map_err(crate::error::internal)?,
             kind: crate::table_definition::models::read_field_type(row, "field_type")
                 .map_err(crate::error::internal)?,
-            currency: row.try_get("currency").map_err(crate::error::internal)?, linked: row.try_get("linked_table_id").map_err(crate::error::internal)?,
+            currency: row.try_get("currency").map_err(crate::error::internal)?,
+            own_currency: row.try_get("currency_column").map_err(crate::error::internal)?,
+            linked: row.try_get("linked_table_id").map_err(crate::error::internal)?,
         })).collect()
 }
 
@@ -70,6 +74,34 @@ fn require_type(column: &Column, allowed: &[FieldType]) -> Result<(), Status> {
         ));
     }
     Ok(())
+}
+
+/// The column a source reads its currency from. An amount with its own currency
+/// column can only be read in that one, whatever the binding chose.
+fn amount_currency_column(
+    amount: &Column,
+    chosen: Option<Column>,
+    columns: &[Column],
+) -> Result<Option<Column>, Status> {
+    let Some(own) = &amount.own_currency else {
+        return Ok(chosen);
+    };
+    let refused = || {
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-row-currency-other-column",
+            &[("v0", amount.name.clone())],
+        )
+    };
+    if chosen.as_ref().is_some_and(|chosen| chosen.physical != *own) {
+        return Err(refused());
+    }
+    columns
+        .iter()
+        .find(|column| column.physical == *own)
+        .cloned()
+        .map(Some)
+        .ok_or_else(refused)
 }
 
 async fn table(
@@ -156,7 +188,10 @@ pub(super) async fn source(
     match (&source.credit, source.flow) {
         (Some(credit), api::Flow::DebitCredit) => {
             require_type(credit, &[FieldType::Money, FieldType::Numeric])?;
-            if credit.id == source.amount.id || credit.currency != source.amount.currency {
+            if credit.id == source.amount.id
+                || credit.currency != source.amount.currency
+                || credit.own_currency != source.amount.own_currency
+            {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
                     "server-f8497c2c5cc2",
@@ -180,9 +215,14 @@ pub(super) async fn source(
     if let Some(currency) = &source.currency {
         require_type(
             currency,
-            &[FieldType::Text, FieldType::Accounting(AccountingField::AccountCurrency)],
+            &[
+                FieldType::Text,
+                FieldType::Currency,
+                FieldType::Accounting(AccountingField::AccountCurrency),
+            ],
         )?;
     }
+    source.currency = amount_currency_column(&source.amount, source.currency.take(), &columns)?;
     if source.currency.is_none()
         && source.amount.currency.as_deref() != Some(binding.currency.as_str())
     {
@@ -544,6 +584,7 @@ mod tests {
             physical: physical.into(),
             kind: kind.clone(),
             currency: kind.is_money().then(|| "EUR".into()),
+            own_currency: None,
             linked: None,
         }
     }
@@ -594,6 +635,35 @@ mod tests {
         assert_eq!(record.payment_reference, "000123");
         assert_eq!(record.key.row_id, 9007199254740993);
         assert_eq!(record.revision, 3);
+    }
+
+    #[test]
+    fn a_per_row_amount_is_only_read_in_its_own_currency_column() {
+        let mut amount = column(10, "price", FieldType::Money);
+        amount.currency = None;
+        amount.own_currency = Some("mena".into());
+        let own = column(11, "mena", FieldType::Currency);
+        let other = column(12, "other", FieldType::Currency);
+        let columns = [amount.clone(), own.clone(), other.clone()];
+        let read_from = |chosen: Option<Column>| {
+            amount_currency_column(&amount, chosen, &columns)
+                .map(|column| column.map(|column| column.physical))
+        };
+
+        assert_eq!(read_from(None).unwrap().as_deref(), Some("mena"));
+        assert_eq!(read_from(Some(own)).unwrap().as_deref(), Some("mena"));
+        assert!(read_from(Some(other)).is_err());
+    }
+
+    #[test]
+    fn a_fixed_amount_keeps_the_column_the_binding_chose() {
+        let amount = column(10, "price", FieldType::Money);
+        let other = column(12, "other", FieldType::Text);
+        let columns = [amount.clone(), other.clone()];
+
+        let kept = amount_currency_column(&amount, Some(other), &columns).unwrap();
+        assert_eq!(kept.unwrap().physical, "other");
+        assert!(amount_currency_column(&amount, None, &columns).unwrap().is_none());
     }
 
     #[test]

@@ -2622,3 +2622,7 @@ server-row-currency-shared = Money columns sharing the currency column '{ $v0 }'
 server-row-currency-projection = Column '{ $v0 }' has its currency per row, so it cannot be copied through a link.
 
 server-script-row-money = Column '{ $v0 }' uses per-row currency and cannot be read by scripts.
+
+server-row-currency-invalid = Column '{ $v0 }' has an invalid currency setup.
+
+server-row-currency-other-column = Column '{ $v0 }' has its currency per row, so it can only use its own currency column.

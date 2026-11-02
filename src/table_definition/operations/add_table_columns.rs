@@ -752,6 +752,7 @@ pub(crate) async fn execute_add_columns(
         .map_err(|error| {
             crate::error::internal(format!("Failed to enqueue table search reindex: {error}"))
         })?;
+    crate::column_types::row_currency::validate_table(&mut **tx, table_def.id).await?;
 
     crate::capabilities::registry()
         .definition(

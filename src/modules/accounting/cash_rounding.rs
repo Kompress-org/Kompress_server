@@ -69,6 +69,7 @@ struct Column {
     #[sqlx(try_from = "String")]
     field_type: FieldType,
     currency: Option<String>,
+    currency_column: Option<String>,
 }
 
 struct Binding {
@@ -85,7 +86,8 @@ async fn column(
 ) -> Result<Column, Status> {
     sqlx::query_as(
         "SELECT column_definition.table_definition_id, column_definition.physical_name,
-                column_definition.field_type, column_definition.currency
+                column_definition.field_type, column_definition.currency,
+                column_definition.currency_column
          FROM table_definition_columns column_definition
          JOIN table_definitions definition ON definition.id = column_definition.table_definition_id
          WHERE column_definition.id = $1 AND definition.schema_id = $2 AND NOT definition.deleted",
@@ -176,10 +178,10 @@ async fn bind(
     }
     for money in [&due, &paid] {
         if !money.field_type.is_money()
-            || money.currency.as_deref() != Some("EUR")
+            || (money.currency.as_deref() != Some("EUR") && money.currency_column.is_none())
         {
             return Err(Status::invalid_argument(
-                "Cash rounding amount columns must have type MONEY in EUR",
+                "Cash rounding amount columns must have type MONEY in EUR or per row",
             ));
         }
     }
@@ -370,9 +372,16 @@ pub(super) async fn prepare(
     let binding = bind(tx, schema, &rule).await?;
     let source = load(&mut **tx, table).await?;
     let due_source = load(&mut **tx, binding.due.table_definition_id).await?;
-    let (due_expression, join) = match &binding.link {
+    // A per-row amount says its currency in its own column; any other is EUR.
+    let currency_expression = |table: &str, column: &Column| match &column.currency_column {
+        Some(currency) => format!("{table}.{}", quote(currency)),
+        None => "'EUR'::TEXT".to_string(),
+    };
+    let paid_currency = currency_expression("source", &binding.paid);
+    let (due_expression, due_currency, join) = match &binding.link {
         Some(link) => (
             format!("invoice.{}", quote(&binding.due.physical_name)),
+            currency_expression("invoice", &binding.due),
             format!(
                 "LEFT JOIN {} invoice ON invoice.id = source.{} AND NOT invoice.deleted",
                 due_source.read_sql(),
@@ -381,11 +390,13 @@ pub(super) async fn prepare(
         ),
         None => (
             format!("source.{}", quote(&binding.due.physical_name)),
+            currency_expression("source", &binding.due),
             String::new(),
         ),
     };
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {due_expression} AS due, source.{paid} AS paid, source.{method} AS method
+        "SELECT {due_expression} AS due, {due_currency} AS due_currency,
+                source.{paid} AS paid, {paid_currency} AS paid_currency, source.{method} AS method
          FROM {source} source {join} WHERE source.id = $1 AND NOT source.deleted",
         paid = quote(&binding.paid.physical_name),
         method = quote(&binding.method.physical_name),
@@ -395,6 +406,19 @@ pub(super) async fn prepare(
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
+    // Only amounts both in EUR are rounded. An amount without a currency is
+    // empty, which the reads below deal with.
+    for currency in ["due_currency", "paid_currency"] {
+        let currency: Option<String> = row.try_get(currency).map_err(crate::error::internal)?;
+        let Some(currency) = currency.filter(|currency| !currency.is_empty()) else {
+            continue;
+        };
+        let currency = crate::column_types::money::require_iso_currency_code(&currency)
+            .map_err(crate::error::internal)?;
+        if currency != rusty_money::iso::EUR {
+            return Ok(None);
+        }
+    }
     let paid = crate::column_types::stored_money::read_optional_money(&row, "paid", "EUR")?;
     if paid.is_none() {
         return Ok(None);
