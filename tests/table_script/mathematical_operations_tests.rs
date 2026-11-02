@@ -157,6 +157,7 @@ async fn test_steel_decimal_literal_operations(
 
     let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
         linked_value: None,
+        row_currency: None,
         required: false,
         quantity_ledger: false,
         boolean_ledger: 0,
@@ -202,6 +203,7 @@ async fn test_steel_decimal_column_operations(#[case] column_type: &str, #[case]
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -212,6 +214,7 @@ async fn test_steel_decimal_column_operations(#[case] column_type: &str, #[case]
         },
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -267,6 +270,7 @@ async fn test_complex_financial_calculation(
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -277,6 +281,7 @@ async fn test_complex_financial_calculation(
         }, // Principal amount
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -287,6 +292,7 @@ async fn test_complex_financial_calculation(
         }, // Interest rate
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -297,6 +303,7 @@ async fn test_complex_financial_calculation(
         }, // Time period
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -307,6 +314,7 @@ async fn test_complex_financial_calculation(
         }, // Compounding frequency
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -354,6 +362,7 @@ async fn test_scientific_precision_calculations() {
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -364,6 +373,7 @@ async fn test_scientific_precision_calculations() {
         },
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -374,6 +384,7 @@ async fn test_scientific_precision_calculations() {
         },
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -384,6 +395,7 @@ async fn test_scientific_precision_calculations() {
         },
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -433,6 +445,7 @@ async fn test_precision_boundary_conditions(#[case] numeric_type: &str, #[case] 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -443,6 +456,7 @@ async fn test_precision_boundary_conditions(#[case] numeric_type: &str, #[case] 
         },
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -481,6 +495,7 @@ async fn test_mixed_integer_and_numeric_operations() {
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -491,6 +506,7 @@ async fn test_mixed_integer_and_numeric_operations() {
         },
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -501,6 +517,7 @@ async fn test_mixed_integer_and_numeric_operations() {
         },
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -511,6 +528,7 @@ async fn test_mixed_integer_and_numeric_operations() {
         },
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -562,6 +580,7 @@ async fn test_mathematical_edge_cases(
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -572,6 +591,7 @@ async fn test_mathematical_edge_cases(
         },
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -637,6 +657,7 @@ async fn test_comparison_operations_with_valid_types() {
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -647,6 +668,7 @@ async fn test_comparison_operations_with_valid_types() {
         },
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -657,6 +679,7 @@ async fn test_comparison_operations_with_valid_types() {
         },
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -709,6 +732,7 @@ async fn test_nested_mathematical_expressions() {
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -719,6 +743,7 @@ async fn test_nested_mathematical_expressions() {
         },
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -729,6 +754,7 @@ async fn test_nested_mathematical_expressions() {
         },
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -739,6 +765,7 @@ async fn test_nested_mathematical_expressions() {
         },
         ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,

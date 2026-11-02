@@ -11,7 +11,7 @@ use common::alias::canonical_alias;
 use common::field_type::{FieldType, ParseFieldTypeError, ParseFieldTypeErrorKind};
 use common::proto::komp_ac::table_definition::{
     BooleanLedgerOperator, ColumnDefinition, GeneratedColumnAlias, LinkedValueDefinition,
-    MoneyRounding, PostTableDefinitionRequest,
+    MoneyRounding, PostTableDefinitionRequest, RowCurrencyDefinition,
 };
 
 /// The PostgreSQL type a column of this type is created as. `None` is a
@@ -92,6 +92,9 @@ pub struct ColumnDeclaration {
     pub required: bool,
     pub boolean_ledger: i32,
     pub linked_value: Option<LinkedValueDefinition>,
+    /// What a request asks for. A stored declaration leaves this out: the
+    /// relationship lives on the column rows, by physical name.
+    pub row_currency: Option<RowCurrencyDefinition>,
 }
 
 impl ColumnDeclaration {
@@ -107,7 +110,13 @@ impl ColumnDeclaration {
             required: false,
             boolean_ledger: 0,
             linked_value: None,
+            row_currency: None,
         }
+    }
+
+    /// Whether this column's currency is kept per row rather than fixed.
+    pub(crate) fn has_row_currency(&self) -> bool {
+        self.field_type.is_money() && self.row_currency.is_some()
     }
 
     pub fn from_request(column: ColumnDefinition) -> Result<Self, Status> {
@@ -120,6 +129,7 @@ impl ColumnDeclaration {
             required: column.required,
             boolean_ledger: column.boolean_ledger,
             linked_value: column.linked_value,
+            row_currency: column.row_currency,
         })
     }
 
@@ -134,6 +144,7 @@ impl ColumnDeclaration {
             required: self.required,
             boolean_ledger: self.boolean_ledger,
             linked_value: self.linked_value.clone(),
+            row_currency: self.row_currency.clone(),
         }
     }
 }
@@ -531,19 +542,93 @@ pub(crate) fn expand_generated_columns_with_modules(
         }
     }
 
+    expand_row_currencies(
+        &mut expanded,
+        aliases,
+        &requested_names,
+        &mut generated_names,
+        &mut claimed,
+    )?;
     aliases.reject_unclaimed(&claimed)?;
     Ok(expanded)
+}
+
+/// The name a currency column takes when a money column does not choose one.
+pub const DEFAULT_CURRENCY_COLUMN: &str = "currency";
+
+/// Generates the currency column of each per-row money column. Money columns
+/// naming the same column share it, so they must agree on who fills it.
+fn expand_row_currencies(
+    expanded: &mut Vec<ExpandedColumn>,
+    aliases: &GeneratedAliases,
+    requested_names: &HashSet<String>,
+    generated_names: &mut HashSet<String>,
+    claimed: &mut HashSet<String>,
+) -> Result<(), Status> {
+    let mut currency_columns: Vec<RowCurrencyDefinition> = Vec::new();
+    for column in expanded.iter_mut() {
+        let declaration = &mut column.definition;
+        let label = declaration.name.clone();
+        let Some(definition) = declaration.row_currency.as_mut() else {
+            continue;
+        };
+        if !declaration.field_type.is_money() || !declaration.currency.is_empty() {
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-row-currency-or-fixed",
+                &[("v0", label)],
+            ));
+        }
+        let generated_name = match definition.column.trim() {
+            "" => DEFAULT_CURRENCY_COLUMN,
+            chosen => chosen,
+        }
+        .to_string();
+        claimed.insert(generated_name.clone());
+        definition.column = aliases.of(&generated_name).to_string();
+        match currency_columns
+            .iter()
+            .find(|existing| canonical_alias(&existing.column) == canonical_alias(&definition.column))
+        {
+            Some(existing) if existing != definition => {
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-row-currency-shared",
+                    &[("v0", definition.column.clone())],
+                ));
+            }
+            Some(_) => {}
+            None => {
+                let canonical = canonical_alias(&definition.column);
+                if requested_names.contains(&canonical) || !generated_names.insert(canonical) {
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-34c320955266",
+                        &[("v0", definition.column.clone())],
+                    ));
+                }
+                currency_columns.push(definition.clone());
+            }
+        }
+    }
+    for definition in currency_columns {
+        let mut declaration =
+            ColumnDeclaration::new(definition.column.clone(), FieldType::Currency);
+        declaration.row_currency = Some(definition);
+        expanded.push(ExpandedColumn::declared(declaration));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ExpandedColumn, GeneratedAliases, column_semantics, companion_role,
+        DEFAULT_CURRENCY_COLUMN, ExpandedColumn, GeneratedAliases, column_semantics, companion_role,
         ColumnDeclaration, expand_generated_columns, field_type_sql, validate_ledger_configuration,
     };
     use crate::modules::accounting::schema::*;
     use common::proto::komp_ac::table_definition::{
-        BooleanLedgerOperator, GeneratedColumnAlias, MoneyRounding,
+        BooleanLedgerOperator, GeneratedColumnAlias, MoneyRounding, RowCurrencyDefinition,
     };
     use common::system_column::ACCOUNT_API_COLUMN;
 
@@ -686,11 +771,15 @@ mod tests {
 
         assert_eq!(
             names(&expanded),
-            ["name", "tax_point_date", "md", "dal", "ucet"]
+            ["name", "tax_point_date", "md", "dal", "ucet", "currency"]
         );
         // What a column *is* does not move with its name: the account link is
         // still the link, and is still the one companion a row must have.
-        let account = &expanded.last().unwrap().definition;
+        let account = &expanded
+            .iter()
+            .find(|column| column.definition.name == "ucet")
+            .unwrap()
+            .definition;
         assert_eq!(account.field_type, FieldType::Link("ledger_accounts".into()));
         assert!(account.required, "the account link stays required");
         assert!(
@@ -718,8 +807,110 @@ mod tests {
             .find(|column| column.definition.name == "md")
             .expect("the debit column is created under its alias")
             .definition;
-        assert_eq!(debit.currency, "EUR");
+        assert!(debit.currency.is_empty());
         assert_eq!(debit.rounding, i32::from(MoneyRounding::HalfUp));
+        assert_eq!(
+            debit.row_currency.as_ref().map(|row| row.column.as_str()),
+            Some(DEFAULT_CURRENCY_COLUMN)
+        );
+    }
+
+    fn per_row(column_name: &str) -> RowCurrencyDefinition {
+        RowCurrencyDefinition {
+            column: column_name.into(),
+            fill: common::proto::komp_ac::common::CurrencyFill::Manual as i32,
+            ..Default::default()
+        }
+    }
+
+    fn money_per_row(name: &str, currency_column: &str) -> ColumnDeclaration {
+        let mut declaration = column(name, FieldType::Money);
+        declaration.row_currency = Some(per_row(currency_column));
+        declaration
+    }
+
+    /// Debit and credit stand under one currency column, named by its alias,
+    /// and an account's currency is what fills it.
+    #[test]
+    fn accounting_generates_one_currency_locked_to_the_account() {
+        let mut definition_row = column("accounting", AccountingField::Accounting.into());
+        definition_row.currency = "EUR".to_string();
+        let expanded = expand_generated_columns(
+            vec![definition_row],
+            &aliases(&[alias(DEFAULT_CURRENCY_COLUMN, "Mena")]),
+        )
+        .unwrap();
+        let currencies = expanded
+            .iter()
+            .filter(|column| column.definition.field_type == FieldType::Currency)
+            .collect::<Vec<_>>();
+        assert_eq!(currencies.len(), 1);
+        assert_eq!(currencies[0].definition.name, "Mena");
+        let fill = currencies[0].definition.row_currency.as_ref().unwrap();
+        assert_eq!(
+            fill.fill,
+            common::proto::komp_ac::common::CurrencyFill::LockedToSource as i32
+        );
+        assert_eq!(fill.source_column, "denomination_currency");
+        for amount in expanded.iter().filter(|column| column.definition.field_type.is_money()) {
+            assert_eq!(amount.definition.row_currency.as_ref().unwrap().column, "Mena");
+        }
+    }
+
+    #[test]
+    fn money_columns_share_a_currency_column_by_default() {
+        let expanded = expand_generated_columns(
+            vec![money_per_row("Cena", ""), money_per_row("Zlava", "")],
+            &GeneratedAliases::default(),
+        )
+        .unwrap();
+        let generated = expanded
+            .iter()
+            .filter(|column| column.definition.field_type == FieldType::Currency)
+            .map(|column| column.definition.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(generated, [DEFAULT_CURRENCY_COLUMN]);
+    }
+
+    #[test]
+    fn a_money_column_can_ask_for_its_own_currency_column() {
+        let expanded = expand_generated_columns(
+            vec![money_per_row("Cena", ""), money_per_row("Zlava", "Zlava mena")],
+            &GeneratedAliases::default(),
+        )
+        .unwrap();
+        let generated = expanded
+            .iter()
+            .filter(|column| column.definition.field_type == FieldType::Currency)
+            .count();
+        assert_eq!(generated, 2);
+    }
+
+    #[test]
+    fn sharers_must_agree_and_names_must_not_collide() {
+        let mut other = money_per_row("Zlava", "");
+        other.row_currency.as_mut().unwrap().fill =
+            common::proto::komp_ac::common::CurrencyFill::DefaultFromSource as i32;
+        assert!(expand_generated_columns(
+            vec![money_per_row("Cena", ""), other],
+            &GeneratedAliases::default(),
+        )
+        .is_err());
+        assert!(expand_generated_columns(
+            vec![
+                money_per_row("Cena", "Popis"),
+                column("Popis", FieldType::Text),
+            ],
+            &GeneratedAliases::default(),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn a_column_cannot_have_a_fixed_and_a_per_row_currency() {
+        let mut declaration = money_per_row("Cena", "");
+        declaration.currency = "EUR".into();
+        assert!(expand_generated_columns(vec![declaration], &GeneratedAliases::default()).is_err());
     }
 
     /// A companion may be named by the request, and carries the role it plays
@@ -938,6 +1129,7 @@ mod tests {
                 ("debit", &FieldType::Money),
                 ("credit", &FieldType::Money),
                 ("account", &FieldType::Link("ledger_accounts".into())),
+                ("currency", &FieldType::Currency),
             ]
         );
     }

@@ -6,6 +6,7 @@ pub(crate) mod iban;
 pub(crate) mod money;
 pub(crate) mod phone_number;
 pub(crate) mod registry;
+pub(crate) mod row_currency;
 pub(crate) mod storage;
 pub(crate) mod stored_decimal;
 pub(crate) mod stored_money;

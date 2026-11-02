@@ -158,6 +158,7 @@ pub(crate) fn definition_column_names(
                 ACCOUNTING_DEBIT_COLUMN,
                 ACCOUNTING_CREDIT_COLUMN,
                 ACCOUNT_API_COLUMN,
+                crate::table_definition::models::DEFAULT_CURRENCY_COLUMN,
             ]
             .into_iter()
             .map(|generated_name| definition.aliases.of(generated_name).to_string()),

@@ -645,6 +645,7 @@ async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_ent
             table_name: "journal_rows".to_string(),
             columns: vec![ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -779,6 +780,7 @@ async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
             table_name: "atomic_journal_rows".to_string(),
             columns: vec![ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1015,7 +1017,7 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
 
     let (pool, profile) = setup_accounting_db(&["221/20/1"]).await;
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(128);
-    let account_id = resolve_external_account_id(&pool, &profile, "221/20/1", "EUR")
+    let account_id = resolve_external_account_id(&pool, &profile, "221/20/1")
         .await
         .unwrap();
     let numeric_path = account_id.to_string();
@@ -1040,9 +1042,6 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
         .await
         .unwrap();
     }
-    let usd_id = resolve_external_account_id(&pool, &profile, "900", "USD")
-        .await
-        .unwrap();
     let inactive_id: i64 = sqlx::query_scalar(
         "SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = '901'",
     ).bind(&profile).fetch_one(&pool).await.unwrap();
@@ -1158,7 +1157,6 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
         (foreign.id, Code::NotFound),
         (inactive_id, Code::NotFound),
         (parent_id, Code::NotFound),
-        (usd_id, Code::FailedPrecondition),
         (i64::MAX, Code::NotFound),
     ] {
         let error = import_one(

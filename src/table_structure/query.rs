@@ -5,7 +5,7 @@ use crate::catalog::shared::features::CatalogFeatures;
 use crate::table_definition::models::column_semantics;
 use crate::table_definition::models::ColumnDeclaration;
 use common::field_type::FieldType;
-use common::proto::komp_ac::common::CellKind;
+use common::proto::komp_ac::common::{CellKind, CurrencyFill};
 use common::proto::komp_ac::table_structure::{
     GetTableStructureRequest, GetTableStructureResponse, TableColumn, TableStructureResponse,
 };
@@ -22,6 +22,42 @@ struct DbColumnInfo {
     formatted_data_type: String,
     is_nullable: bool,
     is_primary_key: bool,
+}
+
+/// A column's per-row currency relationship, as a client is told it.
+#[derive(Clone, Default)]
+struct ColumnRowCurrency {
+    currency_column: String,
+    currency_fill: i32,
+    currency_source_link: String,
+}
+
+fn column_row_currency(
+    mapping: &crate::catalog::shared::column_mapping::TableColumnMapping,
+    display_names: &HashMap<String, String>,
+) -> ColumnRowCurrency {
+    use crate::column_types::row_currency::RowCurrency;
+    let display = |physical: &str| {
+        display_names
+            .get(physical)
+            .cloned()
+            .unwrap_or_else(|| physical.to_string())
+    };
+    match &mapping.row_currency {
+        RowCurrency::None => ColumnRowCurrency::default(),
+        RowCurrency::Amount { currency_column } => ColumnRowCurrency {
+            currency_column: display(currency_column),
+            ..Default::default()
+        },
+        RowCurrency::Currency { fill } => ColumnRowCurrency {
+            currency_column: String::new(),
+            currency_fill: fill.to_proto() as i32,
+            currency_source_link: fill
+                .source()
+                .map(|source| display(&source.link_column))
+                .unwrap_or_default(),
+        },
+    }
 }
 
 fn is_valid_identifier(value: &str) -> bool {
@@ -162,6 +198,7 @@ pub async fn get_table_structure(
         })?;
 
     let mut display_names_by_table = HashMap::<String, HashMap<String, String>>::new();
+    let mut row_currency_by_table = HashMap::<String, HashMap<String, ColumnRowCurrency>>::new();
     let mut column_ids_by_table = HashMap::<String, HashMap<String, i64>>::new();
     let mut column_order_by_table = HashMap::<String, HashMap<String, i32>>::new();
     let mut quantity_ledger_by_table = HashMap::<String, HashMap<String, bool>>::new();
@@ -326,7 +363,17 @@ pub async fn get_table_structure(
                 .map(|mapping| (mapping.display_name.clone(), mapping.ordinal))
                 .collect(),
         );
-        display_names_by_table.insert(table_name, physical_to_display_map(&mappings));
+        let display_names = physical_to_display_map(&mappings);
+        row_currency_by_table.insert(
+            table_name.clone(),
+            mappings
+                .iter()
+                .map(|mapping| {
+                    (mapping.display_name.clone(), column_row_currency(mapping, &display_names))
+                })
+                .collect(),
+        );
+        display_names_by_table.insert(table_name, display_names);
     }
 
     let query_str = r#"
@@ -479,9 +526,15 @@ pub async fn get_table_structure(
         })? {
             continue;
         }
+        let row_currency = row_currency_by_table
+            .get(&table_name)
+            .and_then(|columns| columns.get(&display_name))
+            .cloned()
+            .unwrap_or_default();
         let read_only = system_tables.contains(&table_name)
             || presentation.read_only
             || ledger_backed
+            || row_currency.currency_fill == CurrencyFill::LockedToSource as i32
             || behavior.is_some_and(|behavior| behavior.read_only);
         let data_type = presentation
             .data_type
@@ -530,6 +583,9 @@ pub async fn get_table_structure(
                     .map(|behavior| behavior.generated_from.clone())
                     .unwrap_or_default(),
                 renameable: behavior.is_some_and(|behavior| behavior.renameable),
+                currency_column: row_currency.currency_column,
+                currency_fill: row_currency.currency_fill,
+                currency_source_link: row_currency.currency_source_link,
             });
     }
 

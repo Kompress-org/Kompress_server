@@ -36,6 +36,7 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
         currency: String::new(),
         required: false,
         linked_value: None,
+        row_currency: None,
     }
 }
 
@@ -46,6 +47,7 @@ fn linked_value(name: &str, link: &str, source: &str) -> ColumnDefinition {
             link_column: link.into(),
             source_column: source.into(),
         }),
+        row_currency: None,
         ..Default::default()
     }
 }

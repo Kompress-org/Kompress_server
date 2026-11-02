@@ -34,6 +34,7 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &s
             columns: vec![
                 ColumnDefinition {
                     linked_value: None,
+                    row_currency: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -44,6 +45,7 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &s
                 },
                 ColumnDefinition {
                     linked_value: None,
+                    row_currency: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -315,6 +317,7 @@ async fn accounting_account_link_alias_is_renameable() {
             table_name: "entries".to_string(),
             columns: vec![ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -518,6 +521,7 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
             table_name: "orders".to_string(),
             columns: vec![ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -877,6 +881,7 @@ async fn a_link_is_aliased_and_renamed_like_any_other_column() {
             columns: vec![
                 ColumnDefinition {
                     linked_value: None,
+                    row_currency: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -887,6 +892,7 @@ async fn a_link_is_aliased_and_renamed_like_any_other_column() {
                 },
                 ColumnDefinition {
                     linked_value: None,
+                    row_currency: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -992,6 +998,7 @@ async fn a_link_added_to_an_existing_table_creates_its_foreign_key() {
             table_name: "faktura".into(),
             columns: vec![ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1082,6 +1089,7 @@ async fn a_column_alias_may_end_in_id() {
             table_name: "faktura".into(),
             columns: vec![ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1129,6 +1137,7 @@ async fn a_link_is_returned_once_and_never_by_its_ordinal() {
             columns: vec![
                 ColumnDefinition {
                     linked_value: None,
+                    row_currency: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -1139,6 +1148,7 @@ async fn a_link_is_returned_once_and_never_by_its_ordinal() {
                 },
                 ColumnDefinition {
                     linked_value: None,
+                    row_currency: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -1222,6 +1232,7 @@ async fn a_table_name_may_end_in_id() {
             table_name: "faktura".into(),
             columns: vec![ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1258,6 +1269,7 @@ async fn a_late_link_is_validated_before_the_table_is_altered() {
         table_name: "faktura".into(),
         columns: vec![ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
@@ -1335,6 +1347,7 @@ async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
             columns: vec![
                 ColumnDefinition {
                     linked_value: None,
+                    row_currency: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -1345,6 +1358,7 @@ async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
                 },
                 ColumnDefinition {
                     linked_value: None,
+                    row_currency: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -1355,6 +1369,7 @@ async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
                 },
                 ColumnDefinition {
                     linked_value: None,
+                    row_currency: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,

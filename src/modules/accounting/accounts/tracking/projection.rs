@@ -207,17 +207,36 @@ pub(crate) async fn resolve_account_path_id(
         })
 }
 
+/// The account at `account`, whatever its currency: the row takes its currency
+/// from the account, not the other way round.
 pub async fn resolve_external_account_id(
     db_pool: &PgPool,
     profile_name: &str,
     account: &str,
-    denomination_currency: &str,
 ) -> Result<i64, Status> {
     let path = AccountPath::parse(account).map_err(Status::invalid_argument)?;
-    let denomination_currency = normalize_currency_code(denomination_currency)?;
     let accounts = resolve_account_tracking_relation(db_pool, profile_name).await?;
     let full_path = path.as_external();
     let paths = load_account_full_paths(db_pool, &accounts).await?;
+    let not_found = async |existing_prefix: &str| -> Result<i64, Status> {
+        // What the client offers when it proposes creating this account.
+        let currency = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT accounting_currency FROM schemas WHERE name = $1",
+        )
+        .bind(profile_name)
+        .fetch_optional(db_pool)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to resolve accounting currency: {error}"))
+        })?
+        .flatten()
+        .unwrap_or_default();
+        Err(crate::tables_data::status::account_not_found(
+            &full_path,
+            existing_prefix,
+            &currency,
+        ))
+    };
     if !paths.values().any(|candidate| candidate == &full_path) {
         let existing_prefix = paths
             .values()
@@ -229,11 +248,7 @@ pub async fn resolve_external_account_id(
             .max_by_key(|candidate| candidate.len())
             .cloned()
             .unwrap_or_default();
-        return Err(crate::tables_data::status::account_not_found(
-            &full_path,
-            &existing_prefix,
-            &denomination_currency,
-        ));
+        return not_found(&existing_prefix).await;
     }
     let (source_table, source_column) =
         crate::modules::accounting::account_source_for_profile(db_pool, profile_name)
@@ -251,37 +266,26 @@ pub async fn resolve_external_account_id(
            FROM {} account
            JOIN {source} source
              ON source.{} = account.id AND source.deleted = FALSE
-           WHERE account.full_path = $1
-             AND account.denomination_currency = $2
-             AND account.deleted = FALSE"#,
+           WHERE account.full_path = $1 AND account.deleted = FALSE"#,
         accounts.table(),
         quote_identifier(&source_column),
     )))
     .bind(&full_path)
-    .bind(&denomination_currency)
     .fetch_optional(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to resolve account: {error}")))?
-    .ok_or_else(|| {
-        crate::i18n::status_args(
-            tonic::Code::FailedPrecondition,
-            "server-template-ae889866622b",
-            &[
-                ("v0", format!("{}", path.as_external())),
-                ("v1", format!("{}", denomination_currency)),
-            ],
-        )
-    })?;
-    Ok(account_id)
+    .map_err(|error| crate::error::internal(format!("Failed to resolve account: {error}")))?;
+    match account_id {
+        Some(account_id) => Ok(account_id),
+        None => not_found("").await,
+    }
 }
 
+/// `account_id` names a live account of the chart.
 pub(crate) async fn validate_account_id(
     db_pool: &PgPool,
     profile_name: &str,
     account_id: i64,
-    denomination_currency: &str,
 ) -> Result<i64, Status> {
-    let currency = normalize_currency_code(denomination_currency)?;
     let accounts = resolve_account_tracking_relation(db_pool, profile_name).await?;
     let (source_table, source_column) =
         crate::modules::accounting::account_source_for_profile(db_pool, profile_name)
@@ -294,8 +298,8 @@ pub(crate) async fn validate_account_id(
         quote_identifier(profile_name),
         quote_identifier(&source_table)
     );
-    let stored_currency = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT account.denomination_currency
+    sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT account.id
            FROM {} account
            JOIN {source} source ON source.{} = account.id AND source.deleted = FALSE
            WHERE account.id = $1 AND account.deleted = FALSE"#,
@@ -305,7 +309,7 @@ pub(crate) async fn validate_account_id(
     .bind(account_id)
     .fetch_optional(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to validate account ID: {error}")))?
+    .map_err(|error| crate::error::internal(format!("Failed to validate account: {error}")))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::NotFound,
@@ -315,18 +319,7 @@ pub(crate) async fn validate_account_id(
                 ("v1", format!("{}", profile_name)),
             ],
         )
-    })?;
-    if stored_currency != currency {
-        return Err(crate::i18n::status_args(
-            tonic::Code::FailedPrecondition,
-            "server-template-3caa921587f6",
-            &[
-                ("v0", format!("{}", account_id)),
-                ("v1", format!("{}", currency)),
-            ],
-        ));
-    }
-    Ok(account_id)
+    })
 }
 
 pub async fn external_account_for_id(

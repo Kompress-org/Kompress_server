@@ -71,28 +71,6 @@ pub async fn register_accounting_definition(
     Ok(())
 }
 
-pub async fn accounting_reference_currency(
-    db_pool: &PgPool,
-    table_definition_id: i64,
-) -> Result<Option<String>, Status> {
-    sqlx::query_scalar(
-        r#"SELECT column_definition.currency
-           FROM table_accounting_definitions accounting
-           JOIN table_definition_columns column_definition
-             ON column_definition.table_definition_id = accounting.table_definition_id
-            AND column_definition.physical_name = accounting.debit_physical_column
-           WHERE accounting.table_definition_id = $1"#,
-    )
-    .bind(table_definition_id)
-    .fetch_optional(db_pool)
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to load accounting reference currency: {error}"
-        ))
-    })
-}
-
 /// The physical columns an accounting source table reserves for posting, and
 /// the currency of its debit column.
 #[derive(Clone, Debug)]
@@ -102,7 +80,6 @@ pub(crate) struct AccountingColumns {
     pub tax_point_date: String,
     pub debit: String,
     pub credit: String,
-    pub currency: Option<String>,
 }
 
 pub(crate) async fn accounting_columns(
@@ -112,11 +89,8 @@ pub(crate) async fn accounting_columns(
     let row = sqlx::query(
         r#"SELECT accounting.name_physical_column, accounting.account_physical_column,
                   accounting.tax_point_date_physical_column, accounting.debit_physical_column,
-                  accounting.credit_physical_column, debit_column.currency
+                  accounting.credit_physical_column
            FROM table_accounting_definitions accounting
-           LEFT JOIN table_definition_columns debit_column
-             ON debit_column.table_definition_id = accounting.table_definition_id
-            AND debit_column.physical_name = accounting.debit_physical_column
            WHERE accounting.table_definition_id = $1"#,
     )
     .bind(table_definition_id)
@@ -142,7 +116,6 @@ pub(crate) async fn accounting_columns(
             credit: row
                 .try_get("credit_physical_column")
                 .map_err(crate::error::internal)?,
-            currency: row.try_get("currency").map_err(crate::error::internal)?,
         })
     })
     .transpose()

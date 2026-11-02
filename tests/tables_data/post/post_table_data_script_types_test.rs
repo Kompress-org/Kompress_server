@@ -28,6 +28,7 @@ async fn create_text_script_table(pool: &DatabaseContext) {
             columns: vec![
                 ColumnDefinition {
                     linked_value: None,
+                    row_currency: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -38,6 +39,7 @@ async fn create_text_script_table(pool: &DatabaseContext) {
                 },
                 ColumnDefinition {
                     linked_value: None,
+                    row_currency: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -91,6 +93,7 @@ async fn create_money_script_table(pool: &DatabaseContext) {
             table_name: "invoices".to_string(),
             columns: vec![ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,

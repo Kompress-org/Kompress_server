@@ -170,6 +170,10 @@ pub(crate) fn source_string_select(
         let name = crate::catalog::shared::table_source::quote(physical);
         fields.push(format!("{alias}.{name}::TEXT AS {name}"));
     }
+    fields.extend(crate::column_types::row_currency::currency_select_items(
+        columns,
+        &format!("{alias}."),
+    ));
     fields.join(", ")
 }
 
@@ -203,12 +207,18 @@ pub(crate) fn source_row_strings(
         if common::system_column::is_internal_column(&column.physical_name) {
             continue;
         }
+        let currency = crate::column_types::row_currency::currency_on_row(
+            row,
+            &column.field_type,
+            column.currency.as_deref(),
+            &column.row_currency,
+        )?;
         let text = crate::column_types::column_text::column_text(
             row,
             &column.physical_name,
             &column.physical_name,
             Some(&column.field_type),
-            column.currency.as_deref(),
+            currency.as_deref(),
             InstantText::Canonical,
         )?;
         values.insert(column.physical_name.clone(), text);
@@ -275,6 +285,7 @@ mod exact_source_boundary_tests {
             field_type,
             rounding: common::money::MoneyRounding::None,
             currency: currency.map(str::to_owned),
+            row_currency: Default::default(),
             generated_from_physical_column: None,
             generated_role: None,
         }

@@ -2607,3 +2607,15 @@ server-company-source-disabled = The provider module for the selected company so
 server-company-source-invalid-link = The linked company does not exist in this profile or has an invalid source
 
 server-template-c5f60a2e91d8 = A rate must be chosen for this { $v0 } amount; the server does not pick one
+server-row-currency-locked = The currency in '{ $v0 }' comes from its source and cannot be changed by hand.
+server-row-currency-not-text = The currency in '{ $v0 }' must be a currency code.
+server-row-currency-missing = '{ $v0 }' has an amount, but the row has no currency in '{ $v1 }'.
+server-row-currency-amount-stale = The currency in '{ $v1 }' changed, so '{ $v0 }' must be entered again.
+server-row-currency-not-money = Only money columns and currency columns can have a per-row currency.
+server-row-currency-fill = The per-row currency must say who fills it, and a filled-from-source currency must name its source.
+server-row-currency-source = The currency source '{ $v0 }' cannot be used: it must be a link of this table and a text column of the linked table.
+server-row-currency-or-fixed = Column '{ $v0 }' cannot have both a fixed currency and a currency per row.
+server-row-currency-shared = Money columns sharing the currency column '{ $v0 }' must agree on who fills it.
+server-row-currency-projection = Column '{ $v0 }' has its currency per row, so it cannot be copied through a link.
+server-row-currency-switch-mixed = Column '{ $v0 }' holds more than one currency, or a currency other than { $v1 }.
+server-row-currency-switch-accounting = The currency of accounting amounts always comes from the account.

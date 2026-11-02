@@ -1,5 +1,6 @@
 // server/src/table_definition/operations/mod.rs
 pub mod add_table_columns;
+pub mod set_money_column_currency;
 pub mod copy_profile;
 pub mod create_profile;
 pub mod delete_profile;
@@ -26,6 +27,7 @@ pub use crate::documents::table_definition::{
 };
 pub use crate::modules::exchange_rates::application::create_table::create_custom_exchange_rates_table;
 pub use add_table_columns::add_table_columns;
+pub use set_money_column_currency::set_money_column_currency;
 pub use copy_profile::{
     copy_profile, export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import,
 };

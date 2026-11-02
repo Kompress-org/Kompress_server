@@ -317,6 +317,7 @@ async fn register_storage(
                     field_type: super::processing::field_type(spec, &column.storage)?,
                     rounding: MoneyRounding::None,
                     currency: None,
+                    row_currency: Default::default(),
                     required: column.required,
                     quantity_ledger: false,
                     boolean_ledger: 0,

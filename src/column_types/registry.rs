@@ -173,6 +173,7 @@ pub(crate) const CORE_COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::declarable(FieldType::Gtin14)
         .projection_atomic()
         .in_group("gtin"),
+    ColumnTypeSpec::generated(FieldType::Currency),
     ColumnTypeSpec::generated(FieldType::PhoneExtension),
     ColumnTypeSpec::generated(FieldType::CompanySource).requiring_modules(&["company_directory"]),
     ColumnTypeSpec::generated(FieldType::PhoneType),

@@ -109,7 +109,7 @@ pub async fn load_profile_catalog(
             r#"
             SELECT id, table_definition_id, physical_name, display_name, field_type, rounding, currency
             FROM table_definition_columns
-            WHERE table_definition_id = ANY($1)
+            WHERE table_definition_id = ANY($1) AND currency_column IS NULL
             ORDER BY table_definition_id, ordinal
             "#,
         )

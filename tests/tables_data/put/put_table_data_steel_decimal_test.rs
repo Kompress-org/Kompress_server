@@ -30,6 +30,7 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
         columns: vec![
             ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -40,6 +41,7 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
             },
             ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -50,6 +52,7 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
             },
             ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -60,6 +63,7 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
             },
             ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -483,6 +487,7 @@ async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
         columns: vec![
             ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -493,6 +498,7 @@ async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
             },
             ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -503,6 +509,7 @@ async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
             },
             ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -628,6 +635,7 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
         columns: vec![
             ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -638,6 +646,7 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
             },
             ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -648,6 +657,7 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
             },
             ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -658,6 +668,7 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
             },
             ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -668,6 +679,7 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
             },
             ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1010,6 +1022,7 @@ async fn test_decimal_precision_behavior(pool: sqlx::PgPool) {
         columns: vec![
             ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1020,6 +1033,7 @@ async fn test_decimal_precision_behavior(pool: sqlx::PgPool) {
             },
             ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1030,6 +1044,7 @@ async fn test_decimal_precision_behavior(pool: sqlx::PgPool) {
             },
             ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1163,6 +1178,7 @@ async fn setup_test_schema_via_handler(
         columns: vec![
             ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1173,6 +1189,7 @@ async fn setup_test_schema_via_handler(
             },
             ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1183,6 +1200,7 @@ async fn setup_test_schema_via_handler(
             },
             ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1193,6 +1211,7 @@ async fn setup_test_schema_via_handler(
             },
             ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,

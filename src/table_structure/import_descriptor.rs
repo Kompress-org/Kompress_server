@@ -118,8 +118,12 @@ pub async fn get_table_import_descriptor(
             let logical_type = mapping
                 .map(|mapping| mapping.field_type.clone())
                 .or_else(|| system_logical_type(&column.name));
+            // A locked currency still travels with its amounts, and the server
+            // checks it against its source.
+            let locked_currency = column.currency_fill
+                == common::proto::komp_ac::common::CurrencyFill::LockedToSource as i32;
             let writable = !column.is_primary_key
-                && !column.read_only
+                && (!column.read_only || locked_currency)
                 && (!system || column.name == "deleted");
             let required = writable
                 && !system

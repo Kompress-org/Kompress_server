@@ -681,14 +681,22 @@ pub(super) async fn row(
                 "DATE" => storage::field::<jiff_sqlx::Date>(&row, &column.physical_name)?
                     .to_jiff()
                     .to_string(),
-                "NUMERIC" => column_text(
-                    &row,
-                    &column.physical_name,
-                    &column.display_name,
-                    Some(&column.field_type),
-                    column.currency.as_deref(),
-                    InstantText::Canonical,
-                )?,
+                "NUMERIC" => {
+                    let currency = match column.row_currency.currency_column() {
+                        Some(currency_column) => {
+                            storage::field::<Option<String>>(&row, currency_column)?
+                        }
+                        None => column.currency.clone(),
+                    };
+                    column_text(
+                        &row,
+                        &column.physical_name,
+                        &column.display_name,
+                        Some(&column.field_type),
+                        currency.as_deref(),
+                        InstantText::Canonical,
+                    )?
+                }
                 "INT8" => storage::field::<i64>(&row, &column.physical_name)?.to_string(),
                 "INT4" => storage::field::<i32>(&row, &column.physical_name)?.to_string(),
                 "BOOL" => storage::field::<bool>(&row, &column.physical_name)?.to_string(),

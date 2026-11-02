@@ -190,17 +190,12 @@ pub(crate) async fn resolve_account_input(
         return Ok(());
     };
     let account = AccountInput::parse(value, reference_match, &binding.public_name)?;
-    let currency =
-        crate::modules::accounting::accounting_reference_currency(db_pool, table_definition_id)
-            .await?
-            .ok_or_else(|| crate::error::internal("Accounting table has no account currency"))?;
     let account_id = match account {
         AccountInput::Path(account) => {
             crate::modules::accounting::resolve_external_account_id(
                 db_pool,
                 profile_name,
                 &account,
-                &currency,
             )
             .await
         }
@@ -209,7 +204,6 @@ pub(crate) async fn resolve_account_input(
                 db_pool,
                 profile_name,
                 account_id,
-                &currency,
             )
             .await
         }

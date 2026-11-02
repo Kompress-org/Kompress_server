@@ -35,6 +35,7 @@ async fn create_table(
             table_name: table_name.to_string(),
             columns: vec![ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -216,6 +217,7 @@ async fn accounting_account_link_keeps_its_behavior_after_alias_rename() {
             table_name: "entries".to_string(),
             columns: vec![ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,

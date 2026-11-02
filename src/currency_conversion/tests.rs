@@ -180,6 +180,7 @@ async fn setup(pool: &sqlx::PgPool) -> Uuid {
                     field_type: field_type.clone(),
                     rounding: MoneyRounding::None,
                     currency: None,
+                    row_currency: Default::default(),
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,

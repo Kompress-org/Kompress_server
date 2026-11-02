@@ -93,6 +93,19 @@ pub(crate) fn column_money(
 ) -> Result<Option<IsoMoney>, Status> {
     use crate::catalog::shared::cell::Cell;
 
+    // The row's own currency column decides this one: checked when the row's
+    // currency is settled, once its links are known.
+    if column.row_currency.currency_column().is_some() {
+        return match value {
+            value if value.is_empty() => Ok(None),
+            Cell::Money(money) => Ok(Some(round_money(*money, column.rounding))),
+            _ => Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-cell-expected-money",
+                &[("v0", column.display_name.clone())],
+            )),
+        };
+    }
     let currency = column.currency.as_deref().ok_or_else(|| {
         crate::error::internal(format!(
             "MONEY column '{}' is missing its currency",

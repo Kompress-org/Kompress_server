@@ -131,7 +131,7 @@ async fn bind(
          JOIN table_definition_columns debit ON debit.table_definition_id = definition.id
              AND debit.physical_name = accounting.debit_physical_column
          WHERE definition.id = $1 AND definition.schema_id = $2 AND NOT definition.deleted
-             AND profile.accounting_currency = 'EUR' AND debit.currency = 'EUR')",
+             AND profile.accounting_currency = 'EUR')",
     )
     .bind(rule.table_id)
     .bind(schema)
@@ -359,6 +359,11 @@ pub(super) async fn prepare(
     posting: &ValidatedPosting,
 ) -> Result<Option<Adjustment>, Status> {
     super::periods::lifecycle::lock_schema_periods_shared(tx, schema).await?;
+    // Cash rounding is a rule of EUR cash; a row on an account in another
+    // currency has nothing to round.
+    if posting.currency() != "EUR" {
+        return Ok(None);
+    }
     let Some(rule) = rule(tx, schema, table).await?.filter(|rule| rule.enabled) else {
         return Ok(None);
     };

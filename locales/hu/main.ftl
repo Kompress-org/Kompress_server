@@ -2607,3 +2607,15 @@ server-company-source-disabled = A kiválasztott cégforrás szolgáltatói modu
 server-company-source-invalid-link = A kapcsolt cég nem létezik ebben a profilban, vagy érvénytelen a forrása
 
 server-template-c5f60a2e91d8 = Ehhez a(z) { $v0 } összeghez árfolyamot kell választani; a szerver nem választ magától
+server-row-currency-locked = A(z) „{ $v0 }” pénzneme a forrásból származik, kézzel nem módosítható.
+server-row-currency-not-text = A(z) „{ $v0 }” értékének pénznemkódnak kell lennie.
+server-row-currency-missing = A(z) „{ $v0 }” összeget tartalmaz, de a sornak nincs pénzneme a(z) „{ $v1 }” oszlopban.
+server-row-currency-amount-stale = A(z) „{ $v1 }” pénzneme megváltozott, a(z) „{ $v0 }” értékét újra meg kell adni.
+server-row-currency-not-money = Soronkénti pénzneme csak pénz- és pénznemoszlopnak lehet.
+server-row-currency-fill = A soronkénti pénznemnél meg kell adni, ki tölti ki, a forrásból töltöttnél pedig a forrást.
+server-row-currency-source = A(z) „{ $v0 }” pénznemforrás nem használható: ennek a táblának egy hivatkozása és a hivatkozott tábla szöveges oszlopa kell legyen.
+server-row-currency-or-fixed = A(z) „{ $v0 }” oszlopnak nem lehet egyszerre rögzített és soronkénti pénzneme.
+server-row-currency-shared = A(z) „{ $v0 }” közös pénznemoszlopot használó pénzoszlopoknak egyformán kell kitöltődniük.
+server-row-currency-projection = A(z) „{ $v0 }” pénzneme soronkénti, ezért hivatkozáson át nem másolható.
+server-row-currency-switch-mixed = A(z) „{ $v0 }” több pénznemet vagy { $v1 } helyett mást tartalmaz.
+server-row-currency-switch-accounting = A könyvelési összegek pénzneme mindig a számláról származik.

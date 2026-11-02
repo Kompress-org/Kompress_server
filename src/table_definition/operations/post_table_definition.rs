@@ -314,6 +314,45 @@ pub(crate) fn resolve_money_currency(
     normalize_currency_code(currency)
 }
 
+/// Turns each currency source's column, named as the linked table shows it, into
+/// that table's physical column.
+async fn resolve_currency_sources(
+    tx: &mut Transaction<'_, Postgres>,
+    columns: &mut [SqlColumnDefinition],
+    links: &[(i64, String)],
+) -> Result<(), Status> {
+    use crate::column_types::row_currency::RowCurrency;
+    let link_tables = columns
+        .iter()
+        .filter_map(|column| {
+            let (table, _) = links.iter().find(|(_, name)| *name == column.display_name)?;
+            Some((column.physical_name.clone(), *table))
+        })
+        .collect::<std::collections::HashMap<_, _>>();
+    for column in columns.iter_mut() {
+        let RowCurrency::Currency { fill } = &mut column.row_currency else {
+            continue;
+        };
+        let Some(source) = fill.source_mut() else {
+            continue;
+        };
+        let linked_table = link_tables.get(&source.link_column).ok_or_else(|| {
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-row-currency-source",
+                &[("v0", source.link_column.clone())],
+            )
+        })?;
+        source.source_column = crate::column_types::row_currency::resolve_source_column(
+            &mut **tx,
+            *linked_table,
+            &source.source_column,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 pub(crate) fn prepare_table_definition(
     request: TableDefinitionRequest,
     modules: &crate::capabilities::CapabilityRegistry,
@@ -417,7 +456,13 @@ fn prepare_table_definition_with_scope(
                 &[("v0", format!("{}", col_name))],
             ));
         }
-        let currency = if is_money {
+        let row_currency = crate::column_types::row_currency::RowCurrency::from_declaration(
+            &field_type,
+            col_def.row_currency.as_ref(),
+        )?;
+        let currency = if col_def.has_row_currency() {
+            None
+        } else if is_money {
             if col_def.currency.is_empty() {
                 default_currency.clone()
             } else {
@@ -461,6 +506,7 @@ fn prepare_table_definition_with_scope(
             field_type: field_type.clone(),
             rounding,
             currency,
+            row_currency,
             required,
             quantity_ledger: col_def.quantity_ledger,
             boolean_ledger: col_def.boolean_ledger,
@@ -474,6 +520,7 @@ fn prepare_table_definition_with_scope(
             required,
             boolean_ledger: col_def.boolean_ledger,
             linked_value: None,
+            row_currency: None,
         });
     }
 
@@ -486,6 +533,9 @@ fn prepare_table_definition_with_scope(
             column.generated_from_physical_column =
                 Some(column_names.physical(parent)?.to_string());
         }
+        column
+            .row_currency
+            .resolve_columns(|name| Ok(column_names.physical(name)?.to_string()))?;
     }
 
     // "id" is no longer spelled out: an empty list already says a row is
@@ -749,7 +799,7 @@ pub(crate) async fn execute_table_definition(
     .map_err(crate::error::internal)?;
     let default_currency = default_currency.or(profile_currency);
     for (column, stored) in sql_columns.iter_mut().zip(&mut stored_columns) {
-        if column.field_type.is_money() {
+        if column.field_type.is_money() && column.row_currency.currency_column().is_none() {
             column.currency = Some(resolve_money_currency(
                 column.currency.as_deref(),
                 default_currency.as_deref(),
@@ -796,6 +846,7 @@ pub(crate) async fn execute_table_definition(
         })?;
         resolved_links.push((linked_id, link_name));
     }
+    resolve_currency_sources(tx, &mut sql_columns, &resolved_links).await?;
     let managed_table = ManagedTableDefinition {
         default_currency,
         schema_id,
@@ -905,6 +956,7 @@ mod tests {
                 currency: "EUR".to_string(),
                 required: false,
                 linked_value: None,
+                row_currency: None,
             }],
             ..Default::default()
         }
@@ -936,6 +988,7 @@ mod tests {
                 currency: "EUR".to_string(),
                 required: false,
                 linked_value: None,
+                row_currency: None,
             }],
             ..money_request()
         })
@@ -1099,6 +1152,7 @@ mod tests {
                 currency: String::new(),
                 required: true,
                 linked_value: None,
+                row_currency: None,
             }],
             ..Default::default()
         })
@@ -1122,6 +1176,7 @@ mod tests {
                 currency: String::new(),
                 required: false,
                 linked_value: None,
+                row_currency: None,
             }],
             ..Default::default()
         })
@@ -1356,6 +1411,7 @@ mod tests {
                 currency: String::new(),
                 required: false,
                 linked_value: None,
+                row_currency: None,
             }],
             ..money_request()
         })
@@ -1419,6 +1475,7 @@ mod tests {
                 currency: "EUR".to_string(),
                 required: false,
                 linked_value: None,
+                row_currency: None,
             }],
             generated_aliases: vec![
                 GeneratedColumnAlias {
@@ -1494,6 +1551,7 @@ mod tests {
                 currency: "EUR".to_string(),
                 required: false,
                 linked_value: None,
+                row_currency: None,
             }],
             generated_aliases: vec![GeneratedColumnAlias {
                 generated_name: "balance".into(),
@@ -1526,6 +1584,7 @@ mod tests {
                 currency: "EUR".to_string(),
                 required: false,
                 linked_value: None,
+                row_currency: None,
             }],
             ..Default::default()
         })
@@ -1571,6 +1630,7 @@ mod tests {
                     currency: currency.into(),
                     required: false,
                     linked_value: None,
+                    row_currency: None,
                 }],
                 indexes: vec![definition_name.into()],
                 ..Default::default()
@@ -1600,6 +1660,7 @@ mod tests {
                     currency: "EUR".to_string(),
                     required: false,
                     linked_value: None,
+                    row_currency: None,
                 },
                 ColumnDeclaration {
                     name: "ucet".into(),
@@ -1610,6 +1671,7 @@ mod tests {
                     currency: String::new(),
                     required: false,
                     linked_value: None,
+                    row_currency: None,
                 },
             ],
             ..Default::default()
@@ -1637,6 +1699,7 @@ mod tests {
                 currency: String::new(),
                 required: false,
                 linked_value: None,
+                row_currency: None,
             }],
             ..Default::default()
         })
@@ -1661,6 +1724,7 @@ mod tests {
                     currency: String::new(),
                     required: false,
                     linked_value: None,
+                    row_currency: None,
                 },
                 ColumnDeclaration {
                     name: "name".into(),
@@ -1671,6 +1735,7 @@ mod tests {
                     currency: String::new(),
                     required: false,
                     linked_value: None,
+                    row_currency: None,
                 },
             ],
             ..Default::default()
@@ -1696,6 +1761,7 @@ mod tests {
                 currency: String::new(),
                 required: false,
                 linked_value: None,
+                row_currency: None,
             }],
             ..Default::default()
         })
@@ -1719,6 +1785,7 @@ mod tests {
                 currency: String::new(),
                 required: false,
                 linked_value: None,
+                row_currency: None,
             }],
             ..Default::default()
         })
@@ -1745,6 +1812,7 @@ mod tests {
                 currency: String::new(),
                 required: false,
                 linked_value: None,
+                row_currency: None,
             }],
             ..Default::default()
         })
@@ -1782,6 +1850,7 @@ mod tests {
                 currency: String::new(),
                 required: false,
                 linked_value: None,
+                row_currency: None,
             }],
             ..Default::default()
         })
@@ -1803,6 +1872,7 @@ mod tests {
             currency: String::new(),
             required: false,
             linked_value: None,
+            row_currency: None,
         }
     }
 

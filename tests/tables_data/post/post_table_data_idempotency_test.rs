@@ -64,6 +64,7 @@ async fn setup_quantity_tables(
             columns: vec![
                 ColumnDefinition {
                     linked_value: None,
+                    row_currency: None,
                     required: false,
                     name: "name".to_string(),
                     field_type: "text".to_string(),
@@ -74,6 +75,7 @@ async fn setup_quantity_tables(
                 },
                 ColumnDefinition {
                     linked_value: None,
+                    row_currency: None,
                     required: false,
                     name: "stock".to_string(),
                     field_type: "int".to_string(),
@@ -97,6 +99,7 @@ async fn setup_quantity_tables(
             columns: vec![
                 ColumnDefinition {
                     linked_value: None,
+                    row_currency: None,
                     required: false,
                     name: PRODUCT_TABLE.to_string(),
                     field_type: format!("link({})", PRODUCT_TABLE),
@@ -107,6 +110,7 @@ async fn setup_quantity_tables(
                 },
                 ColumnDefinition {
                     linked_value: None,
+                    row_currency: None,
                     required: false,
                     name: "quantity".to_string(),
                     field_type: "int".to_string(),
@@ -117,6 +121,7 @@ async fn setup_quantity_tables(
                 },
                 ColumnDefinition {
                     linked_value: None,
+                    row_currency: None,
                     required: false,
                     name: "processed".to_string(),
                     field_type: "int".to_string(),

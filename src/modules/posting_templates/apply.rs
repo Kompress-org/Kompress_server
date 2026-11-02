@@ -107,16 +107,11 @@ async fn require_chart_accounts(
     template: &Template,
     generated: &Generated,
 ) -> Result<(), Status> {
-    let currency =
-        crate::modules::accounting::accounting_reference_currency(db, template.target.id)
-            .await?
-            .ok_or_else(|| crate::error::internal("Accounting table has no account currency"))?;
     for row in &generated.rows {
         crate::modules::accounting::resolve_external_account_id(
             db,
             profile_name,
             &row.line.account().as_external(),
-            &currency,
         )
         .await?;
     }

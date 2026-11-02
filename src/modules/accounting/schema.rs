@@ -1,12 +1,18 @@
 use common::field_type::{AccountingField, FieldType};
 use common::alias::canonical_alias;
-use common::proto::komp_ac::table_definition::MoneyRounding;
+use common::proto::komp_ac::common::CurrencyFill;
+use common::proto::komp_ac::table_definition::{MoneyRounding, RowCurrencyDefinition};
 use common::system_column::ACCOUNT_API_COLUMN;
 use tonic::Status;
 
 use crate::capabilities::contracts::ExpansionContext;
 use crate::column_types::registry::ColumnTypeSpec;
-use crate::table_definition::models::{ColumnDeclaration, ExpandedColumn};
+use crate::table_definition::models::{
+    ColumnDeclaration, DEFAULT_CURRENCY_COLUMN, ExpandedColumn,
+};
+
+/// The column of `ledger_accounts` holding an account's currency.
+const ACCOUNT_DENOMINATION_COLUMN: &str = "denomination_currency";
 
 pub fn has_account_column(columns: &[ColumnDeclaration]) -> bool {
     columns
@@ -57,7 +63,7 @@ pub(crate) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
         .projection_atomic(),
     ColumnTypeSpec::declarable(FieldType::Accounting(AccountingField::StatementClass))
         .projection_atomic(),
-    ColumnTypeSpec::compound(FieldType::Accounting(AccountingField::Accounting)).with_currency(),
+    ColumnTypeSpec::compound(FieldType::Accounting(AccountingField::Accounting)),
     ColumnTypeSpec::generated(FieldType::Accounting(AccountingField::CarryForwardLineKind)),
     ColumnTypeSpec::generated(FieldType::Accounting(AccountingField::CarryForwardGroupBy)),
     ColumnTypeSpec::generated(FieldType::Accounting(AccountingField::CarryForwardTake)),
@@ -136,11 +142,16 @@ pub(crate) fn expand_column(
             // columns need no provenance here.
             let mut declaration = ColumnDeclaration::new(name, companion_type.clone());
             declaration.rounding = rounding;
-            declaration.currency = if companion_type == FieldType::Money {
-                column.currency.clone()
-            } else {
-                String::new()
-            };
+            // An account has one currency, so the debit and the credit of a row
+            // are always in the currency of the row's account.
+            declaration.row_currency = (companion_type == FieldType::Money).then(|| {
+                RowCurrencyDefinition {
+                    column: DEFAULT_CURRENCY_COLUMN.to_string(),
+                    fill: CurrencyFill::LockedToSource as i32,
+                    source_link_column: aliases.of(ACCOUNT_API_COLUMN).to_string(),
+                    source_column: ACCOUNT_DENOMINATION_COLUMN.to_string(),
+                }
+            });
             declaration.required = generated_name == ACCOUNT_API_COLUMN;
             expanded.push(ExpandedColumn::declared(declaration));
         }

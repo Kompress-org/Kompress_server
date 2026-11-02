@@ -379,6 +379,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
                 link_column: "Valuation result".into(),
                 source_column: source.into(),
             }),
+            row_currency: None,
             ..Default::default()
         });
     }

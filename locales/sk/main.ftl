@@ -2607,3 +2607,15 @@ server-company-source-disabled = Modul poskytovateľa vybraného zdroja firiem n
 server-company-source-invalid-link = Prepojená firma v tomto profile neexistuje alebo má neplatný zdroj
 
 server-template-c5f60a2e91d8 = Pre túto sumu v { $v0 } treba zvoliť kurz; server ho nevyberá sám
+server-row-currency-locked = Mena v stĺpci „{ $v0 }“ pochádza zo zdroja a nedá sa zmeniť ručne.
+server-row-currency-not-text = Mena v stĺpci „{ $v0 }“ musí byť kód meny.
+server-row-currency-missing = „{ $v0 }“ má sumu, ale riadok nemá menu v stĺpci „{ $v1 }“.
+server-row-currency-amount-stale = Mena v stĺpci „{ $v1 }“ sa zmenila, „{ $v0 }“ treba zadať znova.
+server-row-currency-not-money = Menu na riadok môžu mať iba peňažné stĺpce a stĺpce meny.
+server-row-currency-fill = Mena na riadok musí určovať, kto ju vypĺňa, a mena zo zdroja musí mať zdroj.
+server-row-currency-source = Zdroj meny „{ $v0 }“ sa nedá použiť: musí to byť odkaz tejto tabuľky a textový stĺpec prepojenej tabuľky.
+server-row-currency-or-fixed = Stĺpec „{ $v0 }“ nemôže mať pevnú menu aj menu na riadok.
+server-row-currency-shared = Peňažné stĺpce so spoločným stĺpcom meny „{ $v0 }“ musia mať rovnaký spôsob vypĺňania.
+server-row-currency-projection = Stĺpec „{ $v0 }“ má menu na riadok, nedá sa kopírovať cez odkaz.
+server-row-currency-switch-mixed = Stĺpec „{ $v0 }“ obsahuje viac mien alebo inú menu než { $v1 }.
+server-row-currency-switch-accounting = Mena účtovných súm vždy pochádza z účtu.

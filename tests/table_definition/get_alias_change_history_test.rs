@@ -27,6 +27,7 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &s
             columns: vec![
                 ColumnDefinition {
                     linked_value: None,
+                    row_currency: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -37,6 +38,7 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &s
                 },
                 ColumnDefinition {
                     linked_value: None,
+                    row_currency: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,

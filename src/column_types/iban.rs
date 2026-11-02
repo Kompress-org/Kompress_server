@@ -162,6 +162,7 @@ mod tests {
             field_type: FieldType::Text,
             rounding: common::money::MoneyRounding::None,
             currency: None,
+            row_currency: Default::default(),
             generated_from_physical_column: None,
             generated_role: None,
         }];
@@ -174,6 +175,7 @@ mod tests {
                 field_type: FieldType::Text,
                 rounding: common::money::MoneyRounding::None,
                 currency: None,
+                row_currency: Default::default(),
                 generated_from_physical_column: Some(parent.to_string()),
                 generated_role: Some((*role).to_string()),
             });

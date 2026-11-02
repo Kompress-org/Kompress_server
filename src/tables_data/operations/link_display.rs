@@ -55,6 +55,8 @@ struct DisplayColumn {
     name: String,
     field_type: FieldType,
     currency: Option<String>,
+    /// The column of the row holding this amount's currency, when it has one.
+    currency_column: Option<String>,
 }
 
 /// Link metadata and label lookups already paid for, reused across the rows of
@@ -282,6 +284,14 @@ async fn resolve_label(
                     format!("{name}::TEXT AS {name}")
                 }
             })
+            .chain(link.display_columns.iter().filter_map(|column| {
+                let currency_column = column.currency_column.as_deref()?;
+                Some(format!(
+                    "{}::TEXT AS {}",
+                    quote(currency_column),
+                    quote(&crate::column_types::row_currency::currency_alias(currency_column)),
+                ))
+            }))
             .collect::<Vec<_>>()
             .join(", ");
         let sql = format!(
@@ -299,12 +309,21 @@ async fn resolve_label(
                 .display_columns
                 .iter()
                 .map(|column| {
+                    let currency = match column.currency_column.as_deref() {
+                        Some(currency_column) => row
+                            .try_get::<Option<String>, _>(
+                                crate::column_types::row_currency::currency_alias(currency_column)
+                                    .as_str(),
+                            )
+                            .map_err(crate::error::internal)?,
+                        None => column.currency.clone(),
+                    };
                     column_text(
                         &row,
                         &column.name,
                         &column.name,
                         Some(&column.field_type),
-                        column.currency.as_deref(),
+                        currency.as_deref(),
                         InstantText::Canonical,
                     )
                 })
@@ -436,7 +455,7 @@ async fn display_columns(
     }
 
     let rows = sqlx::query(
-        r#"SELECT display_name, physical_name, field_type, currency
+        r#"SELECT display_name, physical_name, field_type, currency, currency_column
            FROM table_definition_columns
            WHERE table_definition_id = $1"#,
     )
@@ -460,6 +479,7 @@ async fn display_columns(
                 name: physical,
                 field_type,
                 currency,
+                currency_column: row.try_get("currency_column").map_err(row_error)?,
             },
         );
     }
@@ -521,6 +541,7 @@ mod tests {
             name: name.into(),
             field_type,
             currency: currency.map(Into::into),
+            currency_column: None,
         }
     }
 

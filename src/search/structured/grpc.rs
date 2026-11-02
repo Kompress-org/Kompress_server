@@ -263,6 +263,10 @@ async fn build_search_query(
             ));
         }
     }
+    result_columns.extend(crate::column_types::row_currency::currency_select_items(
+        column_mappings.iter(),
+        "t.",
+    ));
     let sql = format!(
         "SELECT {} FROM {} t WHERE {} {} {}",
         result_columns.join(", "),
@@ -494,6 +498,12 @@ async fn execute_query(
                         .get(&mapping.physical_name)
                         .is_some_and(|value| !value.is_null())
                     {
+                        let currency = crate::column_types::row_currency::currency_on_row(
+                            &row,
+                            &mapping.field_type,
+                            mapping.currency.as_deref(),
+                            &mapping.row_currency,
+                        )?;
                         object.insert(
                             mapping.physical_name.clone(),
                             serde_json::Value::String(column_text(
@@ -501,7 +511,7 @@ async fn execute_query(
                                 format!("__typed_{}", index).as_str(),
                                 &mapping.physical_name,
                                 Some(&mapping.field_type),
-                                mapping.currency.as_deref(),
+                                currency.as_deref(),
                                 InstantText::Canonical,
                             )?),
                         );

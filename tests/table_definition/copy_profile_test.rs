@@ -25,6 +25,7 @@ async fn copying_an_accounting_table_copies_its_system_infrastructure() {
             table_name: table_name.to_string(),
             columns: vec![ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 name: "accounting".to_string(),
                 field_type: "accounting".to_string(),

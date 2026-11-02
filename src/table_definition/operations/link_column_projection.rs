@@ -393,7 +393,7 @@ async fn resolve_source_column(
             })?;
     let row = sqlx::query(
         r#"SELECT source.id, source.physical_name, source.field_type,
-                  source.rounding, source.currency
+                  source.rounding, source.currency, source.currency_column
            FROM table_definition_columns source
            WHERE source.table_definition_id = $1 AND source.display_name = $2"#,
     )
@@ -429,6 +429,18 @@ async fn resolve_source_column(
     let rounding =
         crate::column_types::money::read_rounding(&row, "rounding").map_err(row_error)?;
     let currency: Option<String> = row.try_get("currency").map_err(row_error)?;
+    // A snapshot of the amount alone would lose which currency it is in.
+    if row
+        .try_get::<Option<String>, _>("currency_column")
+        .map_err(row_error)?
+        .is_some()
+    {
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-row-currency-projection",
+            &[("v0", projection.source_column.clone())],
+        ));
+    }
     Ok(ResolvedProjection {
         definition: projection.clone(),
         source_table_id: target_table_id,
@@ -449,6 +461,7 @@ async fn resolve_source_column(
                 link_column: projection.link_column,
                 source_column: projection.source_column,
             }),
+            row_currency: None,
         },
     })
 }
@@ -742,6 +755,7 @@ mod tests {
                 link_column: "C.Skladu".to_string(),
                 source_column: "Nazov skladu.v2".to_string(),
             }),
+            row_currency: None,
             ..Default::default()
         })
         .unwrap();
@@ -758,6 +772,7 @@ mod tests {
                 link_column: link.into(),
                 source_column: "value".into(),
             }),
+            row_currency: None,
             ..Default::default()
         };
         let ordered = order_projections(vec![
@@ -783,10 +798,12 @@ mod tests {
                 link_column: "customer".into(),
                 source_column: "address".into(),
             }),
+            row_currency: None,
             ..Default::default()
         };
         let mut invalid = vec![ColumnDefinition {
             linked_value: None,
+            row_currency: None,
             ..valid.clone()
         }];
         invalid.push(ColumnDefinition {
@@ -823,6 +840,7 @@ mod tests {
                     link_column: link.into(),
                     source_column: source.into(),
                 }),
+                row_currency: None,
                 ..valid.clone()
             });
         }

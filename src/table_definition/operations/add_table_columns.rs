@@ -15,6 +15,7 @@ use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_column_alias, validate_profile_scope, validate_table_identifier,
 };
 use crate::table_validation::config::{default_field_validation, serialize_field_validation};
+use crate::column_types::row_currency::RowCurrency;
 use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, MoneyRounding, TableDefinitionResponse,
@@ -37,6 +38,7 @@ struct PreparedColumn {
     sql_type: String,
     rounding: MoneyRounding,
     currency: Option<String>,
+    row_currency: RowCurrency,
     quantity_ledger: bool,
     boolean_ledger: i32,
     required: bool,
@@ -54,6 +56,7 @@ struct SqlColumnAddition {
     sql_type: String,
     rounding: MoneyRounding,
     currency: Option<String>,
+    row_currency: RowCurrency,
     quantity_ledger: bool,
     boolean_ledger: i32,
     generated_from: Option<String>,
@@ -124,6 +127,67 @@ pub(crate) fn prepare_add_columns(
     prepare_typed_add_columns(request)
 }
 
+/// Names each addition's currency relationship physically. A currency column or
+/// a source link may be one this request adds or one the table already has.
+async fn resolve_row_currencies(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    additions: &mut [SqlColumnAddition],
+    existing: &[crate::catalog::shared::column_mapping::TableColumnMapping],
+    new_links: &[(String, i64, String)],
+) -> Result<(), Status> {
+    let physical_by_alias = additions
+        .iter()
+        .map(|column| (column.display_name.clone(), column.physical_name.clone()))
+        .chain(
+            existing
+                .iter()
+                .map(|column| (column.display_name.clone(), column.physical_name.clone())),
+        )
+        .map(|(display, physical)| (canonical_alias(&display), physical))
+        .collect::<std::collections::HashMap<_, _>>();
+    let physical = |name: &str| {
+        physical_by_alias
+            .get(&canonical_alias(name))
+            .cloned()
+            .ok_or_else(|| {
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-row-currency-source",
+                    &[("v0", name.to_string())],
+                )
+            })
+    };
+    for column in additions.iter_mut() {
+        column.row_currency.resolve_columns(physical)?;
+        let RowCurrency::Currency { fill } = &mut column.row_currency else {
+            continue;
+        };
+        let Some(source) = fill.source_mut() else {
+            continue;
+        };
+        let linked_table = match new_links
+            .iter()
+            .find(|(link, _, _)| *link == source.link_column)
+        {
+            Some((_, table, _)) => *table,
+            None => crate::column_types::row_currency::linked_table_of(
+                &mut **tx,
+                table_id,
+                &source.link_column,
+            )
+            .await?,
+        };
+        source.source_column = crate::column_types::row_currency::resolve_source_column(
+            &mut **tx,
+            linked_table,
+            &source.source_column,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 pub(crate) fn prepare_typed_add_columns(
     request: TableDefinitionRequest,
 ) -> Result<PreparedAddColumns, Status> {
@@ -191,6 +255,7 @@ pub(crate) fn prepare_typed_add_columns(
                 &[("v0", format!("{}", display_name))],
             ));
         }
+        let row_currency = RowCurrency::from_declaration(&field_type, column.row_currency.as_ref())?;
         let currency = if is_money {
             if column.currency.is_empty() {
                 None
@@ -214,6 +279,7 @@ pub(crate) fn prepare_typed_add_columns(
                 .ok_or_else(|| crate::error::internal("Compound column has no storage type"))?,
             rounding,
             currency,
+            row_currency,
             quantity_ledger: column.quantity_ledger,
             boolean_ledger: column.boolean_ledger,
             required: column.required,
@@ -304,8 +370,42 @@ pub(crate) async fn execute_add_columns(
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
+    // A currency column the table already has is shared, not added again.
+    let existing_mappings =
+        crate::catalog::shared::column_mapping::load_table_column_mappings(&mut **tx, table_def.id, &[])
+            .await
+            .map_err(crate::error::internal)?;
+    let mut sharing_refused = None;
+    prepared.columns.retain(|column| {
+        let RowCurrency::Currency { fill } = &column.row_currency else {
+            return true;
+        };
+        let existing = existing_mappings.iter().find(|mapping| {
+            mapping.field_type == common::field_type::FieldType::Currency
+                && canonical_alias(&mapping.display_name) == canonical_alias(&column.display_name)
+        });
+        let Some(existing) = existing else {
+            return true;
+        };
+        let same_fill = matches!(
+            &existing.row_currency,
+            RowCurrency::Currency { fill: existing }
+                if std::mem::discriminant(existing) == std::mem::discriminant(fill)
+        );
+        if !same_fill {
+            sharing_refused = Some(column.display_name.clone());
+        }
+        false
+    });
+    if let Some(name) = sharing_refused {
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-row-currency-shared",
+            &[("v0", name)],
+        ));
+    }
     for column in &mut prepared.columns {
-        if column.field_type.is_money() {
+        if column.field_type.is_money() && column.row_currency.currency_column().is_none() {
             column.currency = Some(super::post_table_definition::resolve_money_currency(
                 column.currency.as_deref(),
                 default_currency.as_deref(),
@@ -366,7 +466,7 @@ pub(crate) async fn execute_add_columns(
             .map(|column| &column.field_type),
     )?;
 
-    let additions = prepared
+    let mut additions = prepared
         .columns
         .into_iter()
         .enumerate()
@@ -381,6 +481,7 @@ pub(crate) async fn execute_add_columns(
                 sql_type: column.sql_type,
                 rounding: column.rounding,
                 currency: column.currency,
+                row_currency: column.row_currency,
                 quantity_ledger: column.quantity_ledger,
                 boolean_ledger: column.boolean_ledger,
                 required: column.required,
@@ -441,6 +542,14 @@ pub(crate) async fn execute_add_columns(
 
         resolved_links.push((column.physical_name.clone(), linked.0, linked.1));
     }
+    resolve_row_currencies(
+        tx,
+        table_def.id,
+        &mut additions,
+        &existing_mappings,
+        &resolved_links,
+    )
+    .await?;
 
     for column in &additions {
         stored_columns.push(ColumnDeclaration {
@@ -452,6 +561,7 @@ pub(crate) async fn execute_add_columns(
             required: column.required,
             boolean_ledger: column.boolean_ledger,
             linked_value: None,
+            row_currency: None,
         });
     }
     stored_indexes.extend(prepared.indexes.iter().cloned());
@@ -509,13 +619,15 @@ pub(crate) async fn execute_add_columns(
             )?),
             None => None,
         };
+        let row_currency = column.row_currency.stored();
         sqlx::query(
             r#"
             INSERT INTO table_definition_columns (
                 table_definition_id, ordinal, physical_name, display_name, canonical_display_name, field_type,
-                rounding, currency, generated_from_physical_column, generated_role
+                rounding, currency, generated_from_physical_column, generated_role,
+                currency_column, currency_fill, currency_source_link, currency_source_column
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
             "#,
         )
         .bind(table_def.id)
@@ -528,6 +640,10 @@ pub(crate) async fn execute_add_columns(
         .bind(&column.currency)
         .bind(generated_from_physical_column)
         .bind(column.generated_role)
+        .bind(row_currency.currency_column)
+        .bind(row_currency.fill)
+        .bind(row_currency.source_link)
+        .bind(row_currency.source_column)
         .execute(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to save column mapping: {}", e)))?;

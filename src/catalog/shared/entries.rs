@@ -111,12 +111,14 @@ pub(crate) async fn insert_catalog_columns(
 ) -> Result<HashMap<String, i64>, Status> {
     let mut column_ids = HashMap::new();
     for column in columns {
+        let row_currency = column.row_currency.stored();
         let column_id = sqlx::query_scalar::<_, i64>(
             r#"INSERT INTO table_definition_columns (
                    table_definition_id, ordinal, physical_name, display_name, canonical_display_name,
                    field_type, rounding, currency,
-                   generated_from_physical_column, generated_role, hidden_from_forms, invoice_template_managed
-               ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                   generated_from_physical_column, generated_role, hidden_from_forms, invoice_template_managed,
+                   currency_column, currency_fill, currency_source_link, currency_source_column
+               ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
                RETURNING id"#,
         )
         .bind(table_definition_id)
@@ -131,6 +133,10 @@ pub(crate) async fn insert_catalog_columns(
         .bind(&column.generated_role)
         .bind(column.hidden_from_forms)
         .bind(column.invoice_template_managed)
+        .bind(row_currency.currency_column)
+        .bind(row_currency.fill)
+        .bind(row_currency.source_link)
+        .bind(row_currency.source_column)
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to save column mapping: {error}")))?;

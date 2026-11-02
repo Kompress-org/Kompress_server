@@ -579,9 +579,18 @@ async fn put_table_data_attempt_with_transaction(
         .collect::<Vec<_>>()
         .join(", ");
 
+    let required_currencies = crate::column_types::row_currency::currency_select_items(
+        column_mappings
+            .iter()
+            .filter(|mapping| required_columns.contains(&mapping.physical_name)),
+        "",
+    )
+    .into_iter()
+    .map(|item| format!(", {item}"))
+    .collect::<String>();
     let select_sql = format!(
-        "SELECT {}, version AS __row_version FROM {} current_source WHERE id = $1 FOR UPDATE",
-        columns_clause, qualified_table
+        "SELECT {}{}, version AS __row_version FROM {} current_source WHERE id = $1 FOR UPDATE",
+        columns_clause, required_currencies, qualified_table
     );
 
     let current_row = sqlx::query(sqlx::AssertSqlSafe(select_sql))
@@ -630,15 +639,21 @@ async fn put_table_data_attempt_with_transaction(
             crate::error::internal(format!("Failed to read current '{col_name}': {error}"))
         };
         let value = match (col_name.as_str(), logical_types.get(col_name)) {
-            (_, Some(field_type)) => Cell::read(
-                &current_row,
-                col_name,
-                field_type,
-                column_mappings
+            (_, Some(field_type)) => {
+                let currency = match column_mappings
                     .iter()
                     .find(|mapping| mapping.physical_name == *col_name)
-                    .and_then(|mapping| mapping.currency.as_deref()),
-            )?,
+                {
+                    Some(mapping) => crate::column_types::row_currency::currency_on_row(
+                        &current_row,
+                        field_type,
+                        mapping.currency.as_deref(),
+                        &mapping.row_currency,
+                    )?,
+                    None => None,
+                };
+                Cell::read(&current_row, col_name, field_type, currency.as_deref())?
+            }
             ("deleted", None) => Cell::Boolean(
                 current_row.try_get(col_name.as_str()).map_err(read_error)?,
             ),
@@ -667,6 +682,15 @@ async fn put_table_data_attempt_with_transaction(
             },
         )
         .await?;
+    crate::column_types::row_currency::settle_row_currencies(
+        db_pool,
+        table_def.id,
+        &qualified_table,
+        &column_mappings,
+        &mut data,
+        Some(record_id),
+    )
+    .await?;
     let link_writes = super::link_projections::resolve_writes_with_versions(
         &mut tx,
         table_def.id,

@@ -44,6 +44,7 @@ struct ColumnMapping {
     field_type: FieldType,
     rounding: MoneyRounding,
     currency: Option<String>,
+    row_currency: crate::column_types::row_currency::RowCurrency,
     /// Copied as it stands: the copy keeps the physical names of the table it
     /// came from, so a companion's parent is the same column in both.
     generated_from_physical_column: Option<String>,
@@ -703,6 +704,7 @@ async fn load_column_mappings(
     let rows = sqlx::query(
         r#"
         SELECT ordinal, physical_name, display_name, field_type, rounding, currency,
+               currency_column, currency_fill, currency_source_link, currency_source_column,
                generated_from_physical_column, generated_role, hidden_from_forms,
                invoice_template_managed
         FROM table_definition_columns
@@ -731,6 +733,8 @@ async fn load_column_mappings(
                     |error| crate::error::internal(format!("Invalid column rounding: {error}")),
                 )?,
                 currency: row.get("currency"),
+                row_currency: crate::column_types::row_currency::RowCurrency::read(&row)
+                    .map_err(crate::error::internal)?,
                 generated_from_physical_column: row.get("generated_from_physical_column"),
                 generated_role: row.get("generated_role"),
                 hidden_from_forms: row.get("hidden_from_forms"),
@@ -834,6 +838,7 @@ fn managed_columns(
                 field_type: column.field_type.clone(),
                 rounding: column.rounding,
                 currency: column.currency.clone(),
+                row_currency: column.row_currency.clone(),
                 required: false,
                 quantity_ledger: column.quantity_ledger,
                 boolean_ledger: column.boolean_ledger,

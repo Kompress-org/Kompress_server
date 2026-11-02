@@ -94,6 +94,7 @@ mod tests {
             field_type,
             rounding: common::money::MoneyRounding::None,
             currency: None,
+            row_currency: Default::default(),
             generated_from_physical_column: None,
             generated_role: None,
         }

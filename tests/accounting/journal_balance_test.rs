@@ -180,6 +180,7 @@ async fn create_accounting_table(pool: &DatabaseContext, profile_name: &str, tab
             table_name: table_name.to_string(),
             columns: vec![ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -687,6 +688,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
             table_name: "czk_bank_rows".to_string(),
             columns: vec![ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -874,6 +876,7 @@ async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
             table_name: "manual_rate_rows".to_string(),
             columns: vec![ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -983,6 +986,7 @@ async fn rate_fixture() -> RateFixture {
             table_name: RATE_TABLE.to_string(),
             columns: vec![ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1188,6 +1192,7 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
             table_name: "closed_source_rows".to_string(),
             columns: vec![ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -1334,6 +1339,7 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
             table_name: "journal_rows".into(),
             columns: vec![ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,

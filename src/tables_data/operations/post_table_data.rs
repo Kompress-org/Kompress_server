@@ -616,6 +616,15 @@ async fn post_table_data_attempt(
         link_display_cache,
     )
     .await?;
+    crate::column_types::row_currency::settle_row_currencies(
+        db_pool,
+        table_def.id,
+        &qualified_table,
+        &column_mappings,
+        &mut data,
+        None,
+    )
+    .await?;
 
     let system_columns_set: std::collections::HashSet<_> =
         system_columns.iter().map(|s| s.as_str()).collect();

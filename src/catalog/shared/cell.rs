@@ -209,6 +209,10 @@ impl Cell {
                 });
             }
             Storage::Money => {
+                // A row with no currency yet has no amount either.
+                if currency.is_none() && sqlx::ValueRef::is_null(&row.try_get_raw(column).map_err(crate::error::internal)?) {
+                    return Ok(Self::Empty);
+                }
                 let currency = currency.ok_or_else(|| {
                     crate::error::internal(format!(
                         "MONEY column '{column}' is missing its currency"

@@ -37,6 +37,7 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &s
             columns: vec![
                 ColumnDefinition {
                     linked_value: None,
+                    row_currency: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -47,6 +48,7 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &s
                 },
                 ColumnDefinition {
                     linked_value: None,
+                    row_currency: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -156,6 +158,7 @@ async fn accounting_companions_report_provenance_without_losing_renameability() 
             table_name: "entries".to_string(),
             columns: vec![ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -349,6 +352,7 @@ async fn get_profile_details_describes_generated_phone_columns() {
             table_name: "contacts".to_string(),
             columns: vec![ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
@@ -417,6 +421,7 @@ async fn get_profile_details_describes_generated_iban_columns() {
             table_name: "bank_accounts".to_string(),
             columns: vec![ColumnDefinition {
                 linked_value: None,
+                row_currency: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,

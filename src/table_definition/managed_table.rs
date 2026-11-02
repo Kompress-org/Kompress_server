@@ -78,6 +78,7 @@ pub(crate) struct ManagedColumnDefinition {
     pub(crate) field_type: FieldType,
     pub(crate) rounding: MoneyRounding,
     pub(crate) currency: Option<String>,
+    pub(crate) row_currency: crate::column_types::row_currency::RowCurrency,
     pub(crate) required: bool,
     pub(crate) quantity_ledger: bool,
     pub(crate) boolean_ledger: i32,

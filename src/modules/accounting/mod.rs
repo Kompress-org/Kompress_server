@@ -43,9 +43,7 @@ pub(crate) use accounts::{
     remove_account_row, require_account_catalog, resolve_account_definition_input,
 };
 pub(crate) use definition::{AccountingColumns, accounting_columns};
-pub use definition::{
-    accounting_reference_currency, clone_accounting_definitions, register_accounting_definition,
-};
+pub use definition::{clone_accounting_definitions, register_accounting_definition};
 pub use periods::{
     approve_profile, close_accounting_period, configure_accounting_period,
     configure_closing_period, get_accounting_period, get_profile_approval, list_accounting_periods,

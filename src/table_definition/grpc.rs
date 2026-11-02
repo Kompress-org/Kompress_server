@@ -119,6 +119,19 @@ impl TableDefinition for TableDefinitionService {
         Ok(Response::new(response))
     }
 
+    async fn set_money_column_currency(
+        &self,
+        request: Request<common::proto::komp_ac::table_definition::SetMoneyColumnCurrencyRequest>,
+    ) -> Result<Response<TableDefinitionResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let response = crate::table_definition::operations::set_money_column_currency(
+            &self.db_pool,
+            request.into_inner(),
+        )
+        .await?;
+        Ok(Response::new(response))
+    }
+
     async fn put_table_definition(
         &self,
         request: Request<PutTableDefinitionRequest>,

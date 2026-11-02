@@ -2607,3 +2607,15 @@ server-company-source-disabled = Modul poskytovatele vybraného zdroje firem nen
 server-company-source-invalid-link = Propojená firma v tomto profilu neexistuje nebo má neplatný zdroj
 
 server-template-c5f60a2e91d8 = Pro tuto částku v { $v0 } je třeba zvolit kurz; server jej nevybírá sám
+server-row-currency-locked = Měna ve sloupci „{ $v0 }“ pochází ze zdroje a nelze ji změnit ručně.
+server-row-currency-not-text = Měna ve sloupci „{ $v0 }“ musí být kód měny.
+server-row-currency-missing = „{ $v0 }“ má částku, ale řádek nemá měnu ve sloupci „{ $v1 }“.
+server-row-currency-amount-stale = Měna ve sloupci „{ $v1 }“ se změnila, „{ $v0 }“ je třeba zadat znovu.
+server-row-currency-not-money = Měnu na řádek mohou mít jen peněžní sloupce a sloupce měny.
+server-row-currency-fill = Měna na řádek musí určovat, kdo ji vyplňuje, a měna ze zdroje musí mít zdroj.
+server-row-currency-source = Zdroj měny „{ $v0 }“ nelze použít: musí to být odkaz této tabulky a textový sloupec propojené tabulky.
+server-row-currency-or-fixed = Sloupec „{ $v0 }“ nemůže mít pevnou měnu i měnu na řádek.
+server-row-currency-shared = Peněžní sloupce se společným sloupcem měny „{ $v0 }“ musí mít stejný způsob vyplňování.
+server-row-currency-projection = Sloupec „{ $v0 }“ má měnu na řádek, nelze jej kopírovat přes odkaz.
+server-row-currency-switch-mixed = Sloupec „{ $v0 }“ obsahuje více měn nebo jinou měnu než { $v1 }.
+server-row-currency-switch-accounting = Měna účetních částek vždy pochází z účtu.

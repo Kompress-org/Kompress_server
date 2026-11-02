@@ -32,6 +32,8 @@ pub(crate) struct ColumnContract {
     #[serde(with = "common::money::rounding_serde")]
     pub rounding: MoneyRounding,
     pub currency: Option<String>,
+    #[serde(default)]
+    pub row_currency: crate::column_types::row_currency::RowCurrency,
     pub generated_from_physical_column: Option<String>,
     pub generated_role: Option<String>,
     pub hidden_from_forms: bool,

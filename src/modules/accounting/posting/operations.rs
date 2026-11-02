@@ -38,7 +38,8 @@ struct AccountingDefinition {
     tax_point_date_physical_column: String,
     debit_physical_column: String,
     credit_physical_column: String,
-    debit_currency: Option<String>,
+    /// The column of the row holding the currency of its debit and credit.
+    debit_currency_column: Option<String>,
 }
 
 pub async fn post_after_insert(
@@ -87,7 +88,7 @@ async fn post_source(
                   accounting.tax_point_date_physical_column,
                   accounting.debit_physical_column,
                   accounting.credit_physical_column,
-                  debit_column.currency AS debit_currency
+                  debit_column.currency_column AS debit_currency_column
            FROM table_accounting_definitions accounting
            LEFT JOIN table_definition_columns debit_column
              ON debit_column.table_definition_id = accounting.table_definition_id
@@ -122,7 +123,7 @@ async fn post_source(
     .map_err(|error| {
         crate::error::internal(format!("Invalid table accounting definition: {error}"))
     })?;
-    let currency = definition.debit_currency.as_deref().ok_or_else(|| {
+    let currency_column = definition.debit_currency_column.as_deref().ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
             "server-template-06891ffa2bfb",
@@ -130,12 +131,12 @@ async fn post_source(
         )
     })?;
     let relations = resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
-    let (journal_name, tax_point_date, account_id, posting) = load_source_posting(
+    let (journal_name, tax_point_date, account_id, currency, posting) = load_source_posting(
         tx,
         relations.profile_name(),
         qualified_table,
         source_record_id,
-        currency,
+        currency_column,
         &definition,
     )
     .await?;
@@ -301,9 +302,9 @@ async fn load_source_posting(
     profile_name: &str,
     qualified_table: &str,
     source_record_id: i64,
-    currency: &str,
+    currency_column: &str,
     definition: &AccountingDefinition,
-) -> Result<(String, Date, i64, ValidatedPosting), Status> {
+) -> Result<(String, Date, i64, String, ValidatedPosting), Status> {
     let accounts = resolve_account_tracking_relation(&mut **tx, profile_name).await?;
     let account_table = accounts.table();
     let account_join = format!(
@@ -315,10 +316,12 @@ async fn load_source_posting(
                   source.{tax_point_date} AS tax_point_date,
                   account_row.id AS account_id,
                   account_row.denomination_currency AS account_denomination_currency,
-                  {debit} AS debit, {credit} AS credit
+                  {debit} AS debit, {credit} AS credit,
+                  source.{row_currency}::TEXT AS row_currency
            FROM {qualified_table} source
            {account_join}
            WHERE source.id = $1 AND source.deleted = FALSE"#,
+        row_currency = quote_identifier(currency_column),
         name = quote_identifier(&definition.name_physical_column),
         tax_point_date = quote_identifier(&definition.tax_point_date_physical_column),
         debit = format!(
@@ -379,6 +382,11 @@ async fn load_source_posting(
             ))
         })?
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-a1fda2dbe788"))?;
+    let currency = row
+        .try_get::<Option<String>, _>("row_currency")
+        .map_err(|error| crate::error::internal(format!("Failed to read row currency: {error}")))?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-a1fda2dbe788"))?;
+    let currency = currency.as_str();
     if account_denomination_currency != currency {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
@@ -419,7 +427,7 @@ async fn load_source_posting(
     .map_err(Status::invalid_argument)?;
     let posting = PostingPlan::new(vec![line])
         .validate()?;
-    Ok((journal_name, tax_point_date, account_id, posting))
+    Ok((journal_name, tax_point_date, account_id, currency.to_string(), posting))
 }
 
 async fn resolve_mutable_journal(

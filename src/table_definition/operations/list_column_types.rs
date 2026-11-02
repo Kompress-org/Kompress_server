@@ -104,7 +104,8 @@ fn generated_columns(spec: &ColumnTypeSpec) -> Result<Vec<GeneratedColumn>, Stat
             inherits_currency: column_type_catalog()
                 .iter()
                 .find(|candidate| candidate.describes(&column.field_type))
-                .is_some_and(|candidate| candidate.requires_currency),
+                .is_some_and(|candidate| candidate.requires_currency)
+                && !column.has_row_currency(),
             name: column.name,
             field_type: column.field_type.to_string(),
         })
@@ -192,8 +193,8 @@ mod tests {
             assert!(entry.declarable, "`{name}` is chosen by a client");
         }
 
-        // ACCOUNTING keeps its DEBIT and CREDIT companions in one currency.
-        assert!(find(&types, "accounting").requires_currency);
+        // ACCOUNTING's DEBIT and CREDIT are in the currency of each row's account.
+        assert!(!find(&types, "accounting").requires_currency);
     }
 
     #[tokio::test]
@@ -234,11 +235,11 @@ mod tests {
             vec![
                 ("name", "text", false),
                 ("tax_point_date", "date", false),
-                // DEBIT and CREDIT are kept in the currency of the definition
-                // row, which is the only reason ACCOUNTING declares one.
-                ("debit", "money", true),
-                ("credit", "money", true),
+                // DEBIT and CREDIT are in the currency of each row's account.
+                ("debit", "money", false),
+                ("credit", "money", false),
                 ("account", "link(ledger_accounts)", false),
+                ("currency", "currency", false),
             ]
         );
     }
@@ -286,7 +287,7 @@ mod tests {
             .map(|entry| entry.name)
             .collect::<Vec<_>>();
 
-        assert_eq!(carrying, ["accounting", "money"]);
+        assert_eq!(carrying, ["money"]);
     }
 
     #[tokio::test]

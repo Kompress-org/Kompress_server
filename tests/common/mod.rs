@@ -728,7 +728,6 @@ pub async fn create_account_fixture(
         pool,
         &request.profile_name,
         &request.account,
-        &denomination_currency,
     )
     .await?;
     load_test_account(pool, &request.profile_name, id, &request.account).await

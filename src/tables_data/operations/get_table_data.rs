@@ -454,6 +454,28 @@ async fn load_link_rows_batch(
         "current_row.deleted AS __current_deleted".to_string(),
     ];
     let selected_public_columns = selected_link_columns(plan, include_full_data);
+    let currency_columns = plan
+        .column_mappings
+        .iter()
+        .filter_map(|mapping| mapping.row_currency.currency_column())
+        .collect::<HashSet<_>>();
+    for currency_column in currency_columns {
+        let alias = crate::column_types::row_currency::currency_alias(currency_column);
+        let quoted = quote_identifier(currency_column);
+        selected_columns.push(if plan.history == HistoryPolicy::CurrentOnly {
+            format!("current_row.{quoted}::TEXT AS {}", quote_identifier(&alias))
+        } else {
+            format!(
+                "CASE WHEN requested.saved_version = current_row.version \
+                 THEN current_row.{quoted}::TEXT ELSE archived_row.{quoted}::TEXT END AS {}",
+                quote_identifier(&alias)
+            )
+        });
+        selected_columns.push(format!(
+            "current_row.{quoted}::TEXT AS {}",
+            quote_identifier(&format!("__current{alias}"))
+        ));
+    }
     for (index, column_name) in selected_public_columns.iter().enumerate() {
         let mapping = plan
             .column_mappings
@@ -620,12 +642,28 @@ fn decode_batched_row(
             .column_mappings
             .iter()
             .find(|mapping| mapping.display_name == *column_name);
+        // The saved version and the current one each carry their own currency.
+        let current_currency = mapping
+            .and_then(|mapping| mapping.row_currency.currency_column())
+            .filter(|_| alias_prefix == "__current_");
+        let currency = match current_currency {
+            Some(currency_column) => row
+                .try_get::<Option<String>, _>(
+                    format!(
+                        "__current{}",
+                        crate::column_types::row_currency::currency_alias(currency_column)
+                    )
+                    .as_str(),
+                )
+                .map_err(crate::error::internal)?,
+            None => row_money_currency(row, mapping)?,
+        };
         let value = column_text(
             row,
             &alias,
             column_name,
             mapping.map(|mapping| &mapping.field_type),
-            mapping.and_then(|mapping| mapping.currency.as_deref()),
+            currency.as_deref(),
             instants,
         )?;
         data.insert(column_name.clone(), value);
@@ -655,13 +693,30 @@ pub(crate) fn decode_column_value(
     mapping: Option<&TableColumnMapping>,
     user_timezone: &str,
 ) -> Result<String, Status> {
+    let currency = row_money_currency(row, mapping)?;
     column_text(
         row,
         sql_alias,
         public_name,
         mapping.map(|mapping| &mapping.field_type),
-        mapping.and_then(|mapping| mapping.currency.as_deref()),
+        currency.as_deref(),
         InstantText::UserZone(user_timezone),
+    )
+}
+
+/// The currency to spell a column in on this row.
+fn row_money_currency(
+    row: &sqlx::postgres::PgRow,
+    mapping: Option<&TableColumnMapping>,
+) -> Result<Option<String>, Status> {
+    let Some(mapping) = mapping else {
+        return Ok(None);
+    };
+    crate::column_types::row_currency::currency_on_row(
+        row,
+        &mapping.field_type,
+        mapping.currency.as_deref(),
+        &mapping.row_currency,
     )
 }
 
@@ -751,6 +806,10 @@ async fn load_table_data_payload_with_plan(
             quote_identifier(&link.alias),
         ));
     }
+    select_columns.extend(crate::column_types::row_currency::currency_select_items(
+        plan.column_mappings.iter(),
+        qualifier,
+    ));
     let columns_clause = select_columns.join(", ");
 
     let sql = if archived {

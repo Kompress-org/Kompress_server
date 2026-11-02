@@ -293,6 +293,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
                         link_column: "Company".into(),
                         source_column: "name".into(),
                     }),
+                    row_currency: None,
                     ..Default::default()
                 },
                 td::ColumnDefinition {
@@ -301,6 +302,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
                         link_column: "Company".into(),
                         source_column: "registration_number".into(),
                     }),
+                    row_currency: None,
                     ..Default::default()
                 },
                 td::ColumnDefinition {
@@ -309,6 +311,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
                         link_column: "Company".into(),
                         source_column: "country_code".into(),
                     }),
+                    row_currency: None,
                     ..Default::default()
                 },
                 td::ColumnDefinition {
@@ -317,6 +320,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
                         link_column: "Company".into(),
                         source_column: "address".into(),
                     }),
+                    row_currency: None,
                     ..Default::default()
                 },
             ],

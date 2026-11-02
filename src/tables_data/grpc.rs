@@ -22,6 +22,7 @@ use crate::tables_data::operations::{
 };
 use common::proto::komp_ac::common::CountResponse;
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
+use common::proto::komp_ac::tables_data::{resolve_row_currency_request, ResolveRowCurrencyRequest, ResolveRowCurrencyResponse};
 use common::proto::komp_ac::tables_data::{
     AbortTableDataImportRequest, AbortTableDataImportResponse, ArchiveTableDataRequest,
     ArchiveTableDataResponse, BeginTableDataImportRequest, BeginTableDataImportResponse,
@@ -625,6 +626,43 @@ impl TablesData for TablesDataService {
         )
         .await?;
         Ok(Response::new(response))
+    }
+
+    async fn resolve_row_currency(
+        &self,
+        request: Request<ResolveRowCurrencyRequest>,
+    ) -> Result<Response<ResolveRowCurrencyResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let resolved = rbac::guard::authorize_table_read_for_role(
+            &self.db_pool,
+            &role,
+            &request.get_ref().profile_name,
+            &request.get_ref().table_name,
+        )
+        .await?;
+        let request = request.into_inner();
+        let link_id = match request.link {
+            Some(resolve_row_currency_request::Link::LinkId(id)) => id,
+            Some(resolve_row_currency_request::Link::AccountPath(path)) => {
+                crate::modules::accounting::resolve_external_account_id(
+                    &self.db_pool,
+                    &request.profile_name,
+                    &path,
+                )
+                .await?
+            }
+            None => return Err(Status::invalid_argument("A link is required")),
+        };
+        let currency = crate::column_types::row_currency::resolve_for_link(
+            &self.db_pool,
+            resolved.table_definition_id,
+            &request.currency_column,
+            link_id,
+        )
+        .await?;
+        Ok(Response::new(ResolveRowCurrencyResponse {
+            currency: currency.unwrap_or_default(),
+        }))
     }
 
     async fn get_table_data_count(
