@@ -63,7 +63,20 @@ impl CurrencyConversion for ExchangeRatesCapability {
             selection,
         )
         .await
-        .map_err(error)?
+        .map_err(|cause| {
+            let missing_rate = matches!(cause,
+                super::ExchangeRateError::UnsupportedCurrencyForDate { .. }
+                | super::ExchangeRateError::CoverageIncomplete { .. }
+                | super::ExchangeRateError::CustomRateNotEntered { .. });
+            let status = error(cause);
+            if missing_rate && request.options.is_none()
+                && request.purpose == crate::currency_conversion::ConversionPurpose::RowValue
+            {
+                crate::column_types::conversion::rate_selection_required(status)
+            } else {
+                status
+            }
+        })?
         .rounded(request.rounding);
         let converted = conversion.converted_money();
         if converted.currency() != request.target_currency {

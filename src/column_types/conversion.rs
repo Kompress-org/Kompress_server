@@ -34,6 +34,14 @@ use crate::table_definition::models::{
     ColumnDeclaration, ExpandedColumn, GeneratedAliases, companion_role,
 };
 
+pub(crate) fn rate_selection_required(mut status: Status) -> Status {
+    status.metadata_mut().insert(
+        common::grpc_error::ERROR_REASON_METADATA_KEY,
+        tonic::metadata::MetadataValue::from_static(common::grpc_error::RATE_SELECTION_REQUIRED_REASON),
+    );
+    status
+}
+
 /// The module table the proof link points at.
 pub(crate) const CONVERSIONS_TABLE: &str = "conversions";
 

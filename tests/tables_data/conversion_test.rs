@@ -503,6 +503,10 @@ async fn a_save_with_no_rate_leaves_nothing_behind() {
 
     let refused = fixture.post("quotes", quote_row("110.00"), None).await.unwrap_err();
     assert_eq!(refused.code(), Code::FailedPrecondition, "{refused:?}");
+    assert_eq!(
+        refused.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
+        common::grpc_error::RATE_SELECTION_REQUIRED_REASON,
+    );
     let rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT count(*) FROM "{}"."quotes""#,
         fixture.profile
