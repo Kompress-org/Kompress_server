@@ -15,6 +15,7 @@ pub mod settings;
 pub mod settings_read;
 pub(crate) mod storage;
 mod tables;
+mod waiting;
 
 use super::rates::*;
 use availability::{require_enabled_anywhere, require_operation_enabled};

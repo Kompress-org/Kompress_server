@@ -267,6 +267,7 @@ pub(crate) struct TableReadPlan {
     resolved: ResolvedTable,
     qualified_table: String,
     physical_table: String,
+    conversion_proof: bool,
     history: HistoryPolicy,
     text_storage_columns: HashSet<String>,
     column_mappings: Vec<TableColumnMapping>,
@@ -369,6 +370,7 @@ async fn load_table_read_plan(
         resolved,
         qualified_table,
         physical_table: source.physical_relation(),
+        conversion_proof: source.storage.as_ref().is_some_and(|storage| storage.relation == "conversions"),
         history: source.history(),
         text_storage_columns: source
             .storage
@@ -897,8 +899,23 @@ async fn load_table_data_payload_with_plan(
     crate::catalog::shared::option_aliases::expose_output_aliases(&mut data, &plan.option_aliases);
     data.retain(|name, _| plan.column_visibility.is_visible(name));
     links.retain(|link| plan.column_visibility.is_visible(&link.display_name));
-    let row_display_columns = public_row_display_columns(plan);
-    let row_display_values = display_values(&data, &row_display_columns);
+    let mut row_display_columns = public_row_display_columns(plan);
+    let mut row_display_values = display_values(&data, &row_display_columns);
+    if plan.conversion_proof {
+        if let Some(column) = plan.column_mappings.iter().find(|column| column.physical_name == "selected_by_user_id") {
+            if let Some(id) = data.get(&column.display_name).filter(|id| !id.is_empty()) {
+                let user_id = uuid::Uuid::parse_str(id)
+                    .map_err(|error| crate::error::internal(format!("Invalid conversion selector: {error}")))?;
+                let username: Option<String> = sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
+                    .bind(user_id)
+                    .fetch_optional(db_pool)
+                    .await
+                    .map_err(|error| crate::error::internal(format!("Conversion selector lookup failed: {error}")))?;
+                row_display_columns.push(column.display_name.clone());
+                row_display_values.push(username.unwrap_or_else(|| id.clone()));
+            }
+        }
+    }
 
     Ok(LoadedRowPayload {
         response: GetTableDataResponse {

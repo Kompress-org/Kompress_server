@@ -627,6 +627,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
     let bad_amount = preview_direct_conversion(
         &pool,
         PreviewDirectConversionRequest {
+            target_currency: None,
             profile_name: profile_name.clone(),
             original: Some(common::proto::komp_ac::common::Money { amount: "not-a-number".to_string(), currency: "USD".to_string() }),
             conversion_basis_date: "2026-07-06".to_string(),
@@ -640,6 +641,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
     let bad_date = preview_direct_conversion(
         &pool,
         PreviewDirectConversionRequest {
+            target_currency: None,
             profile_name: profile_name.clone(),
             original: Some(common::proto::komp_ac::common::Money { amount: "100".to_string(), currency: "USD".to_string() }),
             conversion_basis_date: "2026-7-6".to_string(),
@@ -654,6 +656,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
         let error = preview_direct_conversion(
             &pool,
             PreviewDirectConversionRequest {
+                target_currency: None,
                 profile_name: profile_name.clone(),
                 original: Some(common::proto::komp_ac::common::Money { amount: original_amount.to_string(), currency: "USD".to_string() }),
                 conversion_basis_date: "2026-07-06".to_string(),
@@ -669,6 +672,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
         let error = preview_direct_conversion(
             &pool,
             PreviewDirectConversionRequest {
+                target_currency: None,
                 profile_name: profile_name.clone(),
                 original: Some(common::proto::komp_ac::common::Money { amount: "100".to_string(), currency: original_currency.to_string() }),
                 conversion_basis_date: "2026-07-06".to_string(),
@@ -684,6 +688,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
         let error = preview_direct_conversion(
             &pool,
             PreviewDirectConversionRequest {
+                target_currency: None,
                 profile_name: profile_name.clone(),
                 original: Some(common::proto::komp_ac::common::Money { amount: "100".to_string(), currency: "USD".to_string() }),
                 conversion_basis_date: conversion_basis_date.to_string(),
@@ -708,6 +713,7 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
     let response = preview_direct_conversion(
         &pool,
         PreviewDirectConversionRequest {
+            target_currency: None,
             profile_name: profile_name.clone(),
             original: Some(common::proto::komp_ac::common::Money { amount: "100".to_string(), currency: "USD".to_string() }),
             conversion_basis_date: monday.to_string(),
@@ -735,6 +741,30 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
             .await
             .unwrap();
     assert_eq!(evidence_count, 0);
+}
+
+#[tokio::test]
+async fn a_column_preview_rounds_and_targets_like_the_row_save() {
+    let pool = setup_isolated_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    provision_accounting(&pool, &profile_name).await;
+    let friday = date(2026, 7, 3);
+    let monday = date(2026, 7, 6);
+    import_observations(&pool, friday, friday, 'd', &[(friday, "USD", dec!(3))]).await;
+    let request = |target: Option<&str>| PreviewDirectConversionRequest {
+        target_currency: target.map(str::to_string),
+        profile_name: profile_name.clone(),
+        original: Some(common::proto::komp_ac::common::Money { amount: "100".to_string(), currency: "USD".to_string() }),
+        conversion_basis_date: monday.to_string(),
+        exchange_rate_selection: None,
+    };
+
+    let posting = preview_direct_conversion(&pool, request(None)).await.unwrap();
+    let column = preview_direct_conversion(&pool, request(Some("EUR"))).await.unwrap();
+
+    assert!(posting.converted.unwrap().amount.starts_with("33.333"));
+    assert_eq!(column.converted.unwrap().amount, "33.33");
+    assert_eq!(column.rounding_method, i32::from(common::money::MoneyRounding::HalfUp));
 }
 
 #[tokio::test]

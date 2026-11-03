@@ -79,6 +79,11 @@ pub(crate) trait CurrencyConversion: Sync {
         connection: &mut PgConnection,
         request: &ConversionRequest,
     ) -> Result<ConversionQuote, Status>;
+    async fn quote_row(
+        &self,
+        connection: &mut PgConnection,
+        request: &ConversionRequest,
+    ) -> Result<Option<ConversionQuote>, Status>;
     async fn recorded_options(
         &self,
         connection: &mut PgConnection,
@@ -143,6 +148,15 @@ pub async fn preview(
     let selected = crate::capabilities::for_profile_on(&mut **tx, &request.profile_name).await?;
     let (module_id, provider) = selected.currency_conversion()?;
     quote_with_provider(&mut **tx, request, module_id, &provider).await
+}
+
+pub(crate) async fn row_rate_available(
+    tx: &mut Transaction<'_, Postgres>,
+    request: &ConversionRequest,
+) -> Result<bool, Status> {
+    let selected = crate::capabilities::for_profile_on(&mut **tx, &request.profile_name).await?;
+    let (_, provider) = selected.currency_conversion()?;
+    Ok(provider.quote_row(&mut **tx, request).await?.is_some())
 }
 
 async fn quote_with_provider(

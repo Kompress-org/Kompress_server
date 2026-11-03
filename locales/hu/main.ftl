@@ -2635,3 +2635,4 @@ server-conversion-no-rate-pair = A(z) { $v0 } nem váltható át { $v1 } pénzne
 server-conversion-generated = A(z) '{ $v0 }' oszlopot a szerver tölti ki a sor mentésekor.
 server-conversion-no-date = A(z) '{ $v0 }' átváltásához dátum kell a(z) '{ $v1 }' oszlopban.
 server-conversion-removal = A(z) '{ $v0 }' nem távolítható el: a(z) '{ $v1 }' átváltása függ tőle.
+server-conversion-close-without-rate = Az időszak végéig { $v0 } sornak még nincs árfolyama: { $v1 }. Zárás előtt válasszon nekik árfolyamot.

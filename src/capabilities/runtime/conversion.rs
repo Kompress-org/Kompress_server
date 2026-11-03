@@ -32,6 +32,16 @@ impl crate::currency_conversion::CurrencyConversion for ModuleConversion {
         }
     }
 
+    async fn quote_row(
+        &self,
+        connection: &mut PgConnection,
+        request: &crate::currency_conversion::ConversionRequest,
+    ) -> Result<Option<crate::currency_conversion::ConversionQuote>, Status> {
+        match self {
+            Self::ExchangeRates(module) => module.quote_row(connection, request).await,
+        }
+    }
+
     async fn recorded_options(
         &self,
         connection: &mut PgConnection,

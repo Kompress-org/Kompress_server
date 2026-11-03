@@ -2635,3 +2635,4 @@ server-conversion-no-rate-pair = { $v0 } sa nedá prepočítať na { $v1 }: jedn
 server-conversion-generated = '{ $v0 }' vypĺňa server pri uložení riadka.
 server-conversion-no-date = '{ $v0 }' potrebuje na prepočet dátum v '{ $v1 }'.
 server-conversion-removal = '{ $v0 }' sa nedá odstrániť: závisí od neho prepočet stĺpca '{ $v1 }'.
+server-conversion-close-without-rate = { $v0 } riadkov do konca obdobia stále nemá kurz: { $v1 }. Pred uzavretím im zvoľte kurz.

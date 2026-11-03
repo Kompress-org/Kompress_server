@@ -2635,3 +2635,4 @@ server-conversion-no-rate-pair = { $v0 } nelze přepočítat na { $v1 }: jedna z
 server-conversion-generated = '{ $v0 }' vyplňuje server při uložení řádku.
 server-conversion-no-date = '{ $v0 }' potřebuje k přepočtu datum v '{ $v1 }'.
 server-conversion-removal = '{ $v0 }' nelze odstranit: závisí na něm přepočet sloupce '{ $v1 }'.
+server-conversion-close-without-rate = { $v0 } řádků do konce období stále nemá kurz: { $v1 }. Před uzavřením jim zvolte kurz.

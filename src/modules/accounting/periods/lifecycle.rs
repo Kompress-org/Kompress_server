@@ -324,6 +324,7 @@ pub(super) async fn close_period_in_transaction(
             ],
         ));
     }
+    crate::column_types::conversion::require_converted_until(&mut **tx, schema_id, period_end).await?;
 
     sqlx::query(
         r#"DELETE FROM period_balances

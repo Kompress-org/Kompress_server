@@ -57,18 +57,30 @@ pub async fn preview_direct_conversion(
         .exchange_rate_selection
         .map(super::conversion_options)
         .transpose()?;
+    let (target_currency, rounding, purpose) = match request.target_currency.as_deref() {
+        Some(target) => (
+            target,
+            MoneyRounding::HalfUp,
+            crate::currency_conversion::ConversionPurpose::RowValue,
+        ),
+        None => (
+            accounting_currency.as_str(),
+            MoneyRounding::None,
+            crate::currency_conversion::ConversionPurpose::Posting,
+        ),
+    };
     let conversion = crate::currency_conversion::preview(
         &mut tx,
         &ConversionRequest {
             profile_name: request.profile_name,
             original: original_money,
             target_currency: crate::column_types::money::require_iso_currency_code(
-                &accounting_currency,
+                target_currency,
             )
             .map_err(Status::invalid_argument)?,
             basis_date: conversion_basis_date,
-            rounding: MoneyRounding::None,
-            purpose: crate::currency_conversion::ConversionPurpose::Posting,
+            rounding,
+            purpose,
             options,
         },
     )
@@ -80,7 +92,7 @@ pub async fn preview_direct_conversion(
         converted: Some(money_to_proto(&conversion.converted)),
         conversion_basis_date: conversion_basis_date.to_string(),
         determination_method: details.method.clone(),
-        rounding_method: MoneyRounding::None.into(),
+        rounding_method: rounding.into(),
         rate_date: details.rate_date.map(|date| date.to_string()),
         accounting_units: details.target_units.map(|value| format_decimal(&value)),
         foreign_currency: details

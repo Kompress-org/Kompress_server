@@ -287,6 +287,23 @@ async fn a_saved_row_carries_its_converted_amount_and_the_proof_of_it() {
         .await
         .unwrap();
 
+    let details = server::table_definition::get_profile_details(
+        &fixture.pool,
+        authorized(
+            fixture.actor,
+            common::proto::komp_ac::table_definition::GetProfileDetailsRequest {
+                profile_name: fixture.profile.clone(),
+            },
+        ),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+    let table = details.tables.iter().find(|table| table.name == "quotes").unwrap();
+    let conversion = table.columns.iter().find_map(|column| column.conversion.as_ref()).unwrap();
+    assert_eq!(conversion.target_currency, "EUR");
+    assert_eq!(conversion.date_column, quote_date().name);
+
     let (id, revision) = fixture
         .post("quotes", quote_row("110.00"), Some(manual_rate("1.10")))
         .await
@@ -494,18 +511,53 @@ async fn an_amount_already_in_the_target_stays_empty_with_no_proof() {
 
 #[tokio::test]
 #[serial]
-async fn a_save_with_no_rate_leaves_nothing_behind() {
+async fn a_save_with_no_rate_stores_the_row_without_value_or_proof() {
     let fixture = Fixture::new().await;
     fixture
         .create("quotes", vec![quote_date(), converted_price("USD", "EUR")])
         .await
         .unwrap();
 
-    let refused = fixture.post("quotes", quote_row("110.00"), None).await.unwrap_err();
-    assert_eq!(refused.code(), Code::FailedPrecondition, "{refused:?}");
-    assert_eq!(
-        refused.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
-        common::grpc_error::RATE_SELECTION_REQUIRED_REASON,
+    let (id, _) = fixture.post("quotes", quote_row("110.00"), None).await.unwrap();
+    assert_eq!(fixture.stored("quotes", id).await, (None, None));
+    assert_eq!(fixture.conversion_count().await, 0);
+}
+
+#[tokio::test]
+#[serial]
+async fn an_edit_without_a_rate_clears_a_stale_value_and_link() {
+    let fixture = Fixture::new().await;
+    fixture
+        .create("quotes", vec![quote_date(), converted_price("USD", "EUR")])
+        .await
+        .unwrap();
+    publish_ecb_rate(&fixture.pool, "2026-10-30", "USD", "1.10").await;
+    let (id, revision) = fixture.post("quotes", quote_row("110.00"), None).await.unwrap();
+    assert!(fixture.stored("quotes", id).await.1.is_some());
+    fixture.put("quotes", id, revision,
+        vec![("Quote date", temporal_cell("2027-11-02"))], None).await.unwrap();
+    assert_eq!(fixture.stored("quotes", id).await, (None, None));
+    assert_eq!(fixture.conversion_count().await, 1);
+}
+
+#[tokio::test]
+#[serial]
+async fn an_explicit_missing_rate_errors_and_keeps_nothing() {
+    let fixture = Fixture::new().await;
+    fixture
+        .create("quotes", vec![quote_date(), converted_price("USD", "EUR")])
+        .await
+        .unwrap();
+    let options = server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
+        date_rule: ExchangeRateDateRule::PreviousPublication as i32,
+        source: ExchangeRateSource::Official as i32,
+        ..Default::default()
+    }).unwrap();
+    let refused = fixture.post("quotes", quote_row("110.00"), Some(options)).await.unwrap_err();
+    assert_ne!(
+        refused.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY)
+            .and_then(|reason| reason.to_str().ok()),
+        Some(common::grpc_error::RATE_SELECTION_REQUIRED_REASON),
     );
     let rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT count(*) FROM "{}"."quotes""#,
@@ -809,4 +861,92 @@ async fn an_imported_row_converts_like_a_saved_one() {
     assert_eq!(converted.as_deref(), Some("100"));
     assert!(link.is_some());
     assert_eq!(fixture.conversion_count().await, 1);
+}
+
+#[tokio::test]
+#[serial]
+async fn healthcheck_lists_waiting_rows_until_a_resave_converts_them() {
+    use common::proto::komp_ac::exchange_rates::{
+        exchange_rate_service_server::ExchangeRateService, WaitingConversionsRequest,
+    };
+    use server::modules::exchange_rates::application::grpc::ExchangeRateServiceImpl;
+
+    let fixture = Fixture::new().await;
+    fixture.create("quotes", vec![quote_date(), converted_price("USD", "EUR")]).await.unwrap();
+    let (waiting_id, revision) = fixture.post("quotes", quote_row("110.00"), None).await.unwrap();
+    assert_eq!(fixture.stored("quotes", waiting_id).await, (None, None));
+    let (filled_id, _) = fixture.post("quotes", quote_row("220.00"), Some(manual_rate("1.10"))).await.unwrap();
+    let service = ExchangeRateServiceImpl { db_pool: fixture.pool.pool().clone() };
+    let request = || authorized(fixture.actor, WaitingConversionsRequest { profile_name: fixture.profile.clone() });
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('quote_writer', $1, 'read')")
+        .bind(format!("exchange-rates:{}", fixture.profile)).execute(&fixture.pool).await.unwrap();
+    server::auth::rbac::reload(&fixture.pool).await.unwrap();
+
+    let listed = service.list_waiting_conversions(request()).await.unwrap().into_inner();
+    assert!(!listed.has_more);
+    assert_eq!(listed.rows.len(), 1);
+    let row = &listed.rows[0];
+    assert_eq!(row.table_name, "quotes");
+    assert_eq!(row.record_id, waiting_id);
+    assert_ne!(row.record_id, filled_id);
+    assert_eq!(row.amount_column_name, "Price");
+    assert_eq!(row.amount.as_ref().unwrap().amount, "110.00");
+    assert_eq!(row.amount.as_ref().unwrap().currency, "USD");
+    assert_eq!(row.target_currency, "EUR");
+    assert_eq!(row.date, "2026-11-02");
+
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'quote_writer' AND action = 'update'")
+        .execute(&fixture.pool).await.unwrap();
+    server::auth::rbac::reload(&fixture.pool).await.unwrap();
+    assert!(service.list_waiting_conversions(request()).await.unwrap().into_inner().rows.is_empty());
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('quote_writer', $1, 'update')")
+        .bind(format!("data:{}/*", fixture.profile)).execute(&fixture.pool).await.unwrap();
+    server::auth::rbac::reload(&fixture.pool).await.unwrap();
+    publish_ecb_rate(&fixture.pool, "2026-10-30", "USD", "1.10").await;
+    fixture.put("quotes", waiting_id, revision, quote_row("110.00"), None).await.unwrap();
+    let stored = fixture.stored("quotes", waiting_id).await;
+    assert_eq!(stored.0.as_deref(), Some("100"));
+    let proof_id = stored.1.unwrap();
+    let proof = sqlx::query(
+        "SELECT conversion.selected_by_user_id, evidence.usage ->> 'row_revision' AS revision
+         FROM conversions conversion JOIN rate_evidence evidence ON evidence.id = conversion.metadata_id
+         WHERE conversion.id = $1",
+    ).bind(proof_id).fetch_one(&fixture.pool).await.unwrap();
+    assert_eq!(proof.get::<Uuid, _>("selected_by_user_id"), fixture.actor);
+    let read = fixture.service.get_table_data(authorized(fixture.actor, GetTableDataRequest {
+        profile_name: fixture.profile.clone(), table_name: "quotes".into(), id: waiting_id,
+    })).await.unwrap().into_inner();
+    assert_eq!(read.data["row_revision"], (revision + 1).to_string());
+    assert_eq!(proof.get::<String, _>("revision"), read.data["row_revision"]);
+    assert_eq!(read.resolved_links["Price in EUR conversion"].id, proof_id);
+    assert!(service.list_waiting_conversions(request()).await.unwrap().into_inner().rows.is_empty());
+}
+
+#[tokio::test]
+#[serial]
+async fn accountant_reads_conversion_selector_display_without_listing_users() {
+    let fixture = Fixture::new().await;
+    fixture.create("quotes", vec![quote_date(), converted_price("USD", "EUR")]).await.unwrap();
+    let (id, _) = fixture.post("quotes", quote_row("110.00"), Some(manual_rate("1.10"))).await.unwrap();
+    let proof_id = fixture.stored("quotes", id).await.1.unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, 'read')")
+        .bind(format!("data:{}/*", fixture.profile)).execute(&fixture.pool).await.unwrap();
+    server::auth::rbac::reload(&fixture.pool).await.unwrap();
+    let read = || {
+        let mut request = authorized(fixture.actor, GetTableDataRequest {
+            profile_name: fixture.profile.clone(), table_name: "conversions".into(), id: proof_id,
+        });
+        request.extensions_mut().insert(server::auth::middleware::AuthenticatedUser {
+            id: fixture.actor, role: "accountant".into(),
+        });
+        request
+    };
+    let response = fixture.service.get_table_data(read()).await.unwrap().into_inner();
+    assert_eq!(response.data["selected_by_user_id"], fixture.actor.to_string());
+    let selector = response.row_display_columns.iter().position(|column| column == "selected_by_user_id").unwrap();
+    assert_eq!(response.row_display_values[selector], "quote_writer");
+    sqlx::query("UPDATE users SET username = 'renamed_selector' WHERE id = $1")
+        .bind(fixture.actor).execute(&fixture.pool).await.unwrap();
+    let response = fixture.service.get_table_data(read()).await.unwrap().into_inner();
+    assert_eq!(response.row_display_values[selector], "renamed_selector");
 }

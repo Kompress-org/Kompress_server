@@ -1519,6 +1519,7 @@ async fn preview_answers_for_whichever_rate_the_posting_will_ask_for() {
     .await;
 
     let request = |select_saved_custom: bool| PreviewDirectConversionRequest {
+        target_currency: None,
         profile_name: profile_name.clone(),
         original: Some(common::proto::komp_ac::common::Money { amount: "100".to_string(), currency: "USD".to_string() }),
         conversion_basis_date: date(MONDAY).to_string(),
@@ -1551,6 +1552,7 @@ async fn official_preview_does_not_require_custom_rate_configuration() {
     let response = preview_direct_conversion(
         &pool,
         PreviewDirectConversionRequest {
+            target_currency: None,
             profile_name,
             original: Some(common::proto::komp_ac::common::Money { amount: "100".to_string(), currency: "USD".to_string() }),
             conversion_basis_date: date(MONDAY).to_string(),

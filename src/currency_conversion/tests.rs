@@ -50,6 +50,14 @@ impl CurrencyConversion for CorporateConversion {
             record_id,
         })
     }
+    async fn quote_row(
+        &self,
+        connection: &mut PgConnection,
+        request: &ConversionRequest,
+    ) -> Result<Option<ConversionQuote>, Status> {
+        self.quote(connection, request).await.map(Some)
+    }
+
     async fn recorded_options(
         &self,
         _connection: &mut PgConnection,

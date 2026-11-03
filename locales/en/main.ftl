@@ -2635,3 +2635,4 @@ server-conversion-no-rate-pair = { $v0 } cannot convert to { $v1 }: one of them 
 server-conversion-generated = '{ $v0 }' is filled by the server when the row is saved.
 server-conversion-no-date = '{ $v0 }' needs a date in '{ $v1 }' to convert.
 server-conversion-removal = Cannot remove '{ $v0 }': the conversion of '{ $v1 }' depends on it.
+server-conversion-close-without-rate = { $v0 } row(s) up to the period end still have no exchange rate: { $v1 }. Choose a rate for them before closing.

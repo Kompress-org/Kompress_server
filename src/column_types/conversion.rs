@@ -34,14 +34,6 @@ use crate::table_definition::models::{
     ColumnDeclaration, ExpandedColumn, GeneratedAliases, companion_role,
 };
 
-pub(crate) fn rate_selection_required(mut status: Status) -> Status {
-    status.metadata_mut().insert(
-        common::grpc_error::ERROR_REASON_METADATA_KEY,
-        tonic::metadata::MetadataValue::from_static(common::grpc_error::RATE_SELECTION_REQUIRED_REASON),
-    );
-    status
-}
-
 /// The module table the proof link points at.
 pub(crate) const CONVERSIONS_TABLE: &str = "conversions";
 
@@ -528,7 +520,9 @@ pub(crate) async fn settle(
     let mut writes = Vec::new();
     for (index, (conversion, saved)) in conversions.iter().zip(&current).enumerate() {
         let previous = before.as_ref().and_then(|before| before.get(index));
-        let unchanged = previous.is_some_and(|previous| !previous.inputs_differ(saved));
+        // A row saved without a rate tries again on every save.
+        let unchanged = previous.is_some_and(|previous| !previous.inputs_differ(saved))
+            && saved.link.is_some();
         if unchanged && context.options.is_none() {
             continue;
         }
@@ -558,21 +552,28 @@ pub(crate) async fn settle(
                         None => None,
                     },
                 };
+                let request = ConversionRequest {
+                    profile_name: context.profile_name.to_string(),
+                    original: money_from_decimal(amount, currency)
+                        .map_err(crate::error::internal)?,
+                    target_currency: conversion.target,
+                    basis_date: date,
+                    rounding: MoneyRounding::HalfUp,
+                    purpose: ConversionPurpose::RowValue,
+                    options,
+                };
+                if request.options.is_none() && !crate::currency_conversion::row_rate_available(tx, &request).await? {
+                    if saved.converted.is_some() || saved.link.is_some() {
+                        writes.push((conversion, (None, None)));
+                    }
+                    continue;
+                }
                 let actor = context.actor.ok_or_else(|| {
                     crate::error::internal("Currency conversion requires an acting user")
                 })?;
                 let receipt = crate::currency_conversion::convert(
                     tx,
-                    &ConversionRequest {
-                        profile_name: context.profile_name.to_string(),
-                        original: money_from_decimal(amount, currency)
-                            .map_err(crate::error::internal)?,
-                        target_currency: conversion.target,
-                        basis_date: date,
-                        rounding: MoneyRounding::HalfUp,
-                        purpose: ConversionPurpose::RowValue,
-                        options,
-                    },
+                    &request,
                     ConversionContext {
                         actor,
                         target: ConversionTarget::Record(RecordReference {
@@ -622,6 +623,112 @@ pub(crate) async fn settle(
     }
     query.execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(())
+}
+
+pub(crate) struct WaitingRow {
+    pub(crate) record_id: i64,
+    pub(crate) amount: common::proto::komp_ac::common::Money,
+    pub(crate) date: Date,
+    pub(crate) amount_column_name: String,
+    pub(crate) target_currency: String,
+}
+
+// Listing and the closing check both use this query.
+pub(crate) async fn waiting_rows(
+    connection: &mut sqlx::PgConnection,
+    conversions: &[ConversionColumn],
+    source: &TableSource,
+    names: &ColumnNames,
+    limit: i64,
+) -> Result<Vec<WaitingRow>, Status> {
+    let mut waiting = Vec::new();
+    for conversion in conversions {
+        if waiting.len() as i64 >= limit { break; }
+        let currency = conversion.currency_column.as_deref().map(quote_identifier)
+            .unwrap_or_else(|| "NULL::TEXT".to_string());
+        let currency = format!("COALESCE({currency}, $2::TEXT)");
+        let fixed_currency = if conversion.currency_column.is_none() {
+            conversion.fixed_currency.as_deref()
+        } else {
+            None
+        };
+        let sql = format!(
+            "SELECT id, {amount} AS amount_0, {currency} AS currency_0, {date} AS date_0,
+                    {converted} AS converted_0, {link} AS link_0
+             FROM {source} current_source
+             WHERE NOT deleted AND {amount} IS NOT NULL AND {currency} <> $1 AND {date} IS NOT NULL
+               AND {converted} IS NULL AND {link} IS NULL
+             ORDER BY id LIMIT $3",
+            amount = quote_identifier(&conversion.amount), date = quote_identifier(&conversion.date),
+            converted = quote_identifier(&conversion.converted), link = quote_identifier(&conversion.link),
+            source = source.read_sql(),
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(conversion.target.iso_alpha_code)
+            .bind(fixed_currency)
+            .bind(limit - waiting.len() as i64)
+            .fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+        for row in rows {
+            let saved = read_saved_row(&row, 0, conversion).map_err(crate::error::internal)?;
+            let Outcome::Convert { amount, date } = outcome(conversion, &saved, |name| Ok(names.alias(name)?.to_string()))? else { continue; };
+            let money = money_from_decimal(amount, saved.currency.as_deref().ok_or_else(|| crate::error::internal("A stored amount has no currency"))?)
+                .map_err(crate::error::internal)?;
+            waiting.push(WaitingRow {
+                record_id: row.try_get("id").map_err(crate::error::internal)?,
+                amount: common::iso_money::money_to_proto(&money),
+                date, amount_column_name: names.alias(&conversion.amount)?.to_string(),
+                target_currency: conversion.target.iso_alpha_code.to_string(),
+            });
+        }
+    }
+    Ok(waiting)
+}
+
+/// A row saved without a rate keeps its period from closing until it is converted.
+pub(crate) async fn require_converted_until(
+    connection: &mut sqlx::PgConnection,
+    schema_id: i64,
+    until: Date,
+) -> Result<(), Status> {
+    let tables = sqlx::query_as::<_, (i64, String, serde_json::Value)>(
+        "SELECT definition.id, definition.table_name, definition.columns
+         FROM table_definitions definition
+         WHERE definition.schema_id = $1 AND NOT definition.deleted
+           AND EXISTS (SELECT 1 FROM table_definition_conversions conversion
+                       JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
+                       WHERE amount.table_definition_id = definition.id)
+         ORDER BY definition.id",
+    )
+    .bind(schema_id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
+    let mut unconverted = Vec::new();
+    for (id, table, columns) in tables {
+        let columns: Vec<common::proto::komp_ac::table_definition::ColumnDefinition> =
+            serde_json::from_value(columns).map_err(crate::error::internal)?;
+        let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut *connection, id, &columns)
+            .await
+            .map_err(crate::error::internal)?;
+        let conversions = load(&mut *connection, id, &mappings).await?;
+        let source = crate::catalog::shared::table_source::load(&mut *connection, id).await?;
+        let names = ColumnNames::from_mappings(&mappings)?;
+        for row in waiting_rows(connection, &conversions, &source, &names, i64::MAX).await? {
+            if row.date <= until {
+                unconverted.push(format!("{table} #{}", row.record_id));
+            }
+        }
+    }
+    if unconverted.is_empty() {
+        return Ok(());
+    }
+    let count = unconverted.len().to_string();
+    unconverted.truncate(10);
+    Err(crate::i18n::status_args(
+        Code::FailedPrecondition,
+        "server-conversion-close-without-rate",
+        &[("v0", count), ("v1", unconverted.join(", "))],
+    ))
 }
 
 fn status<const N: usize>(key: &'static str, values: [String; N]) -> Status {
