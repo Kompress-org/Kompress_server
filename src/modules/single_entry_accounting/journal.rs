@@ -28,6 +28,7 @@ pub(super) struct Header {
     pub exchange_rate_evidence: String,
     pub conversion: Option<Conversion>,
     pub reverses: Option<i64>,
+    pub corrects: Option<i64>,
     pub closes: Option<i64>,
 }
 
@@ -38,6 +39,17 @@ pub(super) async fn post(
     actor: Uuid,
     request: api::PostRequest,
 ) -> Result<api::Posting, Status> {
+    post_correcting(connection, schema, role, actor, request, None).await
+}
+
+pub(super) async fn post_correcting(
+    connection: &mut PgConnection,
+    schema: i64,
+    role: &str,
+    actor: Uuid,
+    request: api::PostRequest,
+    corrects: Option<i64>,
+) -> Result<api::Posting, Status> {
     let key = RequestKey::new(&request.request_key, Operation::Post, &request, actor)?;
     if let Some(id) = key.existing(connection, schema).await? {
         return storage::posting(connection, schema, id).await;
@@ -45,7 +57,7 @@ pub(super) async fn post(
     let input = request
         .posting
         .ok_or_else(|| Status::invalid_argument("A posting is required"))?;
-    let id = record(connection, schema, role, actor, &input, None).await?;
+    let id = record_correcting(connection, schema, role, actor, &input, None, corrects).await?;
     key.complete(connection, schema, id).await?;
     storage::posting(connection, schema, id).await
 }
@@ -60,6 +72,18 @@ pub(super) async fn record(
     actor: Uuid,
     input: &api::Posting,
     new_obligation: Option<i64>,
+) -> Result<i64, Status> {
+    record_correcting(connection, schema, role, actor, input, new_obligation, None).await
+}
+
+async fn record_correcting(
+    connection: &mut PgConnection,
+    schema: i64,
+    role: &str,
+    actor: Uuid,
+    input: &api::Posting,
+    new_obligation: Option<i64>,
+    corrects: Option<i64>,
 ) -> Result<i64, Status> {
     let kind = Kind::from_api(model::choice(input.kind, "posting kind")?)?;
     if matches!(kind, Kind::Revaluation | Kind::Reversal)
@@ -107,6 +131,7 @@ pub(super) async fn record(
         )?,
         conversion: None,
         reverses: None,
+        corrects,
         closes: model::optional_id(&input.closes_posting_id, "completed posting")?,
     };
     match kind {
@@ -437,16 +462,23 @@ async fn store(
     posting: &Posting,
     source: Option<Source>,
 ) -> Result<i64, Status> {
+    if let Some(root) = header.corrects {
+        let valid: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM se_postings WHERE schema_id = $1 AND id = $2 AND corrects_posting_id IS NULL)")
+            .bind(schema).bind(root).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        if !valid {
+            return Err(Status::invalid_argument("A correction must reference a root posting in the same schema"));
+        }
+    }
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO se_postings
            (schema_id, period_id, booked_on, document_number, description, kind, exchange_rate, exchange_rate_evidence,
-            reverses_posting_id, closes_posting_id, source_table_id, source_record_id, source_revision, created_by, conversion_evidence_id, conversion_table_definition_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id",
+            reverses_posting_id, closes_posting_id, source_table_id, source_record_id, source_revision, created_by, conversion_evidence_id, conversion_table_definition_id, corrects_posting_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING id",
     ).bind(schema).bind(header.period_id).bind(header.booked_on.to_sqlx()).bind(&header.document_number).bind(&header.description)
         .bind(header.kind.storage()).bind(header.exchange_rate).bind(&header.exchange_rate_evidence)
         .bind(header.reverses).bind(header.closes)
         .bind(source.map(|value| value.table)).bind(source.map(|value| value.record)).bind(source.map(|value| value.revision)).bind(actor)
-        .bind(header.conversion.map(|value| value.evidence_id)).bind(header.conversion.map(|value| value.table_definition_id))
+        .bind(header.conversion.map(|value| value.evidence_id)).bind(header.conversion.map(|value| value.table_definition_id)).bind(header.corrects)
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     for line in posting.lines() {
         let (cash, transit, obligation, register, category) = match *line.target() {
@@ -529,6 +561,26 @@ pub(super) async fn reverse(
     if let Some(id) = key.existing(connection, schema).await? {
         return storage::posting(connection, schema, id).await;
     }
+    let posting = reverse_internal(connection, schema, actor, request).await?;
+    key.complete(connection, schema, model::id(&posting.id, "posting")?).await?;
+    Ok(posting)
+}
+
+pub(super) async fn correction_root(
+    connection: &mut PgConnection,
+    schema: i64,
+    id: i64,
+) -> Result<i64, Status> {
+    sqlx::query_scalar("SELECT COALESCE(corrects_posting_id, id) FROM se_postings WHERE schema_id = $1 AND id = $2")
+        .bind(schema).bind(id).fetch_one(connection).await.map_err(crate::error::internal)
+}
+
+pub(super) async fn reverse_internal(
+    connection: &mut PgConnection,
+    schema: i64,
+    actor: Uuid,
+    request: api::ReverseRequest,
+) -> Result<api::Posting, Status> {
     let original_id = model::id(&request.posting_id, "posting")?;
     let original = storage::posting(connection, schema, original_id).await?;
     if !original.closes_posting_id.is_empty() {
@@ -612,7 +664,6 @@ pub(super) async fn reverse(
     for reversal in &reversals {
         guard_posting(connection, schema, reversal).await?;
     }
-    key.complete(connection, schema, id).await?;
     storage::posting(connection, schema, id).await
 }
 
@@ -680,6 +731,7 @@ async fn reverse_one(
             table_definition_id: original.conversion_table_definition_id,
         }),
         reverses: Some(original_id),
+        corrects: Some(correction_root(connection, schema, original_id).await?),
         closes: None,
     };
     let id = store(connection, schema, actor, &header, &posting, source).await?;

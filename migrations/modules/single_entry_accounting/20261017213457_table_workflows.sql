@@ -26,9 +26,9 @@ CREATE TABLE single_entry_workflow_postings (
     input JSONB NOT NULL,
     result JSONB NOT NULL,
     created_by UUID NOT NULL REFERENCES users(id),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (table_id, record_id)
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE INDEX single_entry_workflow_postings_record ON single_entry_workflow_postings (table_id, record_id, id);
 CREATE TABLE single_entry_batch_requests (
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     request_key UUID NOT NULL,

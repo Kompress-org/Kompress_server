@@ -45,6 +45,18 @@ pub(super) async fn execute(
     profile: &str,
     command: api::AccountingCommand,
 ) -> Result<api::AccountingResult, Status> {
+    execute_correcting(connection, schema, role, actor, profile, command, None).await
+}
+
+async fn execute_correcting(
+    connection: &mut PgConnection,
+    schema: i64,
+    role: &str,
+    actor: Uuid,
+    profile: &str,
+    command: api::AccountingCommand,
+    corrects: Option<i64>,
+) -> Result<api::AccountingResult, Status> {
     let operation = command
         .operation
         .ok_or_else(|| Status::invalid_argument("Select an accounting operation"))?;
@@ -71,7 +83,7 @@ pub(super) async fn execute(
                 action::INSERT,
             )
             .await?;
-            Output::Posting(journal::post(connection, schema, role, actor, input).await?)
+            Output::Posting(journal::post_correcting(connection, schema, role, actor, input, corrects).await?)
         }
         Operation::SaveObligation(mut input) => {
             input.profile_name = profile.into();
@@ -627,8 +639,8 @@ pub(super) async fn row(
     let record = context
         .record_id
         .ok_or_else(|| Status::internal("Stored accounting source has no id"))?;
-    let stored: Option<Value> = sqlx::query_scalar(
-        "SELECT input FROM single_entry_workflow_postings WHERE table_id = $1 AND record_id = $2",
+    let stored: Option<(Value, Value)> = sqlx::query_as(
+        "SELECT input, result FROM single_entry_workflow_postings WHERE table_id = $1 AND record_id = $2 ORDER BY id DESC LIMIT 1",
     )
     .bind(table)
     .bind(record)
@@ -725,13 +737,16 @@ pub(super) async fn row(
             .unwrap_or_default())
     };
     let posting = value(&workflow.posting_column_id)?;
+    let operation: api::WorkflowOperation = model::choice(workflow.operation, "workflow operation")?;
     if posting != "true" {
-        if stored.is_some() {
+        if stored.is_none() || (operation == api::WorkflowOperation::Post && stored.as_ref().is_some_and(|(input, _)| input.is_null())) {
+            return Ok(());
+        }
+        if operation != api::WorkflowOperation::Post {
             return Err(Status::failed_precondition(
                 "This row was posted; use a reversal or correcting document",
             ));
         }
-        return Ok(());
     }
     let resolve = |mapping: &api::WorkflowValue| {
         if mapping.column_id.is_empty() {
@@ -752,26 +767,33 @@ pub(super) async fn row(
             )?,
         );
     }
-    let accounting = storage::accounting_currency(&mut **tx, context.table.schema_id).await?;
-    let lines = lines(&workflow, &accounting, resolve)?;
-    let lines = priced(
-        &mut **tx,
-        context.table.schema_id,
-        &accounting,
-        &workflow,
-        &values,
-        lines,
-    )
-    .await?;
-    let evidence = serde_json::to_value(command(&workflow, &values, lines.clone(), None)?)
-        .map_err(crate::error::internal)?;
-    if let Some(stored) = stored {
-        if stored != evidence {
+    let evidence_and_lines = if posting == "true" {
+        let accounting = storage::accounting_currency(&mut **tx, context.table.schema_id).await?;
+        let lines = lines(&workflow, &accounting, resolve)?;
+        let lines = priced(
+            &mut **tx,
+            context.table.schema_id,
+            &accounting,
+            &workflow,
+            &values,
+            lines,
+        )
+        .await?;
+        let evidence = serde_json::to_value(command(&workflow, &values, lines.clone(), None)?)
+            .map_err(crate::error::internal)?;
+        Some((evidence, lines))
+    } else {
+        None
+    };
+    if let Some((input, _)) = &stored {
+        if evidence_and_lines.as_ref().is_some_and(|(evidence, _)| input == evidence) {
+            return Ok(());
+        }
+        if operation != api::WorkflowOperation::Post {
             return Err(Status::failed_precondition(
                 "Posted accounting values cannot be overwritten; record a reversal or a correcting document",
             ));
         }
-        return Ok(());
     }
     let actor = context.actor_id.ok_or_else(|| {
         Status::permission_denied("Accounting posting requires an authenticated user")
@@ -786,15 +808,55 @@ pub(super) async fn row(
         record_id: record.to_string(),
         revision: context.revision.to_string(),
     };
-    let result = execute(
-        &mut **tx,
-        context.table.schema_id,
-        &role,
-        actor,
-        context.table.profile_name,
-        command(&workflow, &values, lines, Some(source))?,
-    )
-    .await?;
+    let mut corrects = None;
+    let mut reversal = None;
+    if let Some((input, result)) = &stored {
+        let result: api::AccountingResult = serde_json::from_value(result.clone()).map_err(crate::error::internal)?;
+        let Some(Output::Posting(previous)) = result.result else {
+            return Err(Status::data_loss("Posted workflow history has no posting"));
+        };
+        let previous_id = model::id(&previous.id, "posting")?;
+        corrects = Some(journal::correction_root(&mut **tx, context.table.schema_id, previous_id).await?);
+        if !input.is_null() {
+            authorize(&mut **tx, context.table.schema_id, &role, "se_postings", action::READ).await?;
+            authorize(&mut **tx, context.table.schema_id, &role, "se_postings", action::INSERT).await?;
+            let original_date = model::date(&previous.booked_on, "original booking date")?;
+            let booked_on = match storage::require_open_date(&mut **tx, context.table.schema_id, original_date).await {
+                Ok(_) => original_date,
+                Err(error) if error.code() == tonic::Code::FailedPrecondition => {
+                    model::date(values.get(&Field::Date).map(String::as_str).unwrap_or_default(), "booking date")?
+                }
+                Err(error) => return Err(error),
+            };
+            let reversed = journal::reverse_internal(&mut **tx, context.table.schema_id, actor, api::ReverseRequest {
+                posting_id: previous.id,
+                booked_on: booked_on.to_string(),
+                document_number: values.get(&Field::Document).cloned().unwrap_or_default(),
+                reason: if posting == "true" { "Source row corrected" } else { "Source row unposted" }.into(),
+                ..Default::default()
+            }).await?;
+            let result = api::AccountingResult { result: Some(Output::Posting(reversed)) };
+            if posting == "true" {
+                enqueue(tx, context.table.profile_name, &result).await?;
+            }
+            reversal = Some(result);
+        }
+    }
+    let (evidence, result) = match evidence_and_lines {
+        Some((evidence, lines)) => {
+            let result = execute_correcting(
+                &mut **tx,
+                context.table.schema_id,
+                &role,
+                actor,
+                context.table.profile_name,
+                command(&workflow, &values, lines, Some(source))?,
+                corrects,
+            ).await?;
+            (evidence, result)
+        }
+        None => (Value::Null, reversal.ok_or_else(|| Status::internal("Unposting has no reversal"))?),
+    };
     enqueue(tx, context.table.profile_name, &result).await?;
     sqlx::query("INSERT INTO single_entry_workflow_postings (schema_id, table_id, record_id, source_revision, workflow_revision, input, result, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)")
         .bind(context.table.schema_id).bind(table).bind(record).bind(context.revision).bind(model::id(&workflow.revision, "workflow revision")?)
@@ -961,5 +1023,148 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[sqlx::test(migrations = false)]
+    #[serial_test::serial]
+    async fn source_edits_append_root_linked_corrections(pool: sqlx::PgPool) {
+        use crate::capabilities::contracts::TableContext;
+        use jiff_sqlx::ToSqlx;
+
+        crate::db::migrate(&pool).await.unwrap();
+        if rbac::init_rbac(&pool).await.is_err() {
+            rbac::reload(&pool).await.unwrap();
+        }
+        let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+            .fetch_one(&pool).await.unwrap();
+        let schema: i64 = sqlx::query_scalar("INSERT INTO schemas (name, accounting_currency) VALUES ('correction_books', 'EUR') RETURNING id")
+            .fetch_one(&pool).await.unwrap();
+        sqlx::query("CREATE SCHEMA correction_books").execute(&pool).await.unwrap();
+        sqlx::query("CREATE TABLE correction_books.source (id BIGINT PRIMARY KEY, row_revision BIGINT NOT NULL, deleted BOOLEAN NOT NULL DEFAULT FALSE, posted BOOLEAN NOT NULL, amount TEXT NOT NULL)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO correction_books.source VALUES (1, 1, FALSE, TRUE, '10')")
+            .execute(&pool).await.unwrap();
+        let mut table = 0;
+        for name in ["source", "se_periods", "se_cash_accounts", "se_categories", "se_book_classes", "se_obligations", "se_postings", "se_stock"] {
+            let id: i64 = sqlx::query_scalar("INSERT INTO table_definitions (schema_id, table_name, columns, indexes) VALUES ($1, $2, '[]', '[]') RETURNING id")
+                .bind(schema).bind(name).fetch_one(&pool).await.unwrap();
+            if name == "source" { table = id; }
+        }
+        let mut ids = Vec::new();
+        for (ordinal, name, kind) in [(0, "posted", "boolean"), (1, "amount", "text")] {
+            let id: i64 = sqlx::query_scalar("INSERT INTO table_definition_columns (table_definition_id, ordinal, physical_name, display_name, canonical_display_name, field_type) VALUES ($1, $2, $3, $3, $3, $4) RETURNING id")
+                .bind(table).bind(ordinal).bind(name).bind(kind).fetch_one(&pool).await.unwrap();
+            ids.push(id.to_string());
+        }
+        let period: i64 = sqlx::query_scalar("INSERT INTO se_periods (schema_id, starts_on, ends_on) VALUES ($1, $2, $3) RETURNING id")
+            .bind(schema).bind("2026-01-01".parse::<jiff::civil::Date>().unwrap().to_sqlx())
+            .bind("2026-12-31".parse::<jiff::civil::Date>().unwrap().to_sqlx())
+            .fetch_one(&pool).await.unwrap();
+        let category: i64 = sqlx::query_scalar("INSERT INTO se_categories (schema_id, name, kind) VALUES ($1, 'Income', 'income') RETURNING id")
+            .bind(schema).fetch_one(&pool).await.unwrap();
+        let mut workflow = api::TableWorkflow {
+            table_id: table.to_string(), revision: "1".into(), enabled: true,
+            operation: api::WorkflowOperation::Post as i32,
+            posting_column_id: ids[0].clone(),
+            fields: [(Field::Period, period.to_string()), (Field::Date, "2026-03-01".into()),
+                (Field::Document, "DOC".into()), (Field::Description, "Source".into()),
+                (Field::Kind, (api::PostingKind::Ordinary as i32).to_string())]
+                .into_iter().map(|(field, value)| api::WorkflowMapping { field: field as i32, value: constant(&value) }).collect(),
+            lines: vec![
+                api::WorkflowLine { target: api::LineTarget::Transit as i32, item: constant("transfer"),
+                    amount_accounting: Some(api::WorkflowValue { column_id: ids[1].clone(), ..Default::default() }), ..Default::default() },
+                api::WorkflowLine { target: api::LineTarget::Category as i32, category_id: category.to_string(),
+                    amount_accounting: Some(api::WorkflowValue { column_id: ids[1].clone(), ..Default::default() }), ..Default::default() },
+            ],
+        };
+        sqlx::query("INSERT INTO single_entry_table_workflows (table_id, schema_id, revision, definition, changed_by) VALUES ($1, $2, 1, $3, $4)")
+            .bind(table).bind(schema).bind(serde_json::to_value(&workflow).unwrap()).bind(actor).execute(&pool).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let context = RowContext {
+            table: TableContext { schema_id: schema, profile_name: "correction_books", table_definition_id: table,
+                table_name: "source", qualified_table: "correction_books.source" },
+            mutation: RowMutation::Update, record_id: Some(1), revision: 1, actor_id: Some(actor),
+            previous: None, changes: None, options: None,
+        };
+        for (amount, posted, count, history) in [("10", true, 1, 1), ("20", true, 3, 2),
+            ("30", true, 5, 3), ("30", true, 5, 3), ("30", false, 6, 4),
+            ("30", false, 6, 4), ("40", true, 7, 5)] {
+            sqlx::query("UPDATE correction_books.source SET amount = $1, posted = $2 WHERE id = 1")
+                .bind(amount).bind(posted).execute(&mut *tx).await.unwrap();
+            row(&mut tx, RowPhase::AfterWrite, &context).await.unwrap();
+            let entries: Vec<(i64, Option<i64>, Option<i64>)> = sqlx::query_as("SELECT id, reverses_posting_id, corrects_posting_id FROM se_postings WHERE schema_id = $1 ORDER BY id")
+                .bind(schema).fetch_all(&mut *tx).await.unwrap();
+            assert_eq!(entries.len(), count);
+            assert_eq!(entries[0].2, None);
+            for entry in &entries[1..] { assert_eq!(entry.2, Some(entries[0].0)); }
+            if count >= 3 { assert_eq!(entries[1].1, Some(entries[0].0)); }
+            if count >= 5 { assert_eq!(entries[3].1, Some(entries[2].0)); }
+            if count >= 6 { assert_eq!(entries[5].1, Some(entries[4].0)); }
+            let history_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM single_entry_workflow_postings WHERE table_id = $1")
+                .bind(table).fetch_one(&mut *tx).await.unwrap();
+            assert_eq!(history_count, history);
+            let latest: Value = sqlx::query_scalar("SELECT input FROM single_entry_workflow_postings WHERE table_id = $1 ORDER BY id DESC LIMIT 1")
+                .bind(table).fetch_one(&mut *tx).await.unwrap();
+            assert_eq!(latest.is_null(), !posted);
+            let amounts: Vec<Decimal> = sqlx::query_scalar("SELECT line.amount_accounting FROM se_posting_lines line JOIN se_postings posting ON posting.id = line.posting_id WHERE posting.schema_id = $1 AND line.transfer_reference IS NOT NULL ORDER BY posting.id")
+                .bind(schema).fetch_all(&mut *tx).await.unwrap();
+            let expected = [10, -10, 20, -20, 30, -30, 40];
+            assert_eq!(amounts, expected[..count].iter().map(|value| Decimal::from(*value)).collect::<Vec<_>>());
+        }
+        let entries: Vec<i64> = sqlx::query_scalar("SELECT id FROM se_postings WHERE schema_id = $1 ORDER BY id")
+            .bind(schema).fetch_all(&mut *tx).await.unwrap();
+        let current = storage::posting(&mut *tx, schema, entries[6]).await.unwrap();
+        let mut input = current.clone();
+        input.id.clear();
+        input.created_at.clear();
+        let error = journal::post_correcting(&mut *tx, schema, "superadmin", actor, api::PostRequest {
+            request_key: Uuid::new_v4().to_string(), posting: Some(input), ..Default::default()
+        }, Some(entries[2])).await.unwrap_err();
+        assert!(error.message().contains("root posting"));
+        let closing = journal::record(&mut *tx, schema, "superadmin", actor, &api::Posting {
+            period_id: period.to_string(), booked_on: "2026-12-31".into(),
+            document_number: "CLOSE".into(), description: "Closing effect".into(),
+            kind: api::PostingKind::Closing as i32, closes_posting_id: current.id.clone(),
+            lines: vec![current.lines.iter().find(|line| line.target == api::LineTarget::Category as i32).unwrap().clone()],
+            ..Default::default()
+        }, None).await.unwrap();
+        let reversed = journal::reverse(&mut *tx, schema, actor, api::ReverseRequest {
+            request_key: Uuid::new_v4().to_string(), posting_id: current.id,
+            booked_on: "2026-03-01".into(), document_number: "REV".into(), reason: "Correction".into(),
+            ..Default::default()
+        }).await.unwrap();
+        let root: Option<i64> = sqlx::query_scalar("SELECT corrects_posting_id FROM se_postings WHERE id = $1")
+            .bind(model::id(&reversed.id, "posting").unwrap()).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(root, Some(entries[0]));
+        let closing_root: Option<i64> = sqlx::query_scalar("SELECT corrects_posting_id FROM se_postings WHERE schema_id = $1 AND reverses_posting_id = $2")
+            .bind(schema).bind(closing).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(closing_root, Some(closing));
+
+        let line: i64 = sqlx::query_scalar("INSERT INTO se_form_lines (schema_id, statement, form_row, label, section) VALUES ($1, 'assets_and_liabilities', 901, 'Receivables', 'asset') RETURNING id")
+            .bind(schema).fetch_one(&mut *tx).await.unwrap();
+        let class: i64 = sqlx::query_scalar("INSERT INTO se_book_classes (schema_id, name, book, line_id) VALUES ($1, 'Receivables', 'receivable', $2) RETURNING id")
+            .bind(schema).bind(line).fetch_one(&mut *tx).await.unwrap();
+        workflow.operation = api::WorkflowOperation::SaveObligation as i32;
+        for (field, value) in [(Field::ObligationKind, "1".into()), (Field::Classification, class.to_string()),
+            (Field::Currency, "EUR".into()), (Field::Counterparty, "Customer".into()), (Field::DueDate, "2026-03-31".into())] {
+            workflow.fields.push(api::WorkflowMapping { field: field as i32, value: constant(&value) });
+        }
+        workflow.lines = vec![api::WorkflowLine {
+            target: api::LineTarget::Obligation as i32,
+            amount_accounting: Some(api::WorkflowValue { column_id: ids[1].clone(), ..Default::default() }),
+            ..Default::default()
+        }];
+        sqlx::query("UPDATE single_entry_table_workflows SET definition = $1 WHERE table_id = $2")
+            .bind(serde_json::to_value(workflow).unwrap()).bind(table).execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO correction_books.source VALUES (2, 1, FALSE, TRUE, '50')").execute(&mut *tx).await.unwrap();
+        let obligation_context = RowContext { record_id: Some(2), ..context };
+        row(&mut tx, RowPhase::AfterWrite, &obligation_context).await.unwrap();
+        sqlx::query("UPDATE correction_books.source SET amount = '60' WHERE id = 2").execute(&mut *tx).await.unwrap();
+        let error = row(&mut tx, RowPhase::AfterWrite, &obligation_context).await.unwrap_err();
+        assert_eq!(error.message(), "Posted accounting values cannot be overwritten; record a reversal or a correcting document");
+        sqlx::query("UPDATE correction_books.source SET posted = FALSE WHERE id = 2").execute(&mut *tx).await.unwrap();
+        let error = row(&mut tx, RowPhase::AfterWrite, &obligation_context).await.unwrap_err();
+        assert_eq!(error.message(), "This row was posted; use a reversal or correcting document");
+        tx.rollback().await.unwrap();
     }
 }

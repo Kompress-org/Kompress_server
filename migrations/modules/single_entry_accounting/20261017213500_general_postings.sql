@@ -54,6 +54,7 @@ CREATE TABLE se_postings (
         (conversion_evidence_id IS NULL) = (conversion_table_definition_id IS NULL)
     ),
     reverses_posting_id BIGINT,
+    corrects_posting_id BIGINT,
     -- A closing operation that completes an earlier posting.
     closes_posting_id BIGINT,
     source_table_id BIGINT REFERENCES table_definitions(id),
@@ -67,6 +68,7 @@ CREATE TABLE se_postings (
     -- under concurrent writers.
     UNIQUE (schema_id, reverses_posting_id),
     UNIQUE (schema_id, closes_posting_id),
+    FOREIGN KEY (schema_id, corrects_posting_id) REFERENCES se_postings(schema_id, id),
     FOREIGN KEY (schema_id, reverses_posting_id) REFERENCES se_postings(schema_id, id),
     FOREIGN KEY (schema_id, closes_posting_id) REFERENCES se_postings(schema_id, id)
 );

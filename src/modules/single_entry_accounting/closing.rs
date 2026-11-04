@@ -253,6 +253,7 @@ pub(super) async fn revalue(
         exchange_rate_evidence: evidence,
         conversion,
         reverses: None,
+        corrects: None,
         closes: None,
     };
     let id = journal::insert(&mut **tx, schema, actor, &header, &posting, None).await?;
