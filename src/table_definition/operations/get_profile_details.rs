@@ -381,6 +381,24 @@ pub async fn get_profile_details(
         );
     }
 
+    let rate_companion_rows = sqlx::query_as::<_, (i64, String, String)>(
+        "SELECT table_definition_id, display_name, generated_role
+         FROM table_definition_columns
+         WHERE table_definition_id = ANY($1)
+           AND generated_role IN ('converted', 'conversion', 'rate_mode', 'rate_date', 'rate')",
+    )
+    .bind(&visible_table_ids)
+    .fetch_all(db_pool)
+    .await
+    .map_err(crate::error::internal)?;
+    let mut rate_companions_by_table = HashMap::<i64, Vec<(String, String)>>::new();
+    for (table_id, name, role) in rate_companion_rows {
+        rate_companions_by_table
+            .entry(table_id)
+            .or_default()
+            .push((name, role));
+    }
+
     let tables = table_records
         .into_iter()
         .map(|rec| -> Result<TableDetail, Status> {
@@ -411,10 +429,7 @@ pub async fn get_profile_details(
                     (column.name.clone(), semantics)
                 })
                 .collect::<HashMap<_, _>>();
-            let rate_companions = sqlx::query_as::<_, (String, String)>(
-                "SELECT display_name, generated_role FROM table_definition_columns WHERE table_definition_id = $1 AND generated_role IN ('converted', 'conversion', 'rate_mode', 'rate_date', 'rate')"
-            ).bind(rec.id).fetch_all(db_pool).await.map_err(crate::error::internal)?;
-            for (name, role) in rate_companions {
+            for (name, role) in rate_companions_by_table.remove(&rec.id).unwrap_or_default() {
                 if let Some(semantics) = column_semantics_by_name.get_mut(&name) {
                     semantics.generated = true;
                     semantics.read_only = matches!(role.as_str(), "converted" | "conversion");
