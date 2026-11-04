@@ -1,5 +1,6 @@
 //! Automatic posting for the accounting workflow.
 
+use crate::modules::accounting::accounts::tracking::record_journal_lines;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
@@ -733,6 +734,7 @@ async fn insert_source_line(
     .execute(&mut **tx)
     .await
     .map_err(|error| journal_mutation_error("create accounting journal line", error))?;
+    record_journal_lines(tx, relations, &[line_id]).await?;
     refresh_journal_totals(tx, relations, journal_id).await?;
     enqueue_search_index_job(
         tx,

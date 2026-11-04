@@ -113,8 +113,8 @@ pub struct LedgerSource {
     pub table_definition_id: i64,
     pub row_id: i64,
     pub row_revision: i64,
-    pub script_id: i64,
-    pub effect_index: i32,
+    pub script_id: Option<i64>,
+    pub effect_index: Option<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

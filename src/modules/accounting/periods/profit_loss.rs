@@ -1,3 +1,4 @@
+use crate::modules::accounting::accounts::tracking::record_journal_lines;
 use crate::modules::accounting::AccountNumber;
 use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use std::collections::BTreeMap;
@@ -488,13 +489,14 @@ async fn post_transfer(
                     source.quantity
                 }
             });
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {} (schema_id, journal_book_id, line_number, account_ref, side, amount, description, original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id, posting_date) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)", relations.journal_lines_storage(),
+        let line_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {} (schema_id, journal_book_id, line_number, account_ref, side, amount, description, original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id, posting_date) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id", relations.journal_lines_storage(),
         ))).bind(relations.schema_id()).bind(journal).bind(i32::try_from(index + 1).map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-718c6afaef6f"))?)
             .bind(account).bind(side).bind(*amount.amount()).bind(&description)
             .bind(original.map(|money| money.currency().iso_alpha_code)).bind(original.map(|money| *money.amount()))
             .bind(original.map(|_| run)).bind(original.map(|_| evidence_table)).bind(date.to_sqlx())
-            .execute(&mut **tx).await.map_err(db)?;
+            .fetch_one(&mut **tx).await.map_err(db)?;
+        record_journal_lines(tx, relations, &[line_id]).await?;
     }
     crate::modules::accounting::posting::refresh_journal_totals(tx, relations, journal).await?;
     sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {} SET closed_at = CURRENT_TIMESTAMP, closed_by = $2 WHERE id = $1 AND schema_id = $3", relations.journal_books_storage())))

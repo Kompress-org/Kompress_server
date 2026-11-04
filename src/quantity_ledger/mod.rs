@@ -14,6 +14,7 @@ pub use model::{
 };
 pub use provisioning::provision_quantity_ledger_system_table;
 pub use relations::QUANTITY_LEDGER_TABLE_NAME;
+pub(crate) use relations::resolve_quantity_ledger_relation_in_transaction;
 
 pub(crate) async fn has_source_contribution(
     connection: &mut sqlx::PgConnection,

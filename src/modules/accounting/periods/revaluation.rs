@@ -1,3 +1,4 @@
+use crate::modules::accounting::accounts::tracking::record_journal_lines;
 use common::field_type::{AccountingField, FieldType};
 use super::PeriodStatus;
 use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
@@ -1196,8 +1197,8 @@ async fn post_adjustments(
     for (index, (account, side, amount, description)) in lines.into_iter().enumerate() {
         let line_number = i32::try_from(index + 1)
             .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-00ac059b461d"))?;
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {} (schema_id, journal_book_id, line_number, account_ref, side, amount, description, posting_date) VALUES ({profile_id}, $1, $2, $3, $4, $5, $6, $7)",
+        let line_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {} (schema_id, journal_book_id, line_number, account_ref, side, amount, description, posting_date) VALUES ({profile_id}, $1, $2, $3, $4, $5, $6, $7) RETURNING id",
             relations.journal_lines_storage(),
             profile_id = relations.schema_id(),
         )))
@@ -1208,9 +1209,10 @@ async fn post_adjustments(
         .bind(*amount.amount())
         .bind(description)
         .bind(date.to_sqlx())
-        .execute(&mut **tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(db)?;
+        record_journal_lines(tx, relations, &[line_id]).await?;
     }
     crate::modules::accounting::posting::refresh_journal_totals(tx, relations, journal).await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(

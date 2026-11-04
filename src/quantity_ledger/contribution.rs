@@ -137,8 +137,8 @@ pub async fn reconcile_script_effects(
             table_definition_id: source_table_definition_id,
             row_id: source_row_id,
             row_revision: source_row_revision,
-            script_id,
-            effect_index,
+            script_id: Some(script_id),
+            effect_index: Some(effect_index),
         };
         let target = resolve_target(
             tx,
@@ -239,8 +239,8 @@ pub async fn reconcile_script_effects(
             table_definition_id: source_table_definition_id,
             row_id: source_row_id,
             row_revision: source_row_revision,
-            script_id,
-            effect_index: previous.effect_index,
+            script_id: Some(script_id),
+            effect_index: Some(previous.effect_index),
         };
         let previous_target = resolve_stored_target(
             tx,
@@ -315,8 +315,8 @@ pub async fn reverse_row_effects(
             table_definition_id: source_table_definition_id,
             row_id: source_row_id,
             row_revision: source_row_revision,
-            script_id,
-            effect_index: contribution.effect_index,
+            script_id: Some(script_id),
+            effect_index: Some(contribution.effect_index),
         };
         let target = resolve_stored_target(
             tx,

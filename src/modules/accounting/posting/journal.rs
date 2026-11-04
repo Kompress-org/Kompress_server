@@ -1,5 +1,6 @@
 //! Journal lifecycle and operations.
 
+use crate::modules::accounting::accounts::tracking::{record_journal_lines, record_removed_journal_lines};
 use crate::column_types::stored_money::{read_money, read_optional_money_pair};
 
 use crate::currency_conversion::CurrencyConversionOptions;
@@ -276,6 +277,7 @@ async fn post_journal_changes(
         .execute(&mut **tx)
         .await
         .map_err(|error| journal_mutation_error("post journal line", error))?;
+        record_journal_lines(tx, &relations, &[line_id]).await?;
     }
     refresh_journal_totals(tx, &relations, journal_id).await?;
 
@@ -778,6 +780,7 @@ pub async fn soft_delete_journal_line(
             ],
         ));
     }
+    record_removed_journal_lines(&mut tx, &relations, &[request.journal_line_id]).await?;
     refresh_journal_totals(&mut tx, &relations, request.journal_id).await?;
 
     enqueue_search_index_job(
@@ -1007,6 +1010,7 @@ pub async fn correct_journal(
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("supersede journal line", error))?;
+        record_removed_journal_lines(&mut tx, &relations, &[original_line_id]).await?;
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO {}
                (schema_id, id, journal_book_id, line_number, account_ref, side, amount, description,
@@ -1031,6 +1035,7 @@ pub async fn correct_journal(
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("insert corrected journal line", error))?;
+        record_journal_lines(&mut tx, &relations, &[replacement_line_id]).await?;
         sqlx::query(
             r#"INSERT INTO journal_line_corrections
                (schema_id, journal_id, original_line_id, replacement_line_id, reason,

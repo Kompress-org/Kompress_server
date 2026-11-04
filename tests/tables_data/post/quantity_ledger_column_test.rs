@@ -915,7 +915,7 @@ async fn assert_effect_history(
 ) {
     let source_table_id = table_id(pool, profile, "delivery").await;
     let script_id = sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM table_scripts WHERE table_definitions_id = $1 AND target_column = 'processed'",
+        "SELECT id FROM table_scripts WHERE table_definitions_id = $1",
     )
     .bind(source_table_id)
     .fetch_one(pool)

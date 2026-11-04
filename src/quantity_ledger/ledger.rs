@@ -343,8 +343,8 @@ async fn post_in_transaction<A: LedgerValue>(
     .bind(entry.source.as_ref().map(|source| source.table_definition_id))
     .bind(entry.source.as_ref().map(|source| source.row_id))
     .bind(entry.source.as_ref().map(|source| source.row_revision))
-    .bind(entry.source.as_ref().map(|source| source.script_id))
-    .bind(entry.source.as_ref().map(|source| source.effect_index))
+    .bind(entry.source.as_ref().and_then(|source| source.script_id))
+    .bind(entry.source.as_ref().and_then(|source| source.effect_index))
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to post quantity entry: {error}")))?;
