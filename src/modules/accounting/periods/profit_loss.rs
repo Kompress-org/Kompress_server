@@ -484,7 +484,6 @@ async fn post_transfer(
     // The transfer run is the evidence for both dimensions and their exact reversal.
     let evidence_table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'pl_transfers' AND NOT deleted")
         .bind(relations.schema_id()).fetch_one(&mut **tx).await.map_err(db)?;
-    let mut ids = Vec::new();
     for (index, (account, side, amount)) in lines.into_iter().enumerate() {
         let original = transfer
             .sources
@@ -497,24 +496,17 @@ async fn post_transfer(
                     source.quantity
                 }
             });
-        let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {} (schema_id, journal_book_id, line_number, account_ref, side, amount, description, original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id, posting_date) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id", relations.journal_lines_storage(),
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {} (schema_id, journal_book_id, line_number, account_ref, side, amount, description, original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id, posting_date) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)", relations.journal_lines_storage(),
         ))).bind(relations.schema_id()).bind(journal).bind(i32::try_from(index + 1).map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-718c6afaef6f"))?)
             .bind(account).bind(side).bind(*amount.amount()).bind(&description)
             .bind(original.map(|money| money.currency().iso_alpha_code)).bind(original.map(|money| *money.amount()))
             .bind(original.map(|_| run)).bind(original.map(|_| evidence_table)).bind(date.to_sqlx())
-            .fetch_one(&mut **tx).await.map_err(db)?;
-        ids.push(id);
+            .execute(&mut **tx).await.map_err(db)?;
     }
     crate::modules::accounting::posting::refresh_journal_totals(tx, relations, journal).await?;
-    crate::modules::accounting::accounts::tracking::record_inserted_journal_lines(
-        tx, relations, &ids,
-    )
-    .await?;
     sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {} SET closed_at = CURRENT_TIMESTAMP, closed_by = $2 WHERE id = $1 AND schema_id = $3", relations.journal_books_storage())))
         .bind(journal).bind(actor).bind(relations.schema_id()).execute(&mut **tx).await.map_err(db)?;
-    crate::modules::accounting::accounts::tracking::record_journal_closed(tx, relations, journal)
-        .await?;
     crate::search::enqueue_search_index_job(
         tx,
         relations.profile_name(),

@@ -97,7 +97,7 @@ pub(super) fn column_presentation(context: &ColumnPresentationContext<'_>) -> Co
         ),
         super::LEDGER_ACCOUNTS_TABLE_NAME => matches!(
             context.physical_name,
-            "denomination_currency" | "denomination_balance"
+            "denomination_currency"
         ),
         super::periods::revaluation_setup::TABLE => matches!(
             context.physical_name,
@@ -295,14 +295,6 @@ mod tests {
                 false,
             ),
             ("journal_books", "currency", "Currency", "TEXT", false),
-            (
-                "ledger_accounts",
-                "denomination_balance",
-                "Foreign balance",
-                "NUMERIC",
-                true,
-            ),
-            ("ledger_accounts", "debit", "Debit", "NUMERIC", false),
             ("accounts", "7", "Denomination", "ACCOUNT_CURRENCY", true),
             ("accounts", "8", "Code", "ACCOUNT", false),
             (

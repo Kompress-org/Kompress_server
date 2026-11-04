@@ -217,7 +217,6 @@ async fn post_journal_changes(
     let posting = validate_manual_posting(&posting_currency, lines)?;
     let first_line_number = next_line_number(tx, &relations, journal_id).await?;
     let lines_definition_id = journal_lines_definition_id(tx, &relations).await?;
-    let mut inserted_line_ids = Vec::with_capacity(posting.lines().len());
     for (index, (line, conversion_options)) in posting
         .lines()
         .iter()
@@ -277,15 +276,8 @@ async fn post_journal_changes(
         .execute(&mut **tx)
         .await
         .map_err(|error| journal_mutation_error("post journal line", error))?;
-        inserted_line_ids.push(line_id);
     }
     refresh_journal_totals(tx, &relations, journal_id).await?;
-    crate::modules::accounting::accounts::tracking::record_inserted_journal_lines(
-        tx,
-        &relations,
-        &inserted_line_ids,
-    )
-    .await?;
 
     enqueue_search_index_job(
         tx,
@@ -379,12 +371,6 @@ pub(crate) async fn close_journal_in_transaction(
         .execute(&mut **tx)
         .await
         .map_err(|error| journal_mutation_error("close journal", error))?;
-        crate::modules::accounting::accounts::tracking::record_journal_closed(
-            tx,
-            &relations,
-            request.journal_id,
-        )
-        .await?;
     }
 
     enqueue_search_index_job(
@@ -455,12 +441,6 @@ pub(crate) async fn reopen_journal_in_transaction(
         .execute(&mut **tx)
         .await
         .map_err(|error| journal_mutation_error("reopen journal", error))?;
-        crate::modules::accounting::accounts::tracking::record_journal_reopened(
-            tx,
-            &relations,
-            request.journal_id,
-        )
-        .await?;
     }
 
     enqueue_search_index_job(
@@ -798,12 +778,6 @@ pub async fn soft_delete_journal_line(
         ));
     }
     refresh_journal_totals(&mut tx, &relations, request.journal_id).await?;
-    crate::modules::accounting::accounts::tracking::record_removed_journal_lines(
-        &mut tx,
-        &relations,
-        &[request.journal_line_id],
-    )
-    .await?;
 
     enqueue_search_index_job(
         &mut tx,
@@ -950,10 +924,6 @@ pub async fn correct_journal(
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("reopen journal for correction", error))?;
-        crate::modules::accounting::accounts::tracking::record_journal_reopened(
-            &mut tx, &relations, journal_id,
-        )
-        .await?;
     }
 
     let mut sorted_original_ids = original_line_ids.into_iter().collect::<Vec<_>>();
@@ -996,8 +966,6 @@ pub async fn correct_journal(
 
     let first_line_number = next_line_number(&mut tx, &relations, journal_id).await?;
     let lines_definition_id = journal_lines_definition_id(&mut tx, &relations).await?;
-    let mut replacement_line_ids = Vec::with_capacity(validated.len());
-    let mut removed_line_ids = Vec::with_capacity(validated.len());
     for (index, (original_line_id, correction_reason, conversion_options, replacement)) in
         validated.into_iter().enumerate()
     {
@@ -1077,23 +1045,9 @@ pub async fn correct_journal(
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("record journal line correction", error))?;
-        removed_line_ids.push(original_line_id);
-        replacement_line_ids.push(replacement_line_id);
     }
 
     refresh_journal_totals(&mut tx, &relations, journal_id).await?;
-    crate::modules::accounting::accounts::tracking::record_removed_journal_lines(
-        &mut tx,
-        &relations,
-        &removed_line_ids,
-    )
-    .await?;
-    crate::modules::accounting::accounts::tracking::record_inserted_journal_lines(
-        &mut tx,
-        &relations,
-        &replacement_line_ids,
-    )
-    .await?;
     if was_closed {
         let balanced = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
             "SELECT balance = 0 FROM {} WHERE id = $1",
@@ -1125,10 +1079,6 @@ pub async fn correct_journal(
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("close corrected journal", error))?;
-        crate::modules::accounting::accounts::tracking::record_journal_closed(
-            &mut tx, &relations, journal_id,
-        )
-        .await?;
     }
     enqueue_search_index_job(
         &mut tx,

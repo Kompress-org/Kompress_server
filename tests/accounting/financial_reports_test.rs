@@ -1206,9 +1206,6 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
             .journal_id,
         first.1
     );
-    let balance: rust_decimal::Decimal = sqlx::query_scalar("SELECT total FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'sales'")
-        .bind(&profile).fetch_one(&pool).await.unwrap();
-    assert!(balance.is_zero());
     reopen_accounting_period(&pool, reopen.clone(), actor)
         .await
         .unwrap();
@@ -1295,9 +1292,6 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
             .unwrap()
             .into_inner();
         assert_eq!(report.profit_and_loss.as_ref().unwrap().result.as_ref().unwrap().amount, result);
-        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path IN ('sales', 'custom-expense') AND total <> 0")
-            .bind(&profile).fetch_one(&pool).await.unwrap();
-        assert_eq!(remaining, 0);
     }
     server::modules::accounting::approve_profile(
         &pool,
@@ -1508,9 +1502,6 @@ async fn annual_profit_loss_transfer_refreshes_internal_snapshots_and_rolls_back
             .unwrap(),
         0
     );
-    let source_balance: rust_decimal::Decimal = sqlx::query_scalar("SELECT total FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'sales'")
-        .bind(&profile).fetch_one(&pool).await.unwrap();
-    assert_eq!(source_balance, rust_decimal::Decimal::from(-100));
     sqlx::query("DROP TRIGGER reject_profit_loss_snapshot ON period_balances")
         .execute(&pool)
         .await
@@ -1741,13 +1732,6 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
     )
     .await
     .unwrap();
-    let cash_before_selection: rust_decimal::Decimal = sqlx::query_scalar("SELECT total FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'cash'")
-        .bind(&profile).fetch_one(&pool).await.unwrap();
-    assert_eq!(
-        cash_before_selection,
-        rust_decimal::Decimal::from(200),
-        "Unlocking must not select A/P accounts automatically"
-    );
     reopen_accounting_period(
         &pool,
         ReopenAccountingPeriodRequest {
@@ -1812,12 +1796,6 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
     )
     .await
     .unwrap();
-    let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND total <> 0")
-        .bind(&profile).fetch_one(&pool).await.unwrap();
-    assert_eq!(
-        remaining, 0,
-        "The unlocked asset and liability balances must close together with revenue"
-    );
     let snapshot: serde_json::Value = sqlx::query_scalar("SELECT policy_snapshot FROM pl_transfers WHERE period_id = $1 AND reversed_at IS NULL")
         .bind(annual.id).fetch_one(&pool).await.unwrap();
     assert_eq!(
@@ -1867,9 +1845,6 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
     )
     .await
     .unwrap();
-    let cash: rust_decimal::Decimal = sqlx::query_scalar("SELECT total FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'cash'")
-        .bind(&profile).fetch_one(&pool).await.unwrap();
-    assert_eq!(cash, rust_decimal::Decimal::from(200));
     let loaded = server::tables_data::get_table_data(
         &pool,
         GetTableDataRequest {
@@ -1911,11 +1886,4 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
     )
     .await
     .unwrap();
-    let cash: rust_decimal::Decimal = sqlx::query_scalar("SELECT total FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'cash'")
-        .bind(&profile).fetch_one(&pool).await.unwrap();
-    assert_eq!(
-        cash,
-        rust_decimal::Decimal::from(200),
-        "Off must restore the previous setup even when additional selections exist"
-    );
 }

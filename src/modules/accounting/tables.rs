@@ -40,14 +40,6 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
                 "full_path",
                 "parent_account_id",
                 "denomination_currency",
-                "debit",
-                "credit",
-                "subaccount_debit",
-                "subaccount_credit",
-                "closed",
-                "open",
-                "total",
-                "denomination_balance",
             ])
             .logical_type("denomination_currency", common::field_type::FieldType::Currency)
             .display_by("full_path"),

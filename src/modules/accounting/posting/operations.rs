@@ -734,12 +734,6 @@ async fn insert_source_line(
     .await
     .map_err(|error| journal_mutation_error("create accounting journal line", error))?;
     refresh_journal_totals(tx, relations, journal_id).await?;
-    crate::modules::accounting::accounts::tracking::record_inserted_journal_lines(
-        tx,
-        relations,
-        &[line_id],
-    )
-    .await?;
     enqueue_search_index_job(
         tx,
         relations.profile_name(),

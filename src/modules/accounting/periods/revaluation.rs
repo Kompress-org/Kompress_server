@@ -1210,12 +1210,11 @@ async fn post_adjustments(
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
-    let mut ids = Vec::new();
     for (index, (account, side, amount, description)) in lines.into_iter().enumerate() {
         let line_number = i32::try_from(index + 1)
             .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-00ac059b461d"))?;
-        let id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {} (schema_id, journal_book_id, line_number, account_ref, side, amount, description, posting_date) VALUES ({profile_id}, $1, $2, $3, $4, $5, $6, $7) RETURNING id",
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {} (schema_id, journal_book_id, line_number, account_ref, side, amount, description, posting_date) VALUES ({profile_id}, $1, $2, $3, $4, $5, $6, $7)",
             relations.journal_lines_storage(),
             profile_id = relations.schema_id(),
         )))
@@ -1226,16 +1225,11 @@ async fn post_adjustments(
         .bind(*amount.amount())
         .bind(description)
         .bind(date.to_sqlx())
-        .fetch_one(&mut **tx)
+        .execute(&mut **tx)
         .await
         .map_err(db)?;
-        ids.push(id);
     }
     crate::modules::accounting::posting::refresh_journal_totals(tx, relations, journal).await?;
-    crate::modules::accounting::accounts::tracking::record_inserted_journal_lines(
-        tx, relations, &ids,
-    )
-    .await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {} SET closed_at = CURRENT_TIMESTAMP, closed_by = $2 WHERE schema_id = {profile_id} AND id = $1",
         relations.journal_books_storage(),
@@ -1246,8 +1240,6 @@ async fn post_adjustments(
     .execute(&mut **tx)
     .await
     .map_err(db)?;
-    crate::modules::accounting::accounts::tracking::record_journal_closed(tx, relations, journal)
-        .await?;
     crate::search::enqueue_search_index_job(
         tx,
         relations.profile_name(),

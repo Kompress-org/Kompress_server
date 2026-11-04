@@ -2008,19 +2008,6 @@ async fn profit_loss_transfer_clears_and_reverses_foreign_income_at_recorded_boo
     )
     .await
     .unwrap();
-    let closed: (Decimal, Decimal) =
-        sqlx::query_as("SELECT total, denomination_balance FROM ledger_accounts WHERE id = $1")
-            .bind(id("foreign-income"))
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(closed, (Decimal::ZERO, Decimal::ZERO));
-    let result: Decimal = sqlx::query_scalar("SELECT total FROM ledger_accounts WHERE id = $1")
-        .bind(id("result"))
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(result, dec!(-4));
     reopen_accounting_period(
         &pool,
         ReopenAccountingPeriodRequest {
@@ -2030,13 +2017,6 @@ async fn profit_loss_transfer_clears_and_reverses_foreign_income_at_recorded_boo
     )
     .await
     .unwrap();
-    let restored: (Decimal, Decimal) =
-        sqlx::query_as("SELECT total, denomination_balance FROM ledger_accounts WHERE id = $1")
-            .bind(id("foreign-income"))
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(restored, (dec!(-4), dec!(-100)));
 }
 
 #[tokio::test]

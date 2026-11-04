@@ -441,7 +441,7 @@ async fn accounts_are_created_from_segments_while_balances_remain_server_owned()
     assert_eq!(exposed.data["account"], "311");
 
     let account = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT segment, denomination_currency, debit::TEXT, credit::TEXT, closed::TEXT, open::TEXT, total::TEXT
+        r#"SELECT segment, denomination_currency
            FROM (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}'))
            WHERE segment = '311' AND parent_account_id IS NULL"#,
         profile_name
@@ -450,9 +450,6 @@ async fn accounts_are_created_from_segments_while_balances_remain_server_owned()
     .await
     .expect("created account must be readable");
     assert_eq!(account.get::<String, _>("denomination_currency"), "EUR");
-    for column in ["debit", "credit", "closed", "open", "total"] {
-        assert_eq!(account.get::<String, _>(column), "0");
-    }
 
     let error = post_table_data(
         &pool,
@@ -794,8 +791,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
     .expect("second CZK source amount must update both account balances");
 
     let projections = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT segment, denomination_currency, debit, subaccount_debit,
-                  denomination_balance
+        r#"SELECT segment, denomination_currency
            FROM (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}'))
            WHERE segment IN ('221', 'CZK')
            ORDER BY parent_account_id NULLS FIRST"#
@@ -809,28 +805,10 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
         projections[0].get::<String, _>("denomination_currency"),
         "EUR"
     );
-    assert_eq!(projections[0].get::<Decimal, _>("debit"), dec!(200));
-    assert_eq!(
-        projections[0].get::<Decimal, _>("subaccount_debit"),
-        dec!(200)
-    );
-    assert_eq!(
-        projections[0].get::<Decimal, _>("denomination_balance"),
-        Decimal::ZERO
-    );
     assert_eq!(projections[1].get::<String, _>("segment"), "CZK");
     assert_eq!(
         projections[1].get::<String, _>("denomination_currency"),
         "CZK"
-    );
-    assert_eq!(projections[1].get::<Decimal, _>("debit"), dec!(200));
-    assert_eq!(
-        projections[1].get::<Decimal, _>("subaccount_debit"),
-        Decimal::ZERO
-    );
-    assert_eq!(
-        projections[1].get::<Decimal, _>("denomination_balance"),
-        dec!(5000)
     );
 }
 
@@ -2108,123 +2086,6 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
 
 #[tokio::test]
 #[serial]
-async fn account_projection_tracks_open_and_closed_money_through_quantity_ledger() {
-    let pool = setup_accounting_db().await;
-    let profile_name = test_profile_name(&pool).await;
-    define_accounts(&pool, &profile_name, "EUR", &["311", "604"]).await;
-    let accountant_id = sqlx::query_scalar::<_, Uuid>(
-        r#"INSERT INTO users (username, role, timezone, phone_country)
-           VALUES ('account-projection-closer', 'accountant', 'Europe/Bratislava', 'SK')
-           RETURNING id"#,
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("closing accountant must be created");
-    let journal = post_journal(
-        &pool,
-        PostJournalRequest {
-            profile_name: profile_name.clone(),
-            journal_id: None,
-            currency: "EUR".to_string(),
-            description: String::new(),
-            journal_name: "Projection".to_string(),
-            lines: vec![
-                JournalLineInput {
-                    side: JournalSide::Debit.into(),
-                    account: ["311".to_string()].join("/"),
-                    amount: money("120", "EUR"),
-                    description: String::new(),
-                    conversion_options: None,
-                },
-                JournalLineInput {
-                    side: JournalSide::Credit.into(),
-                    account: ["604".to_string()].join("/"),
-                    amount: money("120", "EUR"),
-                    description: String::new(),
-                    conversion_options: None,
-                },
-            ],
-            accounting_date: "2026-08-13".into(),
-        },
-    )
-    .await
-    .expect("balanced journal must post");
-
-    let receivable = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT debit::TEXT, credit::TEXT, closed::TEXT, open::TEXT, total::TEXT
-           FROM {}
-           WHERE segment = '311' AND parent_account_id IS NULL AND denomination_currency = 'EUR'"#,
-        profile_table(&profile_name, "ledger_accounts")
-    )))
-    .fetch_one(&pool)
-    .await
-    .expect("open receivable projection must exist");
-    assert_eq!(receivable.get::<String, _>(0), "120");
-    assert_eq!(receivable.get::<String, _>(1), "0");
-    assert_eq!(receivable.get::<String, _>(2), "0");
-    assert_eq!(receivable.get::<String, _>(3), "120");
-    assert_eq!(receivable.get::<String, _>(4), "120");
-
-    let revenue = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT debit::TEXT, credit::TEXT, closed::TEXT, open::TEXT, total::TEXT
-           FROM {}
-           WHERE segment = '604' AND parent_account_id IS NULL AND denomination_currency = 'EUR'"#,
-        profile_table(&profile_name, "ledger_accounts")
-    )))
-    .fetch_one(&pool)
-    .await
-    .expect("open revenue projection must exist");
-    assert_eq!(revenue.get::<String, _>(0), "0");
-    assert_eq!(revenue.get::<String, _>(1), "120");
-    assert_eq!(revenue.get::<String, _>(2), "0");
-    assert_eq!(revenue.get::<String, _>(3), "-120");
-    assert_eq!(revenue.get::<String, _>(4), "-120");
-
-    close_journal(
-        &pool,
-        CloseJournalRequest {
-            profile_name: profile_name.clone(),
-            journal_id: journal.id,
-        },
-        accountant_id,
-    )
-    .await
-    .expect("balanced journal must close");
-
-    let states = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT segment, closed::TEXT, open::TEXT, total::TEXT
-           FROM {}
-           ORDER BY segment"#,
-        profile_table(&profile_name, "ledger_accounts")
-    )))
-    .fetch_all(&pool)
-    .await
-    .expect("closed account projections must be readable");
-    assert_eq!(states[0].get::<String, _>("segment"), "311");
-    assert_eq!(states[0].get::<String, _>("closed"), "120");
-    assert_eq!(states[0].get::<String, _>("open"), "0");
-    assert_eq!(states[0].get::<String, _>("total"), "120");
-    assert_eq!(states[1].get::<String, _>("segment"), "604");
-    assert_eq!(states[1].get::<String, _>("closed"), "-120");
-    assert_eq!(states[1].get::<String, _>("open"), "0");
-    assert_eq!(states[1].get::<String, _>("total"), "-120");
-
-    let quantity_entries = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COUNT(*)::BIGINT
-           FROM {}
-           WHERE name LIKE 'accounts:%'"#,
-        profile_table(&profile_name, "quantity_ledger")
-    )))
-    .fetch_one(&pool)
-    .await
-    .expect("account quantity history must be readable");
-    assert_eq!(quantity_entries, 12);
-
-    pool.close().await;
-}
-
-#[tokio::test]
-#[serial]
 async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
     let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;
@@ -2268,10 +2129,7 @@ async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
     .expect("journal using an analytic account must post");
 
     let accounts = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id, segment, parent_account_id, full_path,
-                  debit::TEXT, credit::TEXT,
-                  subaccount_debit::TEXT, subaccount_credit::TEXT,
-                  total::TEXT
+        r#"SELECT id, segment, parent_account_id, full_path
            FROM {}
            WHERE segment IN ('311', '105', '11')
            ORDER BY id"#,
@@ -2297,35 +2155,6 @@ async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
         accounts[2].get::<Option<i64>, _>("parent_account_id"),
         Some(accounts[1].get::<i64, _>("id"))
     );
-    assert_eq!(accounts[0].get::<String, _>("debit"), "170");
-    assert_eq!(accounts[0].get::<String, _>("subaccount_debit"), "120");
-    assert_eq!(accounts[0].get::<String, _>("total"), "170");
-    assert_eq!(accounts[1].get::<String, _>("debit"), "120");
-    assert_eq!(accounts[1].get::<String, _>("subaccount_debit"), "120");
-    assert_eq!(accounts[1].get::<String, _>("total"), "120");
-    assert_eq!(accounts[2].get::<String, _>("debit"), "120");
-    assert_eq!(accounts[2].get::<String, _>("subaccount_debit"), "0");
-    assert_eq!(accounts[2].get::<String, _>("total"), "120");
-    for (index, account) in accounts.iter().enumerate() {
-        assert_eq!(account.get::<String, _>("credit"), "0");
-        assert_eq!(account.get::<String, _>("subaccount_credit"), "0");
-        let account_id = account.get::<i64, _>("id");
-        let quantity_entries = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-            r#"SELECT COUNT(*)::BIGINT
-               FROM {}
-               WHERE name IN ($1, $2, $3, $4)"#,
-            profile_table(&profile_name, "quantity_ledger")
-        )))
-        .bind(format!("accounts:{account_id}:debit"))
-        .bind(format!("accounts:{account_id}:open"))
-        .bind(format!("accounts:{account_id}:total"))
-        .bind(format!("accounts:{account_id}:subaccount_debit"))
-        .fetch_one(&pool)
-        .await
-        .expect("each account level must have its own quantity movements");
-        assert_eq!(quantity_entries, if index == 2 { 3 } else { 4 });
-    }
-
     pool.close().await;
 }
 

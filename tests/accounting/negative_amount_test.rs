@@ -462,26 +462,6 @@ async fn journal_totals(
     )
 }
 
-async fn root_account_sides(
-    pool: &DatabaseContext,
-    profile_name: &str,
-    segment: &str,
-) -> (String, String) {
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT debit::TEXT AS debit, credit::TEXT AS credit
-           FROM (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}'))
-           WHERE segment = $1 AND parent_account_id IS NULL"#
-    )))
-    .bind(segment)
-    .fetch_one(pool)
-    .await
-    .expect("tracked account must be readable");
-    (
-        row.get::<String, _>("debit"),
-        row.get::<String, _>("credit"),
-    )
-}
-
 #[tokio::test]
 #[serial]
 async fn negative_lines_keep_their_side_and_close_when_the_signed_totals_match() {
@@ -527,16 +507,6 @@ async fn negative_lines_keep_their_side_and_close_when_the_signed_totals_match()
     assert_eq!(stored[1].get::<String, _>("side"), "credit");
     assert_eq!(stored[1].get::<String, _>("amount"), "-1000");
 
-    // A negative debit stays a debit movement: it lands in the debit column of
-    // the tracked account with a negative sign, not in the credit column.
-    assert_eq!(
-        root_account_sides(&pool, &profile_name, "221").await,
-        ("-1000".to_string(), "0".to_string())
-    );
-    assert_eq!(
-        root_account_sides(&pool, &profile_name, "311").await,
-        ("0".to_string(), "-1000".to_string())
-    );
 
     let closed = close_journal(
         &pool,
@@ -581,10 +551,6 @@ async fn a_contra_line_reduces_the_total_of_its_own_side() {
     assert_eq!(
         journal_totals(&pool, &profile_name, journal.id).await,
         ("100".to_string(), "100".to_string(), "0".to_string())
-    );
-    assert_eq!(
-        root_account_sides(&pool, &profile_name, "311").await,
-        ("100".to_string(), "0".to_string())
     );
 
     let closed = close_journal(

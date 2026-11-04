@@ -428,12 +428,6 @@ async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
             "SELECT total_debit, total_credit, active_line_count FROM public.journal_books WHERE journal_name = 'INV-1'",
         ).fetch_one(&f.pool).await.unwrap();
         assert_eq!(totals, (Decimal::from(expected), Decimal::from(expected), count));
-        for (path, sign) in [(&debit, 1), (&credit, -1)] {
-            let balances: (Decimal, Decimal) = sqlx::query_as(
-                "SELECT total, denomination_balance FROM public.ledger_accounts WHERE full_path = $1",
-            ).bind(path).fetch_one(&f.pool).await.unwrap();
-            assert_eq!(balances, (Decimal::from(expected * sign), Decimal::from(100 * sign)));
-        }
     }
     let debit_id = ids[0];
     put_table_data_for_actor_timezone(&f.pool, PutTableDataRequest {
@@ -445,14 +439,6 @@ async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
         "SELECT id, corrects_line_id, reverses_line_id FROM public.journal_lines WHERE source_record_id = $1 ORDER BY id DESC LIMIT 1",
     ).bind(debit_id).fetch_one(&f.pool).await.unwrap();
     assert_eq!((new_original.1, new_original.2), (None, None));
-    let old_balance: (Decimal, Decimal) = sqlx::query_as(
-        "SELECT total, denomination_balance FROM public.ledger_accounts WHERE full_path = $1",
-    ).bind(&debit).fetch_one(&f.pool).await.unwrap();
-    assert_eq!(old_balance, (Decimal::ZERO, Decimal::ZERO));
-    let new_balance: (Decimal, Decimal) = sqlx::query_as(
-        "SELECT total, denomination_balance FROM public.ledger_accounts WHERE full_path = $1",
-    ).bind(&replacement).fetch_one(&f.pool).await.unwrap();
-    assert_eq!(new_balance, (Decimal::from(20), Decimal::from(100)));
     for id in &ids {
         server::tables_data::delete_table_data(&f.pool, common::proto::komp_ac::tables_data::DeleteTableDataRequest {
             profile_name: f.profile_name.clone(), table_name: TABLE.into(), record_id: *id,
@@ -468,10 +454,6 @@ async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
         "SELECT corrects_line_id FROM public.journal_lines WHERE reverses_line_id = $1",
     ).bind(new_original.0).fetch_one(&f.pool).await.unwrap();
     assert_eq!(deletion_root, new_original.0);
-    let remaining: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM public.ledger_accounts WHERE full_path = ANY($1) AND (total <> 0 OR denomination_balance <> 0)",
-    ).bind(vec![debit, credit, replacement]).fetch_one(&f.pool).await.unwrap();
-    assert_eq!(remaining, 0);
     let totals: (Decimal, Decimal, i64) = sqlx::query_as(
         "SELECT total_debit, total_credit, active_line_count FROM public.journal_books WHERE journal_name = 'INV-1'",
     ).fetch_one(&f.pool).await.unwrap();
