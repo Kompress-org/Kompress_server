@@ -1780,14 +1780,14 @@ async fn journal_stores_the_configured_annual_period_for_different_posting_dates
     assert_eq!(appended.period_end, "2017-12-31");
     assert_eq!(appended.lines.len(), 4);
     let stored: i64 =
-        sqlx::query_scalar("SELECT accounting_period_id FROM general_ledger WHERE id = $1")
+        sqlx::query_scalar("SELECT accounting_period_id FROM journal_books WHERE id = $1")
             .bind(journal.id)
             .fetch_one(&pool)
             .await
             .unwrap();
     assert_eq!(stored, period.id);
     let has_date: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'general_ledger' AND column_name = 'accounting_date')",
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'journal_books' AND column_name = 'accounting_date')",
     ).fetch_one(&pool).await.unwrap();
     assert!(!has_date);
 }

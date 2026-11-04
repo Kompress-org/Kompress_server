@@ -1718,7 +1718,7 @@ async fn posted_line(
     let line = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT amount, original_amount, original_currency, conversion_evidence_id
            FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}'))
-           WHERE journal_entry_id = $1"#
+           WHERE journal_book_id = $1"#
     )))
     .bind(journal_id)
     .fetch_one(pool)
@@ -1840,7 +1840,7 @@ async fn posting_that_asks_for_a_missing_rate_is_refused_rather_than_repriced() 
     assert!(error.message().contains("No custom USD rate"));
     let journal_count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*)
-           FROM (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}'))
+           FROM (SELECT * FROM public.journal_books WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}'))
            WHERE journal_name = $1"#,
         profile_name.replace('"', "\"\""),
     )))

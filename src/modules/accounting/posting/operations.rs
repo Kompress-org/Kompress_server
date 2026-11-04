@@ -304,7 +304,7 @@ pub async fn repost_after_update(
 
     let relations = resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
     let original_journal_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "SELECT DISTINCT line.journal_entry_id FROM {} line WHERE source_table_definition_id = $1 AND source_record_id = $2", relations.effective_journal_lines()
+        "SELECT DISTINCT line.journal_book_id FROM {} line WHERE source_table_definition_id = $1 AND source_record_id = $2", relations.effective_journal_lines()
     )))
     .bind(table_definition_id).bind(source_record_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     if !row_changed { return Ok(original_journal_id); }
@@ -487,7 +487,7 @@ async fn resolve_mutable_journal(
     let period_id = resolve_accounting_period(tx, relations.schema_id(), tax_point_date).await?;
     if let Some(id) = original_journal_id {
         let closed = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-            "SELECT closed_at IS NOT NULL FROM {} WHERE id = $1 FOR UPDATE", relations.general_ledger()
+            "SELECT closed_at IS NOT NULL FROM {} WHERE id = $1 FOR UPDATE", relations.journal_books()
         ))).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         ensure_journal_period_mutable(tx, relations, id).await?;
         if closed {
@@ -500,7 +500,7 @@ async fn resolve_mutable_journal(
            VALUES ({profile_id}, $1, $2, '', $3)
            ON CONFLICT (schema_id, journal_name) DO NOTHING
            RETURNING id"#,
-        relations.general_ledger_storage(),
+        relations.journal_books_storage(),
         profile_id = relations.schema_id()
     )))
     .bind(journal_name)
@@ -521,7 +521,7 @@ async fn resolve_mutable_journal(
            FROM {}
            WHERE journal_name = $1
            FOR UPDATE"#,
-        relations.general_ledger()
+        relations.journal_books()
     )))
     .bind(journal_name)
     .fetch_optional(&mut **tx)
@@ -558,7 +558,7 @@ async fn resolve_mutable_journal(
     let stored_period_id = ensure_journal_period_mutable(tx, relations, journal_id).await?;
     if stored_period_id != period_id {
         let has_lines = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM {} WHERE journal_entry_id = $1 AND deleted = FALSE)",
+            "SELECT EXISTS (SELECT 1 FROM {} WHERE journal_book_id = $1 AND deleted = FALSE)",
             relations.journal_lines()
         )))
         .bind(journal_id)
@@ -579,7 +579,7 @@ async fn resolve_mutable_journal(
         }
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE {} SET accounting_period_id = $2 WHERE id = $1 AND schema_id = $3",
-            relations.general_ledger_storage()
+            relations.journal_books_storage()
         )))
         .bind(journal_id)
         .bind(period_id)
@@ -626,7 +626,7 @@ async fn persist_posting(
     )
     .await?;
     let stored = SourceLine {
-        id: line_id, journal_entry_id: journal_id, source_row_revision,
+        id: line_id, journal_book_id: journal_id, source_row_revision,
         account_ref: account_id, side: line.side().as_str().to_string(),
         amount: *prepared_amount.amount.amount(), description: line.description().to_string(),
         original_amount: prepared_amount.original.map(|money| *money.amount()),
@@ -641,7 +641,7 @@ async fn persist_posting(
 
 struct SourceLine {
     id: i64,
-    journal_entry_id: i64,
+    journal_book_id: i64,
     source_row_revision: i64,
     account_ref: i64,
     side: String,
@@ -660,7 +660,7 @@ impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for SourceLine {
     fn from_row(row: &'r sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
         Ok(Self {
             id: row.try_get("id")?,
-            journal_entry_id: row.try_get("journal_entry_id")?,
+            journal_book_id: row.try_get("journal_book_id")?,
             source_row_revision: row.try_get("source_row_revision")?,
             account_ref: row.try_get("account_ref")?,
             side: row.try_get("side")?,
@@ -689,12 +689,12 @@ async fn insert_source_line(
         ))).bind(root).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if !valid { return Err(Status::invalid_argument("Correction must reference an original line in the same profile")); }
     }
-    let journal_id = line.journal_entry_id;
+    let journal_id = line.journal_book_id;
     let line_id = line.id;
     let line_number = sqlx::query_scalar::<_, i32>(sqlx::AssertSqlSafe(format!(
         r#"SELECT COALESCE(MAX(line_number), 0)::INTEGER + 1
            FROM {}
-           WHERE journal_entry_id = $1"#,
+           WHERE journal_book_id = $1"#,
         relations.journal_lines()
     )))
     .bind(journal_id)
@@ -704,7 +704,7 @@ async fn insert_source_line(
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO {}
-           (schema_id, id, journal_entry_id, line_number, source_table_definition_id,
+           (schema_id, id, journal_book_id, line_number, source_table_definition_id,
             source_record_id, source_row_revision, account_ref, side, amount, description,
             original_amount, original_currency, conversion_evidence_id, conversion_table_definition_id, source_component,
             posting_date, corrects_line_id, reverses_line_id)
@@ -802,7 +802,7 @@ async fn append_storno(
     let reverses = old.id;
     old.corrects_line_id = Some(old.corrects_line_id.unwrap_or(old.id));
     old.id = reserve_journal_line_id(tx, relations).await?;
-    old.journal_entry_id = journal_id;
+    old.journal_book_id = journal_id;
     old.source_row_revision = revision;
     old.amount = -old.amount;
     old.original_amount = old.original_amount.map(|amount| -amount);
@@ -846,9 +846,9 @@ pub async fn reverse_source_lines(
         .await? else { return Ok(()); };
     let lines = effective_source_lines(tx, &relations, table, record).await?;
     for old in lines {
-        let journal_id = old.journal_entry_id;
+        let journal_id = old.journal_book_id;
         let journal = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT journal_name, currency FROM {} WHERE id = $1 FOR UPDATE", relations.general_ledger()
+            "SELECT journal_name, currency FROM {} WHERE id = $1 FOR UPDATE", relations.journal_books()
         ))).bind(journal_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         resolve_mutable_journal(tx, &relations, &journal.try_get::<String, _>("journal_name").map_err(crate::error::internal)?,
             &journal.try_get::<String, _>("currency").map_err(crate::error::internal)?, old.posting_date.to_jiff(), Some(journal_id)).await?;

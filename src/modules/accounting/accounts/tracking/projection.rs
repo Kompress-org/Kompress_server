@@ -365,7 +365,7 @@ pub(crate) async fn record_existing_journal_lines(
     let line_ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"SELECT id
            FROM {}
-           WHERE journal_entry_id = $1 AND deleted = FALSE
+           WHERE journal_book_id = $1 AND deleted = FALSE
            ORDER BY id"#,
         accounting.journal_lines()
     )))
@@ -409,11 +409,11 @@ async fn apply_journal_lines(
                   journal.currency AS journal_currency,
                   journal.closed_at IS NOT NULL AS closed
            FROM {} line
-           JOIN {} journal ON journal.id = line.journal_entry_id
+           JOIN {} journal ON journal.id = line.journal_book_id
            WHERE line.id = ANY($1)
            ORDER BY line.id"#,
         accounting.journal_lines(),
-        accounting.general_ledger()
+        accounting.journal_books()
     )))
     .bind(line_ids)
     .fetch_all(&mut **tx)
@@ -544,11 +544,11 @@ async fn transfer_journal_state(
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.account_ref AS account_id, line.side, line.amount, journal.currency AS journal_currency
            FROM {} line
-           JOIN {} journal ON journal.id = line.journal_entry_id
-           WHERE line.journal_entry_id = $1 AND line.deleted = FALSE
+           JOIN {} journal ON journal.id = line.journal_book_id
+           WHERE line.journal_book_id = $1 AND line.deleted = FALSE
            ORDER BY line.id"#,
         accounting.journal_lines(),
-        accounting.general_ledger()
+        accounting.journal_books()
     )))
     .bind(journal_id)
     .fetch_all(&mut **tx)

@@ -425,7 +425,7 @@ async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
             assert_eq!(f.link(*id).await, current.get::<i64, _>("conversion_evidence_id").to_string());
         }
         let totals: (Decimal, Decimal, i64) = sqlx::query_as(
-            "SELECT total_debit, total_credit, active_line_count FROM public.general_ledger WHERE journal_name = 'INV-1'",
+            "SELECT total_debit, total_credit, active_line_count FROM public.journal_books WHERE journal_name = 'INV-1'",
         ).fetch_one(&f.pool).await.unwrap();
         assert_eq!(totals, (Decimal::from(expected), Decimal::from(expected), count));
         for (path, sign) in [(&debit, 1), (&credit, -1)] {
@@ -473,13 +473,13 @@ async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
     ).bind(vec![debit, credit, replacement]).fetch_one(&f.pool).await.unwrap();
     assert_eq!(remaining, 0);
     let totals: (Decimal, Decimal, i64) = sqlx::query_as(
-        "SELECT total_debit, total_credit, active_line_count FROM public.general_ledger WHERE journal_name = 'INV-1'",
+        "SELECT total_debit, total_credit, active_line_count FROM public.journal_books WHERE journal_name = 'INV-1'",
     ).fetch_one(&f.pool).await.unwrap();
     assert_eq!(totals, (Decimal::ZERO, Decimal::ZERO, 14));
 
     let error = sqlx::query(
-        "INSERT INTO public.journal_lines (schema_id, journal_entry_id, line_number, posting_date, account_ref, side, amount, corrects_line_id, reverses_line_id)
-         SELECT schema_id, journal_entry_id, 1000, posting_date, account_ref, side, -amount, id, id
+        "INSERT INTO public.journal_lines (schema_id, journal_book_id, line_number, posting_date, account_ref, side, amount, corrects_line_id, reverses_line_id)
+         SELECT schema_id, journal_book_id, 1000, posting_date, account_ref, side, -amount, id, id
          FROM public.journal_lines WHERE id = $1",
     ).bind(originals[0].0).execute(&f.pool).await.unwrap_err();
     assert_eq!(error.as_database_error().and_then(|error| error.code()).as_deref(), Some("23505"));

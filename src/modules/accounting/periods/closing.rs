@@ -59,7 +59,7 @@ pub async fn configure_closing_period(
         return lifecycle::load_period(&mut *tx, *id).await;
     }
     let has_parent_journals: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM general_ledger WHERE schema_id = $1 AND accounting_period_id = $2)",
+        "SELECT EXISTS (SELECT 1 FROM journal_books WHERE schema_id = $1 AND accounting_period_id = $2)",
     ).bind(schema_id).bind(annual.id).fetch_one(&mut *tx).await.map_err(db)?;
     if has_parent_journals {
         return Err(crate::i18n::status(

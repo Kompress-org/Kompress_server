@@ -477,7 +477,7 @@ async fn post_transfer(
         if reverse { "Reversal of " } else { "Annual " }
     );
     let journal: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO {} (schema_id, journal_name, currency, description, accounting_period_id) VALUES ($1, $2, $3, $4, $5) RETURNING id", relations.general_ledger_storage(),
+        "INSERT INTO {} (schema_id, journal_name, currency, description, accounting_period_id) VALUES ($1, $2, $3, $4, $5) RETURNING id", relations.journal_books_storage(),
     ))).bind(relations.schema_id()).bind(format!("{}{}", if reverse { "R" } else { "P" }, &Uuid::new_v4().simple().to_string()[..9]))
         .bind(&transfer.currency).bind(&description).bind(period).fetch_one(&mut **tx).await.map_err(db)?;
     // Foreign quantities close at their recorded book values, without a new FX conversion.
@@ -498,7 +498,7 @@ async fn post_transfer(
                 }
             });
         let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {} (schema_id, journal_entry_id, line_number, account_ref, side, amount, description, original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id, posting_date) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id", relations.journal_lines_storage(),
+            "INSERT INTO {} (schema_id, journal_book_id, line_number, account_ref, side, amount, description, original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id, posting_date) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id", relations.journal_lines_storage(),
         ))).bind(relations.schema_id()).bind(journal).bind(i32::try_from(index + 1).map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-718c6afaef6f"))?)
             .bind(account).bind(side).bind(*amount.amount()).bind(&description)
             .bind(original.map(|money| money.currency().iso_alpha_code)).bind(original.map(|money| *money.amount()))
@@ -511,7 +511,7 @@ async fn post_transfer(
         tx, relations, &ids,
     )
     .await?;
-    sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {} SET closed_at = CURRENT_TIMESTAMP, closed_by = $2 WHERE id = $1 AND schema_id = $3", relations.general_ledger_storage())))
+    sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {} SET closed_at = CURRENT_TIMESTAMP, closed_by = $2 WHERE id = $1 AND schema_id = $3", relations.journal_books_storage())))
         .bind(journal).bind(actor).bind(relations.schema_id()).execute(&mut **tx).await.map_err(db)?;
     crate::modules::accounting::accounts::tracking::record_journal_closed(tx, relations, journal)
         .await?;

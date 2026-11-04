@@ -397,7 +397,7 @@ async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity()
         r#"SELECT account.segment, line.side, line.amount
            FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) line
            JOIN (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) account ON account.id = line.account_ref
-           JOIN (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) journal ON journal.id = line.journal_entry_id
+           JOIN (SELECT * FROM public.journal_books WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) journal ON journal.id = line.journal_book_id
            WHERE journal.journal_name = 'RENAMED-1' AND line.deleted = FALSE AND line.reverses_line_id IS NULL
              AND NOT EXISTS (SELECT 1 FROM public.journal_lines reversal WHERE reversal.reverses_line_id = line.id)"#
     )))
@@ -736,8 +736,8 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
                   metadata.rate_date, metadata.source_units AS foreign_units,
                   history_table.table_name AS conversion_table
            FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) line
-           JOIN (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) journal
-             ON journal.id = line.journal_entry_id
+           JOIN (SELECT * FROM public.journal_books WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) journal
+             ON journal.id = line.journal_book_id
            JOIN (SELECT * FROM public.conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) evidence
              ON evidence.id = line.conversion_evidence_id
            JOIN (SELECT * FROM public.rate_evidence WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) metadata
@@ -912,7 +912,7 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
     .await
     .expect("credit source row must post");
     let journal_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id FROM (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) WHERE journal_name = 'CLOSEDROW'"#
+        r#"SELECT id FROM (SELECT * FROM public.journal_books WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) WHERE journal_name = 'CLOSEDROW'"#
     )))
     .fetch_one(&pool)
     .await
@@ -964,7 +964,7 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
     assert_eq!(stored.data["debit"], "10.00");
     assert_eq!(stored.data["row_revision"], debit.row_revision.to_string());
     let remains_closed = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT closed_at IS NOT NULL FROM (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) WHERE id = $1"#
+        r#"SELECT closed_at IS NOT NULL FROM (SELECT * FROM public.journal_books WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) WHERE id = $1"#
     )))
     .bind(journal_id)
     .fetch_one(&pool)
@@ -1028,7 +1028,7 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
     .expect("accounting must reuse the account catalogue's books");
 
     for required_table in [
-        "general_ledger",
+        "journal_books",
         "journal_lines",
         "ledger_accounts",
         "chart_of_accounts",
@@ -1137,7 +1137,7 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
         r#"SELECT account.segment, period.period_start::TEXT
                FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) line
                JOIN (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) account ON account.id = line.account_ref
-               JOIN (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) journal ON journal.id = line.journal_entry_id
+               JOIN (SELECT * FROM public.journal_books WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) journal ON journal.id = line.journal_book_id
                JOIN periods period ON period.id = journal.accounting_period_id
                WHERE journal.journal_name = 'OPENING'"#,
         profile_name, profile_name, profile_name
@@ -1213,7 +1213,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
 
     let (journal_id, accounting_period_id) =
         sqlx::query_as::<_, (i64, i64)>(sqlx::AssertSqlSafe(format!(
-            r#"SELECT id, accounting_period_id FROM (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) WHERE journal_name = $1"#,
+            r#"SELECT id, accounting_period_id FROM (SELECT * FROM public.journal_books WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) WHERE journal_name = $1"#,
             profile_name
         )))
         .bind("INV2026001")
@@ -1273,9 +1273,9 @@ async fn accounting_money_columns_are_unconstrained_numeric() {
            FROM information_schema.columns
            WHERE table_schema = $1
              AND (table_name, column_name) IN (
-                 ('general_ledger', 'total_debit'),
-                 ('general_ledger', 'total_credit'),
-                 ('general_ledger', 'balance'),
+                 ('journal_books', 'total_debit'),
+                 ('journal_books', 'total_credit'),
+                 ('journal_books', 'balance'),
                  ('journal_lines', 'amount')
              )
            ORDER BY table_name, column_name"#,
@@ -1298,7 +1298,7 @@ async fn accounting_money_columns_are_unconstrained_numeric() {
            JOIN schemas schema_meta ON schema_meta.id = table_meta.schema_id
            WHERE schema_meta.name = $1
              AND (
-                 (table_meta.table_name = 'general_ledger'
+                 (table_meta.table_name = 'journal_books'
                      AND column_meta.display_name IN ('total_debit', 'total_credit', 'balance'))
                  OR
                  (table_meta.table_name = 'journal_lines'
@@ -1364,7 +1364,7 @@ fn profile_table(profile_name: &str, table_name: &str) -> String {
     }
     if matches!(
         table_name,
-        "general_ledger" | "journal_lines" | "ledger_accounts"
+        "journal_books" | "journal_lines" | "ledger_accounts"
     ) {
         return format!(r#"public."{table_name}""#);
     }
@@ -1381,7 +1381,7 @@ async fn journals_are_registered_read_only_system_tables() {
         r#"SELECT td.table_kind
            FROM table_definitions td
            JOIN schemas schema_meta ON schema_meta.id = td.schema_id
-           WHERE schema_meta.name = $1 AND td.table_name = 'general_ledger'"#,
+           WHERE schema_meta.name = $1 AND td.table_name = 'journal_books'"#,
     )
     .bind(test_profile_name(&pool).await)
     .fetch_one(&pool)
@@ -1413,7 +1413,7 @@ async fn journals_are_registered_read_only_system_tables() {
         &pool,
         GetTableDataRequest {
             profile_name: test_profile_name(&pool).await,
-            table_name: "general_ledger".to_string(),
+            table_name: "journal_books".to_string(),
             id: journal.id,
         },
     )
@@ -1434,7 +1434,7 @@ async fn journals_are_registered_read_only_system_tables() {
     .expect("journal line must be readable through the generic table API");
     assert_eq!(
         line.row_display_columns,
-        ["journal_entry_id", "line_number"]
+        ["journal_book_id", "line_number"]
     );
     assert_eq!(line.data["Account path"], "311");
     assert!(!line.data.contains_key("account_id"));
@@ -1455,7 +1455,7 @@ async fn journals_are_registered_read_only_system_tables() {
     assert_eq!(stored_account.1, "311");
 
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(1);
-    for table_name in ["general_ledger", "journal_lines"] {
+    for table_name in ["journal_books", "journal_lines"] {
         let error = post_table_data(
             &pool,
             PostTableDataRequest {
@@ -1562,7 +1562,7 @@ async fn assert_journal_totals(
                   active_line_count
            FROM {}
            WHERE id = $1"#,
-        profile_table(&profile_name, "general_ledger")
+        profile_table(&profile_name, "journal_books")
     )))
     .bind(journal_id)
     .fetch_one(pool)
@@ -1641,9 +1641,9 @@ async fn robust_rust_totals_follow_supported_journal_line_transitions() {
     .expect("the managed-table revision trigger must revise a soft-deleted journal line");
     assert_eq!(deleted_line_revision, 2);
 
-    let general_ledger = profile_table(&profile_name, "general_ledger");
+    let journal_books = profile_table(&profile_name, "journal_books");
     let ledger_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "SELECT row_revision FROM {general_ledger} WHERE id = $1"
+        "SELECT row_revision FROM {journal_books} WHERE id = $1"
     )))
     .bind(created.id)
     .fetch_one(&pool)
@@ -2066,14 +2066,14 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
         (
             format!(
                 "UPDATE {} SET description = 'tampered' WHERE id = $1",
-                profile_table(&profile_name, "general_ledger")
+                profile_table(&profile_name, "journal_books")
             ),
             created.id,
         ),
         (
             format!(
                 "DELETE FROM {} WHERE id = $1",
-                profile_table(&profile_name, "general_ledger")
+                profile_table(&profile_name, "journal_books")
             ),
             created.id,
         ),
@@ -2364,9 +2364,9 @@ async fn robust_close_recalculates_totals_from_actual_active_lines() {
     .await
     .expect("journal must be created");
 
-    let general_ledger = profile_table(&profile_name, "general_ledger");
+    let journal_books = profile_table(&profile_name, "journal_books");
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"UPDATE {general_ledger}
+        r#"UPDATE {journal_books}
            SET total_debit = 0, total_credit = 0, active_line_count = 0
            WHERE id = $1"#
     )))
@@ -2388,7 +2388,7 @@ async fn robust_close_recalculates_totals_from_actual_active_lines() {
     assert_eq!(error.code(), Code::FailedPrecondition);
     let remains_open = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
         "SELECT closed_at IS NULL FROM {} WHERE id = $1",
-        profile_table(&test_profile_name(&pool).await, "general_ledger")
+        profile_table(&test_profile_name(&pool).await, "journal_books")
     )))
     .bind(journal.id)
     .fetch_one(&pool)
@@ -2410,7 +2410,7 @@ async fn robust_accounting_audit_tables_reject_truncate() {
         ),
         format!(
             "TRUNCATE TABLE {} CASCADE",
-            profile_table(&profile_name, "general_ledger")
+            profile_table(&profile_name, "journal_books")
         ),
     ] {
         let error = sqlx::query(sqlx::AssertSqlSafe(statement))
@@ -2442,7 +2442,7 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
         JOIN table_definitions definition
             ON definition.id = column_definition.table_definition_id
         WHERE definition.schema_id = $1
-            AND definition.table_name IN ('general_ledger', 'journal_lines')
+            AND definition.table_name IN ('journal_books', 'journal_lines')
         ORDER BY definition.table_name, column_definition.id
     "#;
     let columns_before = sqlx::query_as::<_, (i64, String, i64, String, String)>(columns_sql)
@@ -2472,7 +2472,7 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
     let definition_count = sqlx::query_scalar::<_, i64>(
         r#"SELECT COUNT(*)::BIGINT
            FROM table_definitions
-           WHERE schema_id = $1 AND table_name IN ('general_ledger', 'journal_lines')"#,
+           WHERE schema_id = $1 AND table_name IN ('journal_books', 'journal_lines')"#,
     )
     .bind(schema_id)
     .fetch_one(&pool)
@@ -2484,7 +2484,7 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
            JOIN table_definitions definition
              ON definition.id = column_definition.table_definition_id
            WHERE definition.schema_id = $1
-             AND definition.table_name IN ('general_ledger', 'journal_lines')"#,
+             AND definition.table_name IN ('journal_books', 'journal_lines')"#,
     )
     .bind(schema_id)
     .fetch_one(&pool)
@@ -2498,7 +2498,7 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
            FROM table_validation_rules validation
            JOIN table_definitions definition ON definition.id = validation.table_def_id
            WHERE definition.schema_id = $1
-             AND definition.table_name IN ('general_ledger', 'journal_lines')"#,
+             AND definition.table_name IN ('journal_books', 'journal_lines')"#,
     )
     .bind(schema_id)
     .fetch_one(&pool)
@@ -2512,8 +2512,8 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
            JOIN pg_class relation ON relation.oid = trigger_meta.tgrelid
            JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
            WHERE namespace.nspname = $1
-             AND relation.relname IN ('general_ledger', 'journal_lines')
-             AND trigger_meta.tgname IN ('general_ledger_bump_revision', 'journal_lines_bump_revision')
+             AND relation.relname IN ('journal_books', 'journal_lines')
+             AND trigger_meta.tgname IN ('journal_books_bump_revision', 'journal_lines_bump_revision')
              AND NOT trigger_meta.tgisinternal"#,
     )
     .bind("public")
@@ -2970,7 +2970,7 @@ async fn search_outbox_insert_failure_rolls_back_the_complete_journal() {
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"SELECT jsonb_build_object(
                    'journals', (SELECT jsonb_agg(to_jsonb(journal) ORDER BY journal.id)
-                       FROM public.general_ledger journal WHERE journal.schema_id = profile.id),
+                       FROM public.journal_books journal WHERE journal.schema_id = profile.id),
                    'lines', (SELECT jsonb_agg(to_jsonb(line) ORDER BY line.id)
                        FROM public.journal_lines line WHERE line.schema_id = profile.id),
                    'accounts', (SELECT jsonb_agg(to_jsonb(account) ORDER BY account.id)
@@ -3026,7 +3026,7 @@ async fn search_outbox_insert_failure_rolls_back_the_complete_journal() {
         r#"CREATE FUNCTION reject_journal_outbox_for_atomicity_test()
            RETURNS TRIGGER LANGUAGE plpgsql AS $$
            BEGIN
-             IF NEW.table_name = 'general_ledger' THEN
+             IF NEW.table_name = 'journal_books' THEN
                RAISE EXCEPTION 'injected journal outbox failure';
              END IF;
              RETURN NEW;

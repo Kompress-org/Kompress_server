@@ -6,7 +6,7 @@ use common::proto::komp_ac::table_structure::{
     GetTableImportDescriptorRequest, GetTableStructureRequest,
 };
 use server::db::DatabaseContext;
-use server::modules::accounting::GENERAL_LEDGER_TABLE_NAME;
+use server::modules::accounting::JOURNAL_BOOKS_TABLE_NAME;
 use server::table_definition::post_table_definition;
 use server::table_structure::{get_table_import_descriptor, get_table_structure};
 use tonic::Code;
@@ -513,13 +513,13 @@ async fn get_table_structure_hides_internal_accounting_columns() {
         &pool,
         GetTableStructureRequest {
             profile_name,
-            table_names: vec![GENERAL_LEDGER_TABLE_NAME.to_string()],
+            table_names: vec![JOURNAL_BOOKS_TABLE_NAME.to_string()],
         },
     )
     .await
     .expect("expected general ledger structure response");
 
-    let columns = &response.table_structures[GENERAL_LEDGER_TABLE_NAME].columns;
+    let columns = &response.table_structures[JOURNAL_BOOKS_TABLE_NAME].columns;
     assert!(columns.iter().any(|column| column.name == "closed"));
     assert!(
         !columns

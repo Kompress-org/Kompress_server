@@ -134,7 +134,7 @@ async fn accounting_system_table_count(pool: &DatabaseContext, profile_name: &st
            WHERE profile.name = $1
              AND definition.table_kind <> 'dynamic'
              AND definition.table_name IN (
-                 'general_ledger', 'journal_lines',
+                 'journal_books', 'journal_lines',
                  'custom_rates', 'ledger_accounts'
              )"#,
     )

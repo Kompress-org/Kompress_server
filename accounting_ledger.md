@@ -1,4 +1,4 @@
-## 1. general_ledger
+## 1. journal_books
 
 This is the journal header table. One row represents one journal/accounting transaction.
 
@@ -59,7 +59,7 @@ This contains individual debit and credit lines.
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━  ━━━━━━━━━━━━━━━━━  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
  id                            BIGSERIAL          Line identifier
 ────────────────────────────  ─────────────────  ─────────────────────────────────
- journal_entry_id              BIGINT             Parent general_ledger.id
+ journal_book_id               BIGINT             Parent journal_books.id
 ────────────────────────────  ─────────────────  ─────────────────────────────────
  line_number                   INTEGER            Position inside the journal
 ────────────────────────────  ─────────────────  ─────────────────────────────────
@@ -188,7 +188,7 @@ Important constraints:
 
 ## Generated indexes
 
-For general_ledger:
+For journal_books:
 
 - (created_at, id) for chronological listing.
 - (schema_id, accounting_period_id, id) for period-scoped queries.
@@ -197,10 +197,10 @@ For general_ledger:
 
 For journal_lines:
 
-- (account_code, journal_entry_id) for account lookups.
+- (account_code, journal_book_id) for account lookups.
 - (source_table_definition_id, source_record_id) for source tracing.
 - Unique partial index on the source pair where deleted = false.
-- Unique (journal_entry_id, line_number).
+- Unique (journal_book_id, line_number).
 
 For accounting_periods:
 

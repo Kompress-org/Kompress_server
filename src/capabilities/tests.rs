@@ -61,7 +61,7 @@ fn accounting_engines_are_individually_selectable_and_mutually_exclusive() {
             .system_table_policy("se_postings")
             .is_some()
     );
-    assert!(single.system_table_policy("general_ledger").is_none());
+    assert!(single.system_table_policy("journal_books").is_none());
     let accounting = installed.selected(&["accounting".into()]).unwrap();
     for name in ["name", "tax_point_date", "account", "debit", "credit"] {
         let role = super::contracts::ModuleColumnRole::new("accounting", name).unwrap();

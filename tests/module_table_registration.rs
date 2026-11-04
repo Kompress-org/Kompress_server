@@ -5029,7 +5029,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
         }
         let journal: (i64, String, String) = sqlx::query_as(
             "SELECT journal.id, journal.total_debit::TEXT, journal.total_credit::TEXT
-             FROM general_ledger journal JOIN schemas profile ON profile.id = journal.schema_id
+             FROM journal_books journal JOIN schemas profile ON profile.id = journal.schema_id
              WHERE profile.name = $1 AND journal.journal_name = 'SAME'",
         )
         .bind(profile)
@@ -5098,7 +5098,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
         ).bind(profile).fetch_all(&pool).await.unwrap();
         assert_eq!(user_tables, vec!["chart", "entries"]);
         let no_profile_storage: bool = sqlx::query_scalar(
-            "SELECT to_regclass(quote_ident($1) || '.general_ledger') IS NULL
+            "SELECT to_regclass(quote_ident($1) || '.journal_books') IS NULL
                 AND to_regclass(quote_ident($1) || '.journal_lines') IS NULL
                 AND to_regclass(quote_ident($1) || '.ledger_accounts') IS NULL
                 AND to_regclass(quote_ident($1) || '.fx_rules') IS NULL",
@@ -5126,7 +5126,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
         .unwrap();
     }
     let totals: Vec<(String, rust_decimal::Decimal, rust_decimal::Decimal)> = sqlx::query_as(
-        "SELECT profile.name, journal.total_debit, journal.total_credit FROM general_ledger journal
+        "SELECT profile.name, journal.total_debit, journal.total_credit FROM journal_books journal
          JOIN schemas profile ON profile.id = journal.schema_id ORDER BY profile.name",
     )
     .fetch_all(&pool)
@@ -5157,7 +5157,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
     let reader: Uuid = sqlx::query_scalar(
         "INSERT INTO users (username, role, phone_country) VALUES ('book_reader', 'accountant', 'SK') RETURNING id",
     ).fetch_one(&pool).await.unwrap();
-    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:first/general_ledger', 'read')")
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:first/journal_books', 'read')")
         .execute(&pool).await.unwrap();
     rbac::reload(&pool).await.unwrap();
     sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:first/entries', 'read')")
@@ -5205,7 +5205,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
     };
     let read = |profile: &str, id| data::GetTableDataRequest {
         profile_name: profile.into(),
-        table_name: "general_ledger".into(),
+        table_name: "journal_books".into(),
         id,
     };
     assert_eq!(
@@ -5245,7 +5245,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
         Code::NotFound
     );
     let still_open: bool =
-        sqlx::query_scalar("SELECT closed_at IS NULL FROM general_ledger WHERE id = $1")
+        sqlx::query_scalar("SELECT closed_at IS NULL FROM journal_books WHERE id = $1")
             .bind(journals[1])
             .fetch_one(&pool)
             .await
@@ -5309,7 +5309,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
     }
     for table in [
         "ledger_accounts",
-        "general_ledger",
+        "journal_books",
         "journal_lines",
         "period_balances",
     ] {

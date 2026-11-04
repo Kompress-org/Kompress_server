@@ -4,7 +4,7 @@ use crate::catalog::shared::schema_qualifier::quote_identifier;
 use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 
-pub const GENERAL_LEDGER_TABLE_NAME: &str = "general_ledger";
+pub const JOURNAL_BOOKS_TABLE_NAME: &str = "journal_books";
 pub const JOURNAL_LINES_TABLE_NAME: &str = "journal_lines";
 pub(crate) const JOURNAL_ACCOUNT_COLUMN: &str = "account_ref";
 
@@ -16,36 +16,36 @@ pub(crate) const JOURNAL_ACCOUNT_COLUMN: &str = "account_ref";
 pub(crate) struct AccountingRelations {
     schema_id: i64,
     profile_name: String,
-    general_ledger: String,
+    journal_books: String,
     journal_lines: String,
-    general_ledger_storage: String,
+    journal_books_storage: String,
     journal_lines_storage: String,
 }
 
 impl AccountingRelations {
     fn new(schema_id: i64, profile_name: String, control_schema: String) -> Self {
         let schema = quote_identifier(&control_schema);
-        let general_ledger_storage =
-            format!("{schema}.{}", quote_identifier(GENERAL_LEDGER_TABLE_NAME));
+        let journal_books_storage =
+            format!("{schema}.{}", quote_identifier(JOURNAL_BOOKS_TABLE_NAME));
         let journal_lines_storage =
             format!("{schema}.{}", quote_identifier(JOURNAL_LINES_TABLE_NAME));
         Self {
             schema_id,
             profile_name,
-            general_ledger: format!(
+            journal_books: format!(
                 "(SELECT ledger.*,
                          (SELECT period_start FROM {schema}.periods WHERE id = ledger.accounting_period_id) AS period_start,
                          (SELECT period_end FROM {schema}.periods WHERE id = ledger.accounting_period_id) AS period_end
-                  FROM {general_ledger_storage} ledger WHERE ledger.schema_id = {schema_id})"
+                  FROM {journal_books_storage} ledger WHERE ledger.schema_id = {schema_id})"
             ),
             journal_lines: format!("(SELECT * FROM {journal_lines_storage} WHERE schema_id = {schema_id})"),
-            general_ledger_storage,
+            journal_books_storage,
             journal_lines_storage,
         }
     }
 
-    pub(crate) fn general_ledger_storage(&self) -> &str {
-        &self.general_ledger_storage
+    pub(crate) fn journal_books_storage(&self) -> &str {
+        &self.journal_books_storage
     }
 
     pub(crate) fn journal_lines_storage(&self) -> &str {
@@ -60,8 +60,8 @@ impl AccountingRelations {
         &self.profile_name
     }
 
-    pub(crate) fn general_ledger(&self) -> &str {
-        &self.general_ledger
+    pub(crate) fn journal_books(&self) -> &str {
+        &self.journal_books
     }
 
     pub(crate) fn journal_lines(&self) -> &str {
@@ -152,7 +152,7 @@ pub(super) async fn resolve_accounting_relations(
            HAVING COUNT(DISTINCT definition.table_name) = 2"#,
     )
     .bind(profile_name)
-    .bind(GENERAL_LEDGER_TABLE_NAME)
+    .bind(JOURNAL_BOOKS_TABLE_NAME)
     .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_optional(pool)
     .await
@@ -206,7 +206,7 @@ pub(crate) async fn find_accounting_relations_in_transaction(
            HAVING COUNT(DISTINCT definition.table_name) = 2"#,
     )
     .bind(profile_name)
-    .bind(GENERAL_LEDGER_TABLE_NAME)
+    .bind(JOURNAL_BOOKS_TABLE_NAME)
     .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_optional(&mut **tx)
     .await
@@ -234,7 +234,7 @@ pub(crate) async fn resolve_accounting_relations_for_schema_id(
            HAVING COUNT(DISTINCT definition.table_name) = 2"#,
     )
     .bind(schema_id)
-    .bind(GENERAL_LEDGER_TABLE_NAME)
+    .bind(JOURNAL_BOOKS_TABLE_NAME)
     .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_optional(&mut **tx)
     .await

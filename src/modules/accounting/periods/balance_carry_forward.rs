@@ -249,14 +249,14 @@ async fn calculate_open_period_denomination_balances(
                       WHEN 'credit' THEN -COALESCE(line.original_amount, line.amount)
                   END), 0) AS balance
            FROM {} line
-           JOIN {} journal ON journal.id = line.journal_entry_id
+           JOIN {} journal ON journal.id = line.journal_book_id
            WHERE journal.period_start >= $1 AND journal.period_end <= $2
              AND journal.closed_at IS NOT NULL
              AND line.deleted = FALSE
            GROUP BY line.account_ref,
                     COALESCE(line.original_currency, journal.currency)"#,
         relations.journal_lines(),
-        relations.general_ledger(),
+        relations.journal_books(),
     )))
     .bind(period.start.to_sqlx())
     .bind(period.end.to_sqlx())
@@ -291,14 +291,14 @@ async fn calculate_open_period_denomination_balances(
                           WHEN 'credit' THEN -COALESCE(line.original_amount, line.amount)
                       END), 0) AS balance
                FROM {} line
-               JOIN {} journal ON journal.id = line.journal_entry_id
+               JOIN {} journal ON journal.id = line.journal_book_id
                WHERE journal.period_end < $1
                  AND journal.closed_at IS NOT NULL
                  AND line.deleted = FALSE
                GROUP BY line.account_ref,
                         COALESCE(line.original_currency, journal.currency)"#,
             relations.journal_lines(),
-            relations.general_ledger(),
+            relations.journal_books(),
         )))
         .bind(period.start.to_sqlx())
         .fetch_all(&mut **tx)
@@ -533,13 +533,13 @@ async fn calculate_open_period_balances(
                   COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0)
                   - COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS balance
            FROM {} line
-           JOIN {} journal ON journal.id = line.journal_entry_id
+           JOIN {} journal ON journal.id = line.journal_book_id
            WHERE journal.period_start >= $1 AND journal.period_end <= $2
              AND journal.closed_at IS NOT NULL
              AND line.deleted = FALSE
            GROUP BY line.account_ref, journal.currency"#,
         relations.journal_lines(),
-        relations.general_ledger(),
+        relations.journal_books(),
     )))
     .bind(period.start.to_sqlx())
     .bind(period.end.to_sqlx())
@@ -566,13 +566,13 @@ async fn calculate_open_period_balances(
                       COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0)
                       - COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS balance
                FROM {} line
-               JOIN {} journal ON journal.id = line.journal_entry_id
+               JOIN {} journal ON journal.id = line.journal_book_id
                WHERE journal.period_end < $1
                  AND journal.closed_at IS NOT NULL
                  AND line.deleted = FALSE
                GROUP BY line.account_ref, journal.currency"#,
             relations.journal_lines(),
-            relations.general_ledger(),
+            relations.journal_books(),
         )))
         .bind(period.start.to_sqlx())
         .fetch_all(&mut **tx)
@@ -679,8 +679,8 @@ async fn ensure_no_legacy_opening_activity(
 ) -> Result<(), Status> {
     let relations = resolve_accounting_relations_for_schema_id(tx, target.schema_id).await?;
     let exists = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-        "SELECT EXISTS (SELECT 1 FROM {} journal JOIN {} line ON line.journal_entry_id = journal.id WHERE journal.period_end < $1 AND line.deleted = FALSE)",
-        relations.general_ledger(), relations.journal_lines()
+        "SELECT EXISTS (SELECT 1 FROM {} journal JOIN {} line ON line.journal_book_id = journal.id WHERE journal.period_end < $1 AND line.deleted = FALSE)",
+        relations.journal_books(), relations.journal_lines()
     )))
     .bind(target.start.to_sqlx()).fetch_one(&mut **tx).await.map_err(row_error)?;
     if exists {

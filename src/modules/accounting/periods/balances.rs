@@ -347,13 +347,13 @@ async fn load_activity(
                   COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0) AS debit,
                   COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS credit
            FROM {} line
-           JOIN {} journal ON journal.id = line.journal_entry_id
+           JOIN {} journal ON journal.id = line.journal_book_id
            WHERE {predicate}
              AND {journal_predicate}
              AND line.deleted = FALSE
            GROUP BY line.account_ref, journal.currency"#,
         relations.journal_lines(),
-        relations.general_ledger(),
+        relations.journal_books(),
     )));
     let query = match range {
         ActivityRange::Period { start, end } => query.bind(start.to_sqlx()).bind(end.to_sqlx()),
@@ -403,14 +403,14 @@ async fn load_denomination_activity(
                   COALESCE(SUM(COALESCE(line.original_amount, line.amount))
                       FILTER (WHERE line.side = 'credit'), 0) AS credit
            FROM {} line
-           JOIN {} journal ON journal.id = line.journal_entry_id
+           JOIN {} journal ON journal.id = line.journal_book_id
            WHERE {predicate}
              AND {journal_predicate}
              AND line.deleted = FALSE
            GROUP BY line.account_ref,
                     COALESCE(line.original_currency, journal.currency)"#,
         relations.journal_lines(),
-        relations.general_ledger(),
+        relations.journal_books(),
     )));
     let query = match range {
         ActivityRange::Period { start, end } => query.bind(start.to_sqlx()).bind(end.to_sqlx()),

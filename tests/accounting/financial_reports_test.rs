@@ -1222,7 +1222,7 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
     .fetch_one(&pool)
     .await
     .unwrap();
-    let nonzero: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM (SELECT account_ref FROM journal_lines WHERE journal_entry_id = ANY($1) AND NOT deleted GROUP BY account_ref HAVING SUM(CASE WHEN side = 'debit' THEN amount ELSE -amount END) <> 0) remaining")
+    let nonzero: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM (SELECT account_ref FROM journal_lines WHERE journal_book_id = ANY($1) AND NOT deleted GROUP BY account_ref HAVING SUM(CASE WHEN side = 'debit' THEN amount ELSE -amount END) <> 0) remaining")
         .bind(vec![first.1, reversal]).fetch_one(&pool).await.unwrap();
     assert_eq!(nonzero, 0);
     post(&pool, &profile, actor, "expense1", "custom-expense", "cash").await;

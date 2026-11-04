@@ -276,7 +276,7 @@ async fn generated_transfers(
          JOIN {} account ON account.id = (run.evidence->>'result_account')::bigint
          WHERE run.schema_id = $1 AND journal.closed_at IS NOT NULL
            AND journal.period_start >= $2 AND journal.period_end <= $3 ORDER BY journal.id",
-        relations.general_ledger(),
+        relations.journal_books(),
         tracking.table(),
     )))
     .bind(relations.schema_id())
@@ -364,7 +364,7 @@ async fn load_closing_activity(
         r#"SELECT COUNT(*) FROM {} journal
            WHERE journal.id = ANY($1) AND journal.period_start >= $2 AND journal.period_end <= $3
              AND journal.closed_at IS NOT NULL AND ($4 OR journal.period_end = $3)"#,
-        relations.general_ledger(),
+        relations.journal_books(),
     )))
     .bind(&ids)
     .bind(start.to_sqlx())
@@ -404,12 +404,12 @@ async fn load_closing_activity(
                   COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0) AS debit,
                   COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS credit
            FROM {} line
-           JOIN {} journal ON journal.id = line.journal_entry_id
+           JOIN {} journal ON journal.id = line.journal_book_id
            JOIN {} account ON account.id = line.account_ref
            WHERE journal.id = ANY($1) AND line.deleted = FALSE
            GROUP BY journal.id, account.full_path, journal.currency"#,
         relations.journal_lines(),
-        relations.general_ledger(),
+        relations.journal_books(),
         tracking.table(),
     )))
     .bind(&ids)

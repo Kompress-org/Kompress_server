@@ -18,7 +18,7 @@ pub(super) fn posting_reference(
 ) -> common::proto::komp_ac::common::ModuleRecordReference {
     common::proto::komp_ac::common::ModuleRecordReference {
         module_id: "accounting".into(),
-        table_name: super::GENERAL_LEDGER_TABLE_NAME.into(),
+        table_name: super::JOURNAL_BOOKS_TABLE_NAME.into(),
         record_id,
     }
 }
@@ -345,7 +345,7 @@ impl Capability for AccountingCapability {
             super::transfer_policy::TABLE,
             super::periods::profit_loss::CLOSING_ACCOUNTS,
             super::inventory_tables::ACCOUNTING_RULES,
-            super::GENERAL_LEDGER_TABLE_NAME,
+            super::JOURNAL_BOOKS_TABLE_NAME,
             super::JOURNAL_LINES_TABLE_NAME,
             super::LEDGER_ACCOUNTS_TABLE_NAME,
             super::periods::revaluation_setup::TABLE,

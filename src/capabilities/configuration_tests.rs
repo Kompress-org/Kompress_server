@@ -646,7 +646,7 @@ async fn accounting_activation_registers_empty_profile_scoped_catalogs(pool: sql
                 "denomination_balances",
                 "fx_rules",
                 "fx_runs",
-                "general_ledger",
+                "journal_books",
                 "journal_line_corrections",
                 "journal_lines",
                 "ledger_accounts",
@@ -698,7 +698,7 @@ async fn default_accounting_requires_currency_only_when_a_definition_provisions_
         .await
         .unwrap();
     let unprovisioned: bool = sqlx::query_scalar(
-        "SELECT accounting_currency IS NULL AND to_regclass('future.general_ledger') IS NULL
+        "SELECT accounting_currency IS NULL AND to_regclass('future.journal_books') IS NULL
          FROM schemas WHERE name = 'future'",
     )
     .fetch_one(&pool)
@@ -714,7 +714,7 @@ async fn default_accounting_requires_currency_only_when_a_definition_provisions_
     assert!(error.message().contains("currency"));
     let rolled_back: bool = sqlx::query_scalar(
         "SELECT accounting_currency IS NULL
-            AND to_regclass('future.general_ledger') IS NULL
+            AND to_regclass('future.journal_books') IS NULL
             AND to_regclass('future.accounts') IS NULL
          FROM schemas WHERE name = 'future'",
     )
@@ -730,13 +730,13 @@ async fn default_accounting_requires_currency_only_when_a_definition_provisions_
         .unwrap();
     let installed: bool = sqlx::query_scalar(
         "SELECT accounting_currency = 'EUR'
-            AND to_regclass('public.general_ledger') IS NOT NULL
-            AND to_regclass('future.general_ledger') IS NULL
+            AND to_regclass('public.journal_books') IS NOT NULL
+            AND to_regclass('future.journal_books') IS NULL
             AND to_regclass('public.ledger_accounts') IS NOT NULL
             AND to_regclass('future.ledger_accounts') IS NULL
-            AND to_regclass('first.general_ledger') IS NULL
-            AND to_regclass('second.general_ledger') IS NULL
-            AND to_regclass('global.general_ledger') IS NULL
+            AND to_regclass('first.journal_books') IS NULL
+            AND to_regclass('second.journal_books') IS NULL
+            AND to_regclass('global.journal_books') IS NULL
          FROM schemas WHERE name = 'future'",
     )
     .fetch_one(&pool)
@@ -776,7 +776,7 @@ async fn accounting_definition_conflict_rolls_back_provisioning(pool: sqlx::PgPo
     assert!(for_profile(&pool, "first").await.unwrap().ids().is_empty());
     let state: bool = sqlx::query_scalar(
         "SELECT accounting_currency IS NULL
-            AND to_regclass('first.general_ledger') IS NULL
+            AND to_regclass('first.journal_books') IS NULL
             AND to_regclass('first.accounts') IS NULL
             AND to_regclass('public._sqlx_migrations_accounting') IS NOT NULL
          FROM schemas WHERE name = 'first'",
@@ -1070,7 +1070,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
                 table_names: vec![
                     "accounts".into(),
                     "journal_lines".into(),
-                    "general_ledger".into(),
+                    "journal_books".into(),
                 ],
             },
         )
@@ -1103,7 +1103,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
                 .any(|column| column.name == "amount")
         );
         assert!(
-            structure.table_structures["general_ledger"]
+            structure.table_structures["journal_books"]
                 .columns
                 .iter()
                 .any(|column| column.name == "currency")

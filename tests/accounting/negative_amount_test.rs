@@ -448,7 +448,7 @@ async fn journal_totals(
         r#"SELECT total_debit::TEXT AS total_debit,
                   total_credit::TEXT AS total_credit,
                   balance::TEXT AS balance
-           FROM (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}'))
+           FROM (SELECT * FROM public.journal_books WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}'))
            WHERE id = $1"#
     )))
     .bind(journal_id)
@@ -514,7 +514,7 @@ async fn negative_lines_keep_their_side_and_close_when_the_signed_totals_match()
     let stored = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT side, amount::TEXT AS amount
            FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}'))
-           WHERE journal_entry_id = $1
+           WHERE journal_book_id = $1
            ORDER BY line_number"#
     )))
     .bind(journal.id)
@@ -631,7 +631,7 @@ async fn a_zero_line_posts_beside_a_line_that_moves_value() {
     let amounts = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
         r#"SELECT amount::TEXT
            FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}'))
-           WHERE journal_entry_id = $1
+           WHERE journal_book_id = $1
            ORDER BY line_number"#
     )))
     .bind(journal.id)
@@ -744,7 +744,7 @@ async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_ent
     }
 
     let journal_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id FROM (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) WHERE journal_name = $1"#
+        r#"SELECT id FROM (SELECT * FROM public.journal_books WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) WHERE journal_name = $1"#
     )))
     .bind("NEG04")
     .fetch_one(&pool)
@@ -783,8 +783,8 @@ async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_ent
     let mixed_line = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.side, line.amount::TEXT AS amount
            FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) line
-           JOIN (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) journal
-             ON journal.id = line.journal_entry_id
+           JOIN (SELECT * FROM public.journal_books WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) journal
+             ON journal.id = line.journal_book_id
            WHERE journal.journal_name = 'NEG08'"#
     )))
     .fetch_one(&pool)
@@ -816,7 +816,7 @@ async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_ent
     assert_eq!(zero_row.code(), Code::InvalidArgument);
 
     let rolled_back = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COUNT(*) FROM (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) WHERE journal_name = $1"#
+        r#"SELECT COUNT(*) FROM (SELECT * FROM public.journal_books WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) WHERE journal_name = $1"#
     )))
     .bind("NEG05")
     .fetch_one(&pool)
@@ -920,7 +920,7 @@ async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
     .await
     .expect("source rows must be countable");
     let journals = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COUNT(*) FROM (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}'))
+        r#"SELECT COUNT(*) FROM (SELECT * FROM public.journal_books WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}'))
            WHERE journal_name IN ('ATOMIC01', 'ATOMIC02')"#
     )))
     .fetch_one(&pool)
@@ -928,7 +928,7 @@ async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
     .expect("journals must be countable");
     let lines = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*) FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) line
-           JOIN (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) journal ON journal.id = line.journal_entry_id
+           JOIN (SELECT * FROM public.journal_books WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) journal ON journal.id = line.journal_book_id
            WHERE journal.journal_name IN ('ATOMIC01', 'ATOMIC02')"#
     )))
     .fetch_one(&pool)

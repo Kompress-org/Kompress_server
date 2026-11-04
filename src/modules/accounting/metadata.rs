@@ -294,7 +294,7 @@ mod tests {
                 "NUMERIC",
                 false,
             ),
-            ("general_ledger", "currency", "Currency", "TEXT", false),
+            ("journal_books", "currency", "Currency", "TEXT", false),
             (
                 "ledger_accounts",
                 "denomination_balance",

@@ -80,26 +80,26 @@ DECLARE
 BEGIN
     IF TG_OP = 'INSERT' THEN
         EXECUTE format(
-            'SELECT closed_at FROM %I.general_ledger WHERE id = $1 FOR UPDATE',
+            'SELECT closed_at FROM %I.journal_books WHERE id = $1 FOR UPDATE',
             TG_TABLE_SCHEMA
-        ) INTO journal_closed_at USING NEW.journal_entry_id;
+        ) INTO journal_closed_at USING NEW.journal_book_id;
         IF journal_closed_at IS NOT NULL THEN
-            closed_journal_id := NEW.journal_entry_id;
+            closed_journal_id := NEW.journal_book_id;
         END IF;
     ELSIF TG_OP = 'DELETE' THEN
         EXECUTE format(
-            'SELECT closed_at FROM %I.general_ledger WHERE id = $1 FOR UPDATE',
+            'SELECT closed_at FROM %I.journal_books WHERE id = $1 FOR UPDATE',
             TG_TABLE_SCHEMA
-        ) INTO journal_closed_at USING OLD.journal_entry_id;
+        ) INTO journal_closed_at USING OLD.journal_book_id;
         IF journal_closed_at IS NOT NULL THEN
-            closed_journal_id := OLD.journal_entry_id;
+            closed_journal_id := OLD.journal_book_id;
         END IF;
     ELSE
         FOR journal_state IN EXECUTE format(
-            'SELECT id, closed_at FROM %I.general_ledger
+            'SELECT id, closed_at FROM %I.journal_books
              WHERE id = ANY($1) ORDER BY id FOR UPDATE',
             TG_TABLE_SCHEMA
-        ) USING ARRAY[OLD.journal_entry_id, NEW.journal_entry_id]
+        ) USING ARRAY[OLD.journal_book_id, NEW.journal_book_id]
         LOOP
             IF journal_state.closed_at IS NOT NULL
                 AND closed_journal_id IS NULL THEN
@@ -157,7 +157,7 @@ CREATE TABLE ledger_accounts (
 CREATE INDEX ledger_accounts_full_path ON ledger_accounts (schema_id, full_path);
 CREATE INDEX ledger_accounts_denomination_currency ON ledger_accounts (schema_id, denomination_currency);
 
-CREATE TABLE general_ledger (
+CREATE TABLE journal_books (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
     journal_name TEXT NOT NULL,
@@ -176,27 +176,27 @@ CREATE TABLE general_ledger (
     row_revision BIGINT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (schema_id, id),
-    CONSTRAINT general_ledger_accounting_period_fk
+    CONSTRAINT journal_books_accounting_period_fk
         FOREIGN KEY (schema_id, accounting_period_id) REFERENCES periods(schema_id, id),
-    CONSTRAINT general_ledger_name_unique UNIQUE (schema_id, journal_name),
-    CONSTRAINT general_ledger_name_valid CHECK (
+    CONSTRAINT journal_books_name_unique UNIQUE (schema_id, journal_name),
+    CONSTRAINT journal_books_name_valid CHECK (
         journal_name <> '' AND journal_name = btrim(journal_name) AND char_length(journal_name) <= 10
     ),
-    CONSTRAINT general_ledger_close_metadata_consistent CHECK (
+    CONSTRAINT journal_books_close_metadata_consistent CHECK (
         (closed_at IS NULL AND closed_by IS NULL)
         OR (closed_at IS NOT NULL AND closed_by IS NOT NULL)
     ),
-    CONSTRAINT general_ledger_closed_balance_zero CHECK (closed_at IS NULL OR total_debit = total_credit)
+    CONSTRAINT journal_books_closed_balance_zero CHECK (closed_at IS NULL OR total_debit = total_credit)
 );
 
-CREATE INDEX general_ledger_created_at ON general_ledger (schema_id, created_at, id);
-CREATE INDEX general_ledger_accounting_period ON general_ledger (schema_id, accounting_period_id, id);
-CREATE INDEX general_ledger_unbalanced_id ON general_ledger (schema_id, id) WHERE balance <> 0;
+CREATE INDEX journal_books_created_at ON journal_books (schema_id, created_at, id);
+CREATE INDEX journal_books_accounting_period ON journal_books (schema_id, accounting_period_id, id);
+CREATE INDEX journal_books_unbalanced_id ON journal_books (schema_id, id) WHERE balance <> 0;
 
 CREATE TABLE journal_lines (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
-    journal_entry_id BIGINT NOT NULL,
+    journal_book_id BIGINT NOT NULL,
     line_number INTEGER NOT NULL CHECK (line_number > 0),
     posting_date DATE NOT NULL,
     source_table_definition_id BIGINT REFERENCES table_definitions(id),
@@ -219,7 +219,7 @@ CREATE TABLE journal_lines (
     row_revision BIGINT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (schema_id, id),
-    FOREIGN KEY (schema_id, journal_entry_id) REFERENCES general_ledger(schema_id, id),
+    FOREIGN KEY (schema_id, journal_book_id) REFERENCES journal_books(schema_id, id),
     FOREIGN KEY (schema_id, account_ref) REFERENCES ledger_accounts(schema_id, id),
     CONSTRAINT journal_lines_source_complete CHECK (
         (source_table_definition_id IS NULL AND source_record_id IS NULL AND source_row_revision IS NULL)
@@ -233,23 +233,23 @@ CREATE TABLE journal_lines (
     )
 );
 
-CREATE UNIQUE INDEX journal_lines_number_unique ON journal_lines (schema_id, journal_entry_id, line_number) WHERE deleted = FALSE;
-CREATE INDEX journal_lines_account_id ON journal_lines (schema_id, account_ref, journal_entry_id);
-CREATE INDEX journal_lines_posting_date ON journal_lines (schema_id, posting_date, journal_entry_id);
+CREATE UNIQUE INDEX journal_lines_number_unique ON journal_lines (schema_id, journal_book_id, line_number) WHERE deleted = FALSE;
+CREATE INDEX journal_lines_account_id ON journal_lines (schema_id, account_ref, journal_book_id);
+CREATE INDEX journal_lines_posting_date ON journal_lines (schema_id, posting_date, journal_book_id);
 CREATE INDEX journal_lines_source_record ON journal_lines (schema_id, source_table_definition_id, source_record_id)
     WHERE source_table_definition_id IS NOT NULL;
 
 CREATE TRIGGER ledger_accounts_bump_revision BEFORE UPDATE ON ledger_accounts
 FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision();
-CREATE TRIGGER general_ledger_bump_revision BEFORE UPDATE ON general_ledger
+CREATE TRIGGER journal_books_bump_revision BEFORE UPDATE ON journal_books
 FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision();
 CREATE TRIGGER journal_lines_bump_revision BEFORE UPDATE ON journal_lines
 FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision();
-CREATE TRIGGER general_ledger_enforce_closed_state BEFORE INSERT OR UPDATE OR DELETE ON general_ledger
+CREATE TRIGGER journal_books_enforce_closed_state BEFORE INSERT OR UPDATE OR DELETE ON journal_books
 FOR EACH ROW EXECUTE FUNCTION enforce_journal_entry_closed_state();
 CREATE TRIGGER journal_lines_enforce_mutable_journal BEFORE INSERT OR UPDATE OR DELETE ON journal_lines
 FOR EACH ROW EXECUTE FUNCTION enforce_journal_line_mutable();
-CREATE TRIGGER general_ledger_no_truncate BEFORE TRUNCATE ON general_ledger
+CREATE TRIGGER journal_books_no_truncate BEFORE TRUNCATE ON journal_books
 FOR EACH STATEMENT EXECUTE FUNCTION prevent_accounting_audit_truncation();
 CREATE TRIGGER journal_lines_no_truncate BEFORE TRUNCATE ON journal_lines
 FOR EACH STATEMENT EXECUTE FUNCTION prevent_accounting_audit_truncation();

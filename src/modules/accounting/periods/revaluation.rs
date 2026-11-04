@@ -1197,7 +1197,7 @@ async fn post_adjustments(
         super::lifecycle::lookup_accounting_period(tx, relations.schema_id(), date).await?;
     let journal = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO {} (schema_id, journal_name, currency, description, accounting_period_id) VALUES ({profile_id}, $1, $2, $3, $4) RETURNING id",
-        relations.general_ledger_storage(),
+        relations.journal_books_storage(),
         profile_id = relations.schema_id(),
     )))
     .bind(journal_name)
@@ -1215,7 +1215,7 @@ async fn post_adjustments(
         let line_number = i32::try_from(index + 1)
             .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-00ac059b461d"))?;
         let id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {} (schema_id, journal_entry_id, line_number, account_ref, side, amount, description, posting_date) VALUES ({profile_id}, $1, $2, $3, $4, $5, $6, $7) RETURNING id",
+            "INSERT INTO {} (schema_id, journal_book_id, line_number, account_ref, side, amount, description, posting_date) VALUES ({profile_id}, $1, $2, $3, $4, $5, $6, $7) RETURNING id",
             relations.journal_lines_storage(),
             profile_id = relations.schema_id(),
         )))
@@ -1238,7 +1238,7 @@ async fn post_adjustments(
     .await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {} SET closed_at = CURRENT_TIMESTAMP, closed_by = $2 WHERE schema_id = {profile_id} AND id = $1",
-        relations.general_ledger_storage(),
+        relations.journal_books_storage(),
         profile_id = relations.schema_id()
     )))
     .bind(journal)

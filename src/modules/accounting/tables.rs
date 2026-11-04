@@ -10,7 +10,7 @@ pub(crate) const CATALOG_TABLES: &[&str] = &[
     "stock_runs",
     "stock_run_items",
     "ledger_accounts",
-    "general_ledger",
+    "journal_books",
     "journal_lines",
     "periods",
     "period_balances",
@@ -199,7 +199,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
             .link("gain_account", "ledger_accounts", "gain_account_version")
             .link("loss_account", "ledger_accounts", "loss_account_version")
             .display_columns(["account", "mode"]),
-        ExposedTable::shared("general_ledger")
+        ExposedTable::shared("journal_books")
             .columns([
                 "journal_name",
                 "currency",
@@ -216,7 +216,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
             .display_by("journal_name"),
         ExposedTable::shared("journal_lines")
             .columns([
-                "journal_entry_id",
+                "journal_book_id",
                 "line_number",
                 "posting_date",
                 "source_table_definition_id",
@@ -236,7 +236,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
                 "conversion_table_definition_id",
             ])
             .alias("account_ref", "Account path")
-            .display_columns(["journal_entry_id", "line_number"]),
+            .display_columns(["journal_book_id", "line_number"]),
         ExposedTable::shared("periods")
             .columns([
                 "period_start",

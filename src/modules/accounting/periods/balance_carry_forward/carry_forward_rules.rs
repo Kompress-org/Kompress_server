@@ -1095,7 +1095,7 @@ async fn undo_income_transfer(
                   COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0)
                   - COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS balance
            FROM pl_transfers run
-           JOIN {} line ON line.journal_entry_id = run.journal_id AND line.deleted = FALSE
+           JOIN {} line ON line.journal_book_id = run.journal_id AND line.deleted = FALSE
            WHERE run.period_id = $1 AND run.reversed_at IS NULL
            GROUP BY line.account_ref"#,
         relations.journal_lines(),

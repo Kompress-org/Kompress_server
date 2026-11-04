@@ -67,7 +67,7 @@ pub async fn configure_accounting_period(
         .bind(id).fetch_one(&mut *tx).await.map_err(period_row_error)?;
         let has_journals = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM {})",
-            relations.general_ledger()
+            relations.journal_books()
         )))
         .fetch_one(&mut *tx)
         .await
@@ -117,7 +117,7 @@ pub async fn configure_accounting_period(
     // journals must be resolved explicitly, never hidden by a new date range.
     let outside = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS (SELECT 1 FROM {} WHERE period_end > $2 OR ($3 AND period_start < $1))",
-        relations.general_ledger()
+        relations.journal_books()
     )))
     .bind(period_start.to_sqlx())
     .bind(period_end.to_sqlx())
@@ -287,7 +287,7 @@ pub(super) async fn close_period_in_transaction(
     if financial_year_id.is_none() {
         let outside = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM {} WHERE period_end > $2 OR ($3 AND period_start < $1))",
-            relations.general_ledger()
+            relations.journal_books()
         )))
         .bind(period_start.to_sqlx())
         .bind(period_end.to_sqlx())
@@ -308,7 +308,7 @@ pub(super) async fn close_period_in_transaction(
            FROM {}
            WHERE period_start <= $1
              AND closed_at IS NULL"#,
-        relations.general_ledger()
+        relations.journal_books()
     )))
     .bind(period_end.to_sqlx())
     .fetch_one(&mut **tx)
@@ -973,7 +973,7 @@ pub(crate) async fn ensure_journal_period_mutable(
         "SELECT period.id, period.period_start, period.period_end, period.status
          FROM {} journal JOIN periods period ON period.id = journal.accounting_period_id
          WHERE journal.id = $1",
-        relations.general_ledger()
+        relations.journal_books()
     )))
     .bind(journal_id)
     .fetch_optional(&mut **tx)

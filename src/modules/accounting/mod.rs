@@ -57,7 +57,7 @@ pub use posting::{
     reverse_source_lines, soft_delete_journal_line,
 };
 pub use provisioning::provision_journal_system_table;
-pub use relations::{GENERAL_LEDGER_TABLE_NAME, JOURNAL_LINES_TABLE_NAME};
+pub use relations::{JOURNAL_BOOKS_TABLE_NAME, JOURNAL_LINES_TABLE_NAME};
 
 pub(super) async fn require_enabled_anywhere(pool: &sqlx::PgPool) -> Result<(), tonic::Status> {
     let enabled = sqlx::query_scalar::<_, bool>(

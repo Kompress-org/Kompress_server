@@ -1867,7 +1867,7 @@ mod tests {
         })
         .unwrap_err();
 
-        assert_eq!(error.message(), "Table name 'general_ledger' is reserved");
+        assert_eq!(error.message(), "Table name 'journal_books' is reserved");
     }
 
     #[test]
