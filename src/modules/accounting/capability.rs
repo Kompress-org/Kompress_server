@@ -637,7 +637,6 @@ impl Capability for AccountingCapability {
                 let changes = context
                     .changes
                     .ok_or_else(|| crate::error::internal("Update hook has no changes"))?;
-                super::posting::guard_conversion_edit(tx, table.table_definition_id, previous, changes).await?;
                 super::periods::revaluation::guard_config_edit(
                     tx,
                     table.table_definition_id,
@@ -659,7 +658,7 @@ impl Capability for AccountingCapability {
                 .await?;
             }
             (RowPhase::AfterWrite, RowMutation::Delete) => {
-                super::soft_delete_source_lines(tx, table.table_definition_id, record_id()?)
+                super::reverse_source_lines(tx, table.table_definition_id, record_id()?)
                     .await?;
             }
             (RowPhase::AfterWrite, mutation) => {

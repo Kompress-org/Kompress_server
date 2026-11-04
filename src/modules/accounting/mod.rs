@@ -54,7 +54,7 @@ pub use posting::{
     AccountSide, PostingLine, PostingPlan, ValidatedPosting, close_journal, correct_journal,
     get_accounting_status, get_journal, list_unbalanced_journals, post_after_insert, post_journal,
     post_journal_for_actor, reopen_journal, repost_after_update, search_journals,
-    soft_delete_journal_line, soft_delete_source_lines,
+    reverse_source_lines, soft_delete_journal_line,
 };
 pub use provisioning::provision_journal_system_table;
 pub use relations::{GENERAL_LEDGER_TABLE_NAME, JOURNAL_LINES_TABLE_NAME};

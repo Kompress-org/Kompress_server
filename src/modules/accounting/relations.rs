@@ -67,6 +67,14 @@ impl AccountingRelations {
     pub(crate) fn journal_lines(&self) -> &str {
         &self.journal_lines
     }
+
+    pub(crate) fn effective_journal_lines(&self) -> String {
+        format!(
+            "(SELECT line.* FROM {} line WHERE NOT line.deleted AND line.reverses_line_id IS NULL
+              AND NOT EXISTS (SELECT 1 FROM {} reversal WHERE reversal.reverses_line_id = line.id))",
+            self.journal_lines(), self.journal_lines(),
+        )
+    }
 }
 
 /// Currency the profile keeps its books in. A profile is one accounting entity, so it

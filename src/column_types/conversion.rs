@@ -571,7 +571,11 @@ pub(crate) async fn settle(
     let (revision, current) = read_row(tx, conversions, context.source, context.record_id).await?;
     // The update below is the row's next revision, and the one holding the value.
     let revision = revision + 1;
-    // Written conversions are final; waiting rows try again on every save.
+    let accounting_source = crate::capabilities::for_profile_on(&mut **tx, context.profile_name).await?.contains("accounting")
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM table_accounting_definitions WHERE table_definition_id = $1)",
+        ).bind(context.table_definition_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    // Written conversions outside accounting are final; waiting rows try again on every save.
     for (index, conversion) in conversions.iter().enumerate() {
         if let Some(previous) = before.as_ref().and_then(|before| before.get(index)) {
             if let Some(proof) = previous.link {
@@ -583,7 +587,7 @@ pub(crate) async fn settle(
                           ("v1", proof.to_string())],
                     ))
                 };
-                if previous.inputs_differ(&current[index]) {
+                if !accounting_source && previous.inputs_differ(&current[index]) {
                     return Err(final_error()?);
                 }
             }
@@ -592,16 +596,20 @@ pub(crate) async fn settle(
     let mut writes = Vec::new();
     for (index, (conversion, saved)) in conversions.iter().zip(&current).enumerate() {
         let previous = before.as_ref().and_then(|before| before.get(index));
-        if previous.is_some_and(|previous| previous.link.is_some()) {
+        if previous.is_some_and(|previous| previous.link.is_some()
+            && (!accounting_source || !previous.inputs_differ(saved))) {
             continue;
         }
         let names = |name: &str| Ok(context.names.alias(name)?.to_string());
+        let rate_date = if saved.link.is_some() && matches!(saved.rate_mode, RateMode::None | RateMode::Rate) {
+            None
+        } else { saved.rate_date };
         let options = if let (Some(date), Some(currency)) = (saved.date, saved.currency.as_deref()) {
-            row_options(tx, context.profile_name, saved.rate_mode, saved.rate_date, saved.rate, saved.rate_version,
+            row_options(tx, context.profile_name, saved.rate_mode, rate_date, saved.rate, saved.rate_version,
                 date, currency, conversion.target.iso_alpha_code,
                 context.names.alias(&conversion.rate_mode)?, context.names.alias(&conversion.rate_date)?, context.names.alias(&conversion.rate)?).await?
         } else {
-            validate_choice_inputs(saved.rate_mode, saved.rate_date, saved.rate,
+            validate_choice_inputs(saved.rate_mode, rate_date, saved.rate,
                 context.names.alias(&conversion.rate_mode)?, context.names.alias(&conversion.rate_date)?, context.names.alias(&conversion.rate)?)?;
             None
         };

@@ -398,7 +398,8 @@ async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity()
            FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) line
            JOIN (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) account ON account.id = line.account_ref
            JOIN (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) journal ON journal.id = line.journal_entry_id
-           WHERE journal.journal_name = 'RENAMED-1' AND line.deleted = FALSE"#
+           WHERE journal.journal_name = 'RENAMED-1' AND line.deleted = FALSE AND line.reverses_line_id IS NULL
+             AND NOT EXISTS (SELECT 1 FROM public.journal_lines reversal WHERE reversal.reverses_line_id = line.id)"#
     )))
     .fetch_one(&pool)
     .await

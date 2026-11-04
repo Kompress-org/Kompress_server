@@ -147,8 +147,9 @@ impl Fixture {
     /// The conversion on the row's live primary journal line.
     async fn posted_conversion(&self, id: i64) -> Option<i64> {
         sqlx::query_scalar::<_, Option<i64>>(
-            "SELECT conversion_evidence_id FROM public.journal_lines
-             WHERE source_record_id = $1 AND source_component = 'primary' AND deleted = FALSE",
+            "SELECT conversion_evidence_id FROM public.journal_lines line
+             WHERE source_record_id = $1 AND source_component = 'primary' AND deleted = FALSE AND reverses_line_id IS NULL
+             AND NOT EXISTS (SELECT 1 FROM public.journal_lines reversal WHERE reversal.reverses_line_id = line.id)",
         )
         .bind(id)
         .fetch_one(&self.pool)
@@ -218,13 +219,13 @@ async fn same_currency_leaves_the_link_empty() {
 
 #[tokio::test]
 #[serial]
-async fn editing_a_converted_amount_is_refused() {
+async fn editing_a_converted_amount_appends_a_correction() {
     let fixture = fixture().await;
     let account = fixture.account("221/CZK", "CZK").await;
     let (id, revision) = fixture.post_foreign(&account).await;
     let first = fixture.posted_conversion(id).await.unwrap();
 
-    let refused = put_table_data_for_actor_timezone(
+    let updated = put_table_data_for_actor_timezone(
         &fixture.pool,
         PutTableDataRequest {
             profile_name: fixture.profile_name.clone(),
@@ -239,10 +240,17 @@ async fn editing_a_converted_amount_is_refused() {
         Some("SK"),
     )
     .await
-    .expect_err("written conversion inputs are final");
-    assert_eq!(refused.code(), Code::FailedPrecondition);
-    assert_eq!(fixture.posted_conversion(id).await, Some(first));
-    assert_eq!(revision, fixture.current_revision(id).await);
+    .expect("accounting conversion inputs may be corrected");
+    assert_ne!(fixture.posted_conversion(id).await, Some(first));
+    assert!(fixture.conversion_exists(first).await);
+    assert_eq!(updated.row_revision, fixture.current_revision(id).await);
+    let lines: Vec<(rust_decimal::Decimal, Option<i64>, Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT amount, conversion_evidence_id, corrects_line_id, reverses_line_id FROM public.journal_lines WHERE source_record_id = $1 ORDER BY id",
+    ).bind(id).fetch_all(&fixture.pool).await.unwrap();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[1].0, -lines[0].0);
+    assert_eq!(lines[1].1, Some(first));
+    assert_eq!(lines[2].0, lines[0].0 * rust_decimal::Decimal::from(2));
 }
 
 #[tokio::test]
@@ -311,7 +319,6 @@ async fn accounting_rows_post_with_every_rate_mode() {
     let f = fixture().await;
     let account = f.account("221/CZK", "CZK").await;
     crate::common::published_rate_fixture(&f.pool, "2026-08-12", "CZK", "25").await;
-    let usd_account = f.account("221/USD", "USD").await;
     let saved_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-11", "CZK", "20").await;
     for (mode, date, rate, used) in [
         ("none", None, None, "2026-08-12"),
@@ -321,17 +328,12 @@ async fn accounting_rows_post_with_every_rate_mode() {
     ] {
         let (id, revision) = f.post_mode(&account, mode, date, rate).await;
         assert!(f.posted_conversion(id).await.is_some());
-        let error = put_table_data_for_actor_timezone(&f.pool, PutTableDataRequest {
-            profile_name: f.profile_name.clone(), table_name: TABLE.into(), id, expected_revision: revision,
-            data: HashMap::from([("account".into(), text(&usd_account)), ("debit".into(), money_cell("2500", "USD"))]),
-        }, f.actor, &f.indexer, "Europe/Bratislava", Some("SK")).await.unwrap_err();
-        assert_eq!(error.metadata().get("komp-ac-message-key").and_then(|key| key.to_str().ok()), Some("server-conversion-final"));
         let read = get_table_data(&f.pool, GetTableDataRequest {
             profile_name: f.profile_name.clone(), table_name: TABLE.into(), id,
         }).await.unwrap();
         assert_eq!(read.data["rate date"], used);
         let amount: rust_decimal::Decimal = sqlx::query_scalar(
-            "SELECT amount FROM public.journal_lines WHERE source_record_id = $1 AND NOT deleted AND source_component = 'primary'"
+            "SELECT amount FROM public.journal_lines line WHERE source_record_id = $1 AND NOT deleted AND source_component = 'primary' AND reverses_line_id IS NULL AND NOT EXISTS (SELECT 1 FROM public.journal_lines reversal WHERE reversal.reverses_line_id = line.id)"
         ).bind(id).fetch_one(&f.pool).await.unwrap();
         assert_eq!(amount, rust_decimal::Decimal::from(if mode == "none" || mode == "date" { 100 } else { 125 }));
         let proof = f.posted_conversion(id).await;
@@ -340,20 +342,198 @@ async fn accounting_rows_post_with_every_rate_mode() {
             data: HashMap::from([("debit".into(), money_cell("2500", "CZK"))]),
         }, f.actor, &f.indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
         assert_eq!(f.posted_conversion(id).await, proof);
-        let revision = resaved.row_revision;
-        for change in [
-            ("debit", money_cell("5000", "CZK")),
-            ("credit", money_cell("2500", "CZK")),
-            ("tax_point_date", temporal("2026-08-14")),
-            ("rate mode", text(if mode == "none" { "date" } else { "none" })),
-            ("rate date", temporal("2026-08-10")),
-            ("rate", if rate.is_some() { Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) } } else { crate::common::link_cell(saved_rate) }),
-        ] {
-            let error = put_table_data_for_actor_timezone(&f.pool, PutTableDataRequest {
-                profile_name: f.profile_name.clone(), table_name: TABLE.into(), id,
-                data: HashMap::from([(change.0.into(), change.1)]), expected_revision: revision,
-            }, f.actor, &f.indexer, "Europe/Bratislava", Some("SK")).await.unwrap_err();
-            assert_eq!(error.metadata().get("komp-ac-message-key").and_then(|key| key.to_str().ok()), Some("server-conversion-final"), "{error}");
+        assert_eq!(resaved.row_revision, f.current_revision(id).await);
+        let changed = put_table_data_for_actor_timezone(&f.pool, PutTableDataRequest {
+            profile_name: f.profile_name.clone(), table_name: TABLE.into(), id,
+            expected_revision: resaved.row_revision,
+            data: HashMap::from([("debit".into(), money_cell("5000", "CZK"))]),
+        }, f.actor, &f.indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
+        assert_ne!(f.posted_conversion(id).await, proof);
+        assert_eq!(changed.row_revision, f.current_revision(id).await);
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
+    use rust_decimal::Decimal;
+    use sqlx::Row;
+
+    let f = fixture().await;
+    let debit = f.account("311/USD", "USD").await;
+    let credit = f.account("604/USD", "USD").await;
+    let replacement = f.account("312/USD", "USD").await;
+    let first_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-12", "USD", "2").await;
+    let second_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-12", "USD", "4").await;
+    let third_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-12", "USD", "5").await;
+    let mut ids = Vec::new();
+    for (account, side) in [(&debit, "debit"), (&credit, "credit")] {
+        let mut request = f.row(account, "100", "USD");
+        if side == "credit" {
+            request.data.remove("debit");
+            request.data.insert("credit".into(), money_cell("100", "USD"));
+        }
+        request.data.insert("rate mode".into(), text("rate"));
+        request.data.insert("rate".into(), crate::common::link_cell(first_rate));
+        let posted = post_accounting_table_data_idempotent_for_timezone(
+            &f.pool, request, f.actor, Uuid::new_v4(), &f.indexer, "Europe/Bratislava", Some("SK"),
+        ).await.unwrap();
+        ids.push(posted.inserted_id);
+    }
+    let originals: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT id, source_record_id, conversion_evidence_id FROM public.journal_lines WHERE source_record_id = ANY($1) ORDER BY id",
+    ).bind(&ids).fetch_all(&f.pool).await.unwrap();
+    assert_eq!(originals.len(), 2);
+    let mut previous_lines: Vec<(i64, i64)> = originals.iter().map(|line| (line.1, line.0)).collect();
+    for (rate, expected, count) in [(second_rate, 25, 6_i64), (third_rate, 20, 10_i64)] {
+        for id in &ids {
+            put_table_data_for_actor_timezone(&f.pool, PutTableDataRequest {
+                profile_name: f.profile_name.clone(), table_name: TABLE.into(), id: *id,
+                expected_revision: f.current_revision(*id).await,
+                data: HashMap::from([("rate".into(), crate::common::link_cell(rate))]),
+            }, f.actor, &f.indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
+        }
+        let lines = sqlx::query(
+            "SELECT * FROM public.journal_lines WHERE source_record_id = ANY($1) ORDER BY id",
+        ).bind(&ids).fetch_all(&f.pool).await.unwrap();
+        assert_eq!(lines.len() as i64, count, "two appended lines per side");
+        assert!(lines.iter().all(|line| !line.get::<bool, _>("deleted") && line.get::<i64, _>("row_revision") == 1));
+        for line in &lines {
+            if let Some(reverses) = line.get::<Option<i64>, _>("reverses_line_id") {
+                let old = lines.iter().find(|old| old.get::<i64, _>("id") == reverses).unwrap();
+                assert_eq!(line.get::<i64, _>("account_ref"), old.get::<i64, _>("account_ref"));
+                assert_eq!(line.get::<String, _>("side"), old.get::<String, _>("side"));
+                assert_eq!(line.get::<Decimal, _>("amount"), -old.get::<Decimal, _>("amount"));
+                assert_eq!(line.get::<Decimal, _>("original_amount"), -old.get::<Decimal, _>("original_amount"));
+                assert_eq!(line.get::<i64, _>("conversion_evidence_id"), old.get::<i64, _>("conversion_evidence_id"));
+                assert_eq!(line.get::<i64, _>("conversion_table_definition_id"), old.get::<i64, _>("conversion_table_definition_id"));
+            }
+            if let Some(root) = line.get::<Option<i64>, _>("corrects_line_id") {
+                assert!(originals.iter().any(|original| original.0 == root && original.1 == line.get::<i64, _>("source_record_id")));
+            }
+        }
+        for (id, previous) in &mut previous_lines {
+            let storno = lines.iter().find(|line| line.get::<Option<i64>, _>("reverses_line_id") == Some(*previous)).unwrap();
+            assert_eq!(storno.get::<i64, _>("source_record_id"), *id);
+            *previous = lines.iter().rev().find(|line| line.get::<i64, _>("source_record_id") == *id).unwrap().get("id");
+        }
+        for (root, id, proof) in &originals {
+            let current = lines.iter().rev().find(|line| line.get::<i64, _>("source_record_id") == *id).unwrap();
+            assert_eq!(current.get::<Option<i64>, _>("corrects_line_id"), Some(*root));
+            assert_eq!(current.get::<Decimal, _>("amount"), Decimal::from(expected));
+            assert_ne!(current.get::<i64, _>("conversion_evidence_id"), *proof);
+            assert_eq!(f.link(*id).await, current.get::<i64, _>("conversion_evidence_id").to_string());
+        }
+        let totals: (Decimal, Decimal, i64) = sqlx::query_as(
+            "SELECT total_debit, total_credit, active_line_count FROM public.general_ledger WHERE journal_name = 'INV-1'",
+        ).fetch_one(&f.pool).await.unwrap();
+        assert_eq!(totals, (Decimal::from(expected), Decimal::from(expected), count));
+        for (path, sign) in [(&debit, 1), (&credit, -1)] {
+            let balances: (Decimal, Decimal) = sqlx::query_as(
+                "SELECT total, denomination_balance FROM public.ledger_accounts WHERE full_path = $1",
+            ).bind(path).fetch_one(&f.pool).await.unwrap();
+            assert_eq!(balances, (Decimal::from(expected * sign), Decimal::from(100 * sign)));
         }
     }
+    let debit_id = ids[0];
+    put_table_data_for_actor_timezone(&f.pool, PutTableDataRequest {
+        profile_name: f.profile_name.clone(), table_name: TABLE.into(), id: debit_id,
+        expected_revision: f.current_revision(debit_id).await,
+        data: HashMap::from([("account".into(), text(&replacement))]),
+    }, f.actor, &f.indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
+    let new_original: (i64, Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT id, corrects_line_id, reverses_line_id FROM public.journal_lines WHERE source_record_id = $1 ORDER BY id DESC LIMIT 1",
+    ).bind(debit_id).fetch_one(&f.pool).await.unwrap();
+    assert_eq!((new_original.1, new_original.2), (None, None));
+    let old_balance: (Decimal, Decimal) = sqlx::query_as(
+        "SELECT total, denomination_balance FROM public.ledger_accounts WHERE full_path = $1",
+    ).bind(&debit).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(old_balance, (Decimal::ZERO, Decimal::ZERO));
+    let new_balance: (Decimal, Decimal) = sqlx::query_as(
+        "SELECT total, denomination_balance FROM public.ledger_accounts WHERE full_path = $1",
+    ).bind(&replacement).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(new_balance, (Decimal::from(20), Decimal::from(100)));
+    for id in &ids {
+        server::tables_data::delete_table_data(&f.pool, common::proto::komp_ac::tables_data::DeleteTableDataRequest {
+            profile_name: f.profile_name.clone(), table_name: TABLE.into(), record_id: *id,
+            expected_revision: f.current_revision(*id).await,
+        }, &f.indexer, None).await.unwrap();
+    }
+    let effective: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM public.journal_lines line WHERE source_record_id = ANY($1) AND NOT deleted
+         AND reverses_line_id IS NULL AND NOT EXISTS (SELECT 1 FROM public.journal_lines reversal WHERE reversal.reverses_line_id = line.id)",
+    ).bind(&ids).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(effective, 0);
+    let deletion_root: i64 = sqlx::query_scalar(
+        "SELECT corrects_line_id FROM public.journal_lines WHERE reverses_line_id = $1",
+    ).bind(new_original.0).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(deletion_root, new_original.0);
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM public.ledger_accounts WHERE full_path = ANY($1) AND (total <> 0 OR denomination_balance <> 0)",
+    ).bind(vec![debit, credit, replacement]).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(remaining, 0);
+    let totals: (Decimal, Decimal, i64) = sqlx::query_as(
+        "SELECT total_debit, total_credit, active_line_count FROM public.general_ledger WHERE journal_name = 'INV-1'",
+    ).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(totals, (Decimal::ZERO, Decimal::ZERO, 14));
+
+    let error = sqlx::query(
+        "INSERT INTO public.journal_lines (schema_id, journal_entry_id, line_number, posting_date, account_ref, side, amount, corrects_line_id, reverses_line_id)
+         SELECT schema_id, journal_entry_id, 1000, posting_date, account_ref, side, -amount, id, id
+         FROM public.journal_lines WHERE id = $1",
+    ).bind(originals[0].0).execute(&f.pool).await.unwrap_err();
+    assert_eq!(error.as_database_error().and_then(|error| error.code()).as_deref(), Some("23505"));
+}
+
+#[tokio::test]
+#[serial]
+async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
+    let f = fixture().await;
+    let account = f.account("221/EUR", "EUR").await;
+    let mut definition = accounting_table(&f.profile_name);
+    definition.table_name = "converted_sources".into();
+    definition.columns.extend([
+        ColumnDefinition { name: "Quote date".into(), field_type: "date".into(), required: true, ..Default::default() },
+        ColumnDefinition {
+            name: "Price".into(), field_type: "money".into(), currency: "USD".into(),
+            conversion: Some(common::proto::komp_ac::table_definition::ConversionDefinition {
+                column: String::new(), target_currency: "EUR".into(), date_column: "Quote date".into(),
+            }),
+            ..Default::default()
+        },
+    ]);
+    post_table_definition(&f.pool, definition).await.unwrap();
+    let first_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-12", "USD", "2").await;
+    let second_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-11", "USD", "4").await;
+    let mut request = f.row(&account, "100", "EUR");
+    request.table_name = "converted_sources".into();
+    request.data.extend([
+        ("Quote date".into(), temporal("2026-08-13")),
+        ("Price".into(), money_cell("100", "USD")),
+        ("Price in EUR rate mode".into(), text("rate")),
+        ("Price in EUR rate".into(), crate::common::link_cell(first_rate)),
+    ]);
+    let posted = post_accounting_table_data_idempotent_for_timezone(
+        &f.pool, request, f.actor, Uuid::new_v4(), &f.indexer, "Europe/Bratislava", Some("SK"),
+    ).await.unwrap();
+    let read = get_table_data(&f.pool, GetTableDataRequest {
+        profile_name: f.profile_name.clone(), table_name: "converted_sources".into(), id: posted.inserted_id,
+    }).await.unwrap();
+    let first_proof: i64 = read.data["Price in EUR conversion"].parse().unwrap();
+    assert_eq!(read.data["Price in EUR"], "50.00");
+    let updated = put_table_data_for_actor_timezone(&f.pool, PutTableDataRequest {
+        profile_name: f.profile_name.clone(), table_name: "converted_sources".into(), id: posted.inserted_id,
+        expected_revision: posted.row_revision,
+        data: HashMap::from([("Price in EUR rate".into(), crate::common::link_cell(second_rate))]),
+    }, f.actor, &f.indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
+    let read = get_table_data(&f.pool, GetTableDataRequest {
+        profile_name: f.profile_name.clone(), table_name: "converted_sources".into(), id: posted.inserted_id,
+    }).await.unwrap();
+    let second_proof: i64 = read.data["Price in EUR conversion"].parse().unwrap();
+    assert_ne!(first_proof, second_proof);
+    assert_eq!(read.data["Price in EUR"], "25.00");
+    assert_eq!(read.data["Price in EUR rate date"], "2026-08-11");
+    assert_eq!(read.data["row_revision"], updated.row_revision.to_string());
+    assert!(f.conversion_exists(first_proof).await);
+    assert!(f.conversion_exists(second_proof).await);
 }

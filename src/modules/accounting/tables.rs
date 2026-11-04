@@ -223,6 +223,8 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
                 "source_record_id",
                 "source_row_revision",
                 "source_component",
+                "corrects_line_id",
+                "reverses_line_id",
                 "account_ref",
                 "side",
                 "amount",

@@ -497,12 +497,11 @@ pub(crate) async fn journal_id_for_source(
     let relations = resolve_accounting_relations(db_pool, profile_name).await?;
     sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"SELECT journal_entry_id
-           FROM {}
+           FROM {} line
            WHERE source_table_definition_id = $1
              AND source_record_id = $2
-             AND source_component = 'primary'
-             AND deleted = FALSE"#,
-        relations.journal_lines()
+             AND source_component = 'primary'"#,
+        relations.effective_journal_lines()
     )))
     .bind(table_definition_id)
     .bind(source_record_id)
@@ -1148,122 +1147,6 @@ pub async fn correct_journal(
     load_journal(db_pool, &profile_name, journal_id, false).await
 }
 
-pub async fn soft_delete_source_lines(
-    tx: &mut Transaction<'_, Postgres>,
-    table_definition_id: i64,
-    source_record_id: i64,
-) -> Result<(), Status> {
-    let profile_name = sqlx::query_scalar::<_, String>(
-        r#"SELECT schema_meta.name
-           FROM table_definitions definition
-           JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
-           WHERE definition.id = $1"#,
-    )
-    .bind(table_definition_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to resolve source profile: {error}")))?
-    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-d785a1840441"))?;
-    let Some(relations) = find_accounting_relations_in_transaction(tx, &profile_name).await? else {
-        return Ok(());
-    };
-    let affected_journals = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT journal.id,
-                  journal.closed_at IS NOT NULL AS closed
-           FROM {} journal
-           WHERE EXISTS (
-               SELECT 1
-               FROM {} line
-               WHERE line.journal_entry_id = journal.id
-                 AND line.source_table_definition_id = $1
-                 AND line.source_record_id = $2
-                 AND line.deleted = FALSE
-           )
-           ORDER BY journal.id
-           FOR UPDATE OF journal"#,
-        relations.general_ledger(),
-        relations.journal_lines()
-    )))
-    .bind(table_definition_id)
-    .bind(source_record_id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!("Failed to load affected journals: {}", error))
-    })?;
-
-    for journal in &affected_journals {
-        let journal_id: i64 = journal.try_get("id").map_err(row_error)?;
-        let was_closed = journal.try_get::<bool, _>("closed").map_err(row_error)?;
-        ensure_journal_period_mutable(tx, &relations, journal_id).await?;
-        if was_closed {
-            return Err(crate::i18n::status_args(
-                tonic::Code::FailedPrecondition,
-                "server-template-591cdb409f97",
-                &[("v0", format!("{}", journal_id))],
-            ));
-        }
-    }
-
-    let removed_line_ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id
-           FROM {}
-           WHERE source_table_definition_id = $1
-             AND source_record_id = $2
-             AND deleted = FALSE
-           ORDER BY id
-           FOR UPDATE"#,
-        relations.journal_lines()
-    )))
-    .bind(table_definition_id)
-    .bind(source_record_id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!("Failed to lock source journal lines: {error}"))
-    })?;
-
-    if !removed_line_ids.is_empty() {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"UPDATE {}
-               SET deleted = TRUE,
-                   deleted_at = COALESCE(deleted_at, CURRENT_TIMESTAMP)
-               WHERE schema_id = {profile_id} AND id = ANY($1)"#,
-            relations.journal_lines_storage(),
-            profile_id = relations.schema_id()
-        )))
-        .bind(&removed_line_ids)
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| journal_mutation_error("soft-delete source journal lines", error))?;
-    }
-
-    crate::modules::accounting::accounts::tracking::record_removed_journal_lines(
-        tx,
-        &relations,
-        &removed_line_ids,
-    )
-    .await?;
-
-    for journal in affected_journals {
-        let journal_id: i64 = journal.try_get("id").map_err(row_error)?;
-        refresh_journal_totals(tx, &relations, journal_id).await?;
-        enqueue_search_index_job(
-            tx,
-            relations.profile_name(),
-            JOURNAL_TABLE_NAME,
-            journal_id,
-            SearchIndexOperation::Upsert,
-        )
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to persist journal indexing job: {}", error))
-        })?;
-    }
-
-    Ok(())
-}
-
 pub(crate) async fn refresh_journal_totals(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
@@ -1815,6 +1698,46 @@ fn row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Failed to read journal: {}", error))
 }
 
+fn journal_conversion_request(
+    relations: &AccountingRelations, money: &IsoMoney, accounting_currency: &str,
+    conversion_basis_date: Date, conversion_options: Option<CurrencyConversionOptions>,
+) -> Result<Option<ConversionRequest>, Status> {
+    if money.currency().iso_alpha_code == accounting_currency {
+        if conversion_options.is_some() {
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-e246419892b9",
+            ));
+        }
+        return Ok(None);
+    }
+    // The server never picks a rate for the ledger on its own.
+    let Some(conversion_options) = conversion_options else {
+        return Err(rate_selection_required(money.currency().iso_alpha_code));
+    };
+    Ok(Some(ConversionRequest {
+        profile_name: relations.profile_name().to_string(),
+        original: *money,
+        target_currency: require_iso_currency_code(accounting_currency)
+            .map_err(Status::invalid_argument)?,
+        basis_date: conversion_basis_date,
+        rounding: MoneyRounding::HalfUp,
+        purpose: crate::currency_conversion::ConversionPurpose::Posting,
+        options: Some(conversion_options),
+    }))
+}
+
+pub(super) async fn preview_journal_amount(
+    tx: &mut Transaction<'_, Postgres>, relations: &AccountingRelations,
+    money: &IsoMoney, accounting_currency: &str, date: Date,
+    options: Option<CurrencyConversionOptions>,
+) -> Result<Decimal, Status> {
+    let Some(request) = journal_conversion_request(relations, money, accounting_currency, date, options)? else {
+        return Ok(*money.amount());
+    };
+    Ok(*crate::currency_conversion::preview(tx, &request).await?.converted.amount())
+}
+
 pub(super) async fn prepare_journal_amount(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
@@ -1826,33 +1749,10 @@ pub(super) async fn prepare_journal_amount(
     conversion_options: Option<CurrencyConversionOptions>,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<PreparedJournalAmount, Status> {
-    if money.currency().iso_alpha_code == accounting_currency {
-        if conversion_options.is_some() {
-            return Err(crate::i18n::status(
-                tonic::Code::InvalidArgument,
-                "server-e246419892b9",
-            ));
-        }
-        return Ok(PreparedJournalAmount {
-            amount: *money,
-            original: None,
-            conversion_evidence_id: None,
-            conversion_table_definition_id: None,
-        });
-    }
-    // The server never picks a rate for the ledger on its own.
-    let Some(conversion_options) = conversion_options else {
-        return Err(rate_selection_required(money.currency().iso_alpha_code));
-    };
-    let request = ConversionRequest {
-        profile_name: relations.profile_name().to_string(),
-        original: *money,
-        target_currency: require_iso_currency_code(accounting_currency)
-            .map_err(Status::invalid_argument)?,
-        basis_date: conversion_basis_date,
-        rounding: MoneyRounding::HalfUp,
-        purpose: crate::currency_conversion::ConversionPurpose::Posting,
-        options: Some(conversion_options),
+    let Some(request) = journal_conversion_request(relations, money, accounting_currency,
+        conversion_basis_date, conversion_options)? else {
+        return Ok(PreparedJournalAmount { amount: *money, original: None,
+            conversion_evidence_id: None, conversion_table_definition_id: None });
     };
     let posted_value = RecordReference {
         table_definition_id: journal_lines_definition_id,

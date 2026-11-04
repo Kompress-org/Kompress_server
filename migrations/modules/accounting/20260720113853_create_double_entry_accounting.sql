@@ -201,6 +201,8 @@ CREATE TABLE journal_lines (
     posting_date DATE NOT NULL,
     source_table_definition_id BIGINT REFERENCES table_definitions(id),
     source_record_id BIGINT CHECK (source_record_id > 0),
+    corrects_line_id BIGINT REFERENCES journal_lines(id),
+    reverses_line_id BIGINT UNIQUE REFERENCES journal_lines(id),
     source_component TEXT NOT NULL DEFAULT 'primary',
     source_row_revision BIGINT CHECK (source_row_revision > 0),
     account_ref BIGINT NOT NULL,
@@ -232,8 +234,6 @@ CREATE TABLE journal_lines (
 );
 
 CREATE UNIQUE INDEX journal_lines_number_unique ON journal_lines (schema_id, journal_entry_id, line_number) WHERE deleted = FALSE;
-CREATE UNIQUE INDEX journal_lines_active_source_record ON journal_lines (schema_id, source_table_definition_id, source_record_id, source_component)
-    WHERE deleted = FALSE AND source_table_definition_id IS NOT NULL;
 CREATE INDEX journal_lines_account_id ON journal_lines (schema_id, account_ref, journal_entry_id);
 CREATE INDEX journal_lines_posting_date ON journal_lines (schema_id, posting_date, journal_entry_id);
 CREATE INDEX journal_lines_source_record ON journal_lines (schema_id, source_table_definition_id, source_record_id)

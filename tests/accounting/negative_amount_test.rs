@@ -1587,7 +1587,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
     )
     .await
     .unwrap();
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_lines WHERE source_table_definition_id = $1 AND source_record_id = $2 AND NOT deleted")
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_lines line WHERE source_table_definition_id = $1 AND source_record_id = $2 AND NOT deleted AND reverses_line_id IS NULL AND NOT EXISTS (SELECT 1 FROM journal_lines reversal WHERE reversal.reverses_line_id = line.id)")
         .bind(table).bind(saved.inserted_id).fetch_one(&pool).await.unwrap();
     assert_eq!(count, 1);
     let loaded = get_table_data(
@@ -1636,7 +1636,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
     )
     .await
     .unwrap();
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_lines WHERE source_table_definition_id = $1 AND source_record_id = $2 AND NOT deleted")
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_lines line WHERE source_table_definition_id = $1 AND source_record_id = $2 AND NOT deleted AND reverses_line_id IS NULL AND NOT EXISTS (SELECT 1 FROM journal_lines reversal WHERE reversal.reverses_line_id = line.id)")
         .bind(table).bind(saved.inserted_id).fetch_one(&pool).await.unwrap();
     assert_eq!(count, 0);
     let settings = get_table_data(
@@ -1668,7 +1668,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
     let disabled = post_table_data(&pool, receipt("cash", "130.25"), &indexer)
         .await
         .unwrap();
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_lines WHERE source_table_definition_id = $1 AND source_record_id = $2 AND NOT deleted")
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_lines line WHERE source_table_definition_id = $1 AND source_record_id = $2 AND NOT deleted AND reverses_line_id IS NULL AND NOT EXISTS (SELECT 1 FROM journal_lines reversal WHERE reversal.reverses_line_id = line.id)")
         .bind(table).bind(disabled.inserted_id).fetch_one(&pool).await.unwrap();
     assert_eq!(count, 1);
     let settings = get_table_data(
