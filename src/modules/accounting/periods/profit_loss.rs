@@ -1,3 +1,4 @@
+use crate::modules::accounting::AccountNumber;
 use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use std::collections::BTreeMap;
 
@@ -13,7 +14,7 @@ use common::iso_money::serde as money;
 
 use crate::column_types::money::{IsoMoney, money_from_decimal};
 use crate::modules::accounting::accounts::tracking::{
-    load_account_paths, resolve_account_tracking_relation,
+    load_account_numbers, resolve_account_tracking_relation,
 };
 use crate::modules::accounting::relations::AccountingRelations;
 use crate::modules::accounting::transfer_policy::{self, Operation, TransferPolicy};
@@ -257,20 +258,11 @@ pub(crate) async fn ensure_account_not_configured(
 
 fn direct_balances(
     balances: &[super::CalculatedAccountBalance],
-) -> Result<BTreeMap<Vec<String>, Decimal>, Status> {
-    let mut direct: BTreeMap<_, _> = balances
+) -> Result<BTreeMap<AccountNumber, Decimal>, Status> {
+    let direct: BTreeMap<_, _> = balances
         .iter()
-        .map(|b| (b.account_segments.clone(), b.closing))
+        .map(|b| (b.account_number.clone(), b.closing))
         .collect();
-    for balance in balances {
-        let path = &balance.account_segments;
-        if path.len() > 1 {
-            let parent = direct
-                .get_mut(&path[..path.len() - 1])
-                .ok_or_else(|| crate::error::internal("Missing balance ancestor"))?;
-            *parent = parent.sub(balance.closing).map_err(crate::error::money)?;
-        }
-    }
     Ok(direct
         .into_iter()
         .map(|(path, money)| (path, *money.amount()))
@@ -321,14 +313,14 @@ pub(crate) async fn post_close(
     .await?;
     let direct = direct_balances(&calculated.balances)?;
     let tracking = resolve_account_tracking_relation(&mut **tx, relations.profile_name()).await?;
-    let paths = load_account_paths(&mut **tx, &tracking).await?;
+    let paths = load_account_numbers(&mut **tx, &tracking).await?;
     let quantities: BTreeMap<_, _> = calculated
         .denomination_balances
         .iter()
         .map(|balance| {
             (
                 (
-                    balance.account_segments.clone(),
+                    balance.account_number.clone(),
                     balance.closing.currency().iso_alpha_code.to_string(),
                 ),
                 *balance.closing.amount(),
@@ -364,7 +356,7 @@ pub(crate) async fn post_close(
             return Err(crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
                 "server-template-ea26742efca7",
-                &[("v0", format!("{}", path.join("/")))],
+                &[("v0", format!("{}", path.to_string()))],
             ));
         }
         if policy.selects_for_closing(classification, selected.contains(&account)) {
@@ -582,32 +574,22 @@ mod tests {
     }
 
     #[test]
-    fn direct_account_balances_do_not_count_children_twice() {
+    fn defined_prefix_and_longer_accounts_keep_their_direct_balances() {
         let money = |value| money_from_decimal(Decimal::from(value), "EUR").unwrap();
-        let balances = [
-            (vec!["expense"], 150),
-            (vec!["expense", "child"], 100),
-            (vec!["expense", "child", "leaf"], 40),
-        ]
-        .into_iter()
-        .map(|(path, amount)| super::super::CalculatedAccountBalance {
-            account_segments: path.into_iter().map(str::to_string).collect(),
-            opening: money(0),
-            debit: money(amount),
-            credit: money(0),
-            closing: money(amount),
-        })
-        .collect::<Vec<_>>();
+        let balances = [("501", 50), ("5011", 60), ("50112", 40)]
+            .into_iter()
+            .map(|(number, amount)| super::super::CalculatedAccountBalance {
+                account_number: AccountNumber::parse(number).unwrap(),
+                opening: money(0),
+                debit: money(amount),
+                credit: money(0),
+                closing: money(amount),
+            })
+            .collect::<Vec<_>>();
         let direct = direct_balances(&balances).unwrap();
-        assert_eq!(direct[&vec!["expense".into()]], Decimal::from(50));
-        assert_eq!(
-            direct[&vec!["expense".into(), "child".into()]],
-            Decimal::from(60)
-        );
-        assert_eq!(
-            direct[&vec!["expense".into(), "child".into(), "leaf".into()]],
-            Decimal::from(40)
-        );
+        assert_eq!(direct[&AccountNumber::parse("501").unwrap()], Decimal::from(50));
+        assert_eq!(direct[&AccountNumber::parse("5011").unwrap()], Decimal::from(60));
+        assert_eq!(direct[&AccountNumber::parse("50112").unwrap()], Decimal::from(40));
     }
 
     #[test]

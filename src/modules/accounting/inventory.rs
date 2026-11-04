@@ -119,14 +119,14 @@ pub(crate) async fn validate_account(
     )
     .await?;
     let path: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT full_path FROM {} WHERE schema_id = $1 AND id = $2 AND deleted = FALSE AND denomination_currency = $3", accounts.storage(),
+        "SELECT number FROM {} WHERE schema_id = $1 AND id = $2 AND deleted = FALSE AND denomination_currency = $3", accounts.storage(),
     ))).bind(schema_id).bind(id).bind(currency).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     let path =
-        super::accounts::AccountPath::parse(&path.ok_or_else(|| {
+        super::accounts::AccountNumber::parse(&path.ok_or_else(|| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-c7ea194d2f66")
         })?)
         .map_err(Status::invalid_argument)?;
-    if super::accounts::tracking::resolve_account_path_id(tx, &relations, &path, currency).await?
+    if super::accounts::tracking::resolve_account_number_id(tx, &relations, &path, currency).await?
         != id
     {
         return Err(crate::i18n::status(

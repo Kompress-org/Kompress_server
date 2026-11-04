@@ -1471,7 +1471,7 @@ fn aggregate_text(object: &BTreeMap<String, OwnedValue>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modules::accounting::index_projection::project_account_path;
+    use crate::modules::accounting::index_projection::project_account_number;
     use common::search::{create_search_schema, json_path_term, register_tokenizers};
     use serde_json::json;
     use tantivy::Term;
@@ -1789,11 +1789,11 @@ mod tests {
     }
 
     #[test]
-    fn account_full_path_is_searchable_in_dynamic_and_journal_columns() {
+    fn account_number_is_searchable_in_dynamic_and_journal_columns() {
         for column in ["7", "account_id"] {
             let paths = HashMap::from([
-                (42, "Assets/Bank/Main".to_string()),
-                (43, "Expenses/Bank/Main".to_string()),
+                (42, "221201".to_string()),
+                (43, "501201".to_string()),
             ]);
             let rows = [(1, 42), (2, 43)].map(|(row_id, account_id)| {
                 let values = HashMap::from([(column.to_string(), account_id.to_string())]);
@@ -1802,17 +1802,17 @@ mod tests {
                     IndexedRow {
                         row_revision: 1,
                         deleted: false,
-                        values: project_account_path(values, Some(column), &paths).unwrap(),
+                        values: project_account_number(values, Some(column), &paths).unwrap(),
                     },
                 )
             });
             let (index, fields) = index_rows_with_one_bulk_commit(&rows);
             let searcher = index.reader().unwrap().searcher();
             for (field, text, expected) in [
-                (fields.data_exact, "assets/bank/main", 1),
-                (fields.data_word, "main", 2),
-                (fields.data_ngram, "ank", 2),
-                (fields.data_ngram, "ts/", 1),
+                (fields.data_exact, "221201", 1),
+                (fields.data_word, "221201", 1),
+                (fields.data_ngram, "201", 2),
+                (fields.data_ngram, "221", 1),
                 (fields.data_exact, "42", 0),
             ] {
                 let query = tantivy::query::TermQuery::new(

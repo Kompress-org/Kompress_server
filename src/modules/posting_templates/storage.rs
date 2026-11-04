@@ -1,7 +1,7 @@
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 use tonic::{Code, Status};
 
-use crate::modules::accounting::posting::AccountPath;
+use crate::modules::accounting::posting::AccountNumber;
 
 use super::model::{
     AmountKind, ConstantValue, InputDef, InputKey, InputKind, LineAccount, LineAmount, LineDef,
@@ -232,7 +232,7 @@ fn line(row: &sqlx::postgres::PgRow, scripts: Scripts) -> Result<LineDef, Status
     };
     let account = match (text("account")?, text("account_input")?) {
         (Some(account), None) => {
-            LineAccount::Fixed(AccountPath::parse(&account).map_err(Status::invalid_argument)?)
+            LineAccount::Fixed(AccountNumber::parse(&account).map_err(Status::invalid_argument)?)
         }
         (None, Some(input)) => LineAccount::Input(InputKey::parse(&input)?),
         _ => {

@@ -14,7 +14,7 @@ pub use lifecycle::{
     get_profile_approval, list_accounting_periods, list_period_balances, reopen_accounting_period,
 };
 
-pub(crate) use crate::modules::accounting::accounts::AccountPath;
+pub(crate) use crate::modules::accounting::accounts::AccountNumber;
 pub(crate) use balances::{CalculatedAccountBalance, JournalScope, calculate_period_balances};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]

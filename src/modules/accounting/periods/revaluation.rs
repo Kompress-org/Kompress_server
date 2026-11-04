@@ -21,7 +21,7 @@ use crate::currency_conversion::{
     ClosingRatePolicy, ConversionContext, ConversionPurpose, ConversionRequest, ConversionTarget,
 };
 use crate::modules::accounting::accounts::tracking::{
-    load_account_paths, resolve_account_path_id, resolve_account_tracking_relation,
+    load_account_numbers, resolve_account_number_id, resolve_account_tracking_relation,
 };
 use crate::modules::accounting::relations::AccountingRelations;
 
@@ -311,11 +311,11 @@ pub(crate) async fn guard_config_edit(
                 .await
                 .map_err(db)?;
             let tracking = resolve_account_tracking_relation(&mut **tx, &profile).await?;
-            let paths = load_account_paths(&mut **tx, &tracking).await?;
+            let paths = load_account_numbers(&mut **tx, &tracking).await?;
             let path = paths
                 .get(&id)
                 .ok_or_else(|| crate::error::internal("Adjustment account is missing"))?
-                .join("/");
+                .to_string();
             ensure_adjustment_empty(tx, schema_id, &path).await?;
         }
         return Ok(());
@@ -389,9 +389,9 @@ async fn ensure_adjustment_empty(
         .await?;
     let currency =
         crate::modules::accounting::relations::accounting_currency(tx, &relations).await?;
-    let path = crate::modules::accounting::AccountPath::parse(account)
+    let path = crate::modules::accounting::AccountNumber::parse(account)
         .map_err(Status::invalid_argument)?;
-    let id = resolve_account_path_id(tx, &relations, &path, &currency).await?;
+    let id = resolve_account_number_id(tx, &relations, &path, &currency).await?;
     let tracking = resolve_account_tracking_relation(&mut **tx, &profile).await?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT total FROM {} WHERE id = $1",
@@ -431,7 +431,7 @@ async fn ensure_adjustment_empty(
             if let Some(row) = balances
                 .balances
                 .iter()
-                .find(|row| row.account_segments.as_slice() == path.segments())
+                .find(|row| row.account_number == path)
             {
                 balance = balance.add(row.opening).map_err(crate::error::money)?;
             }
@@ -594,7 +594,7 @@ async fn load_rules(
     require_complete: bool,
 ) -> Result<Vec<Rule>, Status> {
     let tracking = resolve_account_tracking_relation(&mut **tx, relations.profile_name()).await?;
-    let paths = load_account_paths(&mut **tx, &tracking).await?;
+    let paths = load_account_numbers(&mut **tx, &tracking).await?;
     let rules = crate::catalog::shared::schema_qualifier::qualify_table_name_for_data(
         &mut **tx,
         relations.profile_name(),
@@ -634,7 +634,7 @@ async fn load_rules(
         let segments = paths
             .get(&id)
             .ok_or_else(|| crate::error::internal("Account path is missing"))?;
-        let account = segments.join("/");
+        let account = segments.to_string();
         if settings.is_null() {
             if currency != book_currency {
                 missing.push(account);
@@ -699,7 +699,7 @@ async fn load_rules(
                         ],
                     )
                 })?;
-            paths.get(&id).map(|path| path.join("/")).ok_or_else(|| {
+            paths.get(&id).map(|path| path.to_string()).ok_or_else(|| {
                 crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
                     "server-template-83e2976179e6",
@@ -727,31 +727,14 @@ async fn load_rules(
                 "server-fdc899ec88cf",
             ));
         }
-        if paths
-            .values()
-            .any(|path| path.len() > segments.len() && path.starts_with(segments))
-        {
-            return Err(crate::i18n::status(
-                tonic::Code::InvalidArgument,
-                "server-8533f804ef51",
-            ));
-        }
         for account in [
             &rule.adjustment_account,
             &rule.gain_account,
             &rule.loss_account,
         ] {
-            let path = crate::modules::accounting::AccountPath::parse(account)
+            let path = crate::modules::accounting::AccountNumber::parse(account)
                 .map_err(Status::invalid_argument)?;
-            resolve_account_path_id(tx, relations, &path, book_currency).await?;
-            if paths.values().any(|candidate| {
-                candidate.len() > path.segments().len() && candidate.starts_with(path.segments())
-            }) {
-                return Err(crate::i18n::status(
-                    tonic::Code::InvalidArgument,
-                    "server-df4eea0243e8",
-                ));
-            }
+            resolve_account_number_id(tx, relations, &path, book_currency).await?;
         }
         if !rule.rate_source.is_empty() {
             crate::currency_conversion::validate_source(
@@ -873,12 +856,12 @@ pub(crate) async fn calculate(
     let book: BTreeMap<_, _> = balances
         .balances
         .into_iter()
-        .map(|row| (row.account_segments.join("/"), row.closing))
+        .map(|row| (row.account_number.to_string(), row.closing))
         .collect();
     let quantities: BTreeMap<_, _> = balances
         .denomination_balances
         .into_iter()
-        .map(|row| (row.account_segments.join("/"), row.closing))
+        .map(|row| (row.account_number.to_string(), row.closing))
         .collect();
     let zero_book =
         money_from_decimal(Decimal::ZERO, currency).map_err(Status::invalid_argument)?;
@@ -1169,9 +1152,9 @@ async fn post_adjustments(
             (&valuation.rule.adjustment_account, adjustment_side),
             (offset, offset_side),
         ] {
-            let path = crate::modules::accounting::AccountPath::parse(account)
+            let path = crate::modules::accounting::AccountNumber::parse(account)
                 .map_err(Status::invalid_argument)?;
-            let id = resolve_account_path_id(tx, relations, &path, currency).await?;
+            let id = resolve_account_number_id(tx, relations, &path, currency).await?;
             lines.push((
                 id,
                 side,

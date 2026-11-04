@@ -29,9 +29,9 @@ use crate::currency_conversion::{
 };
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 
-use super::{AccountPath, AccountSide, PostingLine, PostingPlan, ValidatedPosting};
+use super::{AccountNumber, AccountSide, PostingLine, PostingPlan, ValidatedPosting};
 use crate::modules::accounting::accounts::tracking::{
-    load_account_full_paths, resolve_account_path_id, resolve_account_tracking_relation,
+    load_account_numbers, resolve_account_number_id, resolve_account_tracking_relation,
 };
 use crate::modules::accounting::periods::lifecycle::{
     ensure_journal_period_mutable, resolve_accounting_period, resolve_create_accounting_date,
@@ -244,7 +244,7 @@ async fn post_journal_changes(
             actor,
         )
         .await?;
-        let account_id = crate::modules::accounting::accounts::tracking::resolve_account_path_id(
+        let account_id = crate::modules::accounting::accounts::tracking::resolve_account_number_id(
             tx,
             &relations,
             line.account(),
@@ -509,8 +509,9 @@ pub async fn search_journals(
     };
     let period_from = parse_optional_search_date(&request.period_from, "period_from")?;
     let period_to = parse_optional_search_date(&request.period_to, "period_to")?;
-    let account = request.account.trim();
-    let account = (!account.is_empty()).then_some(account);
+    let account = (!request.account.is_empty())
+        .then(|| AccountNumber::parse(&request.account).map_err(Status::invalid_argument))
+        .transpose()?;
     let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
     let accounts = resolve_account_tracking_relation(db_pool, &request.profile_name).await?;
     let fetch_limit = i64::from(page_size) + 1;
@@ -526,7 +527,7 @@ pub async fn search_journals(
            AND ($5::TEXT IS NULL OR EXISTS (
                 SELECT 1 FROM {lines} line JOIN {accounts} account ON account.id = line.account_ref
                 WHERE line.journal_book_id = journal.id AND line.deleted = FALSE
-                  AND (account.full_path = $5 OR LEFT(account.full_path, LENGTH($5) + 1) = $5 || '/')))"#,
+                  AND LEFT(account.number, LENGTH($5)) = $5))"#,
         lines = relations.effective_journal_lines(),
         accounts = accounts.table(),
     );
@@ -538,7 +539,7 @@ pub async fn search_journals(
     .bind(status_code)
     .bind(period_from.map(|date| date.to_sqlx()))
     .bind(period_to.map(|date| date.to_sqlx()))
-    .bind(account)
+    .bind(account.as_ref())
     .fetch_one(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to count journals: {}", error)))?;
@@ -581,7 +582,7 @@ pub async fn search_journals(
     .bind(status_code)
     .bind(period_from.map(|date| date.to_sqlx()))
     .bind(period_to.map(|date| date.to_sqlx()))
-    .bind(account)
+    .bind(account.as_ref())
     .bind(cursor)
     .bind(fetch_limit)
     .fetch_all(db_pool)
@@ -974,7 +975,7 @@ pub async fn correct_journal(
         let line_number = first_line_number
             .checked_add(line_offset)
             .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-2027d56be049"))?;
-        let account_id = resolve_account_path_id(
+        let account_id = resolve_account_number_id(
             &mut tx,
             &relations,
             replacement.account(),
@@ -1244,7 +1245,7 @@ fn validate_journal_line_input(
             ],
         )
     })?;
-    let account = AccountPath::parse(&input.account).map_err(|error| {
+    let account = AccountNumber::parse(&input.account).map_err(|error| {
         crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-cea61ad1f326",
@@ -1408,7 +1409,8 @@ async fn load_journal(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load journal lines: {}", error)))?;
 
-    let account_paths = load_account_full_paths(db_pool, &accounts).await?;
+    let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
+    let account_paths = load_account_numbers(&mut connection, &accounts).await?;
 
     let mut lines = Vec::with_capacity(rows.len());
     for row in rows {
@@ -1436,7 +1438,7 @@ async fn load_journal(
                 let path = account_paths.get(&account_id).cloned().ok_or_else(|| {
                     crate::error::internal(format!("Account {account_id} was not found"))
                 })?;
-                path
+                path.to_string()
             },
             amount: Some(money_to_proto(&amount)),
             description: row.try_get("description").map_err(row_error)?,

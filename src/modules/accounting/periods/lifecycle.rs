@@ -16,7 +16,7 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
-use super::AccountPath;
+use super::AccountNumber;
 use crate::modules::accounting::relations::{
     AccountingRelations, accounting_currency, resolve_accounting_relations,
     resolve_accounting_relations_in_transaction,
@@ -782,11 +782,11 @@ pub async fn list_period_balances(
     }
 
     let rows = sqlx::query(
-        r#"SELECT period_id, account_segments, currency,
+        r#"SELECT period_id, account_number, currency,
                   opening_balance, period_debit, period_credit, closing_balance
            FROM period_balances
            WHERE period_id = $1
-           ORDER BY account_segments, currency"#,
+           ORDER BY account_number, currency"#,
     )
     .bind(request.period_id)
     .fetch_all(db_pool)
@@ -798,11 +798,7 @@ pub async fn list_period_balances(
         let currency: String = row.try_get("currency").map_err(period_row_error)?;
         balances.push(PeriodBalance {
             period_id: row.try_get("period_id").map_err(period_row_error)?,
-            account: AccountPath::from_segments(
-                row.try_get("account_segments").map_err(period_row_error)?,
-            )
-            .map_err(crate::error::internal)?
-            .as_external(),
+            account: row.try_get::<AccountNumber, _>("account_number").map_err(period_row_error)?.to_string(),
             currency: currency.clone(),
             opening_balance: Some(money_to_proto(&read_money(&row, "opening_balance", &currency)?)),
             period_debit: Some(money_to_proto(&read_money(&row, "period_debit", &currency)?)),
@@ -811,12 +807,12 @@ pub async fn list_period_balances(
         });
     }
     let denomination_rows = sqlx::query(
-        r#"SELECT period_id, account_segments, denomination_currency,
+        r#"SELECT period_id, account_number, denomination_currency,
                   opening_quantity, period_debit_quantity,
                   period_credit_quantity, closing_quantity
            FROM denomination_balances
            WHERE period_id = $1
-           ORDER BY account_segments, denomination_currency"#,
+           ORDER BY account_number, denomination_currency"#,
     )
     .bind(request.period_id)
     .fetch_all(db_pool)
@@ -833,11 +829,7 @@ pub async fn list_period_balances(
             .map_err(period_row_error)?;
         denomination_balances.push(PeriodDenominationBalance {
             period_id: row.try_get("period_id").map_err(period_row_error)?,
-            account: AccountPath::from_segments(
-                row.try_get("account_segments").map_err(period_row_error)?,
-            )
-            .map_err(crate::error::internal)?
-            .as_external(),
+            account: row.try_get::<AccountNumber, _>("account_number").map_err(period_row_error)?.to_string(),
             denomination_currency: currency.clone(),
             opening_quantity: Some(money_to_proto(&read_money(&row, "opening_quantity", &currency)?)),
             period_debit_quantity: Some(money_to_proto(&read_money(

@@ -13,7 +13,7 @@ use common::field_type::{AccountingField, FieldType};
 use crate::capabilities::runtime::{Module, data_access};
 use crate::column_types::money::IsoMoney;
 use crate::column_types::stored_money::read_money;
-use crate::modules::accounting::AccountPath;
+use crate::modules::accounting::AccountNumber;
 use crate::modules::accounting::account_values::{AccountBalanceSide, StatementClass};
 use crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation;
 use crate::modules::accounting::data_exports::{REPORT_ACCOUNT_METADATA, REPORT_CLOSING_ACTIVITY};
@@ -29,7 +29,7 @@ use common::proto::komp_ac::accounting::{
 pub(crate) struct ClosingJournal {
     pub(crate) id: i64,
     pub(crate) kind: TechnicalClosingKind,
-    pub(crate) account: Vec<String>,
+    pub(crate) account: AccountNumber,
 }
 
 impl ClosingJournal {
@@ -44,11 +44,11 @@ impl ClosingJournal {
             ));
         }
         let account =
-            AccountPath::parse(&value.closing_account).map_err(Status::invalid_argument)?;
+            AccountNumber::parse(&value.closing_account).map_err(Status::invalid_argument)?;
         Ok(Self {
             id: value.journal_id,
             kind,
-            account: account.segments().to_vec(),
+            account,
         })
     }
 
@@ -56,9 +56,7 @@ impl ClosingJournal {
         TechnicalClosingJournal {
             journal_id: self.id,
             kind: self.kind.into(),
-            closing_account: AccountPath::from_segments(self.account.clone())
-                .expect("validated account")
-                .as_external(),
+            closing_account: self.account.to_string(),
         }
     }
 }
@@ -75,9 +73,9 @@ pub(crate) struct ReportingInput {
     pub(crate) periods: Vec<AccountingPeriod>,
     pub(crate) catalogue_id: i64,
     pub(crate) catalogue_name: String,
-    pub(crate) metadata: BTreeMap<Vec<String>, AccountMetadata>,
-    pub(crate) closing_activity: BTreeMap<Vec<String>, (IsoMoney, IsoMoney)>,
-    pub(crate) generated_closing_activity: BTreeMap<Vec<String>, (IsoMoney, IsoMoney)>,
+    pub(crate) metadata: BTreeMap<AccountNumber, AccountMetadata>,
+    pub(crate) closing_activity: BTreeMap<AccountNumber, (IsoMoney, IsoMoney)>,
+    pub(crate) generated_closing_activity: BTreeMap<AccountNumber, (IsoMoney, IsoMoney)>,
     pub(crate) generated_closing_journals: Vec<ClosingJournal>,
 }
 
@@ -156,18 +154,18 @@ pub(crate) async fn load_reporting_input_on(
     let side_column = optional_column(&columns, AccountingField::BalanceSide.into())?;
     let tracking = resolve_account_tracking_relation(&mut **tx, profile).await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT ledger.full_path, ledger.denomination_currency,
+        r#"SELECT ledger.number, ledger.denomination_currency,
                   {class_column} AS statement_class, {side_column} AS balance_side
            FROM {ledger} ledger
-           LEFT JOIN {profile}.{catalogue} source ON source.{account_column} = ledger.id AND source.deleted = FALSE
+           JOIN {profile}.{catalogue} source ON source.{account_column} = ledger.id AND source.deleted = FALSE
            WHERE ledger.deleted = FALSE
-           ORDER BY ledger.full_path"#,
+           ORDER BY ledger.number"#,
         ledger = tracking.table(), profile = quote(profile), catalogue = quote(&catalogue_name),
         account_column = quote(&account_column),
     ))).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let mut metadata = BTreeMap::new();
     for row in rows {
-        let path: String = row.try_get("full_path").map_err(crate::error::internal)?;
+        let path: String = row.try_get("number").map_err(crate::error::internal)?;
         let class: Option<String> = row
             .try_get("statement_class")
             .map_err(crate::error::internal)?;
@@ -191,10 +189,8 @@ pub(crate) async fn load_reporting_input_on(
                 "account_balance_side",
             )?,
         };
-        let segments = AccountPath::parse(&path)
-            .map_err(crate::error::internal)?
-            .segments()
-            .to_vec();
+        let segments = AccountNumber::parse(&path)
+            .map_err(crate::error::internal)?;
         if metadata.insert(segments, value).is_some() {
             return Err(crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
@@ -271,7 +267,7 @@ async fn generated_transfers(
     let start = parse_accounting_date(&snapshot.period.period_start, "period_start")?;
     let end = parse_accounting_date(&snapshot.period.period_end, "period_end")?;
     let rows: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT journal.id, account.full_path FROM pl_transfers run
+        "SELECT journal.id, account.number FROM pl_transfers run
          JOIN {} journal ON journal.id = run.journal_id OR journal.id = run.reversal_journal_id
          JOIN {} account ON account.id = (run.evidence->>'result_account')::bigint
          WHERE run.schema_id = $1 AND journal.closed_at IS NOT NULL
@@ -290,10 +286,8 @@ async fn generated_transfers(
             Ok(ClosingJournal {
                 id,
                 kind: TechnicalClosingKind::IncomeTransfer,
-                account: AccountPath::parse(&path)
-                    .map_err(crate::error::internal)?
-                    .segments()
-                    .to_vec(),
+                account: AccountNumber::parse(&path)
+                    .map_err(crate::error::internal)?,
             })
         })
         .collect()
@@ -340,11 +334,11 @@ async fn load_closing_activity(
     tx: &mut Transaction<'_, Postgres>,
     requester: Module,
     snapshot: &PeriodSnapshot,
-    metadata: &BTreeMap<Vec<String>, AccountMetadata>,
+    metadata: &BTreeMap<AccountNumber, AccountMetadata>,
     selections: &[ClosingJournal],
     generated: bool,
     all_closings: &[ClosingJournal],
-) -> Result<BTreeMap<Vec<String>, (IsoMoney, IsoMoney)>, Status> {
+) -> Result<BTreeMap<AccountNumber, (IsoMoney, IsoMoney)>, Status> {
     let ids: Vec<i64> = selections.iter().map(|s| s.id).collect();
     if ids.is_empty() {
         return Ok(BTreeMap::new());
@@ -400,14 +394,14 @@ async fn load_closing_activity(
     }
     let tracking = resolve_account_tracking_relation(&mut **tx, profile).await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT journal.id, account.full_path, journal.currency,
+        r#"SELECT journal.id, account.number, journal.currency,
                   COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0) AS debit,
                   COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS credit
            FROM {} line
            JOIN {} journal ON journal.id = line.journal_book_id
            JOIN {} account ON account.id = line.account_ref
            WHERE journal.id = ANY($1) AND line.deleted = FALSE
-           GROUP BY journal.id, account.full_path, journal.currency"#,
+           GROUP BY journal.id, account.number, journal.currency"#,
         relations.journal_lines(),
         relations.journal_books(),
         tracking.table(),
@@ -416,7 +410,7 @@ async fn load_closing_activity(
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    let mut journals: BTreeMap<i64, BTreeMap<Vec<String>, (IsoMoney, IsoMoney)>> = BTreeMap::new();
+    let mut journals: BTreeMap<i64, BTreeMap<AccountNumber, (IsoMoney, IsoMoney)>> = BTreeMap::new();
     for row in rows {
         let currency: String = row.try_get("currency").map_err(crate::error::internal)?;
         if currency != snapshot.currency {
@@ -425,11 +419,9 @@ async fn load_closing_activity(
                 "server-8b6e67cdf8fc",
             ));
         }
-        let path: String = row.try_get("full_path").map_err(crate::error::internal)?;
-        let segments = AccountPath::parse(&path)
-            .map_err(crate::error::internal)?
-            .segments()
-            .to_vec();
+        let path: String = row.try_get("number").map_err(crate::error::internal)?;
+        let segments = AccountNumber::parse(&path)
+            .map_err(crate::error::internal)?;
         let amounts = (
             read_money(&row, "debit", &currency)?,
             read_money(&row, "credit", &currency)?,
@@ -470,11 +462,11 @@ async fn load_closing_activity(
 
 fn validate_closing_journal(
     selection: &ClosingJournal,
-    rows: &BTreeMap<Vec<String>, (IsoMoney, IsoMoney)>,
-    metadata: &BTreeMap<Vec<String>, AccountMetadata>,
+    rows: &BTreeMap<AccountNumber, (IsoMoney, IsoMoney)>,
+    metadata: &BTreeMap<AccountNumber, AccountMetadata>,
     selections: &[ClosingJournal],
 ) -> Result<(), Status> {
-    let class = |path: &Vec<String>| metadata.get(path).and_then(|m| m.statement_class);
+    let class = |path: &AccountNumber| metadata.get(path).and_then(|m| m.statement_class);
     let control = class(&selection.account);
     let valid_control = match selection.kind {
         TechnicalClosingKind::IncomeTransfer => {
@@ -636,15 +628,15 @@ mod tests {
         use rust_decimal::Decimal;
         let money = |n| money_from_decimal(Decimal::from(n), "EUR").unwrap();
         let metadata: BTreeMap<_, _> = [
-            ("asset", StatementClass::Assets),
-            ("gain", StatementClass::Revenue),
-            ("loss", StatementClass::Expenses),
-            ("capital", StatementClass::EquityAndLiabilities),
+            ("211", StatementClass::Assets),
+            ("663", StatementClass::Revenue),
+            ("563", StatementClass::Expenses),
+            ("411", StatementClass::EquityAndLiabilities),
         ]
         .into_iter()
         .map(|(path, class)| {
             (
-                vec![path.into()],
+                AccountNumber::parse(path).unwrap(),
                 AccountMetadata {
                     denomination_currency: "EUR".into(),
                     statement_class: Some(class),
@@ -654,22 +646,22 @@ mod tests {
         })
         .collect();
         let gain = BTreeMap::from([
-            (vec!["asset".into()], (money(50), money(0))),
-            (vec!["gain".into()], (money(0), money(50))),
+            (AccountNumber::parse("211").unwrap(), (money(50), money(0))),
+            (AccountNumber::parse("663").unwrap(), (money(0), money(50))),
         ]);
-        for control in ["asset", "gain", "capital"] {
+        for control in ["211", "663", "411"] {
             let selection = ClosingJournal {
                 id: 1,
                 kind: TechnicalClosingKind::IncomeTransfer,
-                account: vec![control.into()],
+                account: AccountNumber::parse(control).unwrap(),
             };
             assert!(validate_closing_journal(&selection, &gain, &metadata, &[]).is_err());
         }
         let loss = BTreeMap::from([
-            (vec!["loss".into()], (money(50), money(0))),
-            (vec!["asset".into()], (money(0), money(50))),
+            (AccountNumber::parse("563").unwrap(), (money(50), money(0))),
+            (AccountNumber::parse("211").unwrap(), (money(0), money(50))),
         ]);
-        for control in ["asset", "loss", "capital"] {
+        for control in ["211", "563", "411"] {
             for kind in [
                 TechnicalClosingKind::IncomeTransfer,
                 TechnicalClosingKind::BalanceTransfer,
@@ -677,19 +669,19 @@ mod tests {
                 let selection = ClosingJournal {
                     id: 1,
                     kind,
-                    account: vec![control.into()],
+                    account: AccountNumber::parse(control).unwrap(),
                 };
                 assert!(validate_closing_journal(&selection, &loss, &metadata, &[]).is_err());
             }
         }
         let transfer = BTreeMap::from([
-            (vec!["gain".into()], (money(50), money(0))),
-            (vec!["capital".into()], (money(0), money(50))),
+            (AccountNumber::parse("663").unwrap(), (money(50), money(0))),
+            (AccountNumber::parse("411").unwrap(), (money(0), money(50))),
         ]);
         let selection = ClosingJournal {
             id: 2,
             kind: TechnicalClosingKind::IncomeTransfer,
-            account: vec!["capital".into()],
+            account: AccountNumber::parse("411").unwrap(),
         };
         validate_closing_journal(&selection, &transfer, &metadata, &[]).unwrap();
         let selection = ClosingJournal {

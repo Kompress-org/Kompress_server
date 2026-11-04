@@ -2548,7 +2548,7 @@ async fn module_reset_defaults_accepts_builtin_table_names(pool: PgPool) {
         .unwrap();
     let service = TableDefinitionService::new(db.clone());
     for (table_name, module, physical) in [
-        ("ledger_accounts", "accounting", "full_path"),
+        ("ledger_accounts", "accounting", "number"),
         ("conversions", "exchange_rates", "original_amount"),
     ] {
         let table_ids: Vec<i64> = sqlx::query_scalar(
@@ -5148,7 +5148,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
         ]
     );
     let same_account_ids: Vec<i64> =
-        sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE full_path = '311' ORDER BY id")
+        sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE number = '311' ORDER BY id")
             .fetch_all(&pool)
             .await
             .unwrap();
@@ -5291,7 +5291,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
             .await
             .unwrap()
             .into_inner();
-        assert!(balance.data.contains_key("account_segments"));
+        assert!(balance.data.contains_key("account_number"));
         assert!(balance.data.contains_key("closing_balance"));
         assert!(!balance.data.contains_key("schema_id"));
         let other = if profile == "first" {

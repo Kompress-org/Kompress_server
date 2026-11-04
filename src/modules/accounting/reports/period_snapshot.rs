@@ -1,5 +1,6 @@
 //! Consistent access to live and frozen balances shared by financial reports.
 
+use crate::modules::accounting::AccountNumber;
 use crate::column_types::money::IsoMoney;
 use crate::column_types::stored_money::read_money;
 use common::proto::komp_ac::accounting::{AccountingPeriod, AccountingPeriodStatus};
@@ -14,7 +15,7 @@ use crate::modules::accounting::relations::resolve_accounting_relations_in_trans
 
 #[derive(Clone)]
 pub(crate) struct AccountBalance {
-    pub(crate) account_segments: Vec<String>,
+    pub(crate) account_number: AccountNumber,
     pub(crate) currency: String,
     pub(crate) opening_balance: IsoMoney,
     pub(crate) period_debit: IsoMoney,
@@ -25,7 +26,7 @@ pub(crate) struct AccountBalance {
 impl From<CalculatedAccountBalance> for AccountBalance {
     fn from(balance: CalculatedAccountBalance) -> Self {
         Self {
-            account_segments: balance.account_segments,
+            account_number: balance.account_number,
             currency: balance.opening.currency().iso_alpha_code.to_string(),
             opening_balance: balance.opening,
             period_debit: balance.debit,
@@ -161,11 +162,11 @@ async fn load_frozen_balances(
     period_id: i64,
 ) -> Result<Vec<AccountBalance>, Status> {
     let rows = sqlx::query(
-        r#"SELECT account_segments, currency, opening_balance,
+        r#"SELECT account_number, currency, opening_balance,
                   period_debit, period_credit, closing_balance
            FROM period_balances
            WHERE period_id = $1
-           ORDER BY account_segments, currency"#,
+           ORDER BY account_number, currency"#,
     )
     .bind(period_id)
     .fetch_all(&mut **tx)
@@ -179,7 +180,7 @@ async fn load_frozen_balances(
                 crate::error::internal(format!("Failed to read frozen balance currency: {error}"))
             })?;
             Ok(AccountBalance {
-                account_segments: row.try_get("account_segments").map_err(|error| {
+                account_number: row.try_get("account_number").map_err(|error| {
                     crate::error::internal(format!(
                         "Failed to read frozen balance account: {error}"
                     ))
@@ -250,7 +251,7 @@ fn merge_period_snapshots(
                 balance.period_credit,
                 balance.closing_balance,
             ];
-            if !paths.insert(balance.account_segments.clone())
+            if !paths.insert(balance.account_number.clone())
                 || balance.currency != snapshot.currency
                 || amounts.iter().any(|m| m.currency() != zero.currency())
             {
@@ -272,22 +273,10 @@ fn merge_period_snapshots(
                 ));
             }
         }
-        for path in &paths {
-            if path.is_empty() || (path.len() > 1 && !paths.contains(&path[..path.len() - 1])) {
-                return Err(crate::i18n::status(
-                    tonic::Code::FailedPrecondition,
-                    "server-b305e0fefff6",
-                ));
-            }
-        }
         if snapshots.len() > 1 {
             let mut opening = zero;
             let mut closing = zero;
-            for row in snapshot
-                .balances
-                .iter()
-                .filter(|r| r.account_segments.len() == 1)
-            {
+            for row in &snapshot.balances {
                 opening =
                     opening.add(row.opening_balance).map_err(crate::error::money)?;
                 closing =
@@ -316,7 +305,7 @@ fn merge_period_snapshots(
     let mut balances: BTreeMap<_, _> = result
         .balances
         .into_iter()
-        .map(|b| (b.account_segments.clone(), b))
+        .map(|b| (b.account_number.clone(), b))
         .collect();
     for snapshot in iter {
         let period = &snapshot.period;
@@ -336,7 +325,7 @@ fn merge_period_snapshots(
         let next: BTreeMap<_, _> = snapshot
             .balances
             .into_iter()
-            .map(|b| (b.account_segments.clone(), b))
+            .map(|b| (b.account_number.clone(), b))
             .collect();
         let paths: BTreeSet<_> = balances.keys().chain(next.keys()).cloned().collect();
         for path in paths {
@@ -354,14 +343,14 @@ fn merge_period_snapshots(
             let row = balances
                 .entry(path.clone())
                 .or_insert_with(|| AccountBalance {
-                    account_segments: path,
+                    account_number: path,
                     currency: result.currency.clone(),
                     opening_balance: zero,
                     period_debit: zero,
                     period_credit: zero,
                     closing_balance: zero,
                 });
-            if let Some(next) = next.get(&row.account_segments) {
+            if let Some(next) = next.get(&row.account_number) {
                 row.period_debit = row.period_debit.add(next.period_debit)
                     .map_err(crate::error::money)?;
                 row.period_credit = row.period_credit.add(next.period_credit)
@@ -424,7 +413,7 @@ mod tests {
             currency: "EUR".into(),
             balances: vec![
                 AccountBalance {
-                    account_segments: vec!["cash".into()],
+                    account_number: AccountNumber::parse("211").unwrap(),
                     currency: "EUR".into(),
                     opening_balance: money((index - 1) * 100),
                     period_debit: money(100),
@@ -432,7 +421,7 @@ mod tests {
                     closing_balance: money(index * 100),
                 },
                 AccountBalance {
-                    account_segments: vec!["sales".into()],
+                    account_number: AccountNumber::parse("604").unwrap(),
                     currency: "EUR".into(),
                     opening_balance: money(-(index - 1) * 100),
                     period_debit: money(0),

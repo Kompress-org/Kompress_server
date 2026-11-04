@@ -12,8 +12,8 @@ pub(crate) use catalog::{
 };
 pub use projection::{ensure_account, external_account_for_id, resolve_external_account_id};
 pub(crate) use projection::{
-    ensure_account_path, load_account_full_paths, load_account_paths,
-    resolve_account_path_id, validate_account_id,
+    ensure_account_number, load_account_numbers,
+    resolve_account_number_id, validate_account_id,
 };
 pub use provisioning::provision_accounts_system_table;
 pub use relations::LEDGER_ACCOUNTS_TABLE_NAME;

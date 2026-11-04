@@ -36,13 +36,11 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
     let mut tables = vec![
         ExposedTable::shared("ledger_accounts")
             .columns([
-                "segment",
-                "full_path",
-                "parent_account_id",
+                "number",
                 "denomination_currency",
             ])
             .logical_type("denomination_currency", common::field_type::FieldType::Currency)
-            .display_by("full_path"),
+            .display_by("number"),
         ExposedTable::shared(super::cash_rounding::ACCOUNTS)
             .columns(["gain_account", "loss_account"])
             .catalog_managed()
@@ -244,25 +242,25 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
         ExposedTable::shared("period_balances")
             .columns([
                 "period_id",
-                "account_segments",
+                "account_number",
                 "currency",
                 "opening_balance",
                 "period_debit",
                 "period_credit",
                 "closing_balance",
             ])
-            .display_columns(["period_id", "account_segments"]),
+            .display_columns(["period_id", "account_number"]),
         ExposedTable::shared("denomination_balances")
             .columns([
                 "period_id",
-                "account_segments",
+                "account_number",
                 "denomination_currency",
                 "opening_quantity",
                 "period_debit_quantity",
                 "period_credit_quantity",
                 "closing_quantity",
             ])
-            .display_columns(["period_id", "account_segments"]),
+            .display_columns(["period_id", "account_number"]),
         ExposedTable::shared("book_approvals")
             .columns(["approved_at", "approved_by_user_id"])
             .created_at("approved_at"),

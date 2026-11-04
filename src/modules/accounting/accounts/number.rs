@@ -39,6 +39,29 @@ impl std::fmt::Display for AccountNumber {
     }
 }
 
+impl sqlx::Type<sqlx::Postgres> for AccountNumber {
+    fn type_info() -> sqlx::postgres::PgTypeInfo {
+        <String as sqlx::Type<sqlx::Postgres>>::type_info()
+    }
+
+    fn compatible(ty: &sqlx::postgres::PgTypeInfo) -> bool {
+        <String as sqlx::Type<sqlx::Postgres>>::compatible(ty)
+    }
+}
+
+impl<'r> sqlx::Decode<'r, sqlx::Postgres> for AccountNumber {
+    fn decode(value: sqlx::postgres::PgValueRef<'r>) -> Result<Self, sqlx::error::BoxDynError> {
+        let value = <String as sqlx::Decode<sqlx::Postgres>>::decode(value)?;
+        Self::parse(&value).map_err(Into::into)
+    }
+}
+
+impl<'q> sqlx::Encode<'q, sqlx::Postgres> for AccountNumber {
+    fn encode_by_ref(&self, buffer: &mut sqlx::postgres::PgArgumentBuffer) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
+        <String as sqlx::Encode<sqlx::Postgres>>::encode_by_ref(&self.0, buffer)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::AccountNumber;

@@ -53,14 +53,14 @@ CREATE UNIQUE INDEX accounting_periods_one_successor_per_scope
     ON periods (previous_period_id, COALESCE(financial_year_id, 0))
     WHERE previous_period_id IS NOT NULL;
 
--- Frozen per-account totals retain the root-to-leaf path so a closed period's
--- numbers stay stable if the live account hierarchy is later restructured.
+-- Frozen direct totals retain the account number so a closed period's
+-- balances stay stable if live account definitions change.
 CREATE TABLE period_balances (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     period_id BIGINT NOT NULL,
     FOREIGN KEY (schema_id, period_id) REFERENCES periods(schema_id, id) ON DELETE CASCADE,
-    account_segments TEXT[] NOT NULL,
+    account_number TEXT NOT NULL,
     currency TEXT NOT NULL,
     opening_balance NUMERIC NOT NULL,
     -- Journal lines carry a side plus a signed amount, so a period's debit or
@@ -69,12 +69,11 @@ CREATE TABLE period_balances (
     period_credit NUMERIC NOT NULL,
     closing_balance NUMERIC NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (period_id, account_segments, currency),
-    CHECK (cardinality(account_segments) > 0),
+    UNIQUE (period_id, account_number, currency),
     CHECK (currency ~ '^[A-Z]{3}$')
 );
 
 CREATE INDEX accounting_period_balances_account_idx
-    ON period_balances (account_segments, currency);
+    ON period_balances (account_number, currency);
 
 CREATE INDEX accounting_period_balances_profile ON period_balances (schema_id, id);

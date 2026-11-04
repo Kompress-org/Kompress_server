@@ -11,7 +11,7 @@ use crate::column_types::money::{
     IsoMoney, format_decimal, money_from_decimal, money_text, parse_decimal_exact,
 };
 use crate::modules::accounting::posting::{
-    AccountPath, AccountSide, PostingLine, PostingPlan, ValidatedPosting,
+    AccountNumber, AccountSide, PostingLine, PostingPlan, ValidatedPosting,
 };
 use crate::steel::ScriptValue;
 
@@ -24,7 +24,7 @@ pub(super) enum InputValue {
     Decimal(Decimal),
     Text(String),
     Date(Date),
-    Account(AccountPath),
+    Account(AccountNumber),
     Record(i64),
 }
 
@@ -51,7 +51,7 @@ impl InputValue {
                 Self::Text(raw.to_string())
             }
             InputKind::Date => Self::Date(raw.parse().map_err(|_| invalid())?),
-            InputKind::Account => Self::Account(AccountPath::parse(raw).map_err(|_| invalid())?),
+            InputKind::Account => Self::Account(AccountNumber::parse(raw).map_err(|_| invalid())?),
             InputKind::Record => Self::Record(
                 raw.parse::<i64>()
                     .ok()
@@ -68,7 +68,7 @@ impl InputValue {
             Self::Decimal(value) => format_decimal(&value),
             Self::Text(value) => value.clone(),
             Self::Date(value) => value.to_string(),
-            Self::Account(path) => path.as_external(),
+            Self::Account(path) => path.to_string(),
             Self::Record(id) => id.to_string(),
         }
     }

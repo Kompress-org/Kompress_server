@@ -6,7 +6,7 @@ use sqlx::{PgExecutor, PgPool};
 use tonic::Status;
 
 use crate::catalog::shared::cell::Cell;
-use crate::modules::accounting::JOURNAL_LINES_TABLE_NAME;
+use crate::modules::accounting::{AccountNumber, JOURNAL_LINES_TABLE_NAME};
 
 #[derive(Clone, Debug)]
 pub(crate) struct AccountBinding {
@@ -111,7 +111,7 @@ pub(crate) async fn load_account_binding(
 
 #[derive(Debug, PartialEq)]
 enum AccountInput {
-    Path(String),
+    Number(AccountNumber),
     Id(i64),
 }
 
@@ -145,7 +145,9 @@ impl AccountInput {
             }
         };
         match mode {
-            ImportReferenceMatch::Key => Ok(Self::Path(text)),
+            ImportReferenceMatch::Key => AccountNumber::parse(&text)
+                .map(Self::Number)
+                .map_err(Status::invalid_argument),
             ImportReferenceMatch::Id => text
                 .parse::<i64>()
                 .ok()
@@ -191,11 +193,11 @@ pub(crate) async fn resolve_account_input(
     };
     let account = AccountInput::parse(value, reference_match, &binding.public_name)?;
     let account_id = match account {
-        AccountInput::Path(account) => {
+        AccountInput::Number(account) => {
             crate::modules::accounting::resolve_external_account_id(
                 db_pool,
                 profile_name,
-                &account,
+                account.as_str(),
             )
             .await
         }
@@ -324,16 +326,16 @@ mod tests {
         let value = || Cell::Text("1015".into());
         assert_eq!(
             AccountInput::parse(value(), ImportReferenceMatch::Key, "Account").unwrap(),
-            AccountInput::Path("1015".into())
+            AccountInput::Number(AccountNumber::parse("1015").unwrap())
         );
         assert_eq!(
             AccountInput::parse(value(), ImportReferenceMatch::Id, "Account").unwrap(),
             AccountInput::Id(1015)
         );
-        let path = Cell::Text("221/20/1".into());
+        let path = Cell::Text("221201".into());
         assert_eq!(
             AccountInput::parse(path, ImportReferenceMatch::Key, "Renamed account").unwrap(),
-            AccountInput::Path("221/20/1".into())
+            AccountInput::Number(AccountNumber::parse("221201").unwrap())
         );
     }
 
@@ -476,7 +478,7 @@ mod tests {
             .connect_lazy("postgres://localhost/unused")
             .unwrap();
         for public_name in ["Account", "Renamed Account", "7", "stored_alias"] {
-            for path in ["311", "311/11/2", "Assets/Bank/Main", ""] {
+            for path in ["311", "311112", "221201", ""] {
                 let bindings = bindings(public_name, "account_id");
                 let Value::Object(mut content) = json!({"stored_alias": path, "unrelated": "kept"})
                 else {

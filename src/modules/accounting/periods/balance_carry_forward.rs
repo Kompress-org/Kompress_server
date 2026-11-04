@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use tonic::Status;
 
 use crate::column_types::money::require_iso_currency_code;
-use crate::modules::accounting::AccountPath;
+use crate::modules::accounting::AccountNumber;
 use crate::modules::accounting::relations::resolve_accounting_relations_for_schema_id;
 
 #[derive(Clone)]
@@ -53,14 +53,14 @@ enum OpeningCarry {
 
 #[derive(Clone, Debug)]
 pub(super) struct ClosedBalanceRow {
-    pub(super) account_segments: Vec<String>,
+    pub(super) account_number: AccountNumber,
     pub(super) balance: IsoMoney,
 }
 
-type DenominationBalanceKey = (Vec<String>, String);
+type DenominationBalanceKey = (AccountNumber, String);
 #[derive(Clone, Debug)]
 pub(super) struct ClosedDenominationBalanceRow {
-    pub(super) account_segments: Vec<String>,
+    pub(super) account_number: AccountNumber,
     pub(super) balance: IsoMoney,
 }
 
@@ -70,14 +70,12 @@ pub(super) struct InitialOpenings {
     pub(super) denomination: Vec<ClosedDenominationBalanceRow>,
 }
 
-/// Aggregate closing balance for every account path, including descendants.
-///
-/// Open periods are calculated with one grouped activity query per period and
-/// rolled up in Rust. This avoids recursively querying once per account path.
-async fn account_aggregate_balances(
+/// Direct closing balance for every defined account.
+/// Open periods use grouped activity queries and exact-account openings.
+async fn account_balances(
     tx: &mut Transaction<'_, Postgres>,
     period: PeriodContext,
-) -> Result<BTreeMap<Vec<String>, IsoMoney>, Status> {
+) -> Result<BTreeMap<AccountNumber, IsoMoney>, Status> {
     let mut cursor = period;
     let mut open_periods = Vec::new();
     let mut visited = BTreeSet::new();
@@ -91,7 +89,7 @@ async fn account_aggregate_balances(
             )));
         }
         if cursor.status == PeriodStatus::Closed {
-            aggregate_balances = load_closed_aggregate_balances(tx, &cursor).await?;
+            aggregate_balances = load_closed_balances(tx, &cursor).await?;
             break;
         }
 
@@ -152,7 +150,7 @@ async fn account_denomination_balances(
                 .map(|row| {
                     (
                         (
-                            row.account_segments,
+                            row.account_number,
                             row.balance.currency().iso_alpha_code.to_string(),
                         ),
                         row.balance,
@@ -198,7 +196,7 @@ async fn calculate_open_period_denomination_balances(
         )
         .await?;
     let account_paths =
-        crate::modules::accounting::accounts::tracking::load_account_paths(&mut **tx, &accounts)
+        crate::modules::accounting::accounts::tracking::load_account_numbers(&mut **tx, &accounts)
             .await?;
     let account_currencies = sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
         "SELECT id, denomination_currency FROM {} WHERE deleted = FALSE",
@@ -346,9 +344,9 @@ fn add_denomination_balance(
 }
 
 fn ensure_target_denomination(
-    target_segments: &[String],
+    target_segments: &AccountNumber,
     expected_currency: &str,
-    paths_to_currencies: &BTreeMap<Vec<String>, String>,
+    paths_to_currencies: &BTreeMap<AccountNumber, String>,
 ) -> Result<(), Status> {
     let target_currency = paths_to_currencies.get(target_segments).ok_or_else(|| {
         crate::i18n::status_args(
@@ -365,14 +363,14 @@ fn ensure_target_denomination(
     )
 }
 
-async fn load_closed_aggregate_balances(
+async fn load_closed_balances(
     tx: &mut Transaction<'_, Postgres>,
     period: &PeriodContext,
-) -> Result<BTreeMap<Vec<String>, IsoMoney>, Status> {
+) -> Result<BTreeMap<AccountNumber, IsoMoney>, Status> {
     Ok(load_closed_balance_rows(tx, period)
         .await?
         .into_iter()
-        .map(|row| (row.account_segments, row.balance))
+        .map(|row| (row.account_number, row.balance))
         .collect())
 }
 
@@ -381,10 +379,10 @@ async fn load_closed_balance_rows(
     period: &PeriodContext,
 ) -> Result<Vec<ClosedBalanceRow>, Status> {
     let rows = sqlx::query(
-        r#"SELECT account_segments, currency, closing_balance
+        r#"SELECT account_number, currency, closing_balance
            FROM period_balances
            WHERE period_id = $1
-           ORDER BY currency, account_segments"#,
+           ORDER BY currency, account_number"#,
     )
     .bind(period.id)
     .fetch_all(&mut **tx)
@@ -406,12 +404,12 @@ async fn load_effective_balance_rows(
 ) -> Result<Vec<ClosedBalanceRow>, Status> {
     match period.status {
         PeriodStatus::Closed => load_closed_balance_rows(tx, period).await,
-        PeriodStatus::Open => Ok(account_aggregate_balances(tx, period.clone())
+        PeriodStatus::Open => Ok(account_balances(tx, period.clone())
             .await?
             .into_iter()
             .filter(|(_, balance)| !balance.is_zero())
-            .map(|(account_segments, balance)| ClosedBalanceRow {
-                account_segments,
+            .map(|(account_number, balance)| ClosedBalanceRow {
+                account_number,
                 balance,
             })
             .collect()),
@@ -430,10 +428,10 @@ async fn load_closed_denomination_balance_rows(
         ));
     }
     let rows = sqlx::query(
-        r#"SELECT account_segments, denomination_currency, closing_quantity
+        r#"SELECT account_number, denomination_currency, closing_quantity
            FROM denomination_balances
            WHERE period_id = $1
-           ORDER BY denomination_currency, account_segments"#,
+           ORDER BY denomination_currency, account_number"#,
     )
     .bind(period.id)
     .fetch_all(&mut **tx)
@@ -453,7 +451,7 @@ fn read_closed_book_balance(
     currency: &str,
 ) -> Result<ClosedBalanceRow, Status> {
     Ok(ClosedBalanceRow {
-        account_segments: row.try_get("account_segments").map_err(row_error)?,
+        account_number: row.try_get("account_number").map_err(row_error)?,
         balance: read_money_in_currency(row, "closing_balance", "currency", currency)?,
     })
 }
@@ -462,7 +460,7 @@ fn read_closed_denomination_balance(
     row: &sqlx::postgres::PgRow,
 ) -> Result<ClosedDenominationBalanceRow, Status> {
     Ok(ClosedDenominationBalanceRow {
-        account_segments: row.try_get("account_segments").map_err(row_error)?,
+        account_number: row.try_get("account_number").map_err(row_error)?,
         balance: read_money_pair(row, "closing_quantity", "denomination_currency")?,
     })
 }
@@ -478,8 +476,8 @@ async fn load_effective_denomination_balance_rows(
             .into_iter()
             .filter(|(_, balance)| !balance.is_zero())
             .map(
-                |((account_segments, _), balance)| ClosedDenominationBalanceRow {
-                    account_segments,
+                |((account_number, _), balance)| ClosedDenominationBalanceRow {
+                    account_number,
                     balance,
                 },
             )
@@ -494,7 +492,7 @@ fn ensure_closed_balance_currency(
 ) -> Result<(), Status> {
     let expected = require_iso_currency_code(expected_currency).map_err(crate::error::internal)?;
     if let Some(row) = rows.iter().find(|row| row.balance.currency() != expected) {
-        let segments = &row.account_segments;
+        let segments = &row.account_number;
         let stored_currency = row.balance.currency().iso_alpha_code;
         return Err(crate::error::data_loss(format!(
             "Accounting period {period_id} contains balance {:?} in {stored_currency}, but its profile book currency is {expected_currency}",
@@ -508,8 +506,8 @@ async fn calculate_open_period_balances(
     tx: &mut Transaction<'_, Postgres>,
     period: &PeriodContext,
     carry: OpeningCarry,
-    previous_aggregates: &BTreeMap<Vec<String>, IsoMoney>,
-) -> Result<BTreeMap<Vec<String>, IsoMoney>, Status> {
+    previous_aggregates: &BTreeMap<AccountNumber, IsoMoney>,
+) -> Result<BTreeMap<AccountNumber, IsoMoney>, Status> {
     let relations = resolve_accounting_relations_for_schema_id(tx, period.schema_id).await?;
     let accounts =
         crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
@@ -518,7 +516,7 @@ async fn calculate_open_period_balances(
         )
         .await?;
     let account_paths =
-        crate::modules::accounting::accounts::tracking::load_account_paths(&mut **tx, &accounts)
+        crate::modules::accounting::accounts::tracking::load_account_numbers(&mut **tx, &accounts)
             .await?;
     let zero = zero_money(&period.currency)?;
     let mut direct_balances = account_paths
@@ -597,7 +595,7 @@ async fn calculate_open_period_balances(
     match carry {
         OpeningCarry::None => {}
         OpeningCarry::SamePath => {
-            for (segments, opening) in direct_account_balances(previous_aggregates)? {
+            for (segments, opening) in previous_aggregates.clone() {
                 add_money_balance(&mut direct_balances, &segments, opening)?;
             }
         }
@@ -611,36 +609,12 @@ async fn calculate_open_period_balances(
         }
     }
 
-    roll_up_direct_balances(&direct_balances)
-}
-
-/// Removes immediate-child aggregates so a parent reports only value posted
-/// directly to that parent. This prevents both double reporting and omission
-/// when an account received postings before subaccounts were added beneath it.
-fn direct_account_balances(
-    aggregate_balances: &BTreeMap<Vec<String>, IsoMoney>,
-) -> Result<BTreeMap<Vec<String>, IsoMoney>, Status> {
-    let mut direct_balances = aggregate_balances.clone();
-    for (child_segments, child_balance) in aggregate_balances {
-        if child_segments.len() < 2 {
-            continue;
-        }
-        let parent_segments = &child_segments[..child_segments.len() - 1];
-        let parent_balance = direct_balances.get_mut(parent_segments).ok_or_else(|| {
-            crate::error::internal(format!(
-                "Aggregate account balance {:?} is missing its parent {:?}",
-                child_segments, parent_segments
-            ))
-        })?;
-        *parent_balance =
-            parent_balance.sub(*child_balance).map_err(crate::error::money)?;
-    }
     Ok(direct_balances)
 }
 
 fn add_money_balance(
-    balances: &mut BTreeMap<Vec<String>, IsoMoney>,
-    segments: &[String],
+    balances: &mut BTreeMap<AccountNumber, IsoMoney>,
+    segments: &AccountNumber,
     amount: IsoMoney,
 ) -> Result<(), Status> {
     let balance = balances.get_mut(segments).ok_or_else(|| {
@@ -651,26 +625,6 @@ fn add_money_balance(
     })?;
     *balance = balance.add(amount).map_err(crate::error::money)?;
     Ok(())
-}
-
-fn roll_up_direct_balances(
-    direct_balances: &BTreeMap<Vec<String>, IsoMoney>,
-) -> Result<BTreeMap<Vec<String>, IsoMoney>, Status> {
-    let mut aggregate_balances = direct_balances
-        .iter()
-        .map(|(segments, money)| {
-            (
-                segments.clone(),
-                IsoMoney::from_decimal(Decimal::ZERO, money.currency()),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    for (segments, balance) in direct_balances {
-        for depth in 1..=segments.len() {
-            add_money_balance(&mut aggregate_balances, &segments[..depth], *balance)?;
-        }
-    }
-    Ok(aggregate_balances)
 }
 
 async fn ensure_no_legacy_opening_activity(
@@ -727,7 +681,7 @@ async fn root_carry(
 pub(super) async fn initial_openings(
     tx: &mut Transaction<'_, Postgres>,
     period_id: i64,
-    known_paths: &BTreeSet<Vec<String>>,
+    known_paths: &BTreeSet<AccountNumber>,
 ) -> Result<Option<InitialOpenings>, Status> {
     let period_id = super::closing::opening_period_id(tx, period_id).await?;
     let target = load_period_context(tx, period_id).await?;
@@ -736,15 +690,15 @@ pub(super) async fn initial_openings(
     };
     ensure_no_legacy_opening_activity(tx, &target).await?;
     Ok(Some(InitialOpenings {
-        book: rolled_up_openings(openings.book, known_paths, &target.currency)?,
+        book: direct_opening_rows(openings.book, known_paths, &target.currency)?,
         denomination: denomination_rows(openings.quantities),
     }))
 }
 
-/// Rolls direct openings up the target account tree, as balance rows.
-fn rolled_up_openings(
-    openings: BTreeMap<Vec<String>, IsoMoney>,
-    known_paths: &BTreeSet<Vec<String>>,
+/// Keeps openings on their exact defined target accounts.
+fn direct_opening_rows(
+    openings: BTreeMap<AccountNumber, IsoMoney>,
+    known_paths: &BTreeSet<AccountNumber>,
     currency: &str,
 ) -> Result<Vec<ClosedBalanceRow>, Status> {
     let zero = zero_money(currency)?;
@@ -759,11 +713,11 @@ fn rolled_up_openings(
         }
         add_money_balance(&mut direct, &segments, opening)?;
     }
-    Ok(roll_up_direct_balances(&direct)?
+    Ok(direct
         .into_iter()
         .filter(|(_, balance)| !balance.is_zero())
-        .map(|(account_segments, balance)| ClosedBalanceRow {
-            account_segments,
+        .map(|(account_number, balance)| ClosedBalanceRow {
+            account_number,
             balance,
         })
         .collect())
@@ -775,8 +729,8 @@ fn denomination_rows(
     quantities
         .into_iter()
         .map(
-            |((account_segments, _), balance)| ClosedDenominationBalanceRow {
-                account_segments,
+            |((account_number, _), balance)| ClosedDenominationBalanceRow {
+                account_number,
                 balance,
             },
         )
@@ -786,11 +740,11 @@ fn denomination_rows(
 async fn load_account_denomination_currencies(
     tx: &mut Transaction<'_, Postgres>,
     period: &PeriodContext,
-) -> Result<BTreeMap<Vec<String>, String>, Status> {
+) -> Result<BTreeMap<AccountNumber, String>, Status> {
     let relations = resolve_accounting_relations_for_schema_id(tx, period.schema_id).await?;
     let table = accounts_table(tx, relations.profile_name()).await?;
-    sqlx::query_as::<_, (Vec<String>, String)>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT string_to_array(full_path, '/'), denomination_currency
+    sqlx::query_as::<_, (AccountNumber, String)>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT number, denomination_currency
            FROM {table}
            WHERE deleted = FALSE"#,
     )))
@@ -812,7 +766,7 @@ pub(super) async fn period_opening_balances(
     target_period_id: i64,
     target_schema_id: i64,
     previous_period_id: i64,
-    known_target_paths: &BTreeSet<Vec<String>>,
+    known_target_paths: &BTreeSet<AccountNumber>,
 ) -> Result<Vec<ClosedBalanceRow>, Status> {
     let target_period_id = super::closing::opening_period_id(tx, target_period_id).await?;
     let target = load_period_context(tx, target_period_id).await?;
@@ -826,7 +780,7 @@ pub(super) async fn period_opening_balances(
         let openings = carry_forward_rules::year_openings(tx, &target)
             .await?
             .unwrap_or_default();
-        return rolled_up_openings(openings.book, known_target_paths, &target.currency);
+        return direct_opening_rows(openings.book, known_target_paths, &target.currency);
     }
     if previous.currency != target.currency {
         return Err(crate::i18n::status_args(
@@ -868,7 +822,7 @@ pub(super) async fn period_opening_denomination_balances(
         ensure_known_target_denomination(
             tx,
             &target,
-            &row.account_segments,
+            &row.account_number,
             row.balance.currency().iso_alpha_code,
         )
         .await?;
@@ -879,7 +833,7 @@ pub(super) async fn period_opening_denomination_balances(
 async fn ensure_known_target_denomination(
     tx: &mut Transaction<'_, Postgres>,
     target: &PeriodContext,
-    segments: &[String],
+    segments: &AccountNumber,
     expected_currency: &str,
 ) -> Result<(), Status> {
     let target_currency = account_denomination_currency(tx, target, segments).await?;
@@ -889,16 +843,16 @@ async fn ensure_known_target_denomination(
 async fn account_denomination_currency(
     tx: &mut Transaction<'_, Postgres>,
     period: &PeriodContext,
-    segments: &[String],
+    segments: &AccountNumber,
 ) -> Result<String, Status> {
     let relations = resolve_accounting_relations_for_schema_id(tx, period.schema_id).await?;
     let table = accounts_table(tx, relations.profile_name()).await?;
     sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
         r#"SELECT denomination_currency
            FROM {table}
-           WHERE full_path = $1 AND deleted = FALSE"#,
+           WHERE number = $1 AND deleted = FALSE"#,
     )))
-    .bind(segments.join("/"))
+    .bind(segments.as_str())
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to locate account currency: {error}")))?
@@ -915,9 +869,9 @@ async fn account_denomination_currency(
 }
 
 fn ensure_matching_denomination_currency(
-    source_segments: &[String],
+    source_segments: &AccountNumber,
     source_currency: &str,
-    target_segments: &[String],
+    target_segments: &AccountNumber,
     target_currency: &str,
 ) -> Result<(), Status> {
     require_iso_currency_code(source_currency).map_err(crate::error::internal)?;
@@ -1023,9 +977,8 @@ pub(super) async fn lock_carry_forward_rules(
     Ok(())
 }
 
-fn parsed_segments(account: &str, field: &str) -> Result<Vec<String>, Status> {
-    AccountPath::parse(account)
-        .map(|path| path.segments().to_vec())
+fn parsed_number(account: &str, field: &str) -> Result<AccountNumber, Status> {
+    AccountNumber::parse(account)
         .map_err(|error| {
             crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -1038,10 +991,8 @@ fn parsed_segments(account: &str, field: &str) -> Result<Vec<String>, Status> {
         })
 }
 
-fn external_account(segments: Vec<String>) -> Result<String, Status> {
-    AccountPath::from_segments(segments)
-        .map(|path| path.as_external())
-        .map_err(crate::error::internal)
+fn external_account(segments: AccountNumber) -> Result<String, Status> {
+    Ok(segments.to_string())
 }
 
 fn validate_period_id(period_id: i64) -> Result<(), Status> {
@@ -1065,7 +1016,17 @@ async fn accounts_table(
             profile_name,
         )
         .await?;
-    Ok(accounts.table().to_string())
+    let (source_table, source_column) = crate::modules::accounting::account_source_for_profile(
+        &mut **tx,
+        profile_name,
+    )
+    .await?
+    .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-0e4b405d09a8"))?;
+    let quote = crate::catalog::shared::schema_qualifier::quote_identifier;
+    Ok(format!(
+        "(SELECT account.* FROM {} account JOIN {}.{} source ON source.{} = account.id AND source.deleted = FALSE)",
+        accounts.table(), quote(profile_name), quote(&source_table), quote(&source_column),
+    ))
 }
 
 fn zero_money(currency: &str) -> Result<IsoMoney, Status> {

@@ -394,7 +394,7 @@ async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity()
     assert!(!loaded.data.contains_key("account_id"));
 
     let posted = sqlx::query_as::<_, (String, String, Decimal)>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT account.segment, line.side, line.amount
+        r#"SELECT account.number, line.side, line.amount
            FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) line
            JOIN (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) account ON account.id = line.account_ref
            JOIN (SELECT * FROM public.journal_books WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) journal ON journal.id = line.journal_book_id
@@ -412,7 +412,7 @@ async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity()
 
 #[tokio::test]
 #[serial]
-async fn accounts_are_created_from_segments_while_balances_remain_server_owned() {
+async fn accounts_are_defined_by_number_while_balances_remain_server_owned() {
     let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
@@ -441,9 +441,9 @@ async fn accounts_are_created_from_segments_while_balances_remain_server_owned()
     assert_eq!(exposed.data["account"], "311");
 
     let account = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT segment, denomination_currency
+        r#"SELECT number, denomination_currency
            FROM (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}'))
-           WHERE segment = '311' AND parent_account_id IS NULL"#,
+           WHERE number = '311'"#,
         profile_name
     )))
     .fetch_one(&pool)
@@ -456,7 +456,7 @@ async fn accounts_are_created_from_segments_while_balances_remain_server_owned()
         PostTableDataRequest {
             profile_name,
             table_name: "ledger_accounts".to_string(),
-            data: std::collections::HashMap::from([("segment".to_string(), text_value("604"))]),
+            data: std::collections::HashMap::from([("number".to_string(), text_value("604"))]),
         },
         &indexer_tx,
     )
@@ -471,7 +471,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
     let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;
     create_accounting_table(&pool, &profile_name, "account_boundary_rows").await;
-    for account in ["311/10", "311/20"] {
+    for account in ["31110", "31120"] {
         create_account_fixture(
             &pool,
             crate::common::AccountFixture {
@@ -493,7 +493,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("UNKNOWN-ACCOUNT")),
                 ("tax_point_date".to_string(), temporal_value("2026-01-01")),
-                ("account".to_string(), text_value("311/30/01")),
+                ("account".to_string(), text_value("3113001")),
                 ("debit".to_string(), money_value("1")),
             ]),
         },
@@ -516,11 +516,11 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
             .unwrap()
             .to_bytes()
             .unwrap(),
-        "311".as_bytes(),
+        "".as_bytes(),
     );
 
     let accidentally_created = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COUNT(*) FROM (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) WHERE segment IN ('30', '01')"#,
+        r#"SELECT COUNT(*) FROM (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) WHERE number IN ('31130', '3113001')"#,
         profile_name,
     )))
     .fetch_one(&pool)
@@ -576,7 +576,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("ACC-BOUND")),
                 ("tax_point_date".to_string(), temporal_value("2026-01-01")),
-                ("account".to_string(), text_value("311/10")),
+                ("account".to_string(), text_value("31110")),
                 ("debit".to_string(), money_value("10")),
             ]),
         },
@@ -595,7 +595,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
     )
     .await
     .expect("GET must reconstruct the posted account string");
-    assert_eq!(posted.data["account"], "311/10");
+    assert_eq!(posted.data["account"], "31110");
     assert!(!posted.data.contains_key("account_id"));
 
     let null_update_error = put_table_data(
@@ -624,7 +624,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
             profile_name: profile_name.clone(),
             table_name: "account_boundary_rows".to_string(),
             id: inserted.inserted_id,
-            data: std::collections::HashMap::from([("account".to_string(), text_value("311/20"))]),
+            data: std::collections::HashMap::from([("account".to_string(), text_value("31120"))]),
             expected_revision: inserted.row_revision,
         },
         &indexer_tx,
@@ -642,7 +642,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
     )
     .await
     .expect("GET must reconstruct the updated account string");
-    assert_eq!(loaded.data["account"], "311/20");
+    assert_eq!(loaded.data["account"], "31120");
     assert!(!loaded.data.contains_key("account_id"));
     assert_eq!(
         loaded.data["row_revision"],
@@ -667,7 +667,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
         &pool,
         crate::common::AccountFixture {
             profile_name: profile_name.clone(),
-            account: ["221".to_string(), "CZK".to_string()].join("/"),
+            account: "2212".to_string(),
             denomination_currency: "CZK".to_string(),
         },
     )
@@ -791,23 +791,18 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
     .expect("second CZK source amount must update both account balances");
 
     let projections = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT segment, denomination_currency
+        r#"SELECT number, denomination_currency
            FROM (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}'))
-           WHERE segment IN ('221', 'CZK')
-           ORDER BY parent_account_id NULLS FIRST"#
+           WHERE number LIKE '221%'
+           ORDER BY number"#
     )))
     .fetch_all(&pool)
     .await
     .expect("account projections must exist");
-    assert_eq!(projections.len(), 2);
-    assert_eq!(projections[0].get::<String, _>("segment"), "221");
+    assert_eq!(projections.len(), 1);
+    assert_eq!(projections[0].get::<String, _>("number"), "2212");
     assert_eq!(
         projections[0].get::<String, _>("denomination_currency"),
-        "EUR"
-    );
-    assert_eq!(projections[1].get::<String, _>("segment"), "CZK");
-    assert_eq!(
-        projections[1].get::<String, _>("denomination_currency"),
         "CZK"
     );
 }
@@ -1112,7 +1107,7 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
     assert_eq!(loaded_source.data["tax_point_date"], "2026-01-01");
 
     let posted_line = sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT account.segment, period.period_start::TEXT
+        r#"SELECT account.number, period.period_start::TEXT
                FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) line
                JOIN (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) account ON account.id = line.account_ref
                JOIN (SELECT * FROM public.journal_books WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) journal ON journal.id = line.journal_book_id
@@ -1418,7 +1413,7 @@ async fn journals_are_registered_read_only_system_tables() {
     assert!(!line.data.contains_key("account_id"));
 
     let stored_account = sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT line.account_ref AS account_id, account.segment
+        r#"SELECT line.account_ref AS account_id, account.number
            FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) line
            JOIN (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) account ON account.id = line.account_ref
            WHERE line.id = $1"#,
@@ -2086,10 +2081,10 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
 
 #[tokio::test]
 #[serial]
-async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
+async fn defined_prefix_and_longer_account_have_only_their_own_ledger_rows() {
     let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;
-    define_accounts(&pool, &profile_name, "EUR", &["311", "311/105/11", "604"]).await;
+    define_accounts(&pool, &profile_name, "EUR", &["311", "31110511", "604"]).await;
 
     post_journal(
         &pool,
@@ -2102,7 +2097,7 @@ async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
             lines: vec![
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
-                    account: ["311".to_string(), "105".to_string(), "11".to_string()].join("/"),
+                    account: "31110511".to_string(),
                     amount: money("120", "EUR"),
                     description: String::new(),
                     conversion_options: None,
@@ -2129,32 +2124,19 @@ async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
     .expect("journal using an analytic account must post");
 
     let accounts = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id, segment, parent_account_id, full_path
+        r#"SELECT number
            FROM {}
-           WHERE segment IN ('311', '105', '11')
-           ORDER BY id"#,
+           ORDER BY number"#,
         profile_table(&profile_name, "ledger_accounts")
     )))
     .fetch_all(&pool)
     .await
-    .expect("analytic and synthetic account projections must be readable");
+    .expect("defined accounts must be readable");
 
     assert_eq!(accounts.len(), 3);
-    assert_eq!(accounts[0].get::<String, _>("full_path"), "311");
-    assert_eq!(accounts[1].get::<String, _>("full_path"), "311/105");
-    assert_eq!(accounts[2].get::<String, _>("full_path"), "311/105/11");
-    assert_eq!(accounts[0].get::<String, _>("segment"), "311");
-    assert_eq!(accounts[0].get::<Option<i64>, _>("parent_account_id"), None);
-    assert_eq!(accounts[1].get::<String, _>("segment"), "105");
-    assert_eq!(
-        accounts[1].get::<Option<i64>, _>("parent_account_id"),
-        Some(accounts[0].get::<i64, _>("id"))
-    );
-    assert_eq!(accounts[2].get::<String, _>("segment"), "11");
-    assert_eq!(
-        accounts[2].get::<Option<i64>, _>("parent_account_id"),
-        Some(accounts[1].get::<i64, _>("id"))
-    );
+    assert_eq!(accounts[0].get::<String, _>("number"), "311");
+    assert_eq!(accounts[1].get::<String, _>("number"), "31110511");
+    assert_eq!(accounts[2].get::<String, _>("number"), "604");
     pool.close().await;
 }
 
@@ -3002,4 +2984,84 @@ async fn source_dates_resolve_to_journal_period_without_requiring_identical_date
             assert!(error.message().contains(&format!("period {}", february.id)));
         }
     }
+}
+
+#[tokio::test]
+#[serial]
+async fn defining_a_longer_number_creates_exactly_one_ledger_account() {
+    let pool = setup_accounting_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    define_accounts(&pool, &profile_name, "EUR", &["2212"]).await;
+    let numbers: Vec<String> = sqlx::query_scalar(
+        "SELECT number FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) ORDER BY number",
+    )
+    .bind(&profile_name)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(numbers, ["2212"]);
+    pool.close().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn posting_to_an_undefined_parent_number_is_rejected() {
+    let pool = setup_accounting_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    define_accounts(&pool, &profile_name, "EUR", &["2212"]).await;
+    let error = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: profile_name.clone(),
+            currency: "EUR".into(),
+            journal_name: "PARENT".into(),
+            accounting_date: "2026-08-13".into(),
+            lines: vec![JournalLineInput {
+                side: JournalSide::Debit.into(),
+                account: "221".into(),
+                amount: money("10", "EUR"),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect_err("a defined longer number does not authorize posting to its prefix");
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert!(error.message().contains("221"));
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)",
+    )
+    .bind(&profile_name)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 1);
+    pool.close().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn leading_zero_account_numbers_are_distinct() {
+    let pool = setup_accounting_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    define_accounts(&pool, &profile_name, "EUR", &["013", "13"]).await;
+    let numbers: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT number, id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) ORDER BY number",
+    )
+    .bind(&profile_name)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(numbers.len(), 2);
+    assert_eq!(numbers[0].0, "013");
+    assert_eq!(numbers[1].0, "13");
+    assert_ne!(numbers[0].1, numbers[1].1);
+    for (number, id) in numbers {
+        assert_eq!(
+            server::modules::accounting::resolve_external_account_id(&pool, &profile_name, &number).await.unwrap(),
+            id
+        );
+    }
+    pool.close().await;
 }

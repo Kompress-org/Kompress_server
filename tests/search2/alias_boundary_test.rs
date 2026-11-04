@@ -918,7 +918,7 @@ async fn filtered_navigation_returns_live_record_and_filtered_bounds() {
 #[tokio::test]
 #[parallel(db)]
 #[cfg(feature = "tantivy")]
-async fn account_full_path_search_uses_catalog_column_and_current_alias() {
+async fn account_number_search_uses_catalog_column_and_current_alias() {
     use common::proto::komp_ac::search::{ColumnConstraint, MatchMode};
     use common::proto::komp_ac::tables_data::PostTableDataRequest;
     use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
@@ -947,7 +947,7 @@ async fn account_full_path_search_uses_catalog_column_and_current_alias() {
     .unwrap();
     let (sender, _receiver) = tokio::sync::mpsc::channel(8);
     let mut ids = Vec::new();
-    for path in ["Assets/Bank/Main", "Expenses/Bank/Main"] {
+    for path in ["221100", "521100"] {
         let response = server::tables_data::post_table_data(
             &pool,
             PostTableDataRequest {
@@ -1005,9 +1005,9 @@ async fn account_full_path_search_uses_catalog_column_and_current_alias() {
         for hit in listed.hits {
             assert!(ids.contains(&hit.id));
             let expected = if hit.id == ids[0] {
-                "Assets/Bank/Main"
+                "221100"
             } else {
-                "Expenses/Bank/Main"
+                "521100"
             };
             let content: serde_json::Value = serde_json::from_str(&hit.content_json).unwrap();
             assert_eq!(content[alias], expected);
@@ -1015,8 +1015,8 @@ async fn account_full_path_search_uses_catalog_column_and_current_alias() {
             assert_eq!(hit.row_display_values, [expected]);
         }
         for (query, mode, expected) in [
-            ("Assets/Bank/Main", MatchMode::Exact, 1),
-            ("ank", MatchMode::Fuzzy, 2),
+            ("221100", MatchMode::Exact, 1),
+            ("211", MatchMode::Fuzzy, 2),
         ] {
             let response = service
                 .search(superadmin_request(SearchRequest {
@@ -1038,7 +1038,7 @@ async fn account_full_path_search_uses_catalog_column_and_current_alias() {
                 assert_eq!(response.hits[0].id, ids[0]);
                 let content: serde_json::Value =
                     serde_json::from_str(&response.hits[0].content_json).unwrap();
-                assert_eq!(content[alias], "Assets/Bank/Main");
+                assert_eq!(content[alias], "221100");
             }
         }
     }
@@ -1046,7 +1046,7 @@ async fn account_full_path_search_uses_catalog_column_and_current_alias() {
         .search(superadmin_request(SearchRequest {
             profile_name,
             table_name: Some("accounts".into()),
-            free_query: "Assets".into(),
+            free_query: "221100".into(),
             limit: Some(10),
             ..Default::default()
         }))

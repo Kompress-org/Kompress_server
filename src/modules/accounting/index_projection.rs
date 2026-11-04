@@ -26,9 +26,10 @@ pub(crate) async fn load(
         profile_name,
     )
     .await?;
-    let paths = super::accounts::tracking::load_account_full_paths(connection, &accounts)
+    let paths = super::accounts::tracking::load_account_numbers(connection, &accounts)
         .await?
         .into_iter()
+        .map(|(id, number)| (id, number.to_string()))
         .collect();
     Ok(vec![AccountIndexProjection {
         column: binding.physical_name().to_string(),
@@ -57,7 +58,7 @@ impl IndexProjection for AccountIndexProjection {
 }
 
 #[cfg(test)]
-pub(crate) fn project_account_path(
+pub(crate) fn project_account_number(
     values: HashMap<String, String>,
     column: Option<&str>,
     paths: &HashMap<i64, String>,
@@ -88,33 +89,33 @@ mod tests {
     #[test]
     fn accounting_reference_is_projected_as_its_public_path() {
         assert_eq!(
-            project_account_path(
+            project_account_number(
                 values(&[("account_id", "1")]),
                 Some("account_id"),
-                &HashMap::from([(1, "501/100".to_string())]),
+                &HashMap::from([(1, "501100".to_string())]),
             )
             .unwrap()
             .into_inner(),
-            values(&[("account_id", "501/100")])
+            values(&[("account_id", "501100")])
         );
     }
 
     #[test]
-    fn account_full_path_projection_rejects_missing_and_invalid_references() {
-        let paths = HashMap::from([(42, "Assets/Bank/Main".to_string())]);
-        for stored in ["99", "true", "Assets/Bank/Main"] {
-            assert!(project_account_path(values(&[("7", stored)]), Some("7"), &paths).is_err());
+    fn account_number_projection_rejects_missing_and_invalid_references() {
+        let paths = HashMap::from([(42, "221201".to_string())]);
+        for stored in ["99", "true", "221201"] {
+            assert!(project_account_number(values(&[("7", stored)]), Some("7"), &paths).is_err());
         }
         assert!(
-            project_account_path(HashMap::new(), Some("7"), &paths)
+            project_account_number(HashMap::new(), Some("7"), &paths)
                 .unwrap()
                 .is_empty()
         );
         assert_eq!(
-            project_account_path(values(&[("7", "42"), ("account_id", "99")]), Some("7"), &paths)
+            project_account_number(values(&[("7", "42"), ("account_id", "99")]), Some("7"), &paths)
                 .unwrap()
                 .into_inner(),
-            values(&[("7", "Assets/Bank/Main"), ("account_id", "99")]),
+            values(&[("7", "221201"), ("account_id", "99")]),
         );
     }
 }

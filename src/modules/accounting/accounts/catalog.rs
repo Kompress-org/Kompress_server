@@ -3,7 +3,7 @@ use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
-use crate::modules::accounting::accounts::AccountPath;
+use crate::modules::accounting::accounts::AccountNumber;
 
 pub(crate) async fn require_account_catalog(
     tx: &mut Transaction<'_, Postgres>,
@@ -173,7 +173,7 @@ pub(crate) async fn resolve_account_definition_input(
         ))
     };
     let path = match value {
-        Cell::Text(value) => AccountPath::parse(value).map_err(|error| {
+        Cell::Text(value) => AccountNumber::parse(value).map_err(|error| {
             crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-8a49c5713ef9",
@@ -208,8 +208,8 @@ pub(crate) async fn resolve_account_definition_input(
         data,
     )
     .await?;
-    let account_id = super::ensure_account_path(tx, &accounting, &path, &currency).await?;
-    let external_path = path.as_external();
+    let account_id = super::ensure_account_number(tx, &accounting, &path, &currency).await?;
+    let external_path = path.to_string();
     data.insert(physical_name, Cell::Integer(account_id));
     Ok(Some(external_path))
 }
@@ -284,17 +284,14 @@ pub(crate) async fn remove_account_row(
     .await?;
     crate::modules::accounting::cash_rounding::guard_account_removal(tx, profile_name, account_id)
         .await?;
-    let tracking = super::resolve_account_tracking_relation(&mut **tx, profile_name).await?;
     let accounting =
         crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(
             tx,
             profile_name,
         )
         .await?;
-    let ledger = tracking.table();
     let sql = format!(
-        "SELECT NOT EXISTS (SELECT 1 FROM {ledger} child WHERE child.parent_account_id = $1) \
-                AND NOT EXISTS (SELECT 1 FROM {journal_lines} line WHERE line.account_ref = $1)",
+        "SELECT NOT EXISTS (SELECT 1 FROM {journal_lines} line WHERE line.account_ref = $1)",
         journal_lines = accounting.journal_lines(),
     );
     let removable = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))

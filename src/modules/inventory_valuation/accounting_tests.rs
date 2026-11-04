@@ -125,7 +125,7 @@ pub(super) async fn setup(pool: &PgPool, deferred: bool) -> Fixture {
         .await
         .unwrap();
     }
-    let accounts: Vec<i64> = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = $1 AND full_path IN ('100', '200', '300') ORDER BY full_path")
+    let accounts: Vec<i64> = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = $1 AND number IN ('100', '200', '300') ORDER BY number")
         .bind(fixture.operation.schema_id).fetch_all(pool).await.unwrap();
     for (effect, offset) in [("receipt", accounts[1]), ("delivery", accounts[2])] {
         save(

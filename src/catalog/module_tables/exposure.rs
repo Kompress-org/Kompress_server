@@ -624,7 +624,7 @@ mod tests {
             ("schema_id", "int8", true),
             ("balance", "numeric", true),
             ("period_start", "date", true),
-            ("account_segments", "_text", true),
+            ("account_number", "text", true),
         ]);
         let spec = ExposedTable::shared("balances")
             .resolve_columns("public", &columns)
@@ -650,10 +650,10 @@ mod tests {
             vec![
                 ("balance", ColumnType::Numeric, Some(FieldType::Numeric)),
                 ("period_start", ColumnType::Date, Some(FieldType::Date)),
-                ("account_segments", ColumnType::TextArray, Some(FieldType::Text)),
+                ("account_number", ColumnType::Text, Some(FieldType::Text)),
             ]
         );
-        assert!(spec.storage.columns[2].column_type.text_representation());
+        assert!(!spec.storage.columns[2].column_type.text_representation());
     }
 
     #[test]

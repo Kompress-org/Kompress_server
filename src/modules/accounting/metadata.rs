@@ -233,16 +233,16 @@ mod tests {
     }
 
     #[test]
-    fn account_hierarchy_fields_are_read_only_in_registered_metadata() {
+    fn account_number_is_read_only_in_registered_metadata() {
         for (public_name, expected) in [
             ("account", true),
-            ("parent", true),
-            ("Renamed Parent", true),
+            ("number", true),
+            ("Renamed Number", true),
         ] {
             let presentation = crate::capabilities::registry()
                 .column_presentation(&ColumnPresentationContext {
                     table_name: super::super::LEDGER_ACCOUNTS_TABLE_NAME,
-                    physical_name: "parent",
+                    physical_name: "number",
                     public_name,
                     logical_type: None,
                 })

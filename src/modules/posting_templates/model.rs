@@ -9,7 +9,7 @@ use rust_decimal::Decimal;
 use tonic::{Code, Status};
 
 use crate::column_types::money::format_decimal;
-use crate::modules::accounting::posting::{AccountPath, AccountSide};
+use crate::modules::accounting::posting::{AccountNumber, AccountSide};
 
 use super::script::AmountScript;
 
@@ -214,7 +214,7 @@ pub(super) struct InputDef {
 
 #[derive(Clone, Debug)]
 pub(super) enum LineAccount {
-    Fixed(AccountPath),
+    Fixed(AccountNumber),
     Input(InputKey),
 }
 

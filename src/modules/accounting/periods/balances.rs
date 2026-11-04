@@ -1,5 +1,6 @@
 //! Shared accounting-period balance calculation and frozen snapshot persistence.
 
+use crate::modules::accounting::AccountNumber;
 use crate::column_types::stored_money::{read_money_in_currency, read_money_pair};
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
@@ -27,8 +28,8 @@ impl JournalScope {
     }
 }
 
-type BalanceKey = (Vec<String>, String);
-type DenominationKey = (Vec<String>, String);
+type BalanceKey = (AccountNumber, String);
+type DenominationKey = (AccountNumber, String);
 
 struct SnapshotAmounts {
     opening: IsoMoney,
@@ -37,7 +38,7 @@ struct SnapshotAmounts {
 }
 
 pub(crate) struct CalculatedAccountBalance {
-    pub(crate) account_segments: Vec<String>,
+    pub(crate) account_number: AccountNumber,
     pub(crate) opening: IsoMoney,
     pub(crate) debit: IsoMoney,
     pub(crate) credit: IsoMoney,
@@ -51,7 +52,7 @@ struct DenominationSnapshotAmounts {
 }
 
 pub(super) struct CalculatedDenominationBalance {
-    pub(super) account_segments: Vec<String>,
+    pub(super) account_number: AccountNumber,
     denomination_currency: String,
     opening: IsoMoney,
     debit: IsoMoney,
@@ -112,11 +113,14 @@ pub(crate) async fn calculate_period_balances(
         )
         .await?;
     let account_paths =
-        crate::modules::accounting::accounts::tracking::load_account_paths(&mut **tx, &accounts)
+        crate::modules::accounting::accounts::tracking::load_account_numbers(&mut **tx, &accounts)
             .await?;
     let account_currencies = load_account_currencies(tx, accounts.table()).await?;
-    let known_paths: BTreeSet<Vec<String>> = account_paths.values().cloned().collect();
+    let known_paths: BTreeSet<AccountNumber> = account_paths.values().cloned().collect();
     let mut balances = BTreeMap::<BalanceKey, SnapshotAmounts>::new();
+    for number in &known_paths {
+        balances.insert((number.clone(), currency.to_string()), zero_amounts(currency)?);
+    }
     let mut denomination_balances = BTreeMap::<DenominationKey, DenominationSnapshotAmounts>::new();
 
     for (account_id, debit, credit) in load_activity(
@@ -136,7 +140,7 @@ pub(crate) async fn calculate_period_balances(
                 "Account {account_id} from period activity is missing from the account hierarchy"
             ))
         })?;
-        add_activity_to_ancestors(&mut balances, path, debit, credit)?;
+        add_activity(&mut balances, path, debit, credit)?;
     }
 
     for (account_id, debit, credit) in load_denomination_activity(
@@ -179,7 +183,7 @@ pub(crate) async fn calculate_period_balances(
             )
             .await?;
             for opening in openings {
-                add_opening_at_path(&mut balances, &opening.account_segments, opening.balance)?;
+                add_opening_at_path(&mut balances, &opening.account_number, opening.balance)?;
             }
             for opening in super::balance_carry_forward::period_opening_denomination_balances(
                 tx,
@@ -191,7 +195,7 @@ pub(crate) async fn calculate_period_balances(
             {
                 add_denomination_opening(
                     &mut denomination_balances,
-                    &opening.account_segments,
+                    &opening.account_number,
                     opening.balance,
                 )?;
             }
@@ -201,12 +205,12 @@ pub(crate) async fn calculate_period_balances(
                 super::balance_carry_forward::initial_openings(tx, period_id, &known_paths).await?
             {
                 for opening in initial.book {
-                    add_opening_at_path(&mut balances, &opening.account_segments, opening.balance)?;
+                    add_opening_at_path(&mut balances, &opening.account_number, opening.balance)?;
                 }
                 for opening in initial.denomination {
                     add_denomination_opening(
                         &mut denomination_balances,
-                        &opening.account_segments,
+                        &opening.account_number,
                         opening.balance,
                     )?;
                 }
@@ -226,7 +230,7 @@ pub(crate) async fn calculate_period_balances(
                         ))
                     })?;
                     let opening = debit.sub(credit).map_err(crate::error::money)?;
-                    add_opening_to_ancestors(&mut balances, path, opening)?;
+                    add_opening_at_path(&mut balances, path, opening)?;
                 }
                 for (account_id, debit, credit) in load_denomination_activity(
                     tx,
@@ -260,14 +264,14 @@ pub(crate) async fn calculate_period_balances(
     }
 
     let mut rows = Vec::with_capacity(balances.len());
-    for ((account_segments, currency), amounts) in balances {
+    for ((account_number, currency), amounts) in balances {
         if [&amounts.opening, &amounts.debit, &amounts.credit]
             .iter()
             .any(|amount| amount.currency().iso_alpha_code != currency.as_str())
         {
             return Err(crate::error::internal(format!(
                 "Calculated account {:?} mixes book currencies",
-                account_segments
+                account_number
             )));
         }
         let closing = amounts
@@ -277,7 +281,7 @@ pub(crate) async fn calculate_period_balances(
             .sub(amounts.credit)
             .map_err(crate::error::money)?;
         rows.push(CalculatedAccountBalance {
-            account_segments,
+            account_number,
             opening: amounts.opening,
             debit: amounts.debit,
             credit: amounts.credit,
@@ -285,7 +289,7 @@ pub(crate) async fn calculate_period_balances(
         });
     }
     let mut denomination_rows = Vec::with_capacity(denomination_balances.len());
-    for ((account_segments, denomination_currency), amounts) in denomination_balances {
+    for ((account_number, denomination_currency), amounts) in denomination_balances {
         let closing = amounts
             .opening
             .add(amounts.debit)
@@ -293,7 +297,7 @@ pub(crate) async fn calculate_period_balances(
             .sub(amounts.credit)
             .map_err(crate::error::money)?;
         denomination_rows.push(CalculatedDenominationBalance {
-            account_segments,
+            account_number,
             denomination_currency,
             opening: amounts.opening,
             debit: amounts.debit,
@@ -457,7 +461,7 @@ fn ensure_account_denomination(
 
 fn add_denomination_activity(
     balances: &mut BTreeMap<DenominationKey, DenominationSnapshotAmounts>,
-    account_path: &[String],
+    account_path: &AccountNumber,
     currency: &str,
     debit: IsoMoney,
     credit: IsoMoney,
@@ -467,7 +471,7 @@ fn add_denomination_activity(
     ensure_same_currency(&expected, &credit)?;
     let zero = IsoMoney::from_decimal(Decimal::ZERO, debit.currency());
     let amounts = balances
-        .entry((account_path.to_vec(), currency.to_string()))
+        .entry((account_path.clone(), currency.to_string()))
         .or_insert(DenominationSnapshotAmounts {
             opening: zero,
             debit: zero,
@@ -480,13 +484,13 @@ fn add_denomination_activity(
 
 fn add_denomination_opening(
     balances: &mut BTreeMap<DenominationKey, DenominationSnapshotAmounts>,
-    account_path: &[String],
+    account_path: &AccountNumber,
     opening: IsoMoney,
 ) -> Result<(), Status> {
     let currency = opening.currency().iso_alpha_code;
     let zero = IsoMoney::from_decimal(Decimal::ZERO, opening.currency());
     let amounts = balances
-        .entry((account_path.to_vec(), currency.to_string()))
+        .entry((account_path.clone(), currency.to_string()))
         .or_insert(DenominationSnapshotAmounts {
             opening: zero,
             debit: zero,
@@ -496,39 +500,22 @@ fn add_denomination_opening(
     Ok(())
 }
 
-fn add_activity_to_ancestors(
+fn add_activity(
     balances: &mut BTreeMap<BalanceKey, SnapshotAmounts>,
-    account_path: &[String],
+    account_path: &AccountNumber,
     debit: IsoMoney,
     credit: IsoMoney,
 ) -> Result<(), Status> {
     ensure_same_currency(&debit, &credit)?;
-    for depth in 1..=account_path.len() {
-        let amounts = amounts_for(
-            balances,
-            &account_path[..depth],
-            debit.currency().iso_alpha_code,
-        )?;
-        amounts.debit = amounts.debit.add(debit).map_err(crate::error::money)?;
-        amounts.credit = amounts.credit.add(credit).map_err(crate::error::money)?;
-    }
-    Ok(())
-}
-
-fn add_opening_to_ancestors(
-    balances: &mut BTreeMap<BalanceKey, SnapshotAmounts>,
-    account_path: &[String],
-    opening: IsoMoney,
-) -> Result<(), Status> {
-    for depth in 1..=account_path.len() {
-        add_opening_at_path(balances, &account_path[..depth], opening)?;
-    }
+    let amounts = amounts_for(balances, account_path, debit.currency().iso_alpha_code)?;
+    amounts.debit = amounts.debit.add(debit).map_err(crate::error::money)?;
+    amounts.credit = amounts.credit.add(credit).map_err(crate::error::money)?;
     Ok(())
 }
 
 fn add_opening_at_path(
     balances: &mut BTreeMap<BalanceKey, SnapshotAmounts>,
-    account_path: &[String],
+    account_path: &AccountNumber,
     opening: IsoMoney,
 ) -> Result<(), Status> {
     let amounts = amounts_for(balances, account_path, opening.currency().iso_alpha_code)?;
@@ -538,10 +525,10 @@ fn add_opening_at_path(
 
 fn amounts_for<'a>(
     balances: &'a mut BTreeMap<BalanceKey, SnapshotAmounts>,
-    account_path: &[String],
+    account_path: &AccountNumber,
     currency: &str,
 ) -> Result<&'a mut SnapshotAmounts, Status> {
-    match balances.entry((account_path.to_vec(), currency.to_string())) {
+    match balances.entry((account_path.clone(), currency.to_string())) {
         Entry::Occupied(entry) => Ok(entry.into_mut()),
         Entry::Vacant(entry) => Ok(entry.insert(zero_amounts(currency)?)),
     }
@@ -577,7 +564,7 @@ async fn insert_snapshot_rows(
     for chunk in rows.chunks(1_000) {
         let mut query = QueryBuilder::<Postgres>::new(
             r#"INSERT INTO period_balances (
-                   schema_id, period_id, account_segments, currency,
+                   schema_id, period_id, account_number, currency,
                    opening_balance, period_debit, period_credit, closing_balance
                ) "#,
         );
@@ -585,7 +572,7 @@ async fn insert_snapshot_rows(
             values
                 .push_bind(schema_id)
                 .push_bind(period_id)
-                .push_bind(&row.account_segments)
+                .push_bind(&row.account_number)
                 .push_bind(row.opening.currency().iso_alpha_code)
                 .push_bind(*row.opening.amount())
                 .push_bind(*row.debit.amount())
@@ -608,7 +595,7 @@ async fn insert_denomination_snapshot_rows(
     for chunk in rows.chunks(1_000) {
         let mut query = QueryBuilder::<Postgres>::new(
             r#"INSERT INTO denomination_balances (
-                   schema_id, period_id, account_segments, denomination_currency,
+                   schema_id, period_id, account_number, denomination_currency,
                    opening_quantity, period_debit_quantity,
                    period_credit_quantity, closing_quantity
                ) "#,
@@ -617,7 +604,7 @@ async fn insert_denomination_snapshot_rows(
             values
                 .push_bind(schema_id)
                 .push_bind(period_id)
-                .push_bind(&row.account_segments)
+                .push_bind(&row.account_number)
                 .push_bind(&row.denomination_currency)
                 .push_bind(*row.opening.amount())
                 .push_bind(*row.debit.amount())
@@ -642,24 +629,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mapped_opening_rolls_up_target_ancestors_once() {
+    fn opening_is_stored_only_on_the_defined_account() {
         let mut balances = BTreeMap::new();
+        let number = AccountNumber::parse("72110").unwrap();
         let expected = money_from_decimal(Decimal::new(10_000, 0), "EUR").unwrap();
-        add_opening_to_ancestors(
-            &mut balances,
-            &["721".to_string(), "10".to_string()],
-            expected,
-        )
-        .unwrap();
+        add_opening_at_path(&mut balances, &number, expected).unwrap();
 
-        assert_eq!(
-            &balances[&(vec!["721".to_string()], "EUR".to_string())].opening,
-            &expected,
-        );
-        assert_eq!(
-            &balances[&(vec!["721".to_string(), "10".to_string()], "EUR".to_string())].opening,
-            &expected,
-        );
-        assert_eq!(balances.len(), 2);
+        assert_eq!(balances[&(number, "EUR".to_string())].opening, expected);
+        assert_eq!(balances.len(), 1);
     }
 }

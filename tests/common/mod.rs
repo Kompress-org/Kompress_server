@@ -740,7 +740,7 @@ async fn load_test_account(
     account: &str,
 ) -> Result<common::proto::komp_ac::accounting::Account, tonic::Status> {
     let row = sqlx::query(
-        "SELECT parent_account_id, segment, denomination_currency FROM ledger_accounts
+        "SELECT denomination_currency FROM ledger_accounts
          WHERE id = $1 AND schema_id = (SELECT id FROM schemas WHERE name = $2)",
     )
     .bind(id)
@@ -750,16 +750,11 @@ async fn load_test_account(
     .map_err(|error| tonic::Status::internal(error.to_string()))?;
     Ok(common::proto::komp_ac::accounting::Account {
         id,
-        parent_account_id: row
-            .try_get("parent_account_id")
-            .map_err(|error| tonic::Status::internal(error.to_string()))?,
-        segment: row
-            .try_get("segment")
-            .map_err(|error| tonic::Status::internal(error.to_string()))?,
         account: account.to_string(),
         denomination_currency: row
             .try_get("denomination_currency")
             .map_err(|error| tonic::Status::internal(error.to_string()))?,
+        ..Default::default()
     })
 }
 
@@ -828,14 +823,14 @@ pub async fn close_balance_only_fixture(
                     profile_name: profile.clone(),
                     table_name: table,
                     data: HashMap::from([
-                        (account_alias, text("closing-fixture-result")),
+                        (account_alias, text("999999")),
                         (alias, text("P")),
                     ]),
                 },
                 &indexer,
             )
             .await?;
-            let result: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'closing-fixture-result'")
+            let result: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND number = '999999'")
                 .bind(&profile).fetch_one(pool).await.map_err(server::error::internal)?;
             server::tables_data::post_table_data(
                 pool,

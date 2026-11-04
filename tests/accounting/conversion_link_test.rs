@@ -188,7 +188,7 @@ impl Fixture {
 #[serial]
 async fn foreign_amount_links_to_the_conversion_of_its_journal_line() {
     let fixture = fixture().await;
-    let account = fixture.account("221/CZK", "CZK").await;
+    let account = fixture.account("2212", "CZK").await;
 
     let (id, revision) = fixture.post_foreign(&account).await;
 
@@ -202,7 +202,7 @@ async fn foreign_amount_links_to_the_conversion_of_its_journal_line() {
 #[serial]
 async fn same_currency_leaves_the_link_empty() {
     let fixture = fixture().await;
-    let account = fixture.account("221/EUR", "EUR").await;
+    let account = fixture.account("2211", "EUR").await;
 
     let inserted = post_table_data(
         &fixture.pool,
@@ -221,7 +221,7 @@ async fn same_currency_leaves_the_link_empty() {
 #[serial]
 async fn editing_a_converted_amount_appends_a_correction() {
     let fixture = fixture().await;
-    let account = fixture.account("221/CZK", "CZK").await;
+    let account = fixture.account("2212", "CZK").await;
     let (id, revision) = fixture.post_foreign(&account).await;
     let first = fixture.posted_conversion(id).await.unwrap();
 
@@ -257,7 +257,7 @@ async fn editing_a_converted_amount_appends_a_correction() {
 #[serial]
 async fn users_cannot_write_the_link() {
     let fixture = fixture().await;
-    let account = fixture.account("221/EUR", "EUR").await;
+    let account = fixture.account("2211", "EUR").await;
     let mut row = fixture.row(&account, "100", "EUR");
     row.data.insert(LINK.to_string(), text("1"));
 
@@ -317,7 +317,7 @@ async fn without_exchange_rates_there_is_no_link_column() {
 #[serial]
 async fn accounting_rows_post_with_every_rate_mode() {
     let f = fixture().await;
-    let account = f.account("221/CZK", "CZK").await;
+    let account = f.account("2212", "CZK").await;
     crate::common::published_rate_fixture(&f.pool, "2026-08-12", "CZK", "25").await;
     let saved_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-11", "CZK", "20").await;
     for (mode, date, rate, used) in [
@@ -360,9 +360,9 @@ async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
     use sqlx::Row;
 
     let f = fixture().await;
-    let debit = f.account("311/USD", "USD").await;
-    let credit = f.account("604/USD", "USD").await;
-    let replacement = f.account("312/USD", "USD").await;
+    let debit = f.account("3111", "USD").await;
+    let credit = f.account("6041", "USD").await;
+    let replacement = f.account("3121", "USD").await;
     let first_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-12", "USD", "2").await;
     let second_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-12", "USD", "4").await;
     let third_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-12", "USD", "5").await;
@@ -471,7 +471,7 @@ async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
 #[serial]
 async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
     let f = fixture().await;
-    let account = f.account("221/EUR", "EUR").await;
+    let account = f.account("2211", "EUR").await;
     let mut definition = accounting_table(&f.profile_name);
     definition.table_name = "converted_sources".into();
     definition.columns.extend([

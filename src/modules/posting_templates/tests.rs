@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use rust_decimal_macros::dec;
 use tonic::Code;
 
-use crate::modules::accounting::posting::{AccountPath, AccountSide};
+use crate::modules::accounting::posting::{AccountNumber, AccountSide};
 
 use super::evaluate::{Filled, generate};
 use super::model::{
@@ -65,7 +65,7 @@ fn input(key: &str, kind: InputKind, required: bool) -> InputDef {
 fn line(id: i64, account: &str, side: AccountSide, amount: Option<&str>) -> LineDef {
     LineDef {
         id,
-        account: LineAccount::Fixed(AccountPath::parse(account).unwrap()),
+        account: LineAccount::Fixed(AccountNumber::parse(account).unwrap()),
         side,
         amount: match amount {
             Some(script) => LineAmount::Script(AmountScript::parse(script).unwrap()),
@@ -147,7 +147,7 @@ async fn balancing_line_takes_the_difference() {
         .iter()
         .map(|row| {
             (
-                row.line.account().as_external(),
+                row.line.account().to_string(),
                 row.line.side(),
                 row.line.amount(),
             )

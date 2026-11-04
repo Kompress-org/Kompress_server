@@ -1,6 +1,5 @@
 //! Predvaha (trial balance) presentation.
 
-use std::collections::BTreeSet;
 
 use crate::column_types::money::{
     IsoMoney, money_from_decimal, money_to_proto,
@@ -12,7 +11,6 @@ use rust_decimal::Decimal;
 use sqlx::PgPool;
 use tonic::Status;
 
-use crate::modules::accounting::AccountPath;
 use crate::modules::accounting::reports::{PeriodSnapshot, load_period_snapshot};
 
 struct TrialBalanceAmounts {
@@ -41,18 +39,10 @@ pub(super) fn build_trial_balance(
     mut snapshot: PeriodSnapshot,
 ) -> Result<GetTrialBalanceResponse, Status> {
     snapshot.balances.sort_by(|left, right| {
-        left.account_segments
-            .cmp(&right.account_segments)
+        left.account_number
+            .cmp(&right.account_number)
             .then_with(|| left.currency.cmp(&right.currency))
     });
-    let summary_accounts = snapshot
-        .balances
-        .iter()
-        .flat_map(|balance| {
-            (1..balance.account_segments.len())
-                .map(|length| balance.account_segments[..length].to_vec())
-        })
-        .collect::<BTreeSet<_>>();
     let zero =
         money_from_decimal(Decimal::ZERO, &snapshot.currency).map_err(crate::error::internal)?;
     let mut totals = TrialBalanceAmounts {
@@ -65,25 +55,14 @@ pub(super) fn build_trial_balance(
     };
     let mut rows = Vec::with_capacity(snapshot.balances.len());
 
-    for balance in super::statements::direct_balances(&snapshot.balances)?.values() {
-        let (opening_debit, opening_credit) = split_signed_balance(balance.opening_balance)?;
-        let (closing_debit, closing_credit) = split_signed_balance(balance.closing_balance)?;
-        add_amount(&mut totals.opening_debit, opening_debit)?;
-        add_amount(&mut totals.opening_credit, opening_credit)?;
-        add_amount(&mut totals.period_debit, balance.period_debit)?;
-        add_amount(&mut totals.period_credit, balance.period_credit)?;
-        add_amount(&mut totals.closing_debit, closing_debit)?;
-        add_amount(&mut totals.closing_credit, closing_credit)?;
-    }
-    for balance in snapshot.balances {
+    for balance in super::statements::direct_balances(&snapshot.balances)?.into_values() {
         if balance.currency != snapshot.currency {
             return Err(crate::error::internal(format!(
                 "Trial balance row uses {}, but the profile accounting currency is {}",
                 balance.currency, snapshot.currency
             )));
         }
-        let path = AccountPath::from_segments(balance.account_segments.clone())
-            .map_err(crate::error::internal)?;
+        let path = balance.account_number.clone();
         let opening = balance.opening_balance;
         let debit = balance.period_debit;
         let credit = balance.period_credit;
@@ -104,16 +83,22 @@ pub(super) fn build_trial_balance(
         if expected_closing != closing {
             return Err(crate::error::internal(format!(
                 "Trial balance row '{}' has an inconsistent closing balance",
-                path.as_external()
+                path.to_string()
             )));
         }
         let (opening_debit, opening_credit) = split_signed_balance(opening)?;
         let (closing_debit, closing_credit) = split_signed_balance(closing)?;
+        add_amount(&mut totals.opening_debit, opening_debit)?;
+        add_amount(&mut totals.opening_credit, opening_credit)?;
+        add_amount(&mut totals.period_debit, debit)?;
+        add_amount(&mut totals.period_credit, credit)?;
+        add_amount(&mut totals.closing_debit, closing_debit)?;
+        add_amount(&mut totals.closing_credit, closing_credit)?;
 
         rows.push(TrialBalanceRow {
-            account: path.as_external(),
-            depth: balance.account_segments.len() as u32,
-            is_summary: summary_accounts.contains(&balance.account_segments),
+            account: path.to_string(),
+            depth: 0,
+            is_summary: false,
             currency: balance.currency,
             opening_debit: Some(money_to_proto(&opening_debit)),
             opening_credit: Some(money_to_proto(&opening_credit)),
@@ -156,6 +141,7 @@ fn add_amount(total: &mut IsoMoney, amount: IsoMoney) -> Result<(), Status> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::accounting::AccountNumber;
     use crate::modules::accounting::reports::AccountBalance;
     use common::proto::komp_ac::accounting::{
         AccountingPeriod, AccountingPeriodStatus, AccountingPeriodType,
@@ -180,17 +166,14 @@ mod tests {
     }
 
     fn balance(
-        account_segments: &[&str],
+        account_number: &[&str],
         opening_balance: i64,
         period_debit: i64,
         period_credit: i64,
         closing_balance: i64,
     ) -> AccountBalance {
         AccountBalance {
-            account_segments: account_segments
-                .iter()
-                .map(|segment| (*segment).to_string())
-                .collect(),
+            account_number: AccountNumber::parse(&account_number.concat()).unwrap(),
             currency: "EUR".to_string(),
             opening_balance: money_from_decimal(Decimal::from(opening_balance), "EUR").unwrap(),
             period_debit: money_from_decimal(Decimal::from(period_debit), "EUR").unwrap(),
@@ -208,12 +191,12 @@ mod tests {
     }
 
     #[test]
-    fn builds_hierarchical_trial_balance_and_root_totals() {
+    fn defined_prefix_and_longer_accounts_have_direct_rows_and_totals() {
         let report = build_trial_balance(snapshot(
             AccountingPeriodStatus::Closed,
             vec![
                 balance(&["200"], -50, 5, 20, -65),
-                balance(&["100", "1"], 50, 20, 5, 65),
+                balance(&["1001"], 0, 0, 0, 0),
                 balance(&["100"], 50, 20, 5, 65),
             ],
         ))
@@ -221,8 +204,8 @@ mod tests {
 
         assert_eq!(report.rows.len(), 3);
         assert_eq!(report.rows[0].account, "100");
-        assert!(report.rows[0].is_summary);
-        assert_eq!(report.rows[1].account, "100/1");
+        assert!(!report.rows[0].is_summary);
+        assert_eq!(report.rows[1].account, "1001");
         assert!(!report.rows[1].is_summary);
         assert_eq!(text(&report.rows[2].opening_credit), "50.00");
         assert_eq!(text(&report.rows[2].closing_credit), "65.00");
@@ -264,20 +247,20 @@ mod tests {
 
     #[test]
     fn rejects_foreign_currency_in_a_leaf_balance() {
-        let mut row = balance(&["100", "1"], 0, 10, 0, 10);
+        let mut row = balance(&["1001"], 0, 10, 0, 10);
         row.period_debit = money_from_decimal(Decimal::from(10), "USD").unwrap();
         let error =
             build_trial_balance(snapshot(AccountingPeriodStatus::Closed, vec![row])).unwrap_err();
         assert_eq!(error.code(), tonic::Code::Internal);
     }
     #[test]
-    fn opposing_child_balances_are_not_netted_out_of_totals() {
+    fn opposing_direct_balances_are_not_netted_out_of_totals() {
         let report = build_trial_balance(snapshot(
             AccountingPeriodStatus::Closed,
             vec![
-                balance(&["accounts"], 0, 100, 100, 0),
-                balance(&["accounts", "debit"], 0, 100, 0, 100),
-                balance(&["accounts", "credit"], 0, 0, 100, -100),
+                balance(&["311"], 0, 0, 0, 0),
+                balance(&["3111"], 0, 100, 0, 100),
+                balance(&["3112"], 0, 0, 100, -100),
             ],
         ))
         .unwrap();

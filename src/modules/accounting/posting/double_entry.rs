@@ -5,7 +5,7 @@ use rusty_money::Round;
 #[cfg(test)]
 use rusty_money::iso;
 
-use super::AccountPath;
+use super::AccountNumber;
 #[cfg(test)]
 use crate::column_types::money::money_from_strings;
 use crate::column_types::money::IsoMoney;
@@ -44,7 +44,7 @@ impl std::str::FromStr for AccountSide {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PostingLine {
-    account: AccountPath,
+    account: AccountNumber,
     side: AccountSide,
     money: IsoMoney,
     description: String,
@@ -52,7 +52,7 @@ pub struct PostingLine {
 
 impl PostingLine {
     pub fn debit(
-        account: AccountPath,
+        account: AccountNumber,
         money: IsoMoney,
         description: String,
     ) -> Result<Self, String> {
@@ -60,7 +60,7 @@ impl PostingLine {
     }
 
     pub fn credit(
-        account: AccountPath,
+        account: AccountNumber,
         money: IsoMoney,
         description: String,
     ) -> Result<Self, String> {
@@ -68,7 +68,7 @@ impl PostingLine {
     }
 
     fn new(
-        account: AccountPath,
+        account: AccountNumber,
         side: AccountSide,
         money: IsoMoney,
         description: String,
@@ -102,7 +102,7 @@ impl PostingLine {
         })
     }
 
-    pub fn account(&self) -> &AccountPath {
+    pub fn account(&self) -> &AccountNumber {
         &self.account
     }
 
@@ -228,8 +228,8 @@ mod tests {
         money_from_strings("EUR", amount).expect("test money must be valid")
     }
 
-    fn account(segment: &str) -> AccountPath {
-        AccountPath::from_segments(vec![segment.to_string()]).expect("test account must be valid")
+    fn account(segment: &str) -> AccountNumber {
+        AccountNumber::parse(segment).expect("test account must be valid")
     }
 
     #[test]

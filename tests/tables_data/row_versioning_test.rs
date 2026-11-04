@@ -856,7 +856,7 @@ async fn account_links_resolve_by_internal_id_after_exposing_the_account_path() 
     .await
     .unwrap();
 
-    for account_path in ["501100", "501/100"] {
+    for account_path in ["013", "13"] {
         let account = create_account_fixture(
             &pool,
             crate::common::AccountFixture {

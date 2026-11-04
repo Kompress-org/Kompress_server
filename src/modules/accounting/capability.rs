@@ -11,7 +11,7 @@ use crate::capabilities::contracts::{
 pub(crate) struct AccountingCapability;
 
 pub(crate) struct PostingOutput(Option<i64>);
-pub(crate) struct AccountDefinitionPath(String);
+pub(crate) struct AccountDefinitionNumber(String);
 
 pub(super) fn posting_reference(
     record_id: i64,
@@ -57,12 +57,12 @@ impl Capability for AccountingCapability {
         super::inventory::posting_revisions(tx, schema_id).await
     }
     type DefinitionState = super::table_definition::AccountingDefinition;
-    type WriteState = AccountDefinitionPath;
+    type WriteState = AccountDefinitionNumber;
     type WriteOutput = PostingOutput;
     type RowOptions = ();
     type ValueBinding = super::value_binding::AccountValueBinding;
     type IndexProjection = super::index_projection::AccountIndexProjection;
-    type PublicProjection = super::public_projection::AccountPathProjection;
+    type PublicProjection = super::public_projection::AccountNumberProjection;
     type ProfileBlueprint = super::blueprint::AccountingBlueprint;
 
     fn id(&self) -> &'static str {
@@ -143,7 +143,7 @@ impl Capability for AccountingCapability {
     }
 
     fn search_text_column(&self, canonical_table_name: &str) -> Option<&'static str> {
-        (canonical_table_name == super::LEDGER_ACCOUNTS_TABLE_NAME).then_some("full_path")
+        (canonical_table_name == super::LEDGER_ACCOUNTS_TABLE_NAME).then_some("number")
     }
 
     async fn public_projections(
@@ -151,7 +151,7 @@ impl Capability for AccountingCapability {
         pool: &PgPool,
         context: &crate::capabilities::contracts::PublicProjectionContext<'_>,
     ) -> Result<Vec<Self::PublicProjection>, Status> {
-        let projection = super::public_projection::AccountPathProjection::load(
+        let projection = super::public_projection::AccountNumberProjection::load(
             pool,
             context.profile_name,
             context.table_name,
@@ -534,7 +534,7 @@ impl Capability for AccountingCapability {
             )
             .await?
             {
-                return Ok(Some(AccountDefinitionPath(path)));
+                return Ok(Some(AccountDefinitionNumber(path)));
             }
         }
         Ok(None)

@@ -19,9 +19,9 @@ use super::journal::{
     MAX_JOURNAL_NAME_LENGTH, journal_mutation_error, prepare_journal_amount,
     refresh_journal_totals, reserve_journal_line_id,
 };
-use super::{AccountPath, PostingLine, PostingPlan, ValidatedPosting};
+use super::{AccountNumber, PostingLine, PostingPlan, ValidatedPosting};
 use crate::modules::accounting::accounts::tracking::{
-    load_account_full_paths, resolve_account_tracking_relation,
+    load_account_numbers, resolve_account_tracking_relation,
 };
 use crate::modules::accounting::cash_rounding::{self, SourceComponent};
 use crate::modules::accounting::definition::validate_accounting_columns;
@@ -329,13 +329,13 @@ async fn resolve_posted_account(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     account_id: i64,
-) -> Result<AccountPath, Status> {
+) -> Result<AccountNumber, Status> {
     let accounts = resolve_account_tracking_relation(&mut **tx, profile_name).await?;
-    let path = load_account_full_paths(&mut **tx, &accounts)
+    let path = load_account_numbers(&mut **tx, &accounts)
         .await?
         .remove(&account_id)
         .ok_or_else(|| crate::error::internal(format!("Account {account_id} was not found")))?;
-    AccountPath::parse(&path).map_err(Status::invalid_argument)
+    Ok(path)
 }
 
 async fn load_source_posting(

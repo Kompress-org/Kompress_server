@@ -209,7 +209,7 @@ async fn account_catalogue_currency_cannot_be_changed_or_cleared() {
 #[tokio::test]
 #[serial]
 async fn duplicate_account_path_returns_already_exists() {
-    let (pool, profile_name) = setup_accounting_db(&["501/100"]).await;
+    let (pool, profile_name) = setup_accounting_db(&["501100"]).await;
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
 
     let duplicate = post_table_data(
@@ -217,7 +217,7 @@ async fn duplicate_account_path_returns_already_exists() {
         PostTableDataRequest {
             profile_name,
             table_name: "chart_of_accounts".into(),
-            data: std::collections::HashMap::from([("code".into(), text_value("501/100"))]),
+            data: std::collections::HashMap::from([("code".into(), text_value("501100"))]),
         },
         &indexer_tx,
     )
@@ -225,7 +225,7 @@ async fn duplicate_account_path_returns_already_exists() {
     .expect_err("a duplicate account path must be rejected");
 
     assert_eq!(duplicate.code(), Code::AlreadyExists);
-    assert_eq!(duplicate.message(), "Account path '501/100' already exists");
+    assert_eq!(duplicate.message(), "Account path '501100' already exists");
 }
 
 #[tokio::test]
@@ -1045,9 +1045,9 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
         result
     }
 
-    let (pool, profile) = setup_accounting_db(&["221/20/1"]).await;
+    let (pool, profile) = setup_accounting_db(&["221201"]).await;
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(128);
-    let account_id = resolve_external_account_id(&pool, &profile, "221/20/1")
+    let account_id = resolve_external_account_id(&pool, &profile, "221201")
         .await
         .unwrap();
     let numeric_path = account_id.to_string();
@@ -1073,10 +1073,7 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
         .unwrap();
     }
     let inactive_id: i64 = sqlx::query_scalar(
-        "SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = '901'",
-    ).bind(&profile).fetch_one(&pool).await.unwrap();
-    let parent_id: i64 = sqlx::query_scalar(
-        "SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = '221'",
+        "SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND number = '901'",
     ).bind(&profile).fetch_one(&pool).await.unwrap();
     let foreign_profile = format!("other_{}", Uuid::new_v4().simple());
     crate::common::provision_accounting(&pool, &foreign_profile).await;
@@ -1084,7 +1081,7 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
         &pool,
         crate::common::AccountFixture {
             profile_name: foreign_profile,
-            account: "221/20/1".into(),
+            account: "221201".into(),
             denomination_currency: "EUR".into(),
         },
     )
@@ -1149,8 +1146,8 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
         reference_match: mode as i32,
     };
     for (index, (value, mode, expected)) in [
-        ("221/20/1", ImportReferenceMatch::Key, "221/20/1"),
-        (numeric_path.as_str(), ImportReferenceMatch::Id, "221/20/1"),
+        ("221201", ImportReferenceMatch::Key, "221201"),
+        (numeric_path.as_str(), ImportReferenceMatch::Id, "221201"),
         (
             numeric_path.as_str(),
             ImportReferenceMatch::Key,
@@ -1186,7 +1183,6 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
     for (id, expected) in [
         (foreign.id, Code::NotFound),
         (inactive_id, Code::NotFound),
-        (parent_id, Code::NotFound),
         (i64::MAX, Code::NotFound),
     ] {
         let error = import_one(
@@ -1311,14 +1307,14 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
          WHERE definition.schema_id = $1 AND definition.table_name IN ('invoices', 'settlements')",
     ).bind(schema).fetch_all(&pool).await.unwrap().into_iter().collect();
     let gain: i64 = sqlx::query_scalar(
-        "SELECT id FROM ledger_accounts WHERE schema_id = $1 AND full_path = '648'",
+        "SELECT id FROM ledger_accounts WHERE schema_id = $1 AND number = '648'",
     )
     .bind(schema)
     .fetch_one(&pool)
     .await
     .unwrap();
     let loss: i64 = sqlx::query_scalar(
-        "SELECT id FROM ledger_accounts WHERE schema_id = $1 AND full_path = '548'",
+        "SELECT id FROM ledger_accounts WHERE schema_id = $1 AND number = '548'",
     )
     .bind(schema)
     .fetch_one(&pool)

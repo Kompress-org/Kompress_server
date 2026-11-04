@@ -111,7 +111,7 @@ async fn require_chart_accounts(
         crate::modules::accounting::resolve_external_account_id(
             db,
             profile_name,
-            &row.line.account().as_external(),
+            &row.line.account().to_string(),
         )
         .await?;
     }
@@ -356,7 +356,7 @@ fn physical_row(
         // Accounting's value binding resolves the account path to its ledger account.
         (
             target.account_column.clone(),
-            Cell::Text(row.line.account().as_external()),
+            Cell::Text(row.line.account().to_string()),
         ),
         (amount_column.clone(), Cell::Money(row.line.money())),
     ]);
@@ -377,7 +377,7 @@ fn preview_proto(template: &Template, generated: &Generated) -> api::PostingTemp
             .iter()
             .map(|row| api::GeneratedPostingRow {
                 template_line_id: row.line_id,
-                account: row.line.account().as_external(),
+                account: row.line.account().to_string(),
                 side: side_to_proto(row.line.side()) as i32,
                 amount: Some(money_to_proto(&row.line.money())),
                 values: row

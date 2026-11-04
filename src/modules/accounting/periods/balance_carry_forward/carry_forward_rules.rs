@@ -10,6 +10,7 @@
 //! and the new year opens from them. Checks never stop a year from opening;
 //! they are reported.
 
+use crate::modules::accounting::AccountNumber;
 use common::field_type::AccountingField;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,10 +24,10 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 
 use super::{
-    DenominationBalanceKey, PeriodContext, PeriodStatus, account_aggregate_balances,
-    account_denomination_balances, direct_account_balances, ensure_target_is_mutable,
+    DenominationBalanceKey, PeriodContext, PeriodStatus, account_balances,
+    account_denomination_balances, ensure_target_is_mutable,
     external_account, internal_commit, internal_start, load_account_denomination_currencies,
-    load_period_context, lock_carry_forward_rules, parsed_segments, row_error, validate_period_id,
+    load_period_context, lock_carry_forward_rules, parsed_number, row_error, validate_period_id,
     zero_money,
 };
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
@@ -105,7 +106,7 @@ enum Side {
 /// One predecessor account and what is posted directly to it.
 #[derive(Clone, Debug, PartialEq)]
 struct Record {
-    account: Vec<String>,
+    account: AccountNumber,
     /// In the predecessor's currency.
     amount: IsoMoney,
     /// The amount in this profile's currency.
@@ -141,7 +142,7 @@ enum Operator {
 /// What a condition compares; the variant is the attribute.
 #[derive(Clone, Debug, PartialEq)]
 enum Test {
-    Account(Vec<String>),
+    Account(AccountNumber),
     Class(StatementClass),
     Side(Side),
     Currency(String),
@@ -168,7 +169,7 @@ impl Condition {
     fn holds(&self, record: &Record) -> bool {
         match &self.test {
             Test::Account(path) if self.operator == Operator::Is => record.account == *path,
-            Test::Account(path) => record.account.starts_with(path),
+            Test::Account(path) => record.account.is_under(path),
             Test::Class(class) => record.class == Some(*class),
             Test::Side(side) => record.side() == Some(*side),
             Test::Currency(currency) => record.denomination == *currency,
@@ -214,13 +215,13 @@ impl When {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Target {
-    Fixed(Vec<String>),
+    Fixed(AccountNumber),
     /// The account with the same path.
     Same,
     /// The path with its old prefix replaced; only accounts under it are read.
     Rewrite {
-        from: Vec<String>,
-        to: Vec<String>,
+        from: AccountNumber,
+        to: AccountNumber,
     },
 }
 
@@ -228,13 +229,13 @@ enum Target {
 #[derive(Clone, Debug, PartialEq)]
 struct Group {
     records: Vec<usize>,
-    target: Vec<String>,
+    target: AccountNumber,
 }
 
 /// What a line reads from the predecessor year. Each kind of line answers this
 /// its own way; shares, checks and storage are the same for every kind.
 trait Reader {
-    fn groups(&self, records: &[Record]) -> Vec<Group>;
+    fn groups(&self, records: &[Record]) -> Result<Vec<Group>, Status>;
     /// How precisely the line names `record`; the most precise rest line takes it.
     fn precision(&self, record: &Record) -> usize;
 }
@@ -268,27 +269,30 @@ impl Query {
         })
     }
 
-    fn target_of(&self, record: &Record) -> Option<Vec<String>> {
+    fn target_of(&self, record: &Record) -> Result<Option<AccountNumber>, Status> {
         match &self.target {
-            Target::Fixed(path) => Some(path.clone()),
-            Target::Same => Some(record.account.clone()),
+            Target::Fixed(path) => Ok(Some(path.clone())),
+            Target::Same => Ok(Some(record.account.clone())),
             Target::Rewrite { from, to } => record
-                .account
-                .strip_prefix(from.as_slice())
-                .map(|rest| to.iter().chain(rest).cloned().collect()),
+                .account.as_str()
+                .strip_prefix(from.as_str())
+                .map(|rest| AccountNumber::parse(&format!("{to}{rest}")).map_err(Status::invalid_argument))
+                .transpose(),
         }
     }
 }
 
 impl Reader for Query {
-    fn groups(&self, records: &[Record]) -> Vec<Group> {
-        let matched = records
-            .iter()
-            .enumerate()
-            .filter(|(_, record)| self.matches(record))
-            .filter_map(|(index, record)| self.target_of(record).map(|target| (index, target)));
-        match self.group_by {
+    fn groups(&self, records: &[Record]) -> Result<Vec<Group>, Status> {
+        let mut matched = Vec::new();
+        for (index, record) in records.iter().enumerate().filter(|(_, record)| self.matches(record)) {
+            if let Some(target) = self.target_of(record)? {
+                matched.push((index, target));
+            }
+        }
+        Ok(match self.group_by {
             GroupBy::Account => matched
+                .into_iter()
                 .map(|(index, target)| Group {
                     records: vec![index],
                     target,
@@ -307,7 +311,7 @@ impl Reader for Query {
                 }
                 group.into_iter().collect()
             }
-        }
+        })
     }
 
     fn precision(&self, record: &Record) -> usize {
@@ -316,11 +320,11 @@ impl Reader for Query {
             .iter()
             .filter(|condition| condition.operator != Operator::Not && condition.holds(record))
             .filter_map(|condition| match &condition.test {
-                Test::Account(path) => Some(path.len()),
+                Test::Account(path) => Some(path.as_str().len()),
                 _ => None,
             });
         let rewritten = match &self.target {
-            Target::Rewrite { from, .. } => Some(from.len()),
+            Target::Rewrite { from, .. } => Some(from.as_str().len()),
             _ => None,
         };
         named.chain(rewritten).max().unwrap_or(0)
@@ -334,7 +338,7 @@ enum LineReader {
 }
 
 impl Reader for LineReader {
-    fn groups(&self, records: &[Record]) -> Vec<Group> {
+    fn groups(&self, records: &[Record]) -> Result<Vec<Group>, Status> {
         match self {
             Self::Query(query) => query.groups(records),
         }
@@ -354,7 +358,7 @@ enum Body {
     Typed {
         amount: IsoMoney,
         quantity: Option<IsoMoney>,
-        target: Vec<String>,
+        target: AccountNumber,
     },
     Read {
         reader: LineReader,
@@ -385,10 +389,10 @@ struct Transfer {
 #[derive(Clone, Debug, PartialEq)]
 struct Allocation {
     line_id: i64,
-    source: Option<Vec<String>>,
+    source: Option<AccountNumber>,
     source_amount: Option<IsoMoney>,
     share: Option<Decimal>,
-    target: Vec<String>,
+    target: AccountNumber,
     amount: IsoMoney,
     quantity: Option<IsoMoney>,
 }
@@ -397,29 +401,29 @@ struct Allocation {
 enum Issue {
     /// Part of an account no line takes, in this profile's currency.
     LeftBehind {
-        account: Vec<String>,
+        account: AccountNumber,
         amount: IsoMoney,
         quantity: Option<IsoMoney>,
     },
     /// Lines take more of an account than it holds; `amount` is the excess.
     UsedTwice {
-        account: Vec<String>,
+        account: AccountNumber,
         amount: IsoMoney,
         line_ids: Vec<i64>,
     },
     /// Rest lines that name an account equally precisely; none takes it.
     RestConflict {
-        account: Vec<String>,
+        account: AccountNumber,
         line_ids: Vec<i64>,
     },
     MissingTarget {
         line_id: i64,
-        target: Vec<String>,
+        target: AccountNumber,
     },
     /// A foreign quantity that lands on an account kept in another currency.
     QuantityNotCarried {
         line_id: i64,
-        account: Vec<String>,
+        account: AccountNumber,
         quantity: IsoMoney,
     },
     FixedFromZero {
@@ -443,25 +447,22 @@ struct Evaluation {
     issues: Vec<Issue>,
 }
 
-/// Statement class of each predecessor account. An account without its own
-/// class takes the class of its nearest classified ancestor.
+/// Statement class of each defined predecessor account.
 #[derive(Default)]
-struct Classes(BTreeMap<Vec<String>, StatementClass>);
+struct Classes(BTreeMap<AccountNumber, StatementClass>);
 
 impl Classes {
-    fn of(&self, path: &[String]) -> Option<StatementClass> {
-        (1..=path.len())
-            .rev()
-            .find_map(|depth| self.0.get(&path[..depth]).copied())
+    fn of(&self, number: &AccountNumber) -> Option<StatementClass> {
+        self.0.get(number).copied()
     }
 }
 
 /// What the predecessor year holds.
 struct SourceData {
     currency: String,
-    direct: BTreeMap<Vec<String>, IsoMoney>,
+    direct: BTreeMap<AccountNumber, IsoMoney>,
     quantities: BTreeMap<DenominationBalanceKey, IsoMoney>,
-    denominations: BTreeMap<Vec<String>, String>,
+    denominations: BTreeMap<AccountNumber, String>,
     classes: Classes,
 }
 
@@ -481,7 +482,7 @@ impl SourceData {
 /// directly to each target account, and foreign quantities by exact account.
 #[derive(Default)]
 pub(super) struct YearOpenings {
-    pub(super) book: BTreeMap<Vec<String>, IsoMoney>,
+    pub(super) book: BTreeMap<AccountNumber, IsoMoney>,
     pub(super) quantities: BTreeMap<DenominationBalanceKey, IsoMoney>,
 }
 
@@ -592,7 +593,7 @@ fn parse_condition(
     };
     let value = value.trim();
     let test = match attribute {
-        "account" => Test::Account(parsed_segments(value, "value")?),
+        "account" => Test::Account(parsed_number(value, "value")?),
         "class" => Test::Class(
             StatementClass::parse(value).ok_or_else(|| refuse("a class is A, P, N or V"))?,
         ),
@@ -630,7 +631,7 @@ struct LineRow {
     take_quantity: Option<Decimal>,
     when: String,
     target_mode: String,
-    target_account: Option<Vec<String>>,
+    target_account: Option<AccountNumber>,
     rewrite_from: Option<String>,
 }
 
@@ -638,7 +639,7 @@ fn parse_line(
     row: LineRow,
     conditions: Vec<Condition>,
     currency: &str,
-    denominations: &BTreeMap<Vec<String>, String>,
+    denominations: &BTreeMap<AccountNumber, String>,
 ) -> Result<Line, Status> {
     let id = row.id;
     let refuse = |what: &str| invalid(format!("Carry-forward line {id}: {what}"));
@@ -672,7 +673,7 @@ fn parse_line(
         ("fixed", Some(path), None) => Target::Fixed(path),
         ("same", None, None) => Target::Same,
         ("rewrite", Some(to), Some(from)) => Target::Rewrite {
-            from: parsed_segments(&from, "rewrite_from")?,
+            from: parsed_number(&from, "rewrite_from")?,
             to,
         },
         ("fixed", None, _) => return Err(refuse("a fixed target needs a target account")),
@@ -808,7 +809,7 @@ async fn load_transfers(
         )
         .await?;
     let paths =
-        crate::modules::accounting::accounts::tracking::load_account_paths(&mut **tx, &tracking)
+        crate::modules::accounting::accounts::tracking::load_account_numbers(&mut **tx, &tracking)
             .await?;
     let denominations = load_account_denomination_currencies(tx, year).await?;
     let mut lines = BTreeMap::<i64, Vec<Line>>::new();
@@ -901,9 +902,9 @@ async fn profile_year(
 fn typed_quantity(
     line_id: i64,
     quantity: Option<Decimal>,
-    target: &[String],
+    target: &AccountNumber,
     currency: &str,
-    denominations: &BTreeMap<Vec<String>, String>,
+    denominations: &BTreeMap<AccountNumber, String>,
 ) -> Result<Option<IsoMoney>, Status> {
     let refuse = |what: String| invalid(format!("Carry-forward line {line_id}: {what}"));
     let denomination = denominations
@@ -1014,7 +1015,7 @@ async fn load_classes(
         )
         .await?;
     let paths =
-        crate::modules::accounting::accounts::tracking::load_account_paths(&mut **tx, &tracking)
+        crate::modules::accounting::accounts::tracking::load_account_numbers(&mut **tx, &tracking)
             .await?;
     let mut classes = BTreeMap::new();
     for (account, class) in catalogue {
@@ -1054,17 +1055,27 @@ async fn read_source(
         return Ok(SourceData::empty(&year.currency));
     };
     let source = load_period_context(tx, source_id).await?;
-    let mut aggregates = Box::pin(account_aggregate_balances(tx, source.clone())).await?;
+    let mut aggregates = Box::pin(account_balances(tx, source.clone())).await?;
     undo_income_transfer(tx, &source, &mut aggregates).await?;
     let quantities = Box::pin(account_denomination_balances(tx, source.clone())).await?;
     let classes = if reads_classes(transfer) {
-        load_classes(tx, &source).await?
+        let classes = load_classes(tx, &source).await?;
+        for number in aggregates.keys().chain(quantities.keys().map(|(number, _)| number)) {
+            if classes.of(number).is_none() {
+                return Err(crate::i18n::status_args(
+                    tonic::Code::FailedPrecondition,
+                    "server-template-ea26742efca7",
+                    &[("v0", number.to_string())],
+                ));
+            }
+        }
+        classes
     } else {
         Classes::default()
     };
     Ok(SourceData {
         currency: source.currency.clone(),
-        direct: direct_account_balances(&aggregates)?,
+        direct: aggregates,
         quantities,
         denominations: load_account_denomination_currencies(tx, &source).await?,
         classes,
@@ -1078,7 +1089,7 @@ async fn read_source(
 async fn undo_income_transfer(
     tx: &mut Transaction<'_, Postgres>,
     source: &PeriodContext,
-    aggregates: &mut BTreeMap<Vec<String>, IsoMoney>,
+    aggregates: &mut BTreeMap<AccountNumber, IsoMoney>,
 ) -> Result<(), Status> {
     let relations = resolve_accounting_relations_for_schema_id(tx, source.schema_id).await?;
     let accounts =
@@ -1088,7 +1099,7 @@ async fn undo_income_transfer(
         )
         .await?;
     let account_paths =
-        crate::modules::accounting::accounts::tracking::load_account_paths(&mut **tx, &accounts)
+        crate::modules::accounting::accounts::tracking::load_account_numbers(&mut **tx, &accounts)
             .await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.account_ref AS account_id,
@@ -1112,13 +1123,10 @@ async fn undo_income_transfer(
                 "Account {account_id} of the income transfer is missing from the account hierarchy"
             ))
         })?;
-        // Aggregates are rolled up, so the account and each parent change.
-        for depth in 1..=segments.len() {
-            let balance = aggregates
-                .entry(segments[..depth].to_vec())
-                .or_insert(zero_money(&source.currency)?);
-            *balance = (*balance).sub(moved).map_err(crate::error::money)?;
-        }
+        let balance = aggregates
+            .entry(segments.clone())
+            .or_insert(zero_money(&source.currency)?);
+        *balance = (*balance).sub(moved).map_err(crate::error::money)?;
     }
     Ok(())
 }
@@ -1255,7 +1263,7 @@ struct PendingAllocation {
     share: Decimal,
     amount: IsoMoney,
     quantity: IsoMoney,
-    target: Vec<String>,
+    target: AccountNumber,
 }
 
 fn allocate_requests(
@@ -1306,7 +1314,7 @@ fn planned_targets(
     lines: &[Line],
     records: &[Record],
     currency: &str,
-    denominations: &BTreeMap<Vec<String>, String>,
+    denominations: &BTreeMap<AccountNumber, String>,
 ) -> Result<PlannedTargets, Status> {
     let mut book = BTreeMap::<Vec<usize>, Vec<(i64, Decimal, IsoMoney)>>::new();
     let mut quantities = BTreeMap::<(Vec<usize>, String), Vec<(i64, Decimal, IsoMoney)>>::new();
@@ -1317,7 +1325,7 @@ fn planned_targets(
         if *take == Take::Rest {
             continue;
         }
-        for group in reader.groups(records) {
+        for group in reader.groups(records)? {
             if !denominations.contains_key(&group.target) {
                 continue;
             }
@@ -1568,7 +1576,7 @@ fn evaluate(
     lines: &[Line],
     records: Vec<Record>,
     currency: &str,
-    denominations: &BTreeMap<Vec<String>, String>,
+    denominations: &BTreeMap<AccountNumber, String>,
 ) -> Result<Evaluation, Status> {
     let count = records.len();
     let mut evaluation = Evaluation {
@@ -1613,7 +1621,7 @@ fn evaluate(
                 share: Decimal,
                 amount: IsoMoney,
                 quantity: IsoMoney,
-                target: &[String]|
+                target: &AccountNumber|
      -> Result<(), Status> {
         let record = &records[index];
         evaluation.taken[index] =
@@ -1632,7 +1640,7 @@ fn evaluate(
                 if !quantity.is_zero() && record.denomination != currency {
                     evaluation.issues.push(Issue::QuantityNotCarried {
                         line_id,
-                        account: target.to_vec(),
+                        account: target.clone(),
                         quantity,
                     });
                 }
@@ -1643,7 +1651,7 @@ fn evaluate(
             source: Some(record.account.clone()),
             source_amount: Some(record.amount),
             share: Some(share),
-            target: target.to_vec(),
+            target: target.clone(),
             amount,
             quantity,
         });
@@ -1678,7 +1686,7 @@ fn evaluate(
             }
             Body::Typed { .. } => continue,
         };
-        let groups = reader.groups(&records);
+        let groups = reader.groups(&records)?;
         if groups.is_empty() {
             evaluation
                 .issues
@@ -1963,7 +1971,7 @@ async fn evaluate_live(
     tx: &mut Transaction<'_, Postgres>,
     transfer: &Transfer,
     year: &PeriodContext,
-    denominations: &BTreeMap<Vec<String>, String>,
+    denominations: &BTreeMap<AccountNumber, String>,
 ) -> Result<Evaluation, Status> {
     let source = read_source(tx, transfer, year).await?;
     evaluate(
@@ -2011,7 +2019,7 @@ async fn stored_allocations(
         );
         allocations.push(Allocation {
             line_id: row.try_get("line_id").map_err(row_error)?,
-            source: source.map(|path| path.split('/').map(str::to_string).collect()),
+            source: source.map(|number| AccountNumber::parse(&number).map_err(crate::error::internal)).transpose()?,
             source_amount: stored_money::read_optional_money(
                 row,
                 "source_amount",
@@ -2022,7 +2030,7 @@ async fn stored_allocations(
                 .map_err(row_error)?
                 .map(|share| common::decimal::parse_decimal_exact(&share).map_err(crate::error::data_loss))
                 .transpose()?,
-            target: target.split('/').map(str::to_string).collect(),
+            target: AccountNumber::parse(&target).map_err(crate::error::internal)?,
             amount: stored_money::read_money(row, "amount", currency)?,
             quantity,
         });
@@ -2030,10 +2038,10 @@ async fn stored_allocations(
     Ok(stored_at.map(|at| (allocations, at)))
 }
 
-pub(super) fn missing_target(target: &[String]) -> Status {
+pub(super) fn missing_target(target: &AccountNumber) -> Status {
     Status::failed_precondition(format!(
         "Carry-forward target account {} no longer exists in this profile; change the line that uses it",
-        target.join("/")
+        target.to_string()
     ))
 }
 
@@ -2135,10 +2143,10 @@ async fn store(
             .bind(year.schema_id)
             .bind(transfer.id)
             .bind(allocation.line_id)
-            .bind(allocation.source.as_ref().map(|path| path.join("/")))
+            .bind(allocation.source.as_ref().map(|path| path.to_string()))
             .bind(allocation.source_amount.map(|money| *money.amount()))
             .bind(allocation.share.as_ref().map(|share| format_decimal(share)))
-            .bind(allocation.target.join("/"))
+            .bind(allocation.target.to_string())
             .bind(*allocation.amount.amount())
             .bind(quantity)
             .bind(quantity_currency)
@@ -2278,8 +2286,8 @@ pub(crate) async fn row<O>(
     }
 }
 
-fn path_text(path: &[String]) -> Result<String, Status> {
-    external_account(path.to_vec())
+fn path_text(path: &AccountNumber) -> Result<String, Status> {
+    external_account(path.clone())
 }
 
 fn report_allocation(
@@ -2304,7 +2312,7 @@ fn report_allocation(
             .unwrap_or_default(),
         source_account: allocation
             .source
-            .as_deref()
+            .as_ref()
             .map(path_text)
             .transpose()?
             .unwrap_or_default(),
@@ -2503,11 +2511,8 @@ pub async fn list_carry_forward(
 mod tests {
     use super::*;
 
-    fn path(segments: &[&str]) -> Vec<String> {
-        segments
-            .iter()
-            .map(|segment| (*segment).to_string())
-            .collect()
+    fn path(numbers: &[&str]) -> AccountNumber {
+        AccountNumber::parse(&numbers.concat()).unwrap()
     }
 
     fn d(value: i64) -> IsoMoney {
@@ -2597,14 +2602,14 @@ mod tests {
         }
     }
 
-    fn eur(targets: &[&[&str]]) -> BTreeMap<Vec<String>, String> {
+    fn eur(targets: &[&[&str]]) -> BTreeMap<AccountNumber, String> {
         targets
             .iter()
             .map(|target| (path(target), "EUR".to_string()))
             .collect()
     }
 
-    fn landed(evaluation: &Evaluation) -> Vec<(i64, Vec<String>, IsoMoney)> {
+    fn landed(evaluation: &Evaluation) -> Vec<(i64, AccountNumber, IsoMoney)> {
         evaluation
             .allocations
             .iter()
@@ -2616,6 +2621,52 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn prefix_conditions_include_exact_and_longer_numbers_without_definitions_for_prefixes() {
+        let query = Query {
+            conditions: vec![under(&["221"])],
+            group_by: GroupBy::Total,
+            target: Target::Fixed(path(&["315"])),
+        };
+        for (number, expected) in [("221", true), ("2211", true), ("2212", true), ("222", false)] {
+            assert_eq!(query.matches(&record(&[number], 10)), expected);
+        }
+        let exact = Condition { operator: Operator::Is, test: Test::Account(path(&["221"])) };
+        assert!(exact.holds(&record(&["221"], 10)));
+        assert!(!exact.holds(&record(&["2211"], 10)));
+        let evaluation = evaluate(
+            &[all_to(1, &["22"], &["315"])],
+            vec![record(&["221"], 10), record(&["2211"], 20), record(&["222"], 30)],
+            "EUR",
+            &eur(&[&["315"]]),
+        ).unwrap();
+        assert_eq!(landed(&evaluation).iter().map(|(_, _, amount)| *amount.amount()).sum::<Decimal>(), Decimal::from(60));
+    }
+
+    #[test]
+    fn classes_belong_to_exact_definitions() {
+        let classes = Classes(BTreeMap::from([(path(&["311"]), StatementClass::Assets)]));
+        assert_eq!(classes.of(&path(&["311"])), Some(StatementClass::Assets));
+        assert_eq!(classes.of(&path(&["31101"])), None);
+    }
+
+    #[test]
+    fn rewriting_preserves_digit_suffix_and_leading_zeros() {
+        let query = Query {
+            conditions: vec![under(&["01"])],
+            group_by: GroupBy::Account,
+            target: Target::Rewrite { from: path(&["01"]), to: path(&["003"]) },
+        };
+        assert_eq!(query.target_of(&record(&["0134"], 10)).unwrap(), Some(path(&["00334"])));
+        assert_eq!(query.target_of(&record(&["01"], 10)).unwrap(), Some(path(&["003"])));
+        assert_eq!(query.precision(&record(&["0134"], 10)), 2);
+        let invalid = Query {
+            target: Target::Rewrite { from: path(&["01"]), to: path(&["12345678901234567890123456789012"]) },
+            ..query
+        };
+        assert_eq!(invalid.target_of(&record(&["0134"], 10)).unwrap_err().code(), tonic::Code::InvalidArgument);
     }
 
     #[test]

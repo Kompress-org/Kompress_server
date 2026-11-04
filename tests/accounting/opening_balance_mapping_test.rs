@@ -102,7 +102,7 @@ async fn transfer(pool: &DatabaseContext, profile_name: &str) -> i64 {
 async fn account_id(pool: &DatabaseContext, profile_name: &str, path: &str) -> i64 {
     sqlx::query_scalar::<_, i64>(
         "SELECT id FROM ledger_accounts
-         WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = $2 AND deleted = FALSE",
+         WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND number = $2 AND deleted = FALSE",
     )
     .bind(profile_name)
     .bind(path)
@@ -262,7 +262,7 @@ async fn classify(pool: &DatabaseContext, profile_name: &str, classes: &[(&str, 
     for (account, class) in classes {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE {}.{} SET {} = $2
-             WHERE {} = (SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = $3)",
+             WHERE {} = (SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND number = $3)",
             quote(profile_name),
             quote(&table),
             quote(&class_column),
@@ -414,7 +414,7 @@ async fn set_manual_revaluation(pool: &DatabaseContext, profile_name: &str, acco
         let account_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
             r#"SELECT id
                FROM (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}'))
-               WHERE full_path = $1"#,
+               WHERE number = $1"#,
             profile_name.replace('"', "\"\""),
         )))
         .bind(account)
@@ -709,7 +709,7 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         &pool,
         crate::common::AccountFixture {
             profile_name: target_profile.clone(),
-            account: ["315".to_string(), "CZK".to_string()].join("/"),
+            account: "3152".to_string(),
             denomination_currency: "CZK".to_string(),
         },
     )
@@ -803,7 +803,7 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     .expect("allocations must be countable");
     assert_eq!(stored, 1, "a line added after the close is stored at once");
 
-    set_manual_revaluation(&pool, &target_profile, &["315/CZK"]).await;
+    set_manual_revaluation(&pool, &target_profile, &["3152"]).await;
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
@@ -1191,7 +1191,7 @@ async fn unmapped_source_balances_report_value_left_behind() {
     )
     .await
     .expect("February must follow January");
-    create_accounts(&pool, &profile_name, "EUR", &["311/10", "602"]).await;
+    create_accounts(&pool, &profile_name, "EUR", &["31110", "602"]).await;
     create_accounts(&pool, &target_profile, "EUR", &["602"]).await;
     post_closed(
         &pool,
@@ -1201,7 +1201,7 @@ async fn unmapped_source_balances_report_value_left_behind() {
         vec![
             JournalLineInput {
                 side: JournalSide::Debit.into(),
-                account: ["311".to_string(), "10".to_string()].join("/"),
+                account: "31110".to_string(),
                 amount: money("10000", "EUR"),
                 description: "receivable".to_string(),
                 conversion_options: None,
@@ -1232,7 +1232,7 @@ async fn unmapped_source_balances_report_value_left_behind() {
     let unmapped = carry_forward(&pool, february.id).await;
     assert_eq!(
         left_behind(&unmapped),
-        ["311/10", "602"],
+        ["31110", "602"],
         "a transfer without lines leaves every balance behind"
     );
 
@@ -1241,11 +1241,11 @@ async fn unmapped_source_balances_report_value_left_behind() {
         .expect("the receivable parent must carry");
     let provisional = carry_forward(&pool, february.id).await;
     assert_eq!(landed(&provisional, "315"), "10000");
-    assert_eq!(read_from(&provisional, "315"), ["311/10"]);
+    assert_eq!(read_from(&provisional, "315"), ["31110"]);
     assert_eq!(
         left_behind(&provisional),
         ["602"],
-        "the parent line reads 311/10, so only revenue is left behind"
+        "the parent line reads 31110, so only revenue is left behind"
     );
     assert_eq!(left_behind_amount(&provisional, "602"), "-10000.00");
     assert!(
@@ -1587,7 +1587,7 @@ async fn result_value_sums_chosen_statement_classes_into_one_target() {
     )
     .await;
 
-    classify(&pool, &profile_name, &[("501", "N"), ("602", "V")]).await;
+    classify(&pool, &profile_name, &[("311", "A"), ("501", "N"), ("602", "V")]).await;
 
     carry_balance(&pool, &target_profile, "311", "311")
         .await
@@ -1712,7 +1712,7 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
     )
     .await
     .expect("February must follow January");
-    create_accounts(&pool, &profile_name, "EUR", &["311", "602"]).await;
+    create_accounts(&pool, &profile_name, "EUR", &["311", "312", "602"]).await;
     post_closed(
         &pool,
         &profile_name,
@@ -1722,7 +1722,16 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
         accountant_id,
     )
     .await;
-    create_accounts(&pool, &profile_name, "EUR", &["311/10", "604"]).await;
+    post_closed(
+        &pool,
+        &profile_name,
+        "JANNEIGH",
+        "2027-01-10",
+        lines("312", "602", "700", "EUR"),
+        accountant_id,
+    )
+    .await;
+    create_accounts(&pool, &profile_name, "EUR", &["31110", "604"]).await;
     post_closed(
         &pool,
         &profile_name,
@@ -1731,7 +1740,7 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
         vec![
             JournalLineInput {
                 side: JournalSide::Debit.into(),
-                account: ["311".to_string(), "10".to_string()].join("/"),
+                account: "31110".to_string(),
                 amount: money("10000", "EUR"),
                 description: "child receivable".to_string(),
                 conversion_options: None,
@@ -1757,7 +1766,7 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
     )
     .await
     .expect("target account must exist");
-    carry_balance(&pool, &target_profile, "311/10", "315")
+    let child_mapping = carry_balance(&pool, &target_profile, "31110", "315")
         .await
         .expect("the child account must carry");
 
@@ -1792,6 +1801,13 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
         source(&frozen).status,
         i32::from(OpeningBalanceStatus::Final)
     );
+    uncarry(&pool, &target_profile, child_mapping).await;
+    carry_balance(&pool, &target_profile, "311", "315").await.unwrap();
+    let prefix_total = carry_forward(&pool, february.id).await;
+    assert_eq!(landed(&prefix_total, "315"), "13000");
+    assert_eq!(read_from(&prefix_total, "315"), ["311", "31110"]);
+    assert_eq!(left_behind_amount(&prefix_total, "312"), "700.00");
+
 }
 
 #[tokio::test]
@@ -2046,11 +2062,11 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
     .await
     .expect("final February close must regenerate once");
 
-    let nonzero_openings = sqlx::query_as::<_, (Vec<String>, Decimal)>(
-        r#"SELECT account_segments, opening_balance
+    let nonzero_openings = sqlx::query_as::<_, (String, Decimal)>(
+        r#"SELECT account_number, opening_balance
            FROM period_balances
            WHERE period_id = $1 AND opening_balance <> 0
-           ORDER BY account_segments"#,
+           ORDER BY account_number"#,
     )
     .bind(february.id)
     .fetch_all(&pool)
@@ -2059,8 +2075,8 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
     assert_eq!(
         nonzero_openings,
         vec![
-            (vec!["316".to_string()], Decimal::new(100, 0)),
-            (vec!["602".to_string()], Decimal::new(-100, 0)),
+            ("316".to_string(), Decimal::new(100, 0)),
+            ("602".to_string(), Decimal::new(-100, 0)),
         ]
     );
     let allocation_count = sqlx::query_scalar::<_, i64>(

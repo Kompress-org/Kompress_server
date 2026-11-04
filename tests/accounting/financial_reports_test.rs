@@ -119,7 +119,7 @@ async fn setup_with_period_type(
     .await
     .unwrap();
     let (indexer, _receiver) = tokio::sync::mpsc::channel(16);
-    for (account, class) in [("cash", "A"), ("sales", "V"), ("capital", "P")] {
+    for (account, class) in [("211", "A"), ("604", "V"), ("431", "P")] {
         server::tables_data::post_table_data(
             &pool,
             PostTableDataRequest {
@@ -136,7 +136,7 @@ async fn setup_with_period_type(
         .await
         .unwrap();
     }
-    let result_account: i64 = sqlx::query_scalar("SELECT account.id FROM ledger_accounts account JOIN schemas profile ON profile.id = account.schema_id WHERE profile.name = $1 AND account.full_path = 'capital'")
+    let result_account: i64 = sqlx::query_scalar("SELECT account.id FROM ledger_accounts account JOIN schemas profile ON profile.id = account.schema_id WHERE profile.name = $1 AND account.number = '431'")
         .bind(&profile).fetch_one(&pool).await.unwrap();
     server::tables_data::post_table_data(
         &pool,
@@ -196,7 +196,7 @@ async fn setup_with_period_type(
         .await
         .unwrap();
     }
-    post(&pool, &profile, actor, "sale", "cash", "sales").await;
+    post(&pool, &profile, actor, "sale", "211", "604").await;
     let service = FinancialReportsService {
         db_pool: (*pool).clone(),
     };
@@ -440,7 +440,7 @@ async fn financial_reports_use_catalogue_fields_and_preserve_saved_sources_after
 #[serial_test::serial]
 async fn financial_reports_validate_closing_scope_and_require_user_and_module_permissions() {
     let (pool, profile, actor, period, service) = setup().await;
-    let closing = post(&pool, &profile, actor, "closing", "sales", "capital").await;
+    let closing = post(&pool, &profile, actor, "closing", "604", "431").await;
     let mut request = query(&profile, period.id);
     assert_eq!(
         service
@@ -631,7 +631,7 @@ fn technical_closing(id: i64) -> TechnicalClosingJournal {
     TechnicalClosingJournal {
         journal_id: id,
         kind: TechnicalClosingKind::IncomeTransfer.into(),
-        closing_account: "capital".into(),
+        closing_account: "431".into(),
     }
 }
 
@@ -645,23 +645,23 @@ async fn financial_reports_restore_complete_technical_closing() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "my_accounts".into(),
-            data: HashMap::from([("Account number renamed".into(), text("closing_control"))]),
+            data: HashMap::from([("Account number renamed".into(), text("701"))]),
         },
         &indexer,
     )
     .await
     .unwrap();
-    let income = post(&pool, &profile, actor, "income", "sales", "capital").await;
+    let income = post(&pool, &profile, actor, "income", "604", "431").await;
     let equity = post(
         &pool,
         &profile,
         actor,
         "equity",
-        "capital",
-        "closing_control",
+        "431",
+        "701",
     )
     .await;
-    let assets = post(&pool, &profile, actor, "assets", "closing_control", "cash").await;
+    let assets = post(&pool, &profile, actor, "assets", "701", "211").await;
     let mut request = query(&profile, period.id);
     request.basis = FinancialReportBasis::BeforeTechnicalClosing.into();
     request.closing_journals = vec![technical_closing(income)];
@@ -669,7 +669,7 @@ async fn financial_reports_restore_complete_technical_closing() {
         request.closing_journals.push(TechnicalClosingJournal {
             journal_id: id,
             kind: TechnicalClosingKind::BalanceTransfer.into(),
-            closing_account: "closing_control".into(),
+            closing_account: "701".into(),
         });
     }
     close_accounting_period(
@@ -706,7 +706,7 @@ async fn financial_reports_restore_complete_technical_closing() {
 #[serial_test::serial]
 async fn financial_reports_reject_revaluation_and_reversal_journals_as_closing() {
     let (pool, profile, actor, period, service) = setup().await;
-    let journal = post(&pool, &profile, actor, "closing", "sales", "capital").await;
+    let journal = post(&pool, &profile, actor, "closing", "604", "431").await;
     let mut request = query(&profile, period.id);
     request.basis = FinancialReportBasis::BeforeTechnicalClosing.into();
     request.closing_journals = vec![technical_closing(journal)];
@@ -828,13 +828,13 @@ async fn financial_reports_combine_months_and_track_every_saved_period_generatio
             accounting_date: "2027-02-28".into(),
             lines: vec![
                 JournalLineInput {
-                    account: "cash".into(),
+                    account: "211".into(),
                     side: JournalSide::Debit.into(),
                     amount: money("250", "EUR"),
                     ..Default::default()
                 },
                 JournalLineInput {
-                    account: "sales".into(),
+                    account: "604".into(),
                     side: JournalSide::Credit.into(),
                     amount: money("250", "EUR"),
                     ..Default::default()
@@ -969,7 +969,7 @@ async fn financial_reports_include_open_journals_only_when_requested() {
             accounting_date: "2027-01-31".into(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
-                account: "cash".into(),
+                account: "211".into(),
                 amount: money("25", "EUR"),
                 description: String::new(),
                 conversion_options: None,
@@ -1033,7 +1033,7 @@ async fn financial_reports_include_open_journals_only_when_requested() {
             accounting_date: "2027-01-31".into(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Credit.into(),
-                account: "sales".into(),
+                account: "604".into(),
                 amount: money("25", "EUR"),
                 description: String::new(),
                 conversion_options: None,
@@ -1111,7 +1111,7 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
     let (pool, profile, actor, annual, service) =
         setup_with_period_type(AccountingPeriodType::Year).await;
     let (indexer, _receiver) = tokio::sync::mpsc::channel(64);
-    for (account, class) in [("custom-expense", "N"), ("new-result", "P")] {
+    for (account, class) in [("501", "N"), ("432", "P")] {
         server::tables_data::post_table_data(
             &pool,
             PostTableDataRequest {
@@ -1222,8 +1222,8 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
     let nonzero: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM (SELECT account_ref FROM journal_lines WHERE journal_book_id = ANY($1) AND NOT deleted GROUP BY account_ref HAVING SUM(CASE WHEN side = 'debit' THEN amount ELSE -amount END) <> 0) remaining")
         .bind(vec![first.1, reversal]).fetch_one(&pool).await.unwrap();
     assert_eq!(nonzero, 0);
-    post(&pool, &profile, actor, "expense1", "custom-expense", "cash").await;
-    post(&pool, &profile, actor, "expense2", "custom-expense", "cash").await;
+    post(&pool, &profile, actor, "expense1", "501", "211").await;
+    post(&pool, &profile, actor, "expense2", "501", "211").await;
     let rule_id: i64 = sqlx::query_scalar("SELECT id FROM pl_rules WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND NOT deleted")
         .bind(&profile)
         .fetch_one(&pool).await.unwrap();
@@ -1237,7 +1237,7 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
     )
     .await
     .unwrap();
-    let destination: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'new-result'")
+    let destination: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND number = '432'")
         .bind(&profile).fetch_one(&pool).await.unwrap();
     put_table_data(
         &pool,
@@ -1282,7 +1282,7 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
         reopen_accounting_period(&pool, reopen.clone(), actor)
             .await
             .unwrap();
-        post(&pool, &profile, actor, correction, "cash", "sales").await;
+        post(&pool, &profile, actor, correction, "211", "604").await;
         close_accounting_period(&pool, close.clone(), actor)
             .await
             .unwrap();
@@ -1401,7 +1401,7 @@ async fn profit_loss_rules_use_alias_resolution_and_validate_the_linked_account(
                 .is_err()
         );
     }
-    let sales: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'sales'")
+    let sales: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND number = '604'")
         .bind(&profile).fetch_one(&pool).await.unwrap();
     assert!(
         server::tables_data::post_table_data(
@@ -1530,7 +1530,7 @@ async fn annual_profit_loss_transfer_refreshes_internal_snapshots_and_rolls_back
     );
     let last: i64 = sqlx::query_scalar("SELECT id FROM periods WHERE financial_year_id = $1 ORDER BY period_end DESC LIMIT 1")
         .bind(annual.id).fetch_one(&pool).await.unwrap();
-    let cleared: String = sqlx::query_scalar("SELECT closing_balance::text FROM period_balances WHERE period_id = $1 AND account_segments = ARRAY['sales']")
+    let cleared: String = sqlx::query_scalar("SELECT closing_balance::text FROM period_balances WHERE period_id = $1 AND account_number = '604'")
         .bind(last).fetch_one(&pool).await.unwrap();
     assert_eq!(
         cleared.parse::<rust_decimal::Decimal>().unwrap(),
@@ -1555,7 +1555,7 @@ async fn annual_profit_loss_transfer_refreshes_internal_snapshots_and_rolls_back
 async fn all_zero_profit_loss_balances_record_a_run_without_empty_journals() {
     let (pool, profile, actor, annual, _) =
         setup_with_period_type(AccountingPeriodType::Year).await;
-    post(&pool, &profile, actor, "undo-sale", "sales", "cash").await;
+    post(&pool, &profile, actor, "undo-sale", "604", "211").await;
     let close = CloseAccountingPeriodRequest {
         period_id: annual.id,
         revaluation_preview: String::new(),
@@ -1599,7 +1599,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
             profile_name: profile.clone(),
             table_name: "my_accounts".into(),
             data: HashMap::from([
-                ("Account number renamed".into(), text("reserve")),
+                ("Account number renamed".into(), text("421")),
                 ("Classification renamed".into(), text("P")),
                 ("Expected side renamed".into(), text("either")),
             ]),
@@ -1608,7 +1608,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
     )
     .await
     .unwrap();
-    post(&pool, &profile, accountant, "cap-entry", "cash", "reserve").await;
+    post(&pool, &profile, accountant, "cap-entry", "211", "421").await;
     let request = PostTableDataRequest {
         profile_name: profile.clone(),
         table_name: "transfer_settings".into(),
@@ -1771,8 +1771,8 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
             .is_err()
         );
     }
-    for account in ["cash", "reserve"] {
-        let account: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = $2")
+    for account in ["211", "421"] {
+        let account: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND number = $2")
             .bind(&profile).bind(account).fetch_one(&pool).await.unwrap();
         server::tables_data::post_table_data(
             &pool,

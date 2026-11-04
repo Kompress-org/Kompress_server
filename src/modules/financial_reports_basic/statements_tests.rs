@@ -1,3 +1,4 @@
+use crate::modules::accounting::AccountNumber;
 use super::*;
 use crate::modules::accounting::reports::PeriodSnapshot;
 use prost::Message;
@@ -18,10 +19,10 @@ fn padded(value: IsoMoney) -> Option<common::proto::komp_ac::common::Money> {
 }
 
 fn input(rows: &[(&str, StatementClass, i64, i64, i64)]) -> ReportingInput {
-    let mut balances: BTreeMap<Vec<String>, AccountBalance> = BTreeMap::new();
+    let mut balances: BTreeMap<AccountNumber, AccountBalance> = BTreeMap::new();
     let mut metadata = BTreeMap::new();
     for (name, class, opening, debit, credit) in rows {
-        let path = AccountPath::parse(name).unwrap().segments().to_vec();
+        let path = AccountNumber::parse(name).unwrap();
         metadata.insert(
             path.clone(),
             AccountMetadata {
@@ -30,12 +31,12 @@ fn input(rows: &[(&str, StatementClass, i64, i64, i64)]) -> ReportingInput {
                 balance_side: Some(AccountBalanceSide::Either),
             },
         );
-        for length in 1..=path.len() {
-            let key = path[..length].to_vec();
+        {
+            let key = path.clone();
             let row = balances
                 .entry(key.clone())
                 .or_insert_with(|| AccountBalance {
-                    account_segments: key,
+                    account_number: key,
                     currency: "EUR".into(),
                     opening_balance: money(0),
                     period_debit: money(0),
@@ -79,9 +80,9 @@ fn input(rows: &[(&str, StatementClass, i64, i64, i64)]) -> ReportingInput {
 fn direct_parent_postings_are_counted_once_even_with_multiple_descendant_levels() {
     let report = calculate(
         input(&[
-            ("cash", StatementClass::Assets, 0, 100, 0),
-            ("cash/bank/current", StatementClass::Assets, 0, 50, 0),
-            ("sales", StatementClass::Revenue, 0, 0, 150),
+            ("211", StatementClass::Assets, 0, 100, 0),
+            ("211110", StatementClass::Assets, 0, 50, 0),
+            ("604", StatementClass::Revenue, 0, 0, 150),
         ]),
         &ActivitySelection::Posted,
     )
@@ -94,7 +95,7 @@ fn direct_parent_postings_are_counted_once_even_with_multiple_descendant_levels(
             .iter()
             .map(|row| (row.account.as_str(), row.amount.clone()))
             .collect::<Vec<_>>(),
-        vec![("cash", eur("100.00")), ("cash/bank/current", eur("50.00"))]
+        vec![("211", eur("100.00")), ("211110", eur("50.00"))]
     );
     assert_eq!(sheet.untransferred_result, eur("150.00"));
     assert_eq!(sheet.difference, eur("0.00"));
@@ -117,10 +118,10 @@ fn direct_parent_postings_are_counted_once_even_with_multiple_descendant_levels(
 fn monthly_profit_excludes_opening_balances_but_balance_sheet_includes_accumulated_profit() {
     let report = calculate(
         input(&[
-            ("asset", StatementClass::Assets, 100, 80, 30),
-            ("capital", StatementClass::EquityAndLiabilities, -70, 0, 0),
-            ("expense", StatementClass::Expenses, 10, 30, 0),
-            ("sales", StatementClass::Revenue, -40, 0, 80),
+            ("211", StatementClass::Assets, 100, 80, 30),
+            ("411", StatementClass::EquityAndLiabilities, -70, 0, 0),
+            ("501", StatementClass::Expenses, 10, 30, 0),
+            ("604", StatementClass::Revenue, -40, 0, 80),
         ]),
         &ActivitySelection::Posted,
     )
@@ -150,10 +151,10 @@ fn monthly_profit_excludes_opening_balances_but_balance_sheet_includes_accumulat
 fn selected_closing_journals_restore_profit_without_double_counting_transferred_result() {
     let closed = || {
         input(&[
-            ("asset", StatementClass::Assets, 0, 200, 80),
-            ("capital", StatementClass::EquityAndLiabilities, 0, 0, 120),
-            ("expense", StatementClass::Expenses, 0, 80, 80),
-            ("sales", StatementClass::Revenue, 0, 200, 200),
+            ("211", StatementClass::Assets, 0, 200, 80),
+            ("411", StatementClass::EquityAndLiabilities, 0, 0, 120),
+            ("501", StatementClass::Expenses, 0, 80, 80),
+            ("604", StatementClass::Revenue, 0, 200, 200),
         ])
     };
     let posted = calculate(closed(), &ActivitySelection::Posted).unwrap();
@@ -161,19 +162,19 @@ fn selected_closing_journals_restore_profit_without_double_counting_transferred_
     let mut before = closed();
     before
         .closing_activity
-        .insert(vec!["expense".into()], (money(0), money(80)));
+        .insert(AccountNumber::parse("501").unwrap(), (money(0), money(80)));
     before
         .closing_activity
-        .insert(vec!["sales".into()], (money(200), money(0)));
+        .insert(AccountNumber::parse("604").unwrap(), (money(200), money(0)));
     before
         .closing_activity
-        .insert(vec!["capital".into()], (money(0), money(120)));
+        .insert(AccountNumber::parse("411").unwrap(), (money(0), money(120)));
     let report = calculate(
         before,
         &ActivitySelection::BeforeClosing(vec![closing(
             9,
             TechnicalClosingKind::IncomeTransfer,
-            "capital",
+            "411",
         )]),
     )
     .unwrap();
@@ -208,17 +209,17 @@ fn selected_closing_journals_restore_profit_without_double_counting_transferred_
 #[test]
 fn contra_amounts_stay_signed_and_balance_side_is_only_a_warning() {
     let mut source = input(&[
-        ("asset", StatementClass::Assets, 0, -20, 0),
-        ("capital", StatementClass::EquityAndLiabilities, 0, 0, -20),
+        ("211", StatementClass::Assets, 0, -20, 0),
+        ("411", StatementClass::EquityAndLiabilities, 0, 0, -20),
     ]);
     source
         .metadata
-        .get_mut(&vec!["asset".into()])
+        .get_mut(&AccountNumber::parse("211").unwrap())
         .unwrap()
         .balance_side = Some(AccountBalanceSide::Debit);
     source
         .metadata
-        .get_mut(&vec!["capital".into()])
+        .get_mut(&AccountNumber::parse("411").unwrap())
         .unwrap()
         .balance_side = Some(AccountBalanceSide::Credit);
     let report = calculate(source, &ActivitySelection::Posted).unwrap();
@@ -244,12 +245,12 @@ fn contra_amounts_stay_signed_and_balance_side_is_only_a_warning() {
 #[test]
 fn negative_expense_movements_and_foreign_denomination_do_not_trigger_reconversion() {
     let mut source = input(&[
-        ("asset", StatementClass::Assets, 0, 5, 0),
-        ("expense", StatementClass::Expenses, 0, -5, 0),
+        ("211", StatementClass::Assets, 0, 5, 0),
+        ("501", StatementClass::Expenses, 0, -5, 0),
     ]);
     source
         .metadata
-        .get_mut(&vec!["asset".into()])
+        .get_mut(&AccountNumber::parse("211").unwrap())
         .unwrap()
         .denomination_currency = "USD".into();
     let report = calculate(source, &ActivitySelection::Posted).unwrap();
@@ -266,21 +267,18 @@ fn negative_expense_movements_and_foreign_denomination_do_not_trigger_reconversi
 #[test]
 fn missing_classification_cannot_silently_drop_direct_parent_postings() {
     let mut source = input(&[
-        ("parent", StatementClass::Assets, 0, 10, 0),
-        ("parent/child", StatementClass::Assets, 0, 5, 0),
+        ("311", StatementClass::Assets, 0, 10, 0),
+        ("31101", StatementClass::Assets, 0, 5, 0),
     ]);
-    source.metadata.remove(&vec!["parent".into()]);
+    source.metadata.remove(&AccountNumber::parse("311").unwrap());
     let error = calculate(source, &ActivitySelection::Posted).unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    assert!(error.message().contains("parent"));
+    assert!(error.message().contains("311"));
 }
 
 #[test]
 fn corrupt_or_duplicate_balances_are_rejected() {
-    let base = || input(&[("parent/child", StatementClass::Assets, 0, 10, 0)]);
-    let mut missing = base();
-    missing.snapshot.balances.remove(0);
-    assert!(calculate(missing, &ActivitySelection::Posted).is_err());
+    let base = || input(&[("31101", StatementClass::Assets, 0, 10, 0)]);
     let mut duplicate = base();
     duplicate
         .snapshot
@@ -302,7 +300,7 @@ fn corrupt_or_duplicate_balances_are_rejected() {
 #[test]
 fn unbalanced_or_open_reports_can_be_previewed_but_not_finalized() {
     let report = calculate(
-        input(&[("asset", StatementClass::Assets, 10, 5, 0)]),
+        input(&[("211", StatementClass::Assets, 10, 5, 0)]),
         &ActivitySelection::Posted,
     )
     .unwrap();
@@ -324,8 +322,8 @@ fn unbalanced_or_open_reports_can_be_previewed_but_not_finalized() {
 fn report_source_and_outputs_survive_the_storage_wire_format_exactly() {
     let report = calculate(
         input(&[
-            ("asset", StatementClass::Assets, 0, 25, 0),
-            ("capital", StatementClass::EquityAndLiabilities, 0, 0, 25),
+            ("211", StatementClass::Assets, 0, 25, 0),
+            ("411", StatementClass::EquityAndLiabilities, 0, 0, 25),
         ]),
         &ActivitySelection::Posted,
     )
@@ -350,7 +348,7 @@ fn closing_basis_is_explicit_and_rejects_unknown_or_contradictory_input() {
     request.basis = FinancialReportBasis::Posted.into();
     assert!(ActivitySelection::parse(&request).is_ok());
     request.closing_journals =
-        vec![closing(2, TechnicalClosingKind::IncomeTransfer, "capital").to_proto()];
+        vec![closing(2, TechnicalClosingKind::IncomeTransfer, "411").to_proto()];
     assert!(ActivitySelection::parse(&request).is_err());
     request.basis = FinancialReportBasis::BeforeTechnicalClosing.into();
     assert_eq!(
@@ -360,7 +358,7 @@ fn closing_basis_is_explicit_and_rejects_unknown_or_contradictory_input() {
     for ids in [vec![], vec![0], vec![-1], vec![2, 2]] {
         request.closing_journals = ids
             .into_iter()
-            .map(|id| closing(id, TechnicalClosingKind::IncomeTransfer, "capital").to_proto())
+            .map(|id| closing(id, TechnicalClosingKind::IncomeTransfer, "411").to_proto())
             .collect();
         assert!(ActivitySelection::parse(&request).is_err());
     }
@@ -370,56 +368,56 @@ fn closing(id: i64, kind: TechnicalClosingKind, account: &str) -> ClosingJournal
     ClosingJournal {
         id,
         kind,
-        account: AccountPath::parse(account).unwrap().segments().to_vec(),
+        account: AccountNumber::parse(account).unwrap(),
     }
 }
 
 #[test]
 fn complete_year_end_closing_restores_all_three_reports_and_keeps_currency_gain() {
     let mut source = input(&[
-        ("receivable", StatementClass::Assets, 0, 900, 900),
-        ("fx_adjustment", StatementClass::Assets, 0, 50, 50),
-        ("sales", StatementClass::Revenue, 0, 900, 900),
-        ("fx_gain", StatementClass::Revenue, 0, 50, 50),
+        ("311", StatementClass::Assets, 0, 900, 900),
+        ("391", StatementClass::Assets, 0, 50, 50),
+        ("604", StatementClass::Revenue, 0, 900, 900),
+        ("663", StatementClass::Revenue, 0, 50, 50),
         (
-            "income_close",
+            "710",
             StatementClass::EquityAndLiabilities,
             0,
             950,
             950,
         ),
         (
-            "balance_close",
+            "702",
             StatementClass::EquityAndLiabilities,
             0,
             950,
             950,
         ),
     ]);
-    for control in ["income_close", "balance_close"] {
+    for control in ["710", "702"] {
         source
             .metadata
-            .get_mut(&vec![control.into()])
+            .get_mut(&AccountNumber::parse(control).unwrap())
             .unwrap()
             .statement_class = None;
     }
     for (account, debit, credit) in [
-        ("receivable", 0, 900),
-        ("fx_adjustment", 0, 50),
-        ("sales", 900, 0),
-        ("fx_gain", 50, 0),
-        ("income_close", 950, 950),
-        ("balance_close", 950, 950),
+        ("311", 0, 900),
+        ("391", 0, 50),
+        ("604", 900, 0),
+        ("663", 50, 0),
+        ("710", 950, 950),
+        ("702", 950, 950),
     ] {
         source
             .closing_activity
-            .insert(vec![account.into()], (money(debit), money(credit)));
+            .insert(AccountNumber::parse(account).unwrap(), (money(debit), money(credit)));
     }
     let report = calculate(
         source,
         &ActivitySelection::BeforeClosing(vec![
-            closing(1, TechnicalClosingKind::IncomeTransfer, "income_close"),
-            closing(2, TechnicalClosingKind::BalanceTransfer, "balance_close"),
+            closing(1, TechnicalClosingKind::IncomeTransfer, "710"),
+            closing(2, TechnicalClosingKind::BalanceTransfer, "702"),
         ]),
     )
     .unwrap();
@@ -437,7 +435,7 @@ fn complete_year_end_closing_restores_all_three_reports_and_keeps_currency_gain(
             .unwrap()
             .rows
             .iter()
-            .any(|r| r.account == "fx_gain" && r.amount == eur("50.00"))
+            .any(|r| r.account == "663" && r.amount == eur("50.00"))
     );
     let totals = report
         .trial_balance
@@ -456,34 +454,34 @@ fn complete_year_end_closing_restores_all_three_reports_and_keeps_currency_gain(
 #[test]
 fn incomplete_or_excessive_closing_exclusions_are_rejected() {
     let mut source = input(&[
-        ("cash", StatementClass::Assets, 0, 100, 0),
-        ("sales", StatementClass::Revenue, 0, 50, 150),
+        ("211", StatementClass::Assets, 0, 100, 0),
+        ("604", StatementClass::Revenue, 0, 50, 150),
     ]);
     source
         .closing_activity
-        .insert(vec!["sales".into()], (money(50), money(0)));
+        .insert(AccountNumber::parse("604").unwrap(), (money(50), money(0)));
     assert!(
         calculate(
             source,
             &ActivitySelection::BeforeClosing(vec![closing(
                 1,
                 TechnicalClosingKind::IncomeTransfer,
-                "capital"
+                "411"
             )])
         )
         .is_err()
     );
-    let mut source = input(&[("sales", StatementClass::Revenue, 0, 100, 100)]);
+    let mut source = input(&[("604", StatementClass::Revenue, 0, 100, 100)]);
     source
         .closing_activity
-        .insert(vec!["sales".into()], (money(101), money(0)));
+        .insert(AccountNumber::parse("604").unwrap(), (money(101), money(0)));
     assert!(
         calculate(
             source,
             &ActivitySelection::BeforeClosing(vec![closing(
                 1,
                 TechnicalClosingKind::IncomeTransfer,
-                "capital"
+                "411"
             )])
         )
         .is_err()
@@ -499,7 +497,7 @@ fn closing_kinds_and_account_identities_are_validated_at_the_boundary() {
         closing_journals: vec![TechnicalClosingJournal {
             journal_id: 1,
             kind: 999,
-            closing_account: "capital".into(),
+            closing_account: "411".into(),
         }],
         ..Default::default()
     };
@@ -512,8 +510,8 @@ fn closing_kinds_and_account_identities_are_validated_at_the_boundary() {
 #[test]
 fn finalization_checks_every_period_and_open_previews_disclose_pending_adjustments() {
     let mut source = input(&[
-        ("cash", StatementClass::Assets, 0, 100, 0),
-        ("sales", StatementClass::Revenue, 0, 0, 100),
+        ("211", StatementClass::Assets, 0, 100, 0),
+        ("604", StatementClass::Revenue, 0, 0, 100),
     ]);
     source.snapshot.period.status = AccountingPeriodStatus::Open.into();
     let report = calculate(source, &ActivitySelection::Posted).unwrap();
@@ -545,8 +543,8 @@ fn open_journal_basis_is_explicit_preview_only_even_when_balanced_and_closed() {
     );
     let report = calculate(
         input(&[
-            ("cash", StatementClass::Assets, 0, 125, 0),
-            ("sales", StatementClass::Revenue, 0, 0, 125),
+            ("211", StatementClass::Assets, 0, 125, 0),
+            ("604", StatementClass::Revenue, 0, 0, 125),
         ]),
         &selection,
     )
@@ -561,7 +559,7 @@ fn open_journal_basis_is_explicit_preview_only_even_when_balanced_and_closed() {
     request.closing_journals.push(TechnicalClosingJournal {
         journal_id: 1,
         kind: TechnicalClosingKind::IncomeTransfer.into(),
-        closing_account: "capital".into(),
+        closing_account: "411".into(),
     });
     assert!(ActivitySelection::parse(&request).is_err());
 }
@@ -569,8 +567,8 @@ fn open_journal_basis_is_explicit_preview_only_even_when_balanced_and_closed() {
 #[test]
 fn open_journal_preview_keeps_unbalanced_figures_and_reconciliation_issues() {
     let mut source = input(&[
-        ("cash", StatementClass::Assets, 0, 150, 0),
-        ("sales", StatementClass::Revenue, 0, 0, 120),
+        ("211", StatementClass::Assets, 0, 150, 0),
+        ("604", StatementClass::Revenue, 0, 0, 120),
     ]);
     source.snapshot.period.status = AccountingPeriodStatus::Open.into();
     source.snapshot.period.closed_at.clear();
@@ -597,19 +595,19 @@ fn open_journal_preview_keeps_unbalanced_figures_and_reconciliation_issues() {
 fn generated_transfers_and_reversals_preserve_reports_across_corrections() {
     for (expense, revenue) in [(70, 100), (130, 100), (100, 100), (-20, 100)] {
         let mut source = input(&[
-            ("cash", StatementClass::Assets, 0, revenue, expense),
-            ("expense", StatementClass::Expenses, 0, expense + 70, 70),
-            ("revenue", StatementClass::Revenue, 0, 100, revenue + 100),
-            ("result", StatementClass::EquityAndLiabilities, 0, 170, 170),
+            ("211", StatementClass::Assets, 0, revenue, expense),
+            ("501", StatementClass::Expenses, 0, expense + 70, 70),
+            ("604", StatementClass::Revenue, 0, 100, revenue + 100),
+            ("431", StatementClass::EquityAndLiabilities, 0, 170, 170),
         ]);
         source.generated_closing_journals = vec![
-            closing(10, TechnicalClosingKind::IncomeTransfer, "result"),
-            closing(11, TechnicalClosingKind::IncomeTransfer, "result"),
+            closing(10, TechnicalClosingKind::IncomeTransfer, "431"),
+            closing(11, TechnicalClosingKind::IncomeTransfer, "431"),
         ];
         source.generated_closing_activity = BTreeMap::from([
-            (vec!["expense".into()], (money(70), money(70))),
-            (vec!["revenue".into()], (money(100), money(100))),
-            (vec!["result".into()], (money(170), money(170))),
+            (AccountNumber::parse("501").unwrap(), (money(70), money(70))),
+            (AccountNumber::parse("604").unwrap(), (money(100), money(100))),
+            (AccountNumber::parse("431").unwrap(), (money(170), money(170))),
         ]);
         let report = calculate(source, &ActivitySelection::IncludeOpen).unwrap();
         let profit = report.profit_and_loss.as_ref().unwrap();
@@ -628,15 +626,15 @@ fn generated_transfers_and_reversals_preserve_reports_across_corrections() {
 #[test]
 fn generated_transfer_exclusion_handles_negative_ordinary_debit_activity() {
     let mut source = input(&[
-        ("cash", StatementClass::Assets, 0, 0, -20),
-        ("expense", StatementClass::Expenses, 0, 0, 0),
-        ("result", StatementClass::EquityAndLiabilities, 0, 0, 20),
+        ("211", StatementClass::Assets, 0, 0, -20),
+        ("501", StatementClass::Expenses, 0, 0, 0),
+        ("431", StatementClass::EquityAndLiabilities, 0, 0, 20),
     ]);
     source.generated_closing_journals =
-        vec![closing(10, TechnicalClosingKind::IncomeTransfer, "result")];
+        vec![closing(10, TechnicalClosingKind::IncomeTransfer, "431")];
     source.generated_closing_activity = BTreeMap::from([
-        (vec!["expense".into()], (money(20), money(0))),
-        (vec!["result".into()], (money(0), money(20))),
+        (AccountNumber::parse("501").unwrap(), (money(20), money(0))),
+        (AccountNumber::parse("431").unwrap(), (money(0), money(20))),
     ]);
     let report = calculate(source, &ActivitySelection::Posted).unwrap();
     assert_eq!(report.profit_and_loss.as_ref().unwrap().expenses, eur("-20.00"));

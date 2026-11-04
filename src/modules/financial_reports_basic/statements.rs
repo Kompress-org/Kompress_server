@@ -10,7 +10,7 @@ use tonic::Status;
 use crate::column_types::money::{
     IsoMoney, add, money_from_decimal, money_text, money_to_proto, subtract as sub,
 };
-use crate::modules::accounting::AccountPath;
+use crate::modules::accounting::AccountNumber;
 use crate::modules::accounting::account_values::{AccountBalanceSide, StatementClass};
 use crate::modules::accounting::reports::{
     AccountBalance, AccountMetadata, ClosingJournal, ReportingInput,
@@ -103,7 +103,7 @@ pub(super) fn calculate(
     input
         .snapshot
         .balances
-        .sort_by(|a, b| a.account_segments.cmp(&b.account_segments));
+        .sort_by(|a, b| a.account_number.cmp(&b.account_number));
     let raw_direct = direct_balances(&input.snapshot.balances)?;
     let mut adjusted = input.snapshot.clone();
     let mut journals = selection.journals().to_vec();
@@ -172,7 +172,7 @@ pub(super) fn calculate(
         for aggregate in adjusted
             .balances
             .iter_mut()
-            .filter(|b| path.starts_with(&b.account_segments))
+            .filter(|b| path == &b.account_number)
         {
             aggregate.period_debit = sub(aggregate.period_debit, debit)?;
             aggregate.period_credit = sub(aggregate.period_credit, credit)?;
@@ -217,13 +217,11 @@ pub(super) fn calculate(
     }
 
     for aggregate in &input.snapshot.balances {
-        let path = &aggregate.account_segments;
+        let path = &aggregate.account_number;
         let balance = direct
             .get(path)
             .ok_or_else(|| crate::error::internal("Missing direct account balance"))?;
-        let account = AccountPath::from_segments(path.clone())
-            .map_err(crate::error::internal)?
-            .as_external();
+        let account = path.to_string();
         let metadata: Option<&AccountMetadata> = input.metadata.get(path);
         let class = metadata.and_then(|value| value.statement_class);
         let side = metadata.and_then(|value| value.balance_side);
@@ -319,7 +317,7 @@ pub(super) fn calculate(
             }
         }
         source_rows.push(FinancialReportSourceRow {
-            account_segments: path.clone(),
+            account_segments: vec![path.to_string()],
             denomination_currency: metadata
                 .map(|value| value.denomination_currency.clone())
                 .unwrap_or_default(),
@@ -437,30 +435,17 @@ pub(super) fn require_finalizable(report: &FinancialReportBundle) -> Result<(), 
 
 pub(super) fn direct_balances(
     aggregates: &[AccountBalance],
-) -> Result<BTreeMap<Vec<String>, AccountBalance>, Status> {
+) -> Result<BTreeMap<AccountNumber, AccountBalance>, Status> {
     let mut direct = BTreeMap::new();
     for balance in aggregates {
         if direct
-            .insert(balance.account_segments.clone(), balance.clone())
+            .insert(balance.account_number.clone(), balance.clone())
             .is_some()
         {
             return Err(crate::error::internal(
                 "Duplicate account in period balances",
             ));
         }
-    }
-    for child in aggregates {
-        let path = &child.account_segments;
-        if path.len() <= 1 {
-            continue;
-        }
-        let parent = direct.get_mut(&path[..path.len() - 1]).ok_or_else(|| {
-            crate::error::internal("Period balances are missing an account ancestor")
-        })?;
-        parent.opening_balance = sub(parent.opening_balance, child.opening_balance)?;
-        parent.period_debit = sub(parent.period_debit, child.period_debit)?;
-        parent.period_credit = sub(parent.period_credit, child.period_credit)?;
-        parent.closing_balance = sub(parent.closing_balance, child.closing_balance)?;
     }
     Ok(direct)
 }

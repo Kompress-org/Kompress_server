@@ -61,7 +61,7 @@ async fn setup_accounting_db() -> (DatabaseContext, String) {
         ))
         .await
         .unwrap();
-    for account in ["221", "311", "311/105/11", "604"] {
+    for account in ["221", "311", "31110511", "604"] {
         create_account_fixture(
             &pool,
             crate::common::AccountFixture {
@@ -251,7 +251,15 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
     )
     .await
     .expect("open period trial balance must ignore open journals");
-    assert!(draft_trial_balance.rows.is_empty());
+    assert_eq!(draft_trial_balance.rows.len(), 4);
+    for row in &draft_trial_balance.rows {
+        assert!(!row.is_summary);
+        assert_eq!(row.depth, 0);
+        assert_eq!(row.period_debit.as_ref().unwrap().amount, "0.00");
+        assert_eq!(row.period_credit.as_ref().unwrap().amount, "0.00");
+        assert_eq!(row.closing_debit.as_ref().unwrap().amount, "0.00");
+        assert_eq!(row.closing_credit.as_ref().unwrap().amount, "0.00");
+    }
 
     close_journal(
         &pool,
@@ -276,7 +284,7 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
         provisional_trial_balance.period.as_ref().unwrap().status,
         AccountingPeriodStatus::Open as i32,
     );
-    assert_eq!(provisional_trial_balance.rows.len(), 2);
+    assert_eq!(provisional_trial_balance.rows.len(), 4);
     assert_eq!(
         provisional_trial_balance
             .totals
@@ -330,7 +338,7 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
     )
     .await
     .expect("closed balances must load");
-    assert_eq!(balances.balances.len(), 2);
+    assert_eq!(balances.balances.len(), 5);
     let cash = balances
         .balances
         .iter()
@@ -351,7 +359,7 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
     .expect("closed period trial balance must load");
     assert_eq!(trial_balance.period.as_ref().unwrap().id, period.id);
     assert_eq!(trial_balance.currency, "EUR");
-    assert_eq!(trial_balance.rows.len(), 2);
+    assert_eq!(trial_balance.rows.len(), 5);
     let cash = trial_balance
         .rows
         .iter()
@@ -574,7 +582,7 @@ async fn open_successor_uses_provisional_predecessor_closing_as_its_opening() {
 
 #[tokio::test]
 #[serial_test::serial]
-async fn period_balances_roll_analytic_activity_up_to_the_synthetic_account() {
+async fn period_balances_store_direct_activity_only_for_defined_accounts() {
     let (pool, profile_name) = setup_accounting_db().await;
     let accountant_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)
@@ -609,7 +617,7 @@ async fn period_balances_roll_analytic_activity_up_to_the_synthetic_account() {
             lines: vec![
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
-                    account: ["311".to_string(), "105".to_string(), "11".to_string()].join("/"),
+                    account: "31110511".to_string(),
                     amount: money("120", "EUR"),
                     description: String::new(),
                     conversion_options: None,
@@ -656,12 +664,16 @@ async fn period_balances_roll_analytic_activity_up_to_the_synthetic_account() {
     )
     .await
     .expect("period balances must load");
-    for account_segments in [vec!["311"], vec!["311", "105"], vec!["311", "105", "11"]] {
+    assert!(!balances.balances.iter().any(|balance| balance.account == "311105"));
+    let parent = balances.balances.iter().find(|balance| balance.account == "311").unwrap();
+    assert_eq!(parent.period_debit.as_ref().unwrap().amount, "0.00");
+    assert_eq!(parent.closing_balance.as_ref().unwrap().amount, "0.00");
+    for account_number in ["31110511"] {
         let balance = balances
             .balances
             .iter()
-            .find(|balance| balance.account == account_segments.join("/"))
-            .expect("analytic and synthetic balances must both exist");
+            .find(|balance| balance.account == account_number)
+            .expect("the posted account balance must exist");
         assert_eq!(balance.period_debit.as_ref().unwrap().amount, "120.00");
         assert_eq!(balance.period_credit.as_ref().unwrap().amount, "0.00");
         assert_eq!(balance.closing_balance.as_ref().unwrap().amount, "120.00");

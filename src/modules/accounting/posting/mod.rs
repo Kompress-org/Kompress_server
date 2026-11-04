@@ -14,4 +14,4 @@ pub(crate) use journal::{
 };
 pub use operations::{post_after_insert, repost_after_update, reverse_source_lines};
 
-pub(crate) use crate::modules::accounting::accounts::AccountPath;
+pub(crate) use crate::modules::accounting::accounts::AccountNumber;

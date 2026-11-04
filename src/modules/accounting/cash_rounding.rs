@@ -469,14 +469,14 @@ pub(super) async fn prepare(
         super::accounts::tracking::resolve_account_tracking_relation(&mut **tx, &source.schema)
             .await?;
     let path: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT full_path FROM {} WHERE id = $1 AND NOT deleted",
+        "SELECT number FROM {} WHERE id = $1 AND NOT deleted",
         tracking.table()
     )))
     .bind(result_account)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    let result_path = super::AccountPath::parse(&path).map_err(Status::invalid_argument)?;
+    let result_path = super::AccountNumber::parse(&path).map_err(Status::invalid_argument)?;
     let amount = delta.abs();
     let make = |path, side| -> Result<ValidatedPosting, Status> {
         let line = match side {

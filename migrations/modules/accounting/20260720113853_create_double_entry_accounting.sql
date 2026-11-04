@@ -133,20 +133,16 @@ $$;
 CREATE TABLE ledger_accounts (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
-    segment TEXT NOT NULL CHECK (length(segment) > 0),
-    full_path TEXT NOT NULL,
-    parent_account_id BIGINT,
+    number TEXT NOT NULL,
     denomination_currency TEXT NOT NULL CHECK (denomination_currency ~ '^[A-Z]{3}$'),
     deleted BOOLEAN NOT NULL DEFAULT FALSE CHECK (deleted = FALSE),
     version BIGINT NOT NULL DEFAULT 1,
     row_revision BIGINT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (schema_id, id),
-    FOREIGN KEY (schema_id, parent_account_id) REFERENCES ledger_accounts(schema_id, id),
-    CONSTRAINT ledger_accounts_sibling_unique UNIQUE NULLS NOT DISTINCT (schema_id, parent_account_id, segment)
+    UNIQUE (schema_id, number)
 );
 
-CREATE INDEX ledger_accounts_full_path ON ledger_accounts (schema_id, full_path);
 CREATE INDEX ledger_accounts_denomination_currency ON ledger_accounts (schema_id, denomination_currency);
 
 CREATE TABLE journal_books (

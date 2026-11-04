@@ -94,7 +94,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         .fetch_one(&pool)
         .await
         .unwrap();
-    for account in ["valuation", "gain", "loss"] {
+    for account in ["299", "663", "563"] {
         create_account_fixture(
             &pool,
             crate::common::AccountFixture {
@@ -107,7 +107,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         .unwrap();
     }
     let (indexer, _receiver) = tokio::sync::mpsc::channel::<IndexCommand>(32);
-    for account in ["bank-czk", "funding-czk"] {
+    for account in ["2212", "4112"] {
         let data = HashMap::from([
             ("account".into(), string_value(account)),
             ("Account currency".into(), string_value("CZK")),
@@ -141,7 +141,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
     .unwrap();
     let (account_column, class_column): (String, String) = sqlx::query_as("SELECT account.physical_name, class.physical_name FROM profile_account_definitions catalogue JOIN schemas profile ON profile.id = catalogue.schema_id JOIN table_definition_columns account ON account.id = catalogue.account_column_id JOIN table_definition_columns class ON class.table_definition_id = catalogue.table_definition_id AND LOWER(class.field_type) = 'account_statement_class' WHERE profile.name = $1")
         .bind(&profile_name).fetch_one(&pool).await.unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE \"{profile_name}\".chart_of_accounts source SET \"{class_column}\" = CASE account.full_path WHEN 'gain' THEN 'V' WHEN 'loss' THEN 'N' ELSE 'A' END FROM ledger_accounts account WHERE account.id = source.\"{account_column}\"")))
+    sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE \"{profile_name}\".chart_of_accounts source SET \"{class_column}\" = CASE account.number WHEN '663' THEN 'V' WHEN '563' THEN 'N' ELSE 'A' END FROM ledger_accounts account WHERE account.id = source.\"{account_column}\"")))
         .execute(&pool).await.unwrap();
     post_table_data(
         &pool,
@@ -149,7 +149,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
             profile_name: profile_name.clone(),
             table_name: "chart_of_accounts".into(),
             data: HashMap::from([
-                ("account".into(), string_value("result")),
+                ("account".into(), string_value("431")),
                 ("Statement class".into(), string_value("P")),
             ]),
         },
@@ -157,7 +157,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
     )
     .await
     .unwrap();
-    let result: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'result'")
+    let result: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND number = '431'")
         .bind(&profile_name).fetch_one(&pool).await.unwrap();
     post_table_data(
         &pool,
@@ -209,27 +209,27 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
     )
     .await
     .unwrap_err();
-    assert!(unresolved.message().contains("bank-czk"));
-    assert!(unresolved.message().contains("funding-czk"));
+    assert!(unresolved.message().contains("2212"));
+    assert!(unresolved.message().contains("4112"));
     let accounts: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT segment, id FROM (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}'))", profile_name,
+        "SELECT number, id FROM (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}'))", profile_name,
     ))).fetch_all(&pool).await.unwrap();
     let account_id = |name: &str| {
         accounts
             .iter()
-            .find(|(segment, _)| segment == name)
+            .find(|(number, _)| number == name)
             .unwrap()
             .1
     };
     let automatic = HashMap::from([
-        ("account".into(), crate::common::link_cell(account_id("bank-czk"))),
+        ("account".into(), crate::common::link_cell(account_id("2212"))),
         ("mode".into(), string_value("automatic")),
         (
             "adjustment_account".into(),
-            crate::common::link_cell(account_id("valuation")),
+            crate::common::link_cell(account_id("299")),
         ),
-        ("gain_account".into(), crate::common::link_cell(account_id("gain"))),
-        ("loss_account".into(), crate::common::link_cell(account_id("loss"))),
+        ("gain_account".into(), crate::common::link_cell(account_id("663"))),
+        ("loss_account".into(), crate::common::link_cell(account_id("563"))),
         ("policy".into(), string_value("saved_custom")),
     ]);
     let mut incomplete = automatic.clone();
@@ -272,7 +272,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         .is_err()
     );
     let manual = HashMap::from([
-        ("account".into(), crate::common::link_cell(account_id("funding-czk"))),
+        ("account".into(), crate::common::link_cell(account_id("4112"))),
         ("mode".into(), string_value("manual")),
     ]);
     post_table_data(
@@ -327,7 +327,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
     };
     let receipt = post_journal_for_actor(
         &pool,
-        posting("RECEIPT", "bank-czk", "funding-czk", "5000"),
+        posting("RECEIPT", "2212", "4112", "5000"),
         actor,
     )
     .await
@@ -466,7 +466,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         frozen
             .denomination_balances
             .iter()
-            .find(|row| row.account == "bank-czk")
+            .find(|row| row.account == "2212")
             .unwrap()
             .closing_quantity
             .as_ref()
@@ -477,7 +477,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
     let adjustment: Decimal = frozen
         .balances
         .iter()
-        .find(|row| row.account == "valuation")
+        .find(|row| row.account == "299")
         .unwrap()
         .closing_balance
         .as_ref()
@@ -490,7 +490,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         frozen
             .balances
             .iter()
-            .find(|row| row.account == "loss")
+            .find(|row| row.account == "563")
             .unwrap()
             .closing_balance
             .as_ref()
@@ -502,7 +502,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         frozen
             .balances
             .iter()
-            .find(|row| row.account == "result")
+            .find(|row| row.account == "431")
             .unwrap()
             .closing_balance
             .as_ref()
@@ -571,7 +571,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
 
     let payment = post_journal_for_actor(
         &pool,
-        posting("LATE-PAY", "funding-czk", "bank-czk", "1000"),
+        posting("LATE-PAY", "4112", "2212", "1000"),
         actor,
     )
     .await
@@ -640,7 +640,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         frozen
             .denomination_balances
             .iter()
-            .find(|row| row.account == "bank-czk")
+            .find(|row| row.account == "2212")
             .unwrap()
             .closing_quantity
             .as_ref()
@@ -651,7 +651,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
     let net: Decimal = frozen
         .balances
         .iter()
-        .filter(|row| ["bank-czk", "valuation"].contains(&row.account.as_str()))
+        .filter(|row| ["2212", "299"].contains(&row.account.as_str()))
         .map(|row| row.closing_balance.as_ref().unwrap().amount.parse::<Decimal>().unwrap())
         .sum();
     assert_eq!(net, dec!(160));
@@ -1882,9 +1882,9 @@ async fn profit_loss_transfer_clears_and_reverses_foreign_income_at_recorded_boo
     .unwrap();
     let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
     for (name, class, currency) in [
-        ("foreign-cash", "A", "CZK"),
-        ("foreign-income", "V", "CZK"),
-        ("result", "P", "EUR"),
+        ("2112", "A", "CZK"),
+        ("6042", "V", "CZK"),
+        ("431", "P", "EUR"),
     ] {
         post_table_data(
             &pool,
@@ -1902,10 +1902,10 @@ async fn profit_loss_transfer_clears_and_reverses_foreign_income_at_recorded_boo
         .await
         .unwrap();
     }
-    let accounts: Vec<(String, i64)> = sqlx::query_as("SELECT full_path, id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)")
+    let accounts: Vec<(String, i64)> = sqlx::query_as("SELECT number, id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)")
         .bind(&profile).fetch_all(&pool).await.unwrap();
     let id = |name: &str| accounts.iter().find(|(path, _)| path == name).unwrap().1;
-    for name in ["foreign-cash", "foreign-income"] {
+    for name in ["2112", "6042"] {
         post_table_data(
             &pool,
             PostTableDataRequest {
@@ -1928,7 +1928,7 @@ async fn profit_loss_transfer_clears_and_reverses_foreign_income_at_recorded_boo
             table_name: "pl_rules".into(),
             data: HashMap::from([(
                 "result_account".into(),
-                crate::common::link_cell(id("result")),
+                crate::common::link_cell(id("431")),
             )]),
         },
         &indexer,
@@ -1963,8 +1963,8 @@ async fn profit_loss_transfer_clears_and_reverses_foreign_income_at_recorded_boo
             journal_name: "FXSALE".into(),
             accounting_date: "2026-12-30".into(),
             lines: [
-                ("foreign-cash", JournalSide::Debit),
-                ("foreign-income", JournalSide::Credit),
+                ("2112", JournalSide::Debit),
+                ("6042", JournalSide::Credit),
             ]
             .into_iter()
             .map(|(account, side)| JournalLineInput {
@@ -2038,7 +2038,7 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
             &pool,
             crate::common::AccountFixture {
                 profile_name: profile.clone(),
-                account: "foreign-bank".into(),
+                account: "2213".into(),
                 denomination_currency: "CZK".into(),
             },
         )
@@ -2046,7 +2046,7 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
         .unwrap();
         let account: i64 = sqlx::query_scalar(
             "SELECT account.id FROM ledger_accounts account JOIN schemas profile ON profile.id = account.schema_id
-             WHERE profile.name = $1 AND account.full_path = 'foreign-bank'",
+             WHERE profile.name = $1 AND account.number = '2213'",
         ).bind(profile).fetch_one(&pool).await.unwrap();
         accounts.push(account);
         let rule = post_table_data(
