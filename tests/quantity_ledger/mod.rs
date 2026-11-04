@@ -24,6 +24,7 @@ fn entry(
     change: QuantityChange,
 ) -> QuantityEntry {
     QuantityEntry {
+        corrects_entry_id: None,
         profile_name: profile_name.to_string(),
         name: name.to_string(),
         kind,
@@ -164,6 +165,7 @@ async fn money_entries_keep_currency_and_share_the_quantity_namespace() {
     let (pool, profile_name) = setup_quantity_ledger().await;
     let eur = |amount| money_from_decimal(amount, "EUR").unwrap();
     let money_entry = |name: &str, change| MoneyEntry {
+        corrects_entry_id: None,
         profile_name: profile_name.clone(),
         name: name.to_string(),
         change,
@@ -343,6 +345,7 @@ async fn money_balance_follows_rusty_money_rounding_at_decimal_precision_limit()
     let initial = post_money_entry(
         &pool,
         MoneyEntry {
+            corrects_entry_id: None,
             profile_name: profile_name.clone(),
             name: "exact-money".to_string(),
             change: MoneyChange::Add(
@@ -355,6 +358,7 @@ async fn money_balance_follows_rusty_money_rounding_at_decimal_precision_limit()
     let rounded = post_money_entry(
         &pool,
         MoneyEntry {
+            corrects_entry_id: None,
             profile_name: profile_name.clone(),
             name: "exact-money".to_string(),
             change: MoneyChange::Add(money_from_decimal(dec!(0.01), "EUR").unwrap()),
@@ -425,4 +429,71 @@ async fn shared_quantity_storage_isolates_profiles_and_search_jobs() {
         ).bind(profile).fetch_one(&pool).await.unwrap();
         assert_eq!(jobs, 1);
     }
+}
+
+#[tokio::test]
+#[serial]
+async fn corrections_require_an_original_in_the_same_stream_and_profile() {
+    let (pool, profile_name) = setup_quantity_ledger().await;
+    let posting = |profile: &str, name: &str, corrects_entry_id| {
+        let mut posting = entry(profile, name, QuantityKind::Integer, "unit", QuantityChange::Add(dec!(1)));
+        posting.corrects_entry_id = corrects_entry_id;
+        posting
+    };
+    let original = post_quantity_entry(&pool, posting(&profile_name, "stock", None)).await.unwrap();
+    assert_eq!(original.corrects_entry_id, None);
+    let correction = post_quantity_entry(&pool, posting(&profile_name, "stock", Some(original.id))).await.unwrap();
+    assert_eq!(correction.corrects_entry_id, Some(original.id));
+    assert_eq!(get_current_quantity(&pool, &profile_name, "stock").await.unwrap(), correction);
+    for invalid in [
+        posting(&profile_name, "stock", Some(correction.id)),
+        posting(&profile_name, "other", Some(original.id)),
+        posting(&profile_name, "stock", Some(i64::MAX)),
+    ] {
+        assert_eq!(post_quantity_entry(&pool, invalid).await.unwrap_err().code(), Code::InvalidArgument);
+    }
+    let other_profile = format!("correction_other_{}", uuid::Uuid::new_v4().simple());
+    server::table_definition::create_profile(&pool, &other_profile, Some("EUR")).await.unwrap();
+    assert_eq!(
+        post_quantity_entry(&pool, posting(&other_profile, "stock", Some(original.id))).await.unwrap_err().code(),
+        Code::InvalidArgument
+    );
+
+    let money = |corrects_entry_id| MoneyEntry {
+        corrects_entry_id,
+        profile_name: profile_name.clone(),
+        name: "cash".to_string(),
+        change: MoneyChange::Add(money_from_decimal(dec!(1), "EUR").unwrap()),
+    };
+    let original = post_money_entry(&pool, money(None)).await.unwrap();
+    let correction = post_money_entry(&pool, money(Some(original.id))).await.unwrap();
+    assert_eq!(correction.corrects_entry_id, Some(original.id));
+    assert_eq!(get_current_money(&pool, &profile_name, "cash").await.unwrap(), correction);
+    for id in [correction.id, i64::MAX] {
+        assert_eq!(post_money_entry(&pool, money(Some(id))).await.unwrap_err().code(), Code::InvalidArgument);
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn quantity_ledger_rejects_raw_mutation_and_truncation() {
+    let (pool, profile_name) = setup_quantity_ledger().await;
+    let original = post_quantity_entry(
+        &pool,
+        entry(&profile_name, "stock", QuantityKind::Integer, "unit", QuantityChange::Add(dec!(80))),
+    ).await.unwrap();
+    for statement in [
+        "UPDATE quantity_ledger SET balance = 0",
+        "DELETE FROM quantity_ledger",
+        "UPDATE quantity_ledger SET balance = balance WHERE FALSE",
+        "DELETE FROM quantity_ledger WHERE FALSE",
+        "TRUNCATE quantity_ledger CASCADE",
+    ] {
+        let mut tx = pool.begin().await.unwrap();
+        let error = sqlx::query(sqlx::AssertSqlSafe(statement.to_string()))
+            .execute(&mut *tx).await.unwrap_err();
+        assert_eq!(error.as_database_error().unwrap().code().as_deref(), Some("55000"));
+        tx.rollback().await.unwrap();
+    }
+    assert_eq!(get_current_quantity(&pool, &profile_name, "stock").await.unwrap(), original);
 }

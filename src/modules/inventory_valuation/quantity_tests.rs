@@ -7,6 +7,7 @@ async fn inventory_adoption_does_not_block_erp_quantities(pool: PgPool) {
     let entry = crate::quantity_ledger::post_quantity_entry(
         &pool,
         crate::quantity_ledger::QuantityEntry {
+            corrects_entry_id: None,
             profile_name: actor.profile_name.into(),
             name: stock.ledger_name,
             kind: crate::quantity_ledger::QuantityKind::Decimal,

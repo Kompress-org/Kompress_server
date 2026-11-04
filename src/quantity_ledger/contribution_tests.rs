@@ -81,54 +81,26 @@ fn script_targets_match_the_previous_resolution() {
 }
 
 #[test]
-fn reconciliation_matches_the_previous_contributions() {
+fn reversals_match_the_previous_contributions() {
     let values = [dec!(-2.5), dec!(-1), dec!(0), dec!(1), dec!(2.5), dec!(3)];
     for (field_type, currency) in [
         (FieldType::Money, Some("EUR")), (FieldType::Numeric, None), (FieldType::Int, None),
     ] {
-        let script_amount = |value| match currency {
-            Some(code) => ScriptLedgerAmount::Money(money_from_decimal(value, code).unwrap()),
-            None => ScriptLedgerAmount::Quantity(value),
-        };
-        let resolve = |value| {
-            quantity_metadata(&column(field_type.clone()), currency, script_amount(value)).unwrap()
-        };
-        for value in values {
-            // The previous run's stored signed amount, for either operation.
-            for previous in values {
-                let (target, stored) = (resolve(value), resolve(previous));
-                let quantity_type = target.quantity_type();
-                let unit = target.unit().to_string();
-                let (old_value, old_stored) =
-                    (old_amount(script_amount(value)), old_amount(script_amount(previous)));
-                for subtract in [false, true] {
-                    let signed = if subtract {
-                        target.negate()
-                    } else {
-                        target.clone()
-                    };
-                    let new = signed.subtract(&stored).map(|delta| posted_change(&delta));
-                    let old = if subtract {
-                        old::negate(old_value, quantity_type, &unit)
-                    } else {
-                        Ok(old_value)
-                    }
-                    .and_then(|signed| old::subtract(signed, old_stored, quantity_type, &unit))
-                    .and_then(|delta| old::delta_change(delta, quantity_type, &unit));
-                    assert_eq!(
-                        outcome(new),
-                        outcome(old),
-                        "{field_type} {value} after {previous} subtract={subtract}"
-                    );
-                }
-                let old_reversal = old::negate(old_stored, quantity_type, &unit)
-                    .and_then(|delta| old::delta_change(delta, quantity_type, &unit));
-                assert_eq!(
-                    Ok(posted_change(&stored.negate())),
-                    outcome(old_reversal),
-                    "{field_type} reversing {previous}"
-                );
-            }
+        for previous in values {
+            let amount = match currency {
+                Some(code) => ScriptLedgerAmount::Money(money_from_decimal(previous, code).unwrap()),
+                None => ScriptLedgerAmount::Quantity(previous),
+            };
+            let stored = quantity_metadata(&column(field_type.clone()), currency, amount).unwrap();
+            let quantity_type = stored.quantity_type();
+            let unit = stored.unit().to_string();
+            let old_reversal = old::negate(old_amount(amount), quantity_type, &unit)
+                .and_then(|delta| old::delta_change(delta, quantity_type, &unit));
+            assert_eq!(
+                Ok(posted_change(&stored.negate())),
+                outcome(old_reversal),
+                "{field_type} reversing {previous}"
+            );
         }
     }
 }
@@ -188,29 +160,14 @@ fn script_boundary_selects_one_typed_ledger() {
 }
 
 #[test]
-fn contribution_deltas_keep_typed_arithmetic() {
+fn contribution_reversals_preserve_typed_amounts() {
     let money = money_from_decimal(dec!(2.50), "EUR").unwrap();
     let contribution = Contribution::Money(money);
     assert!(matches!(contribution.negate(), Contribution::Money(value) if value == -money));
-    assert!(contribution.subtract(&contribution).unwrap().is_zero());
     let quantity = Contribution::Quantity {
         kind: QuantityKind::Decimal,
         unit: "unit".to_string(),
         amount: dec!(2.50),
     };
-    assert!(quantity.subtract(&quantity).unwrap().is_zero());
-    assert!(quantity.subtract(&contribution).is_err());
-    let other_currency = Contribution::Money(money_from_decimal(dec!(2.50), "USD").unwrap());
-    assert!(contribution.subtract(&other_currency).is_err());
-    let large = Contribution::Quantity {
-        kind: QuantityKind::Decimal,
-        unit: "unit".to_string(),
-        amount: dec!(792281625142643375935439503.35),
-    };
-    let small = Contribution::Quantity {
-        kind: QuantityKind::Decimal,
-        unit: "unit".to_string(),
-        amount: dec!(-0.01),
-    };
-    assert!(large.subtract(&small).is_err());
+    assert_eq!(quantity.negate().storage_amount(), dec!(-2.50));
 }

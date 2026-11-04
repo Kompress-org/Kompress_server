@@ -2637,3 +2637,5 @@ server-conversion-choice-rate = A(z) { $v0 } oszlopnak létező mentett árfolya
 server-conversion-choice-pair = A(z) { $v0 } oszlop mentett árfolyamának devizapárja eltér.
 server-conversion-choice-date-mismatch = A(z) { $v0 } oszlop dátumának meg kell egyeznie a(z) { $v1 } oszlop mentett árfolyamának dátumával.
 server-conversion-choice-publication = A(z) { $v0 } oszlopnak valós közzétételi napot kell tartalmaznia.
+
+server-quantity-ledger-invalid-correction = A helyesbítésnek ugyanazon profil és mennyiségi adatfolyam eredeti bejegyzésére kell hivatkoznia.

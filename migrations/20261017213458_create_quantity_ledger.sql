@@ -1,5 +1,6 @@
 CREATE TABLE quantity_ledger (
     id BIGSERIAL PRIMARY KEY,
+    corrects_entry_id BIGINT REFERENCES quantity_ledger(id) ON DELETE RESTRICT,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
     name TEXT NOT NULL,
     quantity_type INTEGER NOT NULL,
@@ -11,3 +12,32 @@ CREATE TABLE quantity_ledger (
 );
 
 CREATE INDEX quantity_ledger_name_latest ON quantity_ledger (schema_id, name, id DESC);
+
+ALTER TABLE quantity_ledger_script_contributions
+ADD COLUMN entry_id BIGINT REFERENCES quantity_ledger(id) ON DELETE RESTRICT;
+
+CREATE FUNCTION prevent_quantity_ledger_mutation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RAISE EXCEPTION 'Quantity ledger entries cannot be updated or deleted'
+        USING ERRCODE = '55000';
+END;
+$$;
+
+CREATE TRIGGER quantity_ledger_no_update_or_delete BEFORE UPDATE OR DELETE ON quantity_ledger
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_quantity_ledger_mutation();
+
+CREATE FUNCTION prevent_quantity_ledger_truncation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RAISE EXCEPTION 'Quantity ledger cannot be truncated'
+        USING ERRCODE = '55000';
+END;
+$$;
+
+CREATE TRIGGER quantity_ledger_no_truncate BEFORE TRUNCATE ON quantity_ledger
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_quantity_ledger_truncation();

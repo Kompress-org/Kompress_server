@@ -654,8 +654,8 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             profile_name: profile.to_string(),
             table_name: delivery_table.to_string(),
             data: HashMap::from([
-                ("quantity".to_string(), number_value(5)),
-                ("processed".to_string(), number_value(5)),
+                ("quantity".to_string(), number_value(80)),
+                ("processed".to_string(), number_value(80)),
                 (
                     "product".to_string(),
                     crate::common::link_cell(first_product.inserted_id),
@@ -678,8 +678,10 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
         .await
         .unwrap()
         .data["stock"],
-        "5"
+        "80"
     );
+
+    assert_effect_history(&pool, profile, &[(80, None, 80)]).await;
 
     let updated = put_table_data(
         &pool,
@@ -688,8 +690,8 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             table_name: delivery_table.to_string(),
             id: delivery.inserted_id,
             data: HashMap::from([
-                ("quantity".to_string(), number_value(8)),
-                ("processed".to_string(), number_value(8)),
+                ("quantity".to_string(), number_value(70)),
+                ("processed".to_string(), number_value(70)),
             ]),
             expected_revision: delivery.row_revision,
         },
@@ -709,7 +711,36 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
         .await
         .unwrap()
         .data["stock"],
-        "8"
+        "70"
+    );
+    assert_effect_history(&pool, profile, &[(80, None, 80), (-80, Some(0), 0), (70, Some(0), 70)]).await;
+    let updated = put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile.to_string(),
+            table_name: delivery_table.to_string(),
+            id: delivery.inserted_id,
+            data: HashMap::from([
+                ("quantity".to_string(), number_value(75)),
+                ("processed".to_string(), number_value(75)),
+            ]),
+            expected_revision: updated.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+    assert_effect_history(&pool, profile, &[
+        (80, None, 80), (-80, Some(0), 0), (70, Some(0), 70),
+        (-70, Some(0), 0), (75, Some(0), 75),
+    ]).await;
+    assert_eq!(
+        get_table_data(&pool, GetTableDataRequest {
+            profile_name: profile.to_string(),
+            table_name: product_table.to_string(),
+            id: first_product.inserted_id,
+        }).await.unwrap().data["stock"],
+        "75"
     );
     let ledger_count_before_rerun = sqlx::query_scalar::<_, i64>(
         r#"SELECT COUNT(*) FROM quantity_ledger
@@ -725,8 +756,8 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             table_name: delivery_table.to_string(),
             id: delivery.inserted_id,
             data: HashMap::from([
-                ("quantity".to_string(), number_value(8)),
-                ("processed".to_string(), number_value(8)),
+                ("quantity".to_string(), number_value(75)),
+                ("processed".to_string(), number_value(75)),
             ]),
             expected_revision: updated.row_revision,
         },
@@ -743,6 +774,47 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
     .unwrap();
     assert_eq!(ledger_count_after_rerun, ledger_count_before_rerun);
 
+    delete_table_data(
+        &pool,
+        DeleteTableDataRequest {
+            profile_name: profile.to_string(),
+            table_name: delivery_table.to_string(),
+            record_id: delivery.inserted_id,
+            expected_revision: unchanged.row_revision,
+        },
+        &indexer_tx,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_effect_history(&pool, profile, &[
+        (80, None, 80), (-80, Some(0), 0), (70, Some(0), 70),
+        (-70, Some(0), 0), (75, Some(0), 75), (-75, Some(0), 0),
+    ]).await;
+    assert_eq!(
+        get_table_data(&pool, GetTableDataRequest {
+            profile_name: profile.to_string(),
+            table_name: product_table.to_string(),
+            id: first_product.inserted_id,
+        }).await.unwrap().data["stock"],
+        "0"
+    );
+    let delivery = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.to_string(),
+            table_name: delivery_table.to_string(),
+            data: HashMap::from([
+                ("quantity".to_string(), number_value(70)),
+                ("processed".to_string(), number_value(70)),
+                ("product".to_string(), crate::common::link_cell(first_product.inserted_id)),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+
     let moved = put_table_data(
         &pool,
         PutTableDataRequest {
@@ -753,7 +825,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                 "product".to_string(),
                 crate::common::link_cell(second_product.inserted_id),
             )]),
-            expected_revision: unchanged.row_revision,
+            expected_revision: delivery.row_revision,
         },
         &indexer_tx,
     )
@@ -785,8 +857,14 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
         .await
         .unwrap()
         .data["stock"],
-        "8"
+        "70"
     );
+
+    assert_effect_history(&pool, profile, &[
+        (80, None, 80), (-80, Some(0), 0), (70, Some(0), 70),
+        (-70, Some(0), 0), (75, Some(0), 75), (-75, Some(0), 0),
+        (70, None, 70), (-70, Some(6), 0), (70, None, 70),
+    ]).await;
 
     delete_table_data(
         &pool,
@@ -815,4 +893,48 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
         .data["stock"],
         "0"
     );
+    assert_effect_history(&pool, profile, &[
+        (80, None, 80), (-80, Some(0), 0), (70, Some(0), 70),
+        (-70, Some(0), 0), (75, Some(0), 75), (-75, Some(0), 0),
+        (70, None, 70), (-70, Some(6), 0), (70, None, 70), (-70, Some(8), 0),
+    ]).await;
+}
+
+async fn assert_effect_history(
+    pool: &DatabaseContext,
+    profile: &str,
+    expected: &[(i64, Option<usize>, i64)],
+) {
+    let rows = sqlx::query_as::<_, (i64, i64, Option<i64>, i64)>(
+        "SELECT id, (COALESCE(added_amount, 0) - COALESCE(subtracted_amount, 0))::BIGINT,
+                corrects_entry_id, balance::BIGINT
+         FROM quantity_ledger
+         WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND name LIKE 'column:%'
+         ORDER BY id",
+    )
+    .bind(profile)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), expected.len());
+    for (row, (amount, original, balance)) in rows.iter().zip(expected) {
+        assert_eq!((row.1, row.2, row.3), (*amount, original.map(|index| rows[index].0), *balance));
+    }
+    let contributions = sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT contribution.entry_id
+         FROM quantity_ledger_script_contributions contribution
+         JOIN table_definitions source ON source.id = contribution.source_table_definition_id
+         WHERE source.schema_id = (SELECT id FROM schemas WHERE name = $1)",
+    )
+    .bind(profile)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let (_, original, balance) = expected.last().unwrap();
+    if *balance == 0 {
+        assert!(contributions.is_empty());
+    } else {
+        let original = original.unwrap_or(rows.len() - 1);
+        assert_eq!(contributions, vec![Some(rows[original].0)]);
+    }
 }

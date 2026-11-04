@@ -20,7 +20,7 @@ use super::ledger::{post_money_entry_in_transaction, post_quantity_entry_in_tran
 use super::model::QuantityType;
 use super::{MoneyChange, MoneyEntry, QuantityChange, QuantityEntry, QuantityKind};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Contribution {
     Money(IsoMoney),
     Quantity {
@@ -72,40 +72,11 @@ impl Contribution {
             },
         }
     }
-
-    fn subtract(&self, other: &Self) -> Result<Self, Status> {
-        match (self, other) {
-            (Self::Money(left), Self::Money(right)) => {
-                left.sub(*right).map(Self::Money).map_err(crate::error::money)
-            }
-            (
-                Self::Quantity {
-                    kind,
-                    unit,
-                    amount: left,
-                },
-                Self::Quantity {
-                    kind: other_kind,
-                    unit: other_unit,
-                    amount: right,
-                },
-            ) if kind == other_kind && unit == other_unit => {
-                let amount = super::ledger::exact_quantity_add(*left, -*right).ok_or_else(|| {
-                    crate::i18n::status(tonic::Code::OutOfRange, "server-75167732b564")
-                })?;
-                Ok(Self::Quantity {
-                    kind: *kind,
-                    unit: unit.clone(),
-                    amount,
-                })
-            }
-            _ => Err(Status::invalid_argument("Quantity contribution type or unit mismatch")),
-        }
-    }
 }
 
 #[derive(Debug)]
 struct StoredContribution {
+    entry_id: Option<i64>,
     effect_index: i32,
     target_table_definition_id: i64,
     target_row_id: i64,
@@ -132,7 +103,7 @@ pub async fn reconcile_script_effects(
 ) -> Result<(), Status> {
     let existing_rows = sqlx::query(
         r#"SELECT effect_index, target_table_definition_id, target_row_id,
-                  target_physical_column, quantity_type, unit, signed_amount
+                  target_physical_column, quantity_type, unit, signed_amount, entry_id
            FROM quantity_ledger_script_contributions
            WHERE source_table_definition_id = $1
              AND source_row_id = $2
@@ -174,10 +145,24 @@ pub async fn reconcile_script_effects(
             QuantityLedgerOperation::Subtract => target.contribution.negate(),
         };
 
-        if let Some(previous) = existing.remove(&effect_index) {
+        let entry_id = if let Some(previous) = existing.remove(&effect_index) {
             if same_target(&previous, &target) {
-                let delta = signed_amount.subtract(&previous.signed_amount)?;
-                apply_delta(tx, profile_name, &target, delta).await?;
+                if signed_amount == previous.signed_amount {
+                    previous.entry_id
+                } else if let Some(entry_id) = previous.entry_id {
+                    apply_delta(
+                        tx,
+                        profile_name,
+                        &target,
+                        previous.signed_amount.negate(),
+                        Some(entry_id),
+                    )
+                    .await?;
+                    apply_delta(tx, profile_name, &target, signed_amount.clone(), Some(entry_id)).await?;
+                    Some(entry_id)
+                } else {
+                    apply_delta(tx, profile_name, &target, signed_amount.clone(), None).await?
+                }
             } else {
                 let previous_target = resolve_stored_target(
                     tx,
@@ -187,25 +172,28 @@ pub async fn reconcile_script_effects(
                     previous.signed_amount.clone(),
                 )
                 .await?;
-                apply_delta(
-                    tx,
-                    profile_name,
-                    &previous_target,
-                    previous.signed_amount.negate(),
-                )
-                .await?;
-                apply_delta(tx, profile_name, &target, signed_amount.clone()).await?;
+                if let Some(entry_id) = previous.entry_id {
+                    apply_delta(
+                        tx,
+                        profile_name,
+                        &previous_target,
+                        previous.signed_amount.negate(),
+                        Some(entry_id),
+                    )
+                    .await?;
+                }
+                apply_delta(tx, profile_name, &target, signed_amount.clone(), None).await?
             }
         } else {
-            apply_delta(tx, profile_name, &target, signed_amount.clone()).await?;
-        }
+            apply_delta(tx, profile_name, &target, signed_amount.clone(), None).await?
+        };
 
         sqlx::query(
             r#"INSERT INTO quantity_ledger_script_contributions
                (source_table_definition_id, source_row_id, script_id, effect_index,
                 target_table_definition_id, target_row_id, target_physical_column,
-                quantity_type, unit, signed_amount)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                quantity_type, unit, signed_amount, entry_id)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
                ON CONFLICT (source_table_definition_id, source_row_id, script_id, effect_index)
                DO UPDATE SET
                    target_table_definition_id = EXCLUDED.target_table_definition_id,
@@ -213,7 +201,8 @@ pub async fn reconcile_script_effects(
                    target_physical_column = EXCLUDED.target_physical_column,
                    quantity_type = EXCLUDED.quantity_type,
                    unit = EXCLUDED.unit,
-                   signed_amount = EXCLUDED.signed_amount"#,
+                   signed_amount = EXCLUDED.signed_amount,
+                   entry_id = EXCLUDED.entry_id"#,
         )
         .bind(source_table_definition_id)
         .bind(source_row_id)
@@ -225,6 +214,7 @@ pub async fn reconcile_script_effects(
         .bind(signed_amount.quantity_type().code())
         .bind(signed_amount.unit())
         .bind(signed_amount.storage_amount())
+        .bind(entry_id)
         .execute(&mut **tx)
         .await
         .map_err(|error| {
@@ -243,13 +233,16 @@ pub async fn reconcile_script_effects(
             previous.signed_amount.clone(),
         )
         .await?;
-        apply_delta(
-            tx,
-            profile_name,
-            &previous_target,
-            previous.signed_amount.negate(),
-        )
-        .await?;
+        if let Some(entry_id) = previous.entry_id {
+            apply_delta(
+                tx,
+                profile_name,
+                &previous_target,
+                previous.signed_amount.negate(),
+                Some(entry_id),
+            )
+            .await?;
+        }
         sqlx::query(
             r#"DELETE FROM quantity_ledger_script_contributions
                WHERE source_table_definition_id = $1
@@ -281,7 +274,7 @@ pub async fn reverse_row_effects(
 ) -> Result<(), Status> {
     let rows = sqlx::query(
         r#"SELECT effect_index, target_table_definition_id, target_row_id,
-                  target_physical_column, quantity_type, unit, signed_amount
+                  target_physical_column, quantity_type, unit, signed_amount, entry_id
            FROM quantity_ledger_script_contributions
            WHERE source_table_definition_id = $1 AND source_row_id = $2
            FOR UPDATE"#,
@@ -306,13 +299,16 @@ pub async fn reverse_row_effects(
             contribution.signed_amount.clone(),
         )
         .await?;
-        apply_delta(
-            tx,
-            profile_name,
-            &target,
-            contribution.signed_amount.negate(),
-        )
-        .await?;
+        if let Some(entry_id) = contribution.entry_id {
+            apply_delta(
+                tx,
+                profile_name,
+                &target,
+                contribution.signed_amount.negate(),
+                Some(entry_id),
+            )
+            .await?;
+        }
     }
     sqlx::query(
         r#"DELETE FROM quantity_ledger_script_contributions
@@ -594,32 +590,35 @@ async fn apply_delta(
     profile_name: &str,
     target: &ResolvedTarget,
     delta: Contribution,
-) -> Result<(), Status> {
+    corrects_entry_id: Option<i64>,
+) -> Result<Option<i64>, Status> {
     if delta.is_zero() {
-        return Ok(());
+        return Ok(None);
     }
     lock_target_row(tx, profile_name, target).await?;
     let name = format!(
         "column:{}:{}:{}",
         target.table_definition_id, target.row_id, target.physical_column
     );
-    let balance = match delta {
+    let (entry_id, balance) = match delta {
         Contribution::Money(amount) => {
             let entry = post_money_entry_in_transaction(
                 tx,
                 MoneyEntry {
+                    corrects_entry_id,
                     profile_name: profile_name.to_string(),
                     name,
                     change: MoneyChange::from_signed(amount),
                 },
             )
             .await?;
-            *entry.balance.amount()
+            (entry.id, *entry.balance.amount())
         }
         Contribution::Quantity { kind, unit, amount } => {
-            post_quantity_entry_in_transaction(
+            let entry = post_quantity_entry_in_transaction(
                 tx,
                 QuantityEntry {
+                    corrects_entry_id,
                     profile_name: profile_name.to_string(),
                     name,
                     kind,
@@ -627,8 +626,8 @@ async fn apply_delta(
                     change: QuantityChange::from_signed(amount),
                 },
             )
-            .await?
-            .balance
+            .await?;
+            (entry.id, entry.balance)
         }
     };
     let sql = format!(
@@ -660,7 +659,7 @@ async fn apply_delta(
             "Failed to persist quantity target indexing job: {error}"
         ))
     })?;
-    Ok(())
+    Ok(Some(entry_id))
 }
 
 fn same_target(previous: &StoredContribution, target: &ResolvedTarget) -> bool {
@@ -687,6 +686,7 @@ fn stored_contribution_from_row(row: sqlx::postgres::PgRow) -> Result<StoredCont
         },
     };
     Ok(StoredContribution {
+        entry_id: row.try_get("entry_id").map_err(internal_row_error)?,
         effect_index: row.try_get("effect_index").map_err(internal_row_error)?,
         target_table_definition_id: row
             .try_get("target_table_definition_id")

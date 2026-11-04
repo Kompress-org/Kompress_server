@@ -2637,3 +2637,5 @@ server-conversion-choice-rate = Column { $v0 } must link to an existing saved ex
 server-conversion-choice-pair = The saved rate in column { $v0 } has a different currency pair.
 server-conversion-choice-date-mismatch = The date in { $v0 } must equal the saved rate date in { $v1 }.
 server-conversion-choice-publication = Column { $v0 } must contain a real publication day.
+
+server-quantity-ledger-invalid-correction = A correction must reference an original entry in the same profile and quantity stream.

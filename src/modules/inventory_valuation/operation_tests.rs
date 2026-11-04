@@ -43,6 +43,7 @@ async fn setup_adoption(pool: &PgPool, mode: OpeningMode, quantity: Decimal) -> 
         ledger::post_quantity_entry_in_transaction(
             &mut tx,
             QuantityEntry {
+                corrects_entry_id: None,
                 profile_name: "inventory_first".into(),
                 name: "managed_stock".into(),
                 kind: QuantityKind::Decimal,

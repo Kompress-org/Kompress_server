@@ -692,6 +692,7 @@ async fn post_account_change(
     let balance = post_money_entry_in_transaction(
         tx,
         MoneyEntry {
+            corrects_entry_id: None,
             profile_name: accounts.profile_name().to_string(),
             name: format!("accounts:{account_id}:{column}"),
             change: MoneyChange::from_signed(amount),

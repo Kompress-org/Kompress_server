@@ -110,6 +110,7 @@ impl MoneyChange {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuantityEntry {
+    pub corrects_entry_id: Option<i64>,
     pub profile_name: String,
     pub name: String,
     pub kind: QuantityKind,
@@ -119,6 +120,7 @@ pub struct QuantityEntry {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MoneyEntry {
+    pub corrects_entry_id: Option<i64>,
     pub profile_name: String,
     pub name: String,
     pub change: MoneyChange,
@@ -126,6 +128,7 @@ pub struct MoneyEntry {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuantityLedgerEntry {
+    pub corrects_entry_id: Option<i64>,
     pub id: i64,
     pub profile_name: String,
     pub name: String,
@@ -139,6 +142,7 @@ pub struct QuantityLedgerEntry {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MoneyLedgerEntry {
+    pub corrects_entry_id: Option<i64>,
     pub id: i64,
     pub profile_name: String,
     pub name: String,

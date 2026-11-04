@@ -48,6 +48,7 @@ async fn opening_documents_value_existing_erp_stock_without_writing_quantities(p
     let quantity = crate::quantity_ledger::post_quantity_entry(
         &pool,
         QuantityEntry {
+            corrects_entry_id: None,
             profile_name: actor.profile_name.into(),
             name: setup.ledger_name.clone(),
             kind: QuantityKind::Decimal,
@@ -352,6 +353,7 @@ async fn erp_saves_survive_invalid_inventory_and_refresh_retains_warnings(pool: 
     crate::quantity_ledger::post_quantity_entry(
         &pool,
         crate::quantity_ledger::QuantityEntry {
+            corrects_entry_id: None,
             profile_name: actor.profile_name.into(),
             name: failed.pools[0].ledger_name.clone(),
             kind: crate::quantity_ledger::QuantityKind::Decimal,

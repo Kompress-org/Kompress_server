@@ -2637,3 +2637,5 @@ server-conversion-choice-rate = Sloupec { $v0 } musí odkazovat na existující 
 server-conversion-choice-pair = Uložený kurz ve sloupci { $v0 } má jiný měnový pár.
 server-conversion-choice-date-mismatch = Datum ve sloupci { $v0 } se musí shodovat s datem uloženého kurzu ve sloupci { $v1 }.
 server-conversion-choice-publication = Sloupec { $v0 } musí obsahovat skutečný den zveřejnění kurzu.
+
+server-quantity-ledger-invalid-correction = Oprava musí odkazovat na původní záznam ve stejném profilu a množstevním toku.
