@@ -2639,3 +2639,7 @@ server-conversion-choice-date-mismatch = Dátum v stĺpci { $v0 } sa musí zhodo
 server-conversion-choice-publication = Stĺpec { $v0 } musí obsahovať skutočný deň zverejnenia kurzu.
 
 server-quantity-ledger-invalid-correction = Oprava musí odkazovať na pôvodný záznam v rovnakom profile a množstevnom toku.
+
+server-account-number-empty = Číslo účtu nesmie byť prázdne.
+server-account-number-invalid-digits = Číslo účtu smie obsahovať iba číslice ASCII (0–9).
+server-account-number-too-long = Číslo účtu nesmie mať viac než { $v0 } číslic.

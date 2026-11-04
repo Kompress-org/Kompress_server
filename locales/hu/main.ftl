@@ -2639,3 +2639,7 @@ server-conversion-choice-date-mismatch = A(z) { $v0 } oszlop dátumának meg kel
 server-conversion-choice-publication = A(z) { $v0 } oszlopnak valós közzétételi napot kell tartalmaznia.
 
 server-quantity-ledger-invalid-correction = A helyesbítésnek ugyanazon profil és mennyiségi adatfolyam eredeti bejegyzésére kell hivatkoznia.
+
+server-account-number-empty = A számlaszám nem lehet üres.
+server-account-number-invalid-digits = A számlaszám csak ASCII-számjegyeket (0–9) tartalmazhat.
+server-account-number-too-long = A számlaszám legfeljebb { $v0 } számjegyből állhat.

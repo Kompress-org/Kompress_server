@@ -2639,3 +2639,7 @@ server-conversion-choice-date-mismatch = The date in { $v0 } must equal the save
 server-conversion-choice-publication = Column { $v0 } must contain a real publication day.
 
 server-quantity-ledger-invalid-correction = A correction must reference an original entry in the same profile and quantity stream.
+
+server-account-number-empty = Account number must not be empty.
+server-account-number-invalid-digits = Account number must contain only ASCII digits (0–9).
+server-account-number-too-long = Account number must not exceed { $v0 } digits.
