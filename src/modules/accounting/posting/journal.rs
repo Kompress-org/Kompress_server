@@ -547,7 +547,7 @@ pub async fn search_journals(
                 SELECT 1 FROM {lines} line JOIN {accounts} account ON account.id = line.account_ref
                 WHERE line.journal_book_id = journal.id AND line.deleted = FALSE
                   AND (account.full_path = $5 OR LEFT(account.full_path, LENGTH($5) + 1) = $5 || '/')))"#,
-        lines = relations.journal_lines(),
+        lines = relations.effective_journal_lines(),
         accounts = accounts.table(),
     );
     let total_count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
@@ -595,7 +595,7 @@ pub async fn search_journals(
         relations.journal_books(),
         order.0,
         order.1,
-        lines = relations.journal_lines(),
+        lines = relations.effective_journal_lines(),
     )))
     .bind(name_query)
     .bind(status_code)
@@ -1174,8 +1174,8 @@ pub(crate) async fn refresh_journal_totals(
     let mut total_credit =
         crate::column_types::money::IsoMoney::from_decimal(Decimal::ZERO, currency_definition);
     let lines = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT side, amount FROM {} WHERE journal_book_id = $1 AND deleted = FALSE",
-        relations.journal_lines()
+        "SELECT side, amount FROM {} line WHERE line.journal_book_id = $1",
+        relations.effective_journal_lines()
     )))
     .bind(journal_id)
     .fetch_all(&mut **tx)
