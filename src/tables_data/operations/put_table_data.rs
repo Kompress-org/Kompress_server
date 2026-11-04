@@ -408,6 +408,7 @@ async fn put_table_data_attempt_with_transaction(
     super::link_projections::reject_user_writes(db_pool, table_def.id, &data).await?;
     let conversions =
         crate::column_types::conversion::load(db_pool, table_def.id, &column_mappings).await?;
+    crate::column_types::conversion::prepare_modes(&column_mappings, &mut data, false, &column_names)?;
     crate::column_types::conversion::reject_user_writes(&column_mappings, &data, &column_names)?;
     enrich_phone_values(&mut data, &logical_types, &companions, phone_country, false)?;
     enrich_iban_values(&mut data, &logical_types, &companions)?;
@@ -936,6 +937,8 @@ async fn put_table_data_attempt_with_transaction(
     let saved_conversions =
         crate::column_types::conversion::read_saved(&mut tx, &conversions, &source, record_id).await?;
 
+    let written_changes = data.clone();
+
     // Build parameterized UPDATE query with type-safe parameter binding
     let mut params = PgArguments::default();
     let mut set_clauses = Vec::new();
@@ -1138,7 +1141,6 @@ async fn put_table_data_attempt_with_transaction(
             names: &column_names,
             record_id: updated_id,
             actor: selected_by_user_id,
-            options: capability_values.and_then(|values| values.conversion.as_deref()),
         },
         Some(saved_conversions),
     )
@@ -1166,7 +1168,7 @@ async fn put_table_data_attempt_with_transaction(
                 revision: row_revision,
                 actor_id: selected_by_user_id,
                 previous: Some(&current_row_data),
-                changes: None,
+                changes: Some(&written_changes),
                 options: capability_values,
             },
         )

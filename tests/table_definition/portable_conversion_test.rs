@@ -1,15 +1,12 @@
 //! Conversion metadata survives profile blueprints and copies.
 
-use common::proto::komp_ac::common::{CellValue, CurrencyConversionOptions};
-use common::proto::komp_ac::exchange_rates::{
-    ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
-};
+use common::proto::komp_ac::common::{CellValue, cell_value::Kind};
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, ConversionDefinition, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
 use common::proto::komp_ac::tables_data::{
-    GetTableDataRequest, PostConvertedTableDataRequest, PostTableDataRequest,
+    GetTableDataRequest, PostTableDataRequest,
 };
 use server::db::DatabaseContext;
 use server::table_definition::post_table_definition;
@@ -48,18 +45,6 @@ fn converted_price(currency: &str, target: &str) -> ColumnDefinition {
         }),
         ..column("Price", "money")
     }
-}
-
-fn manual_rate(foreign_units: &str) -> CurrencyConversionOptions {
-    server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
-        date_rule: ExchangeRateDateRule::SpecificPublicationDate as i32,
-        source: ExchangeRateSource::Manual as i32,
-        specific_rate_date: Some("2026-11-02".into()),
-        manual_foreign_units: Some(foreign_units.into()),
-        reason: "Rate stated on the quote".into(),
-        rate_source_id: None,
-    })
-    .unwrap()
 }
 
 fn authorized<T>(actor: Uuid, message: T) -> Request<T> {
@@ -174,28 +159,9 @@ impl Fixture {
         &self,
         table: &str,
         data: Vec<(&str, CellValue)>,
-        options: Option<CurrencyConversionOptions>,
     ) -> Result<(i64, i64), tonic::Status> {
         let row = self.row(table, data);
-        let response = match options {
-            Some(options) => {
-                self.service
-                    .post_converted_table_data(new_operation(
-                        self.actor,
-                        PostConvertedTableDataRequest {
-                            row: Some(row),
-                            conversion_options: Some(options),
-                        },
-                    ))
-                    .await
-            }
-            None => {
-                self.service
-                    .post_table_data(new_operation(self.actor, row))
-                    .await
-            }
-        }?
-        .into_inner();
+        let response = self.service.post_table_data(new_operation(self.actor, row)).await?.into_inner();
         Ok((response.inserted_id, response.row_revision))
     }
 
@@ -254,6 +220,17 @@ async fn portable_conversion_round_trip_and_copy() {
         .find(|table| table["name"] == "quotes")
         .unwrap();
     assert_eq!(table["conversions"].as_array().unwrap().len(), 1);
+    // Import the legacy layout that predates row rate companions.
+    let mut legacy = blueprint.clone();
+    let table = legacy["tables"].as_array_mut().unwrap().iter_mut().find(|table| table["name"] == "quotes").unwrap();
+    let removed = table["columns"].as_array().unwrap().iter().filter(|column|
+        matches!(column["generated_role"].as_str(), Some("rate_mode" | "rate_date" | "rate")))
+        .map(|column| (column["physical_name"].clone(), column["display_name"].clone())).collect::<Vec<_>>();
+    assert_eq!(removed.len(), 3);
+    table["columns"].as_array_mut().unwrap().retain(|column| !removed.iter().any(|(physical, _)| column["physical_name"] == *physical));
+    table["columns_json"].as_array_mut().unwrap().retain(|column| !removed.iter().any(|(_, alias)| column["name"] == *alias));
+    table["links"].as_array_mut().unwrap().retain(|link| !removed.iter().any(|(physical, _)| link["physical_column"] == *physical));
+    let exported = legacy.to_string();
     let imported = crate::common::unique_profile_name();
     let copied = crate::common::unique_profile_name();
     let plan = plan_profile_blueprint_import(
@@ -300,8 +277,11 @@ async fn portable_conversion_round_trip_and_copy() {
                 indexer_tx: tokio::sync::mpsc::channel(64).0,
             },
         };
+        let rate = crate::common::saved_rate_fixture(&target.pool, &target.profile, "2026-11-02", "USD", "1.10").await;
+        let mut row = quote_row("110.00");
+        row.extend([("Price in EUR rate mode", CellValue { kind: Some(Kind::Text("rate".into())) }), ("Price in EUR rate", crate::common::link_cell(rate))]);
         let (id, _) = target
-            .post("quotes", quote_row("110.00"), Some(manual_rate("1.10")))
+            .post("quotes", row)
             .await
             .unwrap();
         let (value, link) = target.stored("quotes", id).await;

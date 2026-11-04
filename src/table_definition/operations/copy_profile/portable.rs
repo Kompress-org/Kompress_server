@@ -347,9 +347,61 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
     crate::capabilities::registry().normalize_profile_blueprint(&mut blueprint.profile.settings)?;
     for table in &mut blueprint.tables {
         crate::capabilities::registry().normalize_table_blueprint(table)?;
+        normalize_rate_companions(table, blueprint.modules.iter().any(|module| module == "exchange_rates"))?;
     }
     validate_contract(&blueprint)?;
     Ok(blueprint)
+}
+
+fn normalize_rate_companions(table: &mut TableContract, exchange_rates: bool) -> Result<(), Status> {
+    use crate::table_definition::models::companion_role;
+    use common::field_type::ExchangeRatesField;
+    let mut parents = table.conversions.iter().map(|conversion| {
+        let name = table.columns.iter().find(|column| column.physical_name == conversion.converted_physical_column)
+            .map(|column| column.display_name.clone()).unwrap_or_default();
+        (conversion.amount_physical_column.clone(), format!("{name} "))
+    }).collect::<Vec<_>>();
+    if exchange_rates {
+        let settings = serde_json::to_value(&table.settings).map_err(crate::error::internal)?;
+        if let Some(debit) = settings.get("accounting").and_then(|accounting| accounting.get("debit")).and_then(Value::as_str) {
+            parents.push((debit.to_string(), String::new()));
+        }
+    }
+    for (parent, prefix) in parents {
+        for (suffix, field_type, role) in [
+            ("rate mode", FieldType::ExchangeRates(ExchangeRatesField::RateMode), companion_role::RATE_MODE),
+            ("rate date", FieldType::Date, companion_role::RATE_DATE),
+            ("rate", FieldType::Link("custom_rates".into()), companion_role::RATE),
+            ("conversion", FieldType::Link("conversions".into()), companion_role::CONVERSION),
+        ] {
+            if table.columns.iter().any(|column| column.generated_from_physical_column.as_deref() == Some(parent.as_str())
+                && column.generated_role.as_deref() == Some(role)) { continue; }
+            let default = format!("{prefix}{suffix}");
+            let mut display = default.clone();
+            let mut serial = 2;
+            while table.columns.iter().any(|column| common::alias::canonical_alias(&column.display_name) == common::alias::canonical_alias(&display)) {
+                display = format!("{default} {serial}"); serial += 1;
+            }
+            let mut physical = table.columns.iter().filter_map(|column| column.physical_name.parse::<i64>().ok()).max().unwrap_or(0) + 1;
+            while table.columns.iter().any(|column| column.physical_name == physical.to_string()) { physical += 1; }
+            let physical = physical.to_string();
+            let ordinal = table.columns.iter().map(|column| column.ordinal).max().unwrap_or(0) + 1;
+            table.columns.push(ColumnContract {
+                ordinal, physical_name: physical.clone(), display_name: display.clone(), field_type: field_type.clone(),
+                rounding: common::money::MoneyRounding::None, currency: None, row_currency: Default::default(),
+                generated_from_physical_column: Some(parent.clone()), generated_role: Some(role.into()),
+                hidden_from_forms: false, invoice_template_managed: false, quantity_ledger: false, boolean_ledger: 0, option_aliases: Vec::new(),
+            });
+            let mut declaration = ColumnDeclaration::new(display, field_type);
+            declaration.required = role == companion_role::RATE_MODE;
+            table.columns_json.as_array_mut().ok_or_else(|| Status::invalid_argument("Blueprint columns must be an array"))?
+                .push(serde_json::to_value(declaration).map_err(crate::error::internal)?);
+            if matches!(role, companion_role::RATE | companion_role::CONVERSION) {
+                table.links.push(LinkContract { physical_column: physical, target_global: false, target_table: if role == companion_role::RATE { "custom_rates" } else { "conversions" }.into() });
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {

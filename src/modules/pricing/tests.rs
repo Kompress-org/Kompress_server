@@ -665,50 +665,6 @@ fn pricing_choices_have_stable_fingerprints_and_reject_conflicting_choices() {
 }
 
 #[test]
-fn priced_accounting_save_requires_both_modules_and_preserves_both_options() {
-    use super::options::{BindingChoice, PriceChoice, SaveOptions};
-    use crate::capabilities::{RowOptions, RowOptionsRequest, registry};
-
-    let accounting = RowOptionsRequest::Accounting(
-        crate::currency_conversion::CurrencyConversionOptions::default(),
-    )
-    .prepare();
-    let original_fingerprint = accounting.fingerprint().to_vec();
-    let pricing = SaveOptions {
-        choices: vec![BindingChoice {
-            binding_id: 1,
-            choice: PriceChoice::Manual {
-                reason: String::new(),
-                fingerprint: None,
-            },
-            conversion_options: None,
-        }],
-    };
-    let combined = RowOptions::with_pricing(Some(accounting), pricing).unwrap();
-    assert!(combined.values().accounting.is_some());
-    assert!(combined.values().pricing.is_some());
-    assert_ne!(combined.fingerprint(), original_fingerprint.as_slice());
-    for modules in [
-        vec!["pricing".into()],
-        vec!["accounting".into()],
-        Vec::new(),
-    ] {
-        assert!(
-            registry()
-                .selected(&modules)
-                .unwrap()
-                .validate_row_options(Some(combined.values()))
-                .is_err()
-        );
-    }
-    registry()
-        .selected(&["pricing".into(), "accounting".into()])
-        .unwrap()
-        .validate_row_options(Some(combined.values()))
-        .unwrap();
-}
-
-#[test]
 fn public_pricing_choices_reject_unknown_and_contradictory_operations() {
     use super::options::{PriceChoice, SaveOptions};
     use common::proto::komp_ac::pricing::{PricingChoice, PricingChoiceKind};

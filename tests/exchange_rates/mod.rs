@@ -1,3 +1,4 @@
+
 use common::proto::komp_ac::exchange_rates::{
     ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource, PreviewDirectConversionRequest,
 };
@@ -288,7 +289,8 @@ async fn non_default_source_override_requires_an_audited_reason() {
                 date_rule: ExchangeRateDateRule::PreviousPublication as i32,
                 source: ExchangeRateSource::Official as i32,
                 specific_rate_date: None,
-                manual_foreign_units: None,
+                custom_rate_record_id: None,
+                custom_rate_version: None,
                 reason: String::new(),
                 rate_source_id: Some("monthly-test".to_string()),
             }),

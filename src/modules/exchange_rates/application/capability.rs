@@ -54,6 +54,11 @@ impl Capability for ExchangeRatesCapability {
         super::currency_sources::storage_type(field_type)
     }
 
+    fn intrinsic_options(&self, field_type: &FieldType) -> Option<crate::capabilities::contracts::IntrinsicOptions> {
+        if *field_type != FieldType::ExchangeRates(common::field_type::ExchangeRatesField::RateMode) { return None; }
+        Some(crate::capabilities::contracts::IntrinsicOptions { values: &["none", "date", "rate", "date_and_rate"], case_insensitive: false })
+    }
+
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         Some(sqlx::migrate!("./migrations/modules/exchange_rates"))
     }

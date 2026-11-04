@@ -1,6 +1,5 @@
 use crate::column_types::money::IsoMoney;
 use common::proto::komp_ac::exchange_rates::ExchangeRateSource;
-use rust_decimal::Decimal;
 use sqlx::Row;
 use sqlx::{PgConnection, PgPool};
 
@@ -105,11 +104,6 @@ pub(crate) async fn convert_with_selection_on_connection(
     )?;
     let original_currency = CurrencyCode::from_iso(original_money.currency());
     if original_currency == target_currency {
-        if selection.source == ExchangeRateSource::Manual {
-            return Err(invalid(
-                crate::i18n::text("server-extra-37e1299bbf26").as_str(),
-            ));
-        }
         return Ok(DirectConversion {
             original_money,
             converted_money: original_money,
@@ -134,6 +128,36 @@ pub(crate) async fn convert_with_selection_on_connection(
             ],
         )));
     };
+    if let Some(record_id) = selection.custom_rate_record_id {
+        if selection.source != ExchangeRateSource::SavedCustom {
+            return Err(choice_error("server-conversion-choice-rate"));
+        }
+        let custom = super::super::rates::custom::rate_by_id(connection, profile_name, record_id, selection.custom_rate_version)
+            .await?.ok_or_else(|| choice_error("server-conversion-choice-rate"))?;
+        let pair = (custom.quote.accounting_currency(), custom.quote.foreign_currency());
+        if !((pair.0 == original_currency && pair.1 == target_currency)
+            || (pair.1 == original_currency && pair.0 == target_currency))
+        {
+            return Err(choice_error("server-conversion-choice-pair"));
+        }
+        if custom.rate_date > selection.context.conversion_basis_date() {
+            return Err(choice_error("server-conversion-choice-future"));
+        }
+        if let DirectConversionContext::SpecificPublicationDate { publication_date, .. } = selection.context {
+            if custom.rate_date != publication_date {
+                return Err(choice_error("server-conversion-choice-date-mismatch"));
+            }
+        }
+        return Ok(DirectConversion {
+            original_money,
+            converted_money: custom.quote.convert(original_money)?,
+            rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
+            context: selection.context,
+            rate: ConversionRate::SavedCustom(custom),
+            selection_reason: selection.reason,
+            source_id: String::new(),
+        });
+    }
     let (source_id, source_override) = super::settings_read::resolve_profile_source(
         &mut *connection,
         profile_name,
@@ -171,28 +195,6 @@ pub(crate) async fn convert_with_selection_on_connection(
             )
             .await?
         }
-        ExchangeRateSource::Manual => {
-            let provider = source(&source_id)
-                .ok_or_else(|| invalid(crate::i18n::text("server-extra-81e653197759").as_str()))?;
-            let rate_date = provider.required_rate_date(selection.context)?;
-            let quote = DirectQuote::new(
-                accounting_currency,
-                Decimal::ONE,
-                foreign_currency,
-                selection.manual_foreign_units.ok_or_else(|| {
-                    invalid(crate::i18n::text("server-extra-0c4f4754b597").as_str())
-                })?,
-            )?;
-            DirectConversion {
-                original_money,
-                converted_money: quote.convert(original_money)?,
-                rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
-                context: selection.context,
-                rate: ConversionRate::Manual(ManualRateObservation { rate_date, quote }),
-                selection_reason: String::new(),
-                source_id: source_id.clone(),
-            }
-        }
         ExchangeRateSource::Unspecified => {
             return Err(invalid(
                 crate::i18n::text("server-extra-a0c008b65cdf").as_str(),
@@ -205,4 +207,9 @@ pub(crate) async fn convert_with_selection_on_connection(
 
 fn invalid(message: &str) -> ExchangeRateError {
     ExchangeRateError::InvalidRateSelection(message.to_string())
+}
+
+fn choice_error(key: &'static str) -> ExchangeRateError {
+    ExchangeRateError::Internal(crate::i18n::status_args(tonic::Code::InvalidArgument, key,
+        &[("v0", "rate".to_string()), ("v1", "rate date".to_string())]))
 }

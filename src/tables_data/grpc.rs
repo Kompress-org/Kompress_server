@@ -295,19 +295,11 @@ impl TablesData for TablesDataService {
         let row = request.row.ok_or_else(|| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-4c80be225b13")
         })?;
-        let selection = request.conversion_options.ok_or_else(|| {
-            crate::i18n::status(tonic::Code::InvalidArgument, "server-626549e9da69")
-        })?;
-        let options = crate::capabilities::for_profile(&self.db_pool, &row.profile_name)
-            .await?
-            .row_options(&crate::capabilities::RowOptionsRequest::Conversion(
-                selection,
-            ))?;
         let written_table = (row.profile_name.clone(), row.table_name.clone());
         let response = crate::tables_data::operations::post_table_data::post_table_data_idempotent_with_options_for_timezone(
             &self.db_pool,
             row,
-            Some(options),
+            None,
             actor_id,
             idempotency_key,
             &self.indexer_tx,
@@ -340,19 +332,11 @@ impl TablesData for TablesDataService {
         let row = request.row.ok_or_else(|| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-4c80be225b13")
         })?;
-        let selection = request.conversion_options.ok_or_else(|| {
-            crate::i18n::status(tonic::Code::InvalidArgument, "server-626549e9da69")
-        })?;
-        let options = crate::capabilities::for_profile(&self.db_pool, &row.profile_name)
-            .await?
-            .row_options(&crate::capabilities::RowOptionsRequest::Accounting(
-                selection,
-            ))?;
         let written_table = (row.profile_name.clone(), row.table_name.clone());
         let response = crate::tables_data::operations::post_table_data::post_table_data_idempotent_with_options_for_timezone(
             &self.db_pool,
             row,
-            Some(options),
+            None,
             actor_id,
             idempotency_key,
             &self.indexer_tx,
@@ -541,14 +525,6 @@ impl TablesData for TablesDataService {
         let update = request.update.ok_or_else(|| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-f474cd7e646b")
         })?;
-        let selection = request.conversion_options.ok_or_else(|| {
-            crate::i18n::status(tonic::Code::InvalidArgument, "server-626549e9da69")
-        })?;
-        let options = crate::capabilities::for_profile(&self.db_pool, &update.profile_name)
-            .await?
-            .row_options(&crate::capabilities::RowOptionsRequest::Conversion(
-                selection,
-            ))?;
         let written_table = (update.profile_name.clone(), update.table_name.clone());
         let response = crate::tables_data::operations::put_table_data::put_table_data_with_confirmation_for_timezone(
             &self.db_pool,
@@ -558,7 +534,7 @@ impl TablesData for TablesDataService {
             Some(&preferences.phone_country),
             request.confirmed,
             request.expected_affected_profiles,
-            Some(options),
+            None,
             Some(actor_id),
         )
         .await?;
@@ -586,14 +562,6 @@ impl TablesData for TablesDataService {
         let update = request.update.ok_or_else(|| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-f474cd7e646b")
         })?;
-        let selection = request.conversion_options.ok_or_else(|| {
-            crate::i18n::status(tonic::Code::InvalidArgument, "server-626549e9da69")
-        })?;
-        let options = crate::capabilities::for_profile(&self.db_pool, &update.profile_name)
-            .await?
-            .row_options(&crate::capabilities::RowOptionsRequest::Accounting(
-                selection,
-            ))?;
         let written_table = (update.profile_name.clone(), update.table_name.clone());
         let response = crate::tables_data::operations::put_table_data::put_table_data_with_confirmation_for_timezone(
             &self.db_pool,
@@ -603,7 +571,7 @@ impl TablesData for TablesDataService {
             Some(&preferences.phone_country),
             request.confirmed,
             request.expected_affected_profiles,
-            Some(options),
+            None,
             Some(actor_id),
         )
         .await?;

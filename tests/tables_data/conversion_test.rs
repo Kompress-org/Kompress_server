@@ -4,10 +4,7 @@
 use std::collections::HashMap;
 
 use common::proto::komp_ac::common::{
-    CellValue, CurrencyConversionOptions, CurrencyFill, cell_value::Kind,
-};
-use common::proto::komp_ac::exchange_rates::{
-    ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
+    CellValue, CurrencyFill, cell_value::Kind,
 };
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, ConversionDefinition, PostTableDefinitionRequest, PutTableDefinitionRequest,
@@ -17,7 +14,7 @@ use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
 use common::proto::komp_ac::tables_data::{
     BeginTableDataImportRequest, CommitTableDataImportRequest, GetTableDataRequest,
     ImportReferenceMatch, StageTableDataImportRequest, TableDataImportRow,
-    PostConvertedTableDataRequest, PostTableDataRequest, PutConvertedTableDataRequest,
+    PostTableDataRequest,
     PutTableDataRequest,
 };
 use server::db::DatabaseContext;
@@ -59,18 +56,6 @@ fn converted_price(currency: &str, target: &str) -> ColumnDefinition {
         }),
         ..column("Price", "money")
     }
-}
-
-fn manual_rate(foreign_units: &str) -> CurrencyConversionOptions {
-    server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
-        date_rule: ExchangeRateDateRule::SpecificPublicationDate as i32,
-        source: ExchangeRateSource::Manual as i32,
-        specific_rate_date: Some("2026-11-02".into()),
-        manual_foreign_units: Some(foreign_units.into()),
-        reason: "Rate stated on the quote".into(),
-        rate_source_id: None,
-    })
-    .unwrap()
 }
 
 fn authorized<T>(actor: Uuid, message: T) -> Request<T> {
@@ -174,24 +159,9 @@ impl Fixture {
         &self,
         table: &str,
         data: Vec<(&str, CellValue)>,
-        options: Option<CurrencyConversionOptions>,
     ) -> Result<(i64, i64), tonic::Status> {
         let row = self.row(table, data);
-        let response = match options {
-            Some(options) => {
-                self.service
-                    .post_converted_table_data(new_operation(
-                        self.actor,
-                        PostConvertedTableDataRequest {
-                            row: Some(row),
-                            conversion_options: Some(options),
-                        },
-                    ))
-                    .await
-            }
-            None => self.service.post_table_data(new_operation(self.actor, row)).await,
-        }?
-        .into_inner();
+        let response = self.service.post_table_data(new_operation(self.actor, row)).await?.into_inner();
         Ok((response.inserted_id, response.row_revision))
     }
 
@@ -201,7 +171,6 @@ impl Fixture {
         id: i64,
         revision: i64,
         data: Vec<(&str, CellValue)>,
-        options: Option<CurrencyConversionOptions>,
     ) -> Result<i64, tonic::Status> {
         let update = PutTableDataRequest {
             profile_name: self.profile.clone(),
@@ -210,23 +179,7 @@ impl Fixture {
             expected_revision: revision,
             data: data.into_iter().map(|(name, cell)| (name.to_string(), cell)).collect::<HashMap<_, _>>(),
         };
-        let response = match options {
-            Some(options) => {
-                self.service
-                    .put_converted_table_data(authorized(
-                        self.actor,
-                        PutConvertedTableDataRequest {
-                            update: Some(update),
-                            conversion_options: Some(options),
-                            confirmed: false,
-                            expected_affected_profiles: Vec::new(),
-                        },
-                    ))
-                    .await
-            }
-            None => self.service.put_table_data(authorized(self.actor, update)).await,
-        }?
-        .into_inner();
+        let response = self.service.put_table_data(authorized(self.actor, update)).await?.into_inner();
         Ok(response.row_revision)
     }
 
@@ -275,313 +228,176 @@ fn quote_row(price: &str) -> Vec<(&'static str, CellValue)> {
     ]
 }
 
-#[tokio::test]
-#[serial]
-async fn a_saved_row_carries_its_converted_amount_and_the_proof_of_it() {
-    let fixture = Fixture::new().await;
-    fixture
-        .create(
-            "quotes",
-            vec![quote_date(), column("Note", "text"), converted_price("USD", "EUR")],
-        )
-        .await
-        .unwrap();
-
-    let details = server::table_definition::get_profile_details(
-        &fixture.pool,
-        authorized(
-            fixture.actor,
-            common::proto::komp_ac::table_definition::GetProfileDetailsRequest {
-                profile_name: fixture.profile.clone(),
-            },
-        ),
+async fn publish_ecb_rate(pool: &DatabaseContext, date: &str, currency: &str, units_per_eur: &str) {
+    let payload_hash = "a".repeat(64);
+    let date = date.parse::<jiff::civil::Date>().unwrap().to_sqlx();
+    let batch: i64 = sqlx::query_scalar(
+        "INSERT INTO rate_imports (source_id, requested_from, requested_through, endpoint)
+         VALUES ('ecb', $1, $1, 'test') RETURNING id",
     )
-    .await
-    .unwrap()
-    .into_inner();
-    let table = details.tables.iter().find(|table| table.name == "quotes").unwrap();
-    let conversion = table.columns.iter().find_map(|column| column.conversion.as_ref()).unwrap();
-    assert_eq!(conversion.target_currency, "EUR");
-    assert_eq!(conversion.date_column, quote_date().name);
-
-    let (id, revision) = fixture
-        .post("quotes", quote_row("110.00"), Some(manual_rate("1.10")))
-        .await
-        .unwrap();
-    let (converted, link) = fixture.stored("quotes", id).await;
-    assert_eq!(converted.as_deref(), Some("100"));
-    let first_link = link.expect("the row links to its proof");
-
-    // The link is a real row of the proof, which points back at this row.
-    let proof = sqlx::query(
-        "SELECT trim_scale(conversion.original_amount)::TEXT AS original, conversion.original_currency,
-                trim_scale(conversion.converted_amount)::TEXT AS converted, evidence.usage ->> 'record_id' AS record_id,
-                evidence.requested_selection -> 'purpose' ->> 'kind' AS purpose,
-                trim_scale(evidence.source_units)::TEXT AS rate
-         FROM conversions conversion
-         JOIN rate_evidence evidence ON evidence.id = conversion.metadata_id
-         WHERE conversion.id = $1",
-    )
-    .bind(first_link)
-    .fetch_one(&fixture.pool)
+    .bind(date)
+    .fetch_one(pool)
     .await
     .unwrap();
-    assert_eq!(proof.get::<String, _>("original"), "110");
-    assert_eq!(proof.get::<String, _>("original_currency"), "USD");
-    assert_eq!(proof.get::<String, _>("converted"), "100");
-    assert_eq!(proof.get::<String, _>("record_id"), id.to_string());
-    assert_eq!(proof.get::<String, _>("purpose"), "row_value");
-    assert_eq!(proof.get::<String, _>("rate"), "1.1");
-
-    // Reading the row shows the amount padded and resolves the proof link.
-    let read = fixture
-        .service
-        .get_table_data(authorized(
-            fixture.actor,
-            GetTableDataRequest {
-                profile_name: fixture.profile.clone(),
-                table_name: "quotes".into(),
-                id,
-            },
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(read.data["Price in EUR"], "100.00");
-    assert_eq!(read.data["Price in EUR conversion"], first_link.to_string());
-    assert_eq!(read.resolved_links["Price in EUR conversion"].id, first_link);
-
-    // The saved revision is the one holding the value: a stale one is refused.
-    assert_eq!(
-        fixture
-            .put("quotes", id, revision - 1, vec![("Note", text("x"))], None)
-            .await
-            .unwrap_err()
-            .code(),
-        Code::FailedPrecondition
-    );
-
-    // Saving something else leaves the conversion alone.
-    let revision = fixture
-        .put("quotes", id, revision, vec![("Note", text("checked"))], None)
-        .await
-        .unwrap();
-    assert_eq!(fixture.conversion_count().await, 1);
-    assert_eq!(fixture.stored("quotes", id).await.1, Some(first_link));
-
-    // A new amount converts again at the rate the row was given; the old proof stays.
-    let revision = fixture
-        .put("quotes", id, revision, vec![("Price", money_cell("220.00", "USD"))], None)
-        .await
-        .unwrap();
-    let (converted, link) = fixture.stored("quotes", id).await;
-    assert_eq!(converted.as_deref(), Some("200"));
-    assert_ne!(link, Some(first_link));
-    assert_eq!(fixture.conversion_count().await, 2);
-
-    // A new rate alone converts again.
-    let revision = fixture
-        .put("quotes", id, revision, Vec::new(), Some(manual_rate("2")))
-        .await
-        .unwrap();
-    assert_eq!(fixture.stored("quotes", id).await.0.as_deref(), Some("110"));
-    assert_eq!(fixture.conversion_count().await, 3);
-
-    // Without an amount there is nothing to convert, and nothing to prove.
-    fixture
-        .put(
-            "quotes",
-            id,
-            revision,
-            vec![("Price", CellValue { kind: Some(Kind::Empty(Default::default())) })],
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(fixture.stored("quotes", id).await, (None, None));
-}
-
-#[tokio::test]
-#[serial]
-async fn accounting_currency_converts_to_a_foreign_target_with_proof() {
-    let fixture = Fixture::new().await;
-    fixture
-        .create("offers", vec![quote_date(), converted_price("EUR", "CZK")])
-        .await
-        .unwrap();
-    publish_ecb_rate(&fixture.pool, "2026-10-30", "CZK", "25").await;
-    let row = || {
-        vec![
-            ("Quote date", temporal_cell("2026-11-02")),
-            ("Price", money_cell("100.00", "EUR")),
-        ]
-    };
-
-    let (official, _) = fixture.post("offers", row(), None).await.unwrap();
-    let (converted, link) = fixture.stored_as("offers", official, "Price in CZK").await;
-    assert_eq!(converted.as_deref(), Some("2500"));
-    let proof = sqlx::query(
-        "SELECT conversion.original_currency, conversion.converted_currency,
-                trim_scale(evidence.target_units)::TEXT AS target_units,
-                trim_scale(evidence.source_units)::TEXT AS source_units
-         FROM conversions conversion
-         JOIN rate_evidence evidence ON evidence.id = conversion.metadata_id
-         WHERE conversion.id = $1",
+    sqlx::query(
+        "INSERT INTO official_rates (
+             source_id, rate_date, accounting_currency, accounting_units,
+             foreign_currency, foreign_units, source_record_key,
+             source_payload_hash, observation_hash, import_batch_id
+         )
+         VALUES ('ecb', $1, 'EUR', 1, $2, $3::NUMERIC, $1::TEXT || ':' || $2, $4, $5, $6)",
     )
-    .bind(link.expect("the row links to its proof"))
-    .fetch_one(&fixture.pool)
+    .bind(date)
+    .bind(currency)
+    .bind(units_per_eur)
+    .bind(&payload_hash)
+    .bind(format!("{batch:064x}"))
+    .bind(batch)
+    .execute(pool)
     .await
     .unwrap();
-    assert_eq!(proof.get::<String, _>("original_currency"), "EUR");
-    assert_eq!(proof.get::<String, _>("converted_currency"), "CZK");
-    assert_eq!(proof.get::<String, _>("target_units"), "25");
-    assert_eq!(proof.get::<String, _>("source_units"), "1");
-
-    // A manual rate is still foreign units per one accounting unit.
-    let (manual, _) = fixture
-        .post("offers", row(), Some(manual_rate("24")))
-        .await
-        .unwrap();
-    assert_eq!(
-        fixture.stored_as("offers", manual, "Price in CZK").await.0.as_deref(),
-        Some("2400")
-    );
-}
-
-#[tokio::test]
-#[serial]
-async fn a_per_row_amount_needs_the_accounting_currency_on_one_side() {
-    let fixture = Fixture::new().await;
-    let mut price = converted_price("", "CZK");
-    price.row_currency = Some(RowCurrencyDefinition {
-        fill: CurrencyFill::Manual as i32,
-        ..Default::default()
-    });
-    fixture.create("offers", vec![quote_date(), price]).await.unwrap();
-    let row = |currency: &str| {
-        vec![
-            ("Quote date", temporal_cell("2026-11-02")),
-            ("currency", text(currency)),
-            ("Price", money_cell("100.00", currency)),
-        ]
-    };
-
-    let refused = fixture
-        .post("offers", row("USD"), Some(manual_rate("24")))
-        .await
-        .unwrap_err();
-    assert_eq!(refused.code(), Code::InvalidArgument);
-
-    let (id, _) = fixture
-        .post("offers", row("EUR"), Some(manual_rate("24")))
-        .await
-        .unwrap();
-    assert_eq!(
-        fixture.stored_as("offers", id, "Price in CZK").await.0.as_deref(),
-        Some("2400")
-    );
-}
-
-#[tokio::test]
-#[serial]
-async fn an_amount_already_in_the_target_stays_empty_with_no_proof() {
-    let fixture = Fixture::new().await;
-    let mut price = converted_price("", "EUR");
-    price.row_currency = Some(RowCurrencyDefinition {
-        fill: CurrencyFill::Manual as i32,
-        ..Default::default()
-    });
-    fixture.create("quotes", vec![quote_date(), price]).await.unwrap();
-
-    let (id, _) = fixture
-        .post(
-            "quotes",
-            vec![
-                ("Quote date", temporal_cell("2026-11-02")),
-                ("Price", money_cell("950.00", "EUR")),
-                ("currency", text("EUR")),
-            ],
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(fixture.stored("quotes", id).await, (None, None));
-    assert_eq!(fixture.conversion_count().await, 0);
-}
-
-#[tokio::test]
-#[serial]
-async fn a_save_with_no_rate_stores_the_row_without_value_or_proof() {
-    let fixture = Fixture::new().await;
-    fixture
-        .create("quotes", vec![quote_date(), converted_price("USD", "EUR")])
-        .await
-        .unwrap();
-
-    let (id, _) = fixture.post("quotes", quote_row("110.00"), None).await.unwrap();
-    assert_eq!(fixture.stored("quotes", id).await, (None, None));
-    assert_eq!(fixture.conversion_count().await, 0);
-}
-
-#[tokio::test]
-#[serial]
-async fn an_edit_without_a_rate_clears_a_stale_value_and_link() {
-    let fixture = Fixture::new().await;
-    fixture
-        .create("quotes", vec![quote_date(), converted_price("USD", "EUR")])
-        .await
-        .unwrap();
-    publish_ecb_rate(&fixture.pool, "2026-10-30", "USD", "1.10").await;
-    let (id, revision) = fixture.post("quotes", quote_row("110.00"), None).await.unwrap();
-    assert!(fixture.stored("quotes", id).await.1.is_some());
-    fixture.put("quotes", id, revision,
-        vec![("Quote date", temporal_cell("2027-11-02"))], None).await.unwrap();
-    assert_eq!(fixture.stored("quotes", id).await, (None, None));
-    assert_eq!(fixture.conversion_count().await, 1);
-}
-
-#[tokio::test]
-#[serial]
-async fn an_explicit_missing_rate_errors_and_keeps_nothing() {
-    let fixture = Fixture::new().await;
-    fixture
-        .create("quotes", vec![quote_date(), converted_price("USD", "EUR")])
-        .await
-        .unwrap();
-    let options = server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
-        date_rule: ExchangeRateDateRule::PreviousPublication as i32,
-        source: ExchangeRateSource::Official as i32,
-        ..Default::default()
-    }).unwrap();
-    let refused = fixture.post("quotes", quote_row("110.00"), Some(options)).await.unwrap_err();
-    assert_ne!(
-        refused.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY)
-            .and_then(|reason| reason.to_str().ok()),
-        Some(common::grpc_error::RATE_SELECTION_REQUIRED_REASON),
-    );
-    let rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"SELECT count(*) FROM "{}"."quotes""#,
-        fixture.profile
-    )))
-    .fetch_one(&fixture.pool)
+    sqlx::query(
+        "UPDATE rate_imports
+         SET status = 'succeeded', completed_at = CURRENT_TIMESTAMP,
+             verified_through_date = requested_through, source_payload_hash = $2,
+             observation_count = 1, inserted_observation_count = 1
+         WHERE id = $1",
+    )
+    .bind(batch)
+    .bind(payload_hash)
+    .execute(pool)
     .await
     .unwrap();
-    assert_eq!(rows, 0);
-    assert_eq!(fixture.conversion_count().await, 0);
+}
+
+fn link(id: i64) -> CellValue {
+    crate::common::link_cell(id)
+}
+
+impl Fixture {
+    async fn quotes(&self) {
+        self.create("quotes", vec![quote_date(), column("Note", "text"), converted_price("USD", "EUR")]).await.unwrap();
+    }
+
+    async fn custom(&self, date: &str, currency: &str, units: &str) -> i64 {
+        self.post("custom_rates", vec![
+            ("rate_date", temporal_cell(date)), ("accounting_currency", text("EUR")),
+            ("accounting_units", CellValue { kind: Some(Kind::Decimal("1".into())) }),
+            ("foreign_currency", text(currency)),
+            ("foreign_units", CellValue { kind: Some(Kind::Decimal(units.into())) }),
+        ]).await.unwrap().0
+    }
+
+    async fn used_date(&self, id: i64) -> String {
+        self.service.get_table_data(authorized(self.actor, GetTableDataRequest {
+            profile_name: self.profile.clone(), table_name: "quotes".into(), id,
+        })).await.unwrap().into_inner().data["Price in EUR rate date"].clone()
+    }
 }
 
 #[tokio::test]
 #[serial]
-async fn nobody_writes_the_generated_columns() {
-    let fixture = Fixture::new().await;
-    fixture
-        .create("quotes", vec![quote_date(), converted_price("USD", "EUR")])
-        .await
-        .unwrap();
-    let mut row = quote_row("110.00");
-    row.push(("Price in EUR", money_cell("1.00", "EUR")));
-    let refused = fixture.post("quotes", row, Some(manual_rate("1.10"))).await.unwrap_err();
-    assert_eq!(message_key(&refused), "server-conversion-generated", "{refused:?}");
+async fn every_mode_converts_and_keeps_the_actual_rate_date() {
+    let f = Fixture::new().await;
+    f.quotes().await;
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    publish_ecb_rate(&f.pool, "2026-11-02", "USD", "2.20").await;
+    let rate = f.custom("2026-11-02", "USD", "1.10").await;
+    for (mode, date, rate_id, expected, used) in [
+        ("none", None, None, "100", "2026-10-30"),
+        ("date", Some("2026-11-02"), None, "50", "2026-11-02"),
+        ("rate", None, Some(rate), "100", "2026-11-02"),
+        ("date_and_rate", Some("2026-11-02"), Some(rate), "100", "2026-11-02"),
+    ] {
+        let mut row = quote_row("110.00");
+        row.push(("Price in EUR rate mode", text(mode)));
+        if let Some(date) = date { row.push(("Price in EUR rate date", temporal_cell(date))); }
+        if let Some(rate) = rate_id { row.push(("Price in EUR rate", link(rate))); }
+        let (id, revision) = f.post("quotes", row).await.unwrap();
+        let stored = f.stored("quotes", id).await;
+        assert_eq!(stored.0.as_deref(), Some(expected), "{mode}");
+        assert!(stored.1.is_some());
+        assert_eq!(f.used_date(id).await, used);
+        f.put("quotes", id, revision, Vec::new()).await.unwrap();
+        assert_eq!(f.stored("quotes", id).await, stored, "plain save keeps the proof");
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn missing_publications_wait_and_retry_on_each_save() {
+    let f = Fixture::new().await;
+    f.quotes().await;
+    for mode in ["none", "date"] {
+        let mut row = quote_row("110");
+        row.push(("Price in EUR rate mode", text(mode)));
+        if mode == "date" { row.push(("Price in EUR rate date", temporal_cell("2026-11-02"))); }
+        let (id, revision) = f.post("quotes", row).await.unwrap();
+        assert_eq!(f.stored("quotes", id).await, (None, None));
+        let revision = f.put("quotes", id, revision, vec![("Note", text("still waiting"))]).await.unwrap();
+        assert_eq!(f.stored("quotes", id).await, (None, None));
+        publish_ecb_rate(&f.pool, if mode == "date" { "2026-11-02" } else { "2026-10-30" }, "USD", "1.10").await;
+        f.put("quotes", id, revision, Vec::new()).await.unwrap();
+        assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("100"));
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn mode_inputs_and_saved_rate_pair_and_dates_are_checked() {
+    let f = Fixture::new().await;
+    f.quotes().await;
+    let rate = f.custom("2026-11-02", "USD", "1.10").await;
+    let wrong = f.custom("2026-11-02", "CZK", "25").await;
+    let future = f.custom("2026-11-03", "USD", "1.10").await;
+    for (mode, date, rate_id, key) in [
+        ("none", Some("2026-11-02"), None, "server-conversion-choice-empty"),
+        ("none", None, Some(rate), "server-conversion-choice-empty"),
+        ("date", None, None, "server-conversion-choice-required"),
+        ("date", Some("2026-11-01"), None, "server-conversion-choice-publication"),
+        ("date", Some("2026-11-03"), None, "server-conversion-choice-future"),
+        ("date", Some("2026-11-02"), Some(rate), "server-conversion-choice-empty"),
+        ("rate", None, None, "server-conversion-choice-required"),
+        ("rate", Some("2026-11-02"), Some(rate), "server-conversion-choice-empty"),
+        ("rate", None, Some(wrong), "server-conversion-choice-pair"),
+        ("rate", None, Some(future), "server-conversion-choice-future"),
+        ("date_and_rate", None, Some(rate), "server-conversion-choice-required"),
+        ("date_and_rate", Some("2026-10-30"), Some(rate), "server-conversion-choice-date-mismatch"),
+    ] {
+        let mut row = quote_row("110");
+        row.push(("Price in EUR rate mode", text(mode)));
+        if let Some(date) = date { row.push(("Price in EUR rate date", temporal_cell(date))); }
+        if let Some(rate) = rate_id { row.push(("Price in EUR rate", link(rate))); }
+        let error = f.post("quotes", row).await.unwrap_err();
+        assert_eq!(message_key(&error), key, "{mode}: {error}");
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn every_written_conversion_input_is_final() {
+    let f = Fixture::new().await;
+    f.quotes().await;
+    let rate = f.custom("2026-11-02", "USD", "1.10").await;
+    let other = f.custom("2026-10-30", "USD", "1.10").await;
+    let mut row = quote_row("110");
+    row.extend([("Price in EUR rate mode", text("date_and_rate")),
+        ("Price in EUR rate date", temporal_cell("2026-11-02")), ("Price in EUR rate", link(rate))]);
+    let (id, revision) = f.post("quotes", row).await.unwrap();
+    let stored = f.stored("quotes", id).await;
+    for change in [
+        ("Price", money_cell("220", "USD")),
+        ("Quote date", temporal_cell("2026-11-03")),
+        ("Price in EUR rate mode", text("rate")),
+        ("Price in EUR rate date", temporal_cell("2026-10-30")),
+        ("Price in EUR rate", link(other)),
+    ] {
+        let error = f.put("quotes", id, revision, vec![change]).await.unwrap_err();
+        assert_eq!(message_key(&error), "server-conversion-final");
+        assert_eq!(f.stored("quotes", id).await, stored);
+    }
+    f.put("quotes", id, revision, vec![("Note", text("unchanged conversion"))]).await.unwrap();
+    assert_eq!(f.stored("quotes", id).await, stored);
 }
 
 #[tokio::test]
@@ -681,7 +497,7 @@ async fn the_columns_of_a_conversion_cannot_be_removed_from_under_it() {
         assert_eq!(message_key(&refused), "server-template-bd9e8dec00e8", "{name}: {refused:?}");
     }
     // All of it together is fine, and frees the date.
-    remove(vec![ids["Price"], ids["Price in EUR"], ids["Price in EUR conversion"]], 1)
+    remove(vec![ids["Price"], ids["Price in EUR"], ids["Price in EUR conversion"], ids["Price in EUR rate mode"], ids["Price in EUR rate date"], ids["Price in EUR rate"]], 1)
         .await
         .unwrap();
     remove(vec![ids["Quote date"]], 2).await.unwrap();
@@ -737,47 +553,6 @@ async fn a_conversion_needs_the_exchange_rates_module_and_keeps_it_on() {
 }
 
 /// One verified ECB publication, so a save with no rate choice has something to find.
-async fn publish_ecb_rate(pool: &DatabaseContext, date: &str, currency: &str, units_per_eur: &str) {
-    let payload_hash = "a".repeat(64);
-    let date = date.parse::<jiff::civil::Date>().unwrap().to_sqlx();
-    let batch: i64 = sqlx::query_scalar(
-        "INSERT INTO rate_imports (source_id, requested_from, requested_through, endpoint)
-         VALUES ('ecb', $1, $1, 'test') RETURNING id",
-    )
-    .bind(date)
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO official_rates (
-             source_id, rate_date, accounting_currency, accounting_units,
-             foreign_currency, foreign_units, source_record_key,
-             source_payload_hash, observation_hash, import_batch_id
-         )
-         VALUES ('ecb', $1, 'EUR', 1, $2, $3::NUMERIC, $1::TEXT || ':' || $2, $4, $5, $6)",
-    )
-    .bind(date)
-    .bind(currency)
-    .bind(units_per_eur)
-    .bind(&payload_hash)
-    .bind(format!("{batch:064x}"))
-    .bind(batch)
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "UPDATE rate_imports
-         SET status = 'succeeded', completed_at = CURRENT_TIMESTAMP,
-             verified_through_date = requested_through, source_payload_hash = $2,
-             observation_count = 1, inserted_observation_count = 1
-         WHERE id = $1",
-    )
-    .bind(batch)
-    .bind(payload_hash)
-    .execute(pool)
-    .await
-    .unwrap();
-}
 
 #[tokio::test]
 #[serial]
@@ -873,9 +648,12 @@ async fn healthcheck_lists_waiting_rows_until_a_resave_converts_them() {
 
     let fixture = Fixture::new().await;
     fixture.create("quotes", vec![quote_date(), converted_price("USD", "EUR")]).await.unwrap();
-    let (waiting_id, revision) = fixture.post("quotes", quote_row("110.00"), None).await.unwrap();
+    let (waiting_id, revision) = fixture.post("quotes", quote_row("110.00")).await.unwrap();
     assert_eq!(fixture.stored("quotes", waiting_id).await, (None, None));
-    let (filled_id, _) = fixture.post("quotes", quote_row("220.00"), Some(manual_rate("1.10"))).await.unwrap();
+    let rate = fixture.custom("2026-11-02", "USD", "1.10").await;
+    let mut filled = quote_row("220.00");
+    filled.extend([("Price in EUR rate mode", text("rate")), ("Price in EUR rate", link(rate))]);
+    let (filled_id, _) = fixture.post("quotes", filled).await.unwrap();
     let service = ExchangeRateServiceImpl { db_pool: fixture.pool.pool().clone() };
     let request = || authorized(fixture.actor, WaitingConversionsRequest { profile_name: fixture.profile.clone() });
     sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('quote_writer', $1, 'read')")
@@ -903,7 +681,7 @@ async fn healthcheck_lists_waiting_rows_until_a_resave_converts_them() {
         .bind(format!("data:{}/*", fixture.profile)).execute(&fixture.pool).await.unwrap();
     server::auth::rbac::reload(&fixture.pool).await.unwrap();
     publish_ecb_rate(&fixture.pool, "2026-10-30", "USD", "1.10").await;
-    fixture.put("quotes", waiting_id, revision, quote_row("110.00"), None).await.unwrap();
+    fixture.put("quotes", waiting_id, revision, quote_row("110.00")).await.unwrap();
     let stored = fixture.stored("quotes", waiting_id).await;
     assert_eq!(stored.0.as_deref(), Some("100"));
     let proof_id = stored.1.unwrap();
@@ -924,29 +702,95 @@ async fn healthcheck_lists_waiting_rows_until_a_resave_converts_them() {
 
 #[tokio::test]
 #[serial]
-async fn accountant_reads_conversion_selector_display_without_listing_users() {
-    let fixture = Fixture::new().await;
-    fixture.create("quotes", vec![quote_date(), converted_price("USD", "EUR")]).await.unwrap();
-    let (id, _) = fixture.post("quotes", quote_row("110.00"), Some(manual_rate("1.10"))).await.unwrap();
-    let proof_id = fixture.stored("quotes", id).await.1.unwrap();
-    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, 'read')")
-        .bind(format!("data:{}/*", fixture.profile)).execute(&fixture.pool).await.unwrap();
-    server::auth::rbac::reload(&fixture.pool).await.unwrap();
-    let read = || {
-        let mut request = authorized(fixture.actor, GetTableDataRequest {
-            profile_name: fixture.profile.clone(), table_name: "conversions".into(), id: proof_id,
-        });
-        request.extensions_mut().insert(server::auth::middleware::AuthenticatedUser {
-            id: fixture.actor, role: "accountant".into(),
-        });
-        request
-    };
-    let response = fixture.service.get_table_data(read()).await.unwrap().into_inner();
-    assert_eq!(response.data["selected_by_user_id"], fixture.actor.to_string());
-    let selector = response.row_display_columns.iter().position(|column| column == "selected_by_user_id").unwrap();
-    assert_eq!(response.row_display_values[selector], "quote_writer");
-    sqlx::query("UPDATE users SET username = 'renamed_selector' WHERE id = $1")
-        .bind(fixture.actor).execute(&fixture.pool).await.unwrap();
-    let response = fixture.service.get_table_data(read()).await.unwrap().into_inner();
-    assert_eq!(response.row_display_values[selector], "renamed_selector");
+async fn written_row_currency_is_final() {
+    let f = Fixture::new().await;
+    let mut price = converted_price("", "EUR");
+    price.row_currency = Some(RowCurrencyDefinition { fill: CurrencyFill::Manual as i32, ..Default::default() });
+    f.create("quotes", vec![quote_date(), price]).await.unwrap();
+    let rate = f.custom("2026-11-02", "USD", "1.10").await;
+    let (id, revision) = f.post("quotes", vec![
+        ("Quote date", temporal_cell("2026-11-02")), ("Price", money_cell("110", "USD")), ("currency", text("USD")),
+        ("Price in EUR rate mode", text("rate")), ("Price in EUR rate", link(rate)),
+    ]).await.unwrap();
+    let before = f.stored("quotes", id).await;
+    let error = f.put("quotes", id, revision, vec![("Price", money_cell("110", "CZK")), ("currency", text("CZK"))]).await.unwrap_err();
+    assert_eq!(message_key(&error), "server-conversion-final");
+    assert_eq!(f.stored("quotes", id).await, before);
+}
+
+#[tokio::test]
+#[serial]
+async fn rate_companions_keep_their_roles_under_public_aliases() {
+    use common::proto::komp_ac::table_definition::GeneratedColumnAlias;
+    use common::proto::komp_ac::table_structure::{CompanionRole, GetTableStructureRequest};
+    let f = Fixture::new().await;
+    post_table_definition(&f.pool, PostTableDefinitionRequest {
+        profile_name: f.profile.clone(), table_name: "quotes".into(),
+        columns: vec![quote_date(), converted_price("USD", "EUR")],
+        generated_aliases: vec![
+            GeneratedColumnAlias { generated_name: "Price in EUR rate mode".into(), alias: "11".into() },
+            GeneratedColumnAlias { generated_name: "Price in EUR rate date".into(), alias: "Publication".into() },
+            GeneratedColumnAlias { generated_name: "Price in EUR rate".into(), alias: "Saved quote".into() },
+        ],
+        ..Default::default()
+    }).await.unwrap();
+    let structure = server::table_structure::get_table_structure(&f.pool, GetTableStructureRequest {
+        profile_name: f.profile.clone(), table_names: vec!["quotes".into()],
+    }).await.unwrap();
+    let columns = &structure.table_structures["quotes"].columns;
+    for (alias, role) in [("11", CompanionRole::RateMode), ("Publication", CompanionRole::RateDate), ("Saved quote", CompanionRole::Rate)] {
+        let column = columns.iter().find(|column| column.name == alias).unwrap();
+        assert_eq!(column.generated_role, role as i32);
+        assert!(column.generated);
+        assert!(!column.read_only);
+        assert_eq!(column.generated_from, "Price");
+    }
+    let mut row = quote_row("110");
+    row.extend([("11", text("date")), ("Publication", temporal_cell("2026-11-03"))]);
+    let error = f.post("quotes", row).await.unwrap_err();
+    assert_eq!(message_key(&error), "server-conversion-choice-future");
+    assert!(error.message().contains("Publication"));
+}
+
+#[tokio::test]
+#[serial]
+async fn saved_rates_convert_in_the_reverse_direction_too() {
+    let f = Fixture::new().await;
+    f.create("quotes", vec![quote_date(), converted_price("EUR", "USD")]).await.unwrap();
+    let rate = f.custom("2026-11-02", "USD", "1.10").await;
+    let (id, _) = f.post("quotes", vec![
+        ("Quote date", temporal_cell("2026-11-02")), ("Price", money_cell("100", "EUR")),
+        ("Price in USD rate mode", text("rate")), ("Price in USD rate", link(rate)),
+    ]).await.unwrap();
+    let stored = f.stored_as("quotes", id, "Price in USD").await;
+    assert_eq!(stored.0.as_deref(), Some("110"));
+    assert!(stored.1.is_some());
+}
+
+#[tokio::test]
+#[serial]
+async fn an_amount_already_in_the_target_stays_empty_with_no_proof() {
+    let f = Fixture::new().await;
+    let mut price = converted_price("", "EUR");
+    price.row_currency = Some(RowCurrencyDefinition { fill: CurrencyFill::Manual as i32, ..Default::default() });
+    f.create("quotes", vec![quote_date(), price]).await.unwrap();
+    let (id, revision) = f.post("quotes", vec![
+        ("Quote date", temporal_cell("2026-11-02")), ("Price", money_cell("950", "EUR")), ("currency", text("EUR")),
+    ]).await.unwrap();
+    assert_eq!(f.stored("quotes", id).await, (None, None));
+    f.put("quotes", id, revision, vec![("Price", money_cell("1000", "EUR"))]).await.unwrap();
+    assert_eq!(f.stored("quotes", id).await, (None, None));
+}
+
+#[tokio::test]
+#[serial]
+async fn nobody_writes_the_generated_value_or_proof() {
+    let f = Fixture::new().await;
+    f.quotes().await;
+    for change in [("Price in EUR", money_cell("1", "EUR")), ("Price in EUR conversion", link(1))] {
+        let mut row = quote_row("110");
+        row.push(change);
+        let error = f.post("quotes", row).await.unwrap_err();
+        assert_eq!(message_key(&error), "server-conversion-generated");
+    }
 }

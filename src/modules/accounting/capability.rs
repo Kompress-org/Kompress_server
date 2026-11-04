@@ -10,8 +10,6 @@ use crate::capabilities::contracts::{
 #[derive(Clone, Copy)]
 pub(crate) struct AccountingCapability;
 
-pub(crate) struct PostingOptions(pub crate::currency_conversion::CurrencyConversionOptions);
-
 pub(crate) struct PostingOutput(Option<i64>);
 pub(crate) struct AccountDefinitionPath(String);
 
@@ -22,18 +20,6 @@ pub(super) fn posting_reference(
         module_id: "accounting".into(),
         table_name: super::GENERAL_LEDGER_TABLE_NAME.into(),
         record_id,
-    }
-}
-
-impl AccountingCapability {
-    pub(crate) fn row_options(
-        &self,
-        selection: &crate::currency_conversion::CurrencyConversionOptions,
-    ) -> (PostingOptions, Vec<u8>) {
-        (
-            PostingOptions(selection.clone()),
-            prost::Message::encode_to_vec(selection),
-        )
     }
 }
 
@@ -73,7 +59,7 @@ impl Capability for AccountingCapability {
     type DefinitionState = super::table_definition::AccountingDefinition;
     type WriteState = AccountDefinitionPath;
     type WriteOutput = PostingOutput;
-    type RowOptions = PostingOptions;
+    type RowOptions = ();
     type ValueBinding = super::value_binding::AccountValueBinding;
     type IndexProjection = super::index_projection::AccountIndexProjection;
     type PublicProjection = super::public_projection::AccountPathProjection;
@@ -651,6 +637,7 @@ impl Capability for AccountingCapability {
                 let changes = context
                     .changes
                     .ok_or_else(|| crate::error::internal("Update hook has no changes"))?;
+                super::posting::guard_conversion_edit(tx, table.table_definition_id, previous, changes).await?;
                 super::periods::revaluation::guard_config_edit(
                     tx,
                     table.table_definition_id,
@@ -688,7 +675,6 @@ impl Capability for AccountingCapability {
                     table.table_definition_id,
                 )
                 .await?;
-                let selection = context.options.map(|options| options.0.clone());
                 let journal_id = if mutation == RowMutation::Insert {
                     super::post_after_insert(
                         tx,
@@ -698,7 +684,6 @@ impl Capability for AccountingCapability {
                         table.qualified_table,
                         record_id()?,
                         context.revision,
-                        selection,
                         context.actor_id,
                     )
                     .await?
@@ -711,7 +696,8 @@ impl Capability for AccountingCapability {
                         table.qualified_table,
                         record_id()?,
                         context.revision,
-                        selection,
+                        context.changes.is_some_and(|changes| changes.iter().any(|(column, value)|
+                            !value.same_value(context.previous.and_then(|previous| previous.get(column)).unwrap_or(&crate::catalog::shared::cell::Cell::Empty)))),
                         context.actor_id,
                     )
                     .await?

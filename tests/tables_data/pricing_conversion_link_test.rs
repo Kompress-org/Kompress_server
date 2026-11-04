@@ -54,9 +54,10 @@ fn column(name: &str, kind: &str) -> ColumnDefinition {
 fn rate() -> CurrencyConversionOptions {
     server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
         date_rule: ExchangeRateDateRule::SpecificPublicationDate.into(),
-        source: ExchangeRateSource::Manual.into(),
+        source: ExchangeRateSource::SavedCustom.into(),
         specific_rate_date: Some("2026-11-02".into()),
-        manual_foreign_units: Some("2".into()),
+        custom_rate_record_id: None,
+        custom_rate_version: None,
         reason: "Contract rate".into(),
         rate_source_id: None,
     })
@@ -428,7 +429,6 @@ impl Fixture {
                     conversion_options: options,
                     ..Default::default()
                 }],
-                accounting_conversion_options: None,
             }))
             .await
             .unwrap()

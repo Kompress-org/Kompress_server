@@ -147,7 +147,7 @@ pub async fn get_table_import_descriptor(
                 storage_type,
                 writable,
                 required,
-                may_omit: writable && (!required || deleted),
+                may_omit: writable && (!required || deleted || column.generated_role == common::proto::komp_ac::table_structure::CompanionRole::RateMode as i32),
                 accepts_null,
                 system,
                 generated: column.generated,

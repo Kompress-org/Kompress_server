@@ -16,10 +16,6 @@ pub enum DirectConversionContext {
         basis_date: Date,
         publication_date: Date,
     },
-    ManualRate {
-        basis_date: Date,
-        rate_date: Date,
-    },
 }
 
 impl DirectConversionContext {
@@ -27,8 +23,7 @@ impl DirectConversionContext {
         match self {
             Self::OrdinaryTransaction { transaction_date } => transaction_date,
             Self::FinancialStatement { statement_date } => statement_date,
-            Self::SpecificPublicationDate { basis_date, .. }
-            | Self::ManualRate { basis_date, .. } => basis_date,
+            Self::SpecificPublicationDate { basis_date, .. } => basis_date,
         }
     }
 
@@ -37,7 +32,6 @@ impl DirectConversionContext {
             Self::OrdinaryTransaction { .. } => "ordinary_transaction",
             Self::FinancialStatement { .. } => "financial_statement",
             Self::SpecificPublicationDate { .. } => "specific_publication_date",
-            Self::ManualRate { .. } => "manual_rate",
         }
     }
 }
@@ -57,17 +51,10 @@ pub struct OfficialRateObservation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ManualRateObservation {
-    pub rate_date: Date,
-    pub quote: DirectQuote,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConversionRate {
     SameCurrency,
     Official(OfficialRateObservation),
     SavedCustom(super::CustomRateObservation),
-    Manual(ManualRateObservation),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,12 +113,6 @@ impl DirectConversion {
             _ => None,
         }
     }
-    pub fn manual_rate(&self) -> Option<&ManualRateObservation> {
-        match &self.rate {
-            ConversionRate::Manual(value) => Some(value),
-            _ => None,
-        }
-    }
     pub fn selection_reason(&self) -> &str {
         &self.selection_reason
     }
@@ -140,7 +121,6 @@ impl DirectConversion {
             ConversionRate::SameCurrency => None,
             ConversionRate::Official(value) => Some(value.rate_date),
             ConversionRate::SavedCustom(value) => Some(value.rate_date),
-            ConversionRate::Manual(value) => Some(value.rate_date),
         }
     }
     pub fn quote(&self) -> Option<DirectQuote> {
@@ -148,7 +128,6 @@ impl DirectConversion {
             ConversionRate::SameCurrency => None,
             ConversionRate::Official(value) => Some(value.quote),
             ConversionRate::SavedCustom(value) => Some(value.quote),
-            ConversionRate::Manual(value) => Some(value.quote),
         }
     }
     pub fn determination_method(&self) -> &'static str {
@@ -156,7 +135,6 @@ impl DirectConversion {
             ConversionRate::SameCurrency => "same_currency",
             ConversionRate::Official(_) => "official",
             ConversionRate::SavedCustom(_) => "saved_custom",
-            ConversionRate::Manual(_) => "manual",
         }
     }
 }

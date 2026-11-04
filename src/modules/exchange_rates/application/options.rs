@@ -1,4 +1,3 @@
-use crate::column_types::money::format_decimal;
 use crate::currency_conversion::{
     ClosingRatePolicy, ConversionPurpose, ConversionRequest, CurrencyConversionOptions,
 };
@@ -6,6 +5,7 @@ use common::proto::komp_ac::exchange_rates::{
     ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
 };
 use jiff::civil::Date;
+#[cfg(test)]
 use rust_decimal::Decimal;
 use tonic::Status;
 
@@ -67,7 +67,8 @@ pub struct Selection {
     pub date_rule: ExchangeRateDateRule,
     pub source: ExchangeRateSource,
     pub specific_rate_date: Option<Date>,
-    pub manual_foreign_units: Option<Decimal>,
+    pub custom_rate_record_id: Option<i64>,
+    pub custom_rate_version: Option<i64>,
     pub source_id: Option<String>,
     pub reason: String,
 }
@@ -100,18 +101,12 @@ impl Selection {
                     })
             })
             .transpose()?;
-        let manual_foreign_units = value
-            .manual_foreign_units
-            .map(|value| {
-                crate::column_types::money::parse_decimal_exact(&value)
-                    .map_err(Status::invalid_argument)
-            })
-            .transpose()?;
         Ok(Self {
             date_rule,
             source,
             specific_rate_date,
-            manual_foreign_units,
+            custom_rate_record_id: value.custom_rate_record_id,
+            custom_rate_version: value.custom_rate_version,
             source_id: value.rate_source_id,
             reason: value.reason,
         })
@@ -122,7 +117,8 @@ impl Selection {
             date_rule: self.date_rule.into(),
             source: self.source.into(),
             specific_rate_date: self.specific_rate_date.map(|date| date.to_string()),
-            manual_foreign_units: self.manual_foreign_units.map(|value| format_decimal(&value)),
+            custom_rate_record_id: self.custom_rate_record_id,
+            custom_rate_version: self.custom_rate_version,
             rate_source_id: self.source_id.clone(),
             reason: self.reason.clone(),
         }

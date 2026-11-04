@@ -4,9 +4,6 @@ use std::collections::HashMap;
 
 use common::proto::komp_ac::common::CellValue as Value;
 use common::proto::komp_ac::common::cell_value::Kind;
-use common::proto::komp_ac::exchange_rates::{
-    ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
-};
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
@@ -115,29 +112,19 @@ impl Fixture {
         }
     }
 
-    /// Saves 2500 CZK at a manual rate; returns the row's id and revision.
     async fn post_foreign(&self, account: &str) -> (i64, i64) {
-        let options = server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
-            date_rule: ExchangeRateDateRule::SpecificPublicationDate as i32,
-            source: ExchangeRateSource::Manual as i32,
-            specific_rate_date: Some("2026-08-12".to_string()),
-            manual_foreign_units: Some("25".to_string()),
-            reason: "Rate stated on the invoice".to_string(),
-            rate_source_id: None,
-        })
-        .unwrap();
+        let rate = crate::common::saved_rate_fixture(&self.pool, &self.profile_name, "2026-08-12", "CZK", "25").await;
+        self.post_mode(account, "rate", None, Some(rate)).await
+    }
+
+    async fn post_mode(&self, account: &str, mode: &str, date: Option<&str>, rate: Option<i64>) -> (i64, i64) {
+        let mut row = self.row(account, "2500", "CZK");
+        row.data.insert("rate mode".into(), text(mode));
+        if let Some(date) = date { row.data.insert("rate date".into(), temporal(date)); }
+        if let Some(rate) = rate { row.data.insert("rate".into(), crate::common::link_cell(rate)); }
         let inserted = post_accounting_table_data_idempotent_for_timezone(
-            &self.pool,
-            self.row(account, "2500", "CZK"),
-            options,
-            self.actor,
-            Uuid::new_v4(),
-            &self.indexer,
-            "Europe/Bratislava",
-            Some("SK"),
-        )
-        .await
-        .expect("foreign amount must post at the manual rate");
+            &self.pool, row, self.actor, Uuid::new_v4(), &self.indexer, "Europe/Bratislava", Some("SK"),
+        ).await.expect("row rate choice must post");
         (inserted.inserted_id, inserted.row_revision)
     }
 
@@ -231,13 +218,13 @@ async fn same_currency_leaves_the_link_empty() {
 
 #[tokio::test]
 #[serial]
-async fn editing_the_amount_moves_the_link_and_keeps_the_old_proof() {
+async fn editing_a_converted_amount_is_refused() {
     let fixture = fixture().await;
     let account = fixture.account("221/CZK", "CZK").await;
     let (id, revision) = fixture.post_foreign(&account).await;
     let first = fixture.posted_conversion(id).await.unwrap();
 
-    let updated = put_table_data_for_actor_timezone(
+    let refused = put_table_data_for_actor_timezone(
         &fixture.pool,
         PutTableDataRequest {
             profile_name: fixture.profile_name.clone(),
@@ -252,13 +239,10 @@ async fn editing_the_amount_moves_the_link_and_keeps_the_old_proof() {
         Some("SK"),
     )
     .await
-    .expect("edit must repost");
-
-    let second = fixture.posted_conversion(id).await.unwrap();
-    assert_ne!(first, second);
-    assert_eq!(fixture.link(id).await, second.to_string());
-    assert!(fixture.conversion_exists(first).await, "old proof must stay");
-    assert_eq!(updated.row_revision, fixture.current_revision(id).await);
+    .expect_err("written conversion inputs are final");
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    assert_eq!(fixture.posted_conversion(id).await, Some(first));
+    assert_eq!(revision, fixture.current_revision(id).await);
 }
 
 #[tokio::test]
@@ -319,4 +303,57 @@ async fn without_exchange_rates_there_is_no_link_column() {
     let columns = load_display_to_physical_map(&pool, &profile_name, TABLE).await;
     assert!(columns.contains_key("debit"));
     assert!(!columns.contains_key(LINK));
+}
+
+#[tokio::test]
+#[serial]
+async fn accounting_rows_post_with_every_rate_mode() {
+    let f = fixture().await;
+    let account = f.account("221/CZK", "CZK").await;
+    crate::common::published_rate_fixture(&f.pool, "2026-08-12", "CZK", "25").await;
+    let usd_account = f.account("221/USD", "USD").await;
+    let saved_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-11", "CZK", "20").await;
+    for (mode, date, rate, used) in [
+        ("none", None, None, "2026-08-12"),
+        ("date", Some("2026-08-12"), None, "2026-08-12"),
+        ("rate", None, Some(saved_rate), "2026-08-11"),
+        ("date_and_rate", Some("2026-08-11"), Some(saved_rate), "2026-08-11"),
+    ] {
+        let (id, revision) = f.post_mode(&account, mode, date, rate).await;
+        assert!(f.posted_conversion(id).await.is_some());
+        let error = put_table_data_for_actor_timezone(&f.pool, PutTableDataRequest {
+            profile_name: f.profile_name.clone(), table_name: TABLE.into(), id, expected_revision: revision,
+            data: HashMap::from([("account".into(), text(&usd_account)), ("debit".into(), money_cell("2500", "USD"))]),
+        }, f.actor, &f.indexer, "Europe/Bratislava", Some("SK")).await.unwrap_err();
+        assert_eq!(error.metadata().get("komp-ac-message-key").and_then(|key| key.to_str().ok()), Some("server-conversion-final"));
+        let read = get_table_data(&f.pool, GetTableDataRequest {
+            profile_name: f.profile_name.clone(), table_name: TABLE.into(), id,
+        }).await.unwrap();
+        assert_eq!(read.data["rate date"], used);
+        let amount: rust_decimal::Decimal = sqlx::query_scalar(
+            "SELECT amount FROM public.journal_lines WHERE source_record_id = $1 AND NOT deleted AND source_component = 'primary'"
+        ).bind(id).fetch_one(&f.pool).await.unwrap();
+        assert_eq!(amount, rust_decimal::Decimal::from(if mode == "none" || mode == "date" { 100 } else { 125 }));
+        let proof = f.posted_conversion(id).await;
+        let resaved = put_table_data_for_actor_timezone(&f.pool, PutTableDataRequest {
+            profile_name: f.profile_name.clone(), table_name: TABLE.into(), id, expected_revision: revision,
+            data: HashMap::from([("debit".into(), money_cell("2500", "CZK"))]),
+        }, f.actor, &f.indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
+        assert_eq!(f.posted_conversion(id).await, proof);
+        let revision = resaved.row_revision;
+        for change in [
+            ("debit", money_cell("5000", "CZK")),
+            ("credit", money_cell("2500", "CZK")),
+            ("tax_point_date", temporal("2026-08-14")),
+            ("rate mode", text(if mode == "none" { "date" } else { "none" })),
+            ("rate date", temporal("2026-08-10")),
+            ("rate", if rate.is_some() { Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) } } else { crate::common::link_cell(saved_rate) }),
+        ] {
+            let error = put_table_data_for_actor_timezone(&f.pool, PutTableDataRequest {
+                profile_name: f.profile_name.clone(), table_name: TABLE.into(), id,
+                data: HashMap::from([(change.0.into(), change.1)]), expected_revision: revision,
+            }, f.actor, &f.indexer, "Europe/Bratislava", Some("SK")).await.unwrap_err();
+            assert_eq!(error.metadata().get("komp-ac-message-key").and_then(|key| key.to_str().ok()), Some("server-conversion-final"), "{error}");
+        }
+    }
 }

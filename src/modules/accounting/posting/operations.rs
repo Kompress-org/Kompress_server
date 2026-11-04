@@ -52,7 +52,6 @@ pub async fn post_after_insert(
     qualified_table: &str,
     source_record_id: i64,
     source_row_revision: i64,
-    conversion_options: Option<CurrencyConversionOptions>,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<Option<i64>, Status> {
     let posted_journal_id = post_source(
@@ -63,8 +62,6 @@ pub async fn post_after_insert(
         qualified_table,
         source_record_id,
         source_row_revision,
-        conversion_options,
-        None,
         selected_by_user_id,
         None,
     )
@@ -126,6 +123,24 @@ async fn set_conversion_link(
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
+    if let Some(evidence_id) = evidence_id {
+        let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut **tx, table_definition_id, &[])
+            .await.map_err(crate::error::internal)?;
+        if let Some(date) = mappings.iter().find(|mapping| mapping.generated_role.as_deref() == Some(companion_role::RATE_DATE)
+            && mapping.generated_from_physical_column == mappings.iter().find(|mapping| mapping.physical_name == link_column)
+                .and_then(|mapping| mapping.generated_from_physical_column.clone())) {
+            let (_, conversions) = crate::modules::exchange_rates::application::storage::source(&mut **tx, relations.profile_name(), "conversions")
+                .await?.ok_or_else(|| crate::error::internal("Conversions table is missing"))?;
+            let (_, metadata) = crate::modules::exchange_rates::application::storage::source(&mut **tx, relations.profile_name(), "rate_evidence")
+                .await?.ok_or_else(|| crate::error::internal("Conversion metadata table is missing"))?;
+            let used_date = sqlx::query_scalar::<_, Option<jiff_sqlx::Date>>(sqlx::AssertSqlSafe(format!(
+                "SELECT metadata.rate_date FROM {} conversion JOIN {} metadata ON metadata.id = conversion.metadata_id WHERE conversion.id = $1", conversions.read_sql(), metadata.read_sql()
+            ))).bind(evidence_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {} SET {} = $2 WHERE id = $1 AND ({}) AND {} IS DISTINCT FROM $2",
+                source.physical_relation(), quote_identifier(&date.physical_name), source.scope_predicate(), quote_identifier(&date.physical_name))))
+                .bind(source_record_id).bind(used_date).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        }
+    }
     Ok(())
 }
 
@@ -137,8 +152,6 @@ async fn post_source(
     qualified_table: &str,
     source_record_id: i64,
     source_row_revision: i64,
-    conversion_options: Option<CurrencyConversionOptions>,
-    recorded_rate: Option<(CurrencyConversionOptions, String)>,
     selected_by_user_id: Option<Uuid>,
     original_journal_id: Option<i64>,
 ) -> Result<Option<i64>, Status> {
@@ -165,12 +178,6 @@ async fn post_source(
     })?;
 
     let Some(definition) = definition else {
-        if conversion_options.is_some() {
-            return Err(crate::i18n::status(
-                tonic::Code::InvalidArgument,
-                "server-30a56175b207",
-            ));
-        }
         return Ok(None);
     };
     validate_accounting_columns(
@@ -201,20 +208,8 @@ async fn post_source(
     )
     .await?;
     let accounting_currency = accounting_currency(tx, &relations).await?;
-    // A save that names no rate keeps the one this record already uses, but a
-    // rate only means something in its own currency, so a new currency needs a
-    // new rate.
-    let iso_currency = |code: &str| {
-        crate::column_types::money::require_iso_currency_code(code).map_err(crate::error::internal)
-    };
-    let row_currency = iso_currency(&currency)?;
-    let mut kept_options = None;
-    if let Some((options, recorded_currency)) = recorded_rate {
-        if iso_currency(&recorded_currency)? == row_currency {
-            kept_options = Some(options);
-        }
-    }
-    let conversion_options = conversion_options.or(kept_options);
+    let conversion_options = row_conversion_options(tx, table_definition_id, source_record_id,
+        &definition.debit_physical_column, tax_point_date, &currency, &accounting_currency).await?;
     let journal_id = resolve_mutable_journal(
         tx,
         &relations,
@@ -292,7 +287,7 @@ pub async fn repost_after_update(
     qualified_table: &str,
     source_record_id: i64,
     source_row_revision: i64,
-    conversion_options: Option<CurrencyConversionOptions>,
+    row_changed: bool,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<Option<i64>, Status> {
     let accounting_enabled = sqlx::query_scalar::<_, bool>(
@@ -310,12 +305,6 @@ pub async fn repost_after_update(
         ))
     })?;
     if !accounting_enabled {
-        if conversion_options.is_some() {
-            return Err(crate::i18n::status(
-                tonic::Code::InvalidArgument,
-                "server-30a56175b207",
-            ));
-        }
         return Ok(None);
     }
 
@@ -324,19 +313,7 @@ pub async fn repost_after_update(
         "SELECT DISTINCT journal_entry_id FROM {} WHERE source_table_definition_id = $1 AND source_record_id = $2 AND deleted = FALSE", relations.journal_lines()
     )))
     .bind(table_definition_id).bind(source_record_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-    let recorded_evidence = sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
-        "SELECT conversion_evidence_id, original_currency FROM {} WHERE source_table_definition_id = $1 AND source_record_id = $2 AND source_component = $3 AND conversion_evidence_id IS NOT NULL AND deleted = FALSE",
-        relations.journal_lines()
-    )))
-    .bind(table_definition_id).bind(source_record_id).bind(SourceComponent::Primary.storage()).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-    let recorded_rate = match recorded_evidence {
-        Some((evidence_id, original_currency)) => {
-            crate::currency_conversion::recorded_options(tx, relations.profile_name(), evidence_id)
-                .await?
-                .map(|options| (options, original_currency))
-        }
-        None => None,
-    };
+    if !row_changed { return Ok(original_journal_id); }
     super::journal::soft_delete_source_lines(tx, table_definition_id, source_record_id).await?;
     let posted_journal_id = post_source(
         tx,
@@ -346,8 +323,6 @@ pub async fn repost_after_update(
         qualified_table,
         source_record_id,
         source_row_revision,
-        conversion_options,
-        recorded_rate,
         selected_by_user_id,
         original_journal_id,
     )
@@ -707,5 +682,78 @@ async fn persist_posting(
     .map_err(|error| {
         crate::error::internal(format!("Failed to persist journal indexing job: {error}"))
     })?;
+    Ok(())
+}
+
+async fn row_conversion_options(
+    tx: &mut Transaction<'_, Postgres>, table_id: i64, record_id: i64,
+    debit: &str, basis: Date, currency: &str, target: &str,
+) -> Result<Option<CurrencyConversionOptions>, Status> {
+    let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut **tx, table_id, &[])
+        .await.map_err(crate::error::internal)?;
+    let find = |role| crate::column_types::conversion::companion(&mappings, debit, role);
+    if !mappings.iter().any(|mapping| mapping.generated_from_physical_column.as_deref() == Some(debit)
+        && mapping.generated_role.as_deref() == Some(companion_role::RATE_MODE)) { return Ok(None); }
+    let mode = find(companion_role::RATE_MODE)?;
+    let date = find(companion_role::RATE_DATE)?;
+    let rate = find(companion_role::RATE)?;
+    let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
+    let proof = find(companion_role::CONVERSION)?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {} AS mode, {} AS date, {} AS rate, {} AS proof, {} AS rate_version FROM {} current_source WHERE id = $1",
+        quote_identifier(&mode.physical_name), quote_identifier(&date.physical_name), quote_identifier(&rate.physical_name), quote_identifier(&proof.physical_name), quote_identifier(&link_version_column_name(&rate.physical_name)), source.read_sql(),
+    ))).bind(record_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let mode_value = common::field_type::RateMode::parse(row.try_get::<String, _>("mode").map_err(crate::error::internal)?.as_str())
+        .map_err(crate::error::internal)?;
+    let profile = source.schema.as_str();
+    let date_input = if row.try_get::<Option<i64>, _>("proof").map_err(crate::error::internal)?.is_some()
+        && matches!(mode_value, common::field_type::RateMode::None | common::field_type::RateMode::Rate) { None } else {
+        row.try_get::<Option<jiff_sqlx::Date>, _>("date").map_err(crate::error::internal)?.map(|date| date.to_jiff())
+    };
+    let options = crate::column_types::conversion::row_options(tx, profile, mode_value,
+        date_input,
+        row.try_get("rate").map_err(crate::error::internal)?, row.try_get("rate_version").map_err(crate::error::internal)?, basis, currency, target,
+        &mode.display_name, &date.display_name, &rate.display_name).await?;
+    if currency == target { return Ok(None); }
+    // A row's explicit automatic mode is also a ledger rate choice.
+    Ok(Some(match options {
+        Some(options) => options,
+        None => crate::modules::exchange_rates::conversion_options(common::proto::komp_ac::exchange_rates::ExchangeRateSelection {
+            date_rule: common::proto::komp_ac::exchange_rates::ExchangeRateDateRule::PreviousPublication as i32,
+            source: common::proto::komp_ac::exchange_rates::ExchangeRateSource::Official as i32,
+            ..Default::default()
+        })?,
+    }))
+}
+
+pub(crate) async fn guard_conversion_edit(
+    tx: &mut Transaction<'_, Postgres>, table_id: i64,
+    previous: &crate::catalog::shared::row_data::PhysicalRow<crate::catalog::shared::cell::Cell>,
+    changes: &crate::catalog::shared::row_data::PhysicalRow<crate::catalog::shared::cell::Cell>,
+) -> Result<(), Status> {
+    use crate::catalog::shared::cell::Cell;
+    let definition = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT debit_physical_column, credit_physical_column, tax_point_date_physical_column FROM table_accounting_definitions WHERE table_definition_id = $1"
+    ).bind(table_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    let Some((debit, credit, date)) = definition else { return Ok(()); };
+    let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut **tx, table_id, &[])
+        .await.map_err(crate::error::internal)?;
+    let Some(link) = mappings.iter().find(|mapping| mapping.generated_from_physical_column.as_deref() == Some(debit.as_str())
+        && mapping.generated_role.as_deref() == Some(companion_role::CONVERSION)) else { return Ok(()); };
+    let Some(proof) = previous.get(&link.physical_name).and_then(Cell::link_id) else { return Ok(()); };
+    let currency = mappings.iter().find(|mapping| mapping.physical_name == debit)
+        .and_then(|mapping| mapping.row_currency.currency_column());
+    for mapping in &mappings {
+        let input = [Some(debit.as_str()), Some(credit.as_str()), Some(date.as_str()), currency].contains(&Some(mapping.physical_name.as_str()))
+            || (mapping.generated_from_physical_column.as_deref() == Some(debit.as_str())
+                && matches!(mapping.generated_role.as_deref(), Some(companion_role::RATE_MODE | companion_role::RATE_DATE | companion_role::RATE)));
+        let version_changed = mapping.generated_role.as_deref() == Some(companion_role::RATE)
+            && matches!((changes.get(&mapping.physical_name), previous.get(&mapping.physical_name)),
+                (Some(Cell::Link { version: Some(next), .. }), Some(Cell::Link { version: Some(old), .. })) if next != old);
+        if input && (version_changed || changes.get(&mapping.physical_name).is_some_and(|value| !value.same_value(previous.get(&mapping.physical_name).unwrap_or(&Cell::Empty)))) {
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-conversion-final",
+                &[("v0", mapping.display_name.clone()), ("v1", proof.to_string())]));
+        }
+    }
     Ok(())
 }

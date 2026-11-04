@@ -32,20 +32,6 @@ impl CapabilityRegistry {
         }
     }
 
-    pub(crate) fn row_options(
-        &self,
-        request: &super::RowOptionsRequest,
-    ) -> Result<super::RowOptions, Status> {
-        self.validate()?;
-        if !self.contains(request.module_id()) {
-            return Err(crate::i18n::status(
-                tonic::Code::FailedPrecondition,
-                "server-4115d9f2b131",
-            ));
-        }
-        Ok(request.prepare())
-    }
-
     fn validate_table_module_write(&self, table_name: &str, selected: &Self) -> Result<(), Status> {
         let canonical = common::alias::canonical_table_name(table_name);
         for entry in &self.entries {

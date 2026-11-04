@@ -862,7 +862,8 @@ pub fn official_rate_options() -> common::proto::komp_ac::common::CurrencyConver
         date_rule: ExchangeRateDateRule::PreviousPublication as i32,
         source: ExchangeRateSource::Official as i32,
         specific_rate_date: None,
-        manual_foreign_units: None,
+        custom_rate_record_id: None,
+        custom_rate_version: None,
         reason: String::new(),
         rate_source_id: None,
     })
@@ -911,4 +912,63 @@ pub fn money_cell(amount: &str, currency: &str) -> ::common::proto::komp_ac::com
             },
         )),
     }
+}
+
+/// A persisted quote for row-driven and direct conversion fixtures.
+pub async fn saved_rate_fixture(pool: &DatabaseContext, profile: &str, date: &str, currency: &str, units: &str) -> i64 {
+    use common::proto::komp_ac::common::{CellValue, cell_value::Kind};
+    let decimal = |value: &str| CellValue { kind: Some(Kind::Decimal(value.into())) };
+    let text = |value: &str| CellValue { kind: Some(Kind::Text(value.into())) };
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    server::tables_data::post_table_data(pool, common::proto::komp_ac::tables_data::PostTableDataRequest {
+        profile_name: profile.into(), table_name: "custom_rates".into(),
+        data: std::collections::HashMap::from([
+            ("rate_date".into(), temporal_cell(date)),
+            ("accounting_currency".into(), text("EUR")), ("accounting_units".into(), decimal("1")),
+            ("foreign_currency".into(), text(currency)), ("foreign_units".into(), decimal(units)),
+        ]),
+    }, &indexer).await.unwrap().inserted_id
+}
+
+pub async fn published_rate_fixture(pool: &DatabaseContext, date: &str, currency: &str, units_per_eur: &str) {
+    use jiff_sqlx::ToSqlx;
+    let payload_hash = "a".repeat(64);
+    let date = date.parse::<jiff::civil::Date>().unwrap().to_sqlx();
+    let batch: i64 = sqlx::query_scalar(
+        "INSERT INTO rate_imports (source_id, requested_from, requested_through, endpoint)
+         VALUES ('ecb', $1, $1, 'test') RETURNING id",
+    )
+    .bind(date)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO official_rates (
+             source_id, rate_date, accounting_currency, accounting_units,
+             foreign_currency, foreign_units, source_record_key,
+             source_payload_hash, observation_hash, import_batch_id
+         )
+         VALUES ('ecb', $1, 'EUR', 1, $2, $3::NUMERIC, $1::TEXT || ':' || $2, $4, $5, $6)",
+    )
+    .bind(date)
+    .bind(currency)
+    .bind(units_per_eur)
+    .bind(&payload_hash)
+    .bind(format!("{batch:064x}"))
+    .bind(batch)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE rate_imports
+         SET status = 'succeeded', completed_at = CURRENT_TIMESTAMP,
+             verified_through_date = requested_through, source_payload_hash = $2,
+             observation_count = 1, inserted_observation_count = 1
+         WHERE id = $1",
+    )
+    .bind(batch)
+    .bind(payload_hash)
+    .execute(pool)
+    .await
+    .unwrap();
 }

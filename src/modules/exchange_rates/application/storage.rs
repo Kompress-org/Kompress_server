@@ -145,38 +145,6 @@ pub(super) async fn insert(
     })
 }
 
-/// The rate choice an earlier conversion was saved with, if it named one.
-pub(super) async fn recorded_options(
-    connection: &mut sqlx::PgConnection,
-    profile: &str,
-    evidence_id: i64,
-) -> Result<Option<crate::currency_conversion::CurrencyConversionOptions>, Status> {
-    let (Some((_, conversions)), Some((_, metadata))) = (
-        source(&mut *connection, profile, CONVERSIONS).await?,
-        source(&mut *connection, profile, METADATA).await?,
-    ) else {
-        return Ok(None);
-    };
-    let recorded = sqlx::query_scalar::<_, Option<serde_json::Value>>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT evidence.requested_selection -> 'options'
-           FROM {} conversion
-           JOIN {} evidence ON evidence.schema_id = conversion.schema_id AND evidence.id = conversion.metadata_id
-           WHERE conversion.schema_id = $1 AND conversion.id = $2"#,
-        conversions.physical_relation(),
-        metadata.physical_relation(),
-    )))
-    .bind(conversions.schema_id)
-    .bind(evidence_id)
-    .fetch_optional(connection)
-    .await
-    .map_err(db)?
-    .flatten();
-    recorded
-        .filter(|value| !value.is_null())
-        .map(|value| serde_json::from_value(value).map_err(json_error))
-        .transpose()
-}
-
 fn db(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Conversion storage: {error}"))
 }

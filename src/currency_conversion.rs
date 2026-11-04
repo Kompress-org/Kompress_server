@@ -84,12 +84,6 @@ pub(crate) trait CurrencyConversion: Sync {
         connection: &mut PgConnection,
         request: &ConversionRequest,
     ) -> Result<Option<ConversionQuote>, Status>;
-    async fn recorded_options(
-        &self,
-        connection: &mut PgConnection,
-        profile_name: &str,
-        evidence_id: i64,
-    ) -> Result<Option<CurrencyConversionOptions>, Status>;
     async fn validate_currency(
         &self,
         connection: &mut PgConnection,
@@ -223,19 +217,6 @@ pub async fn convert(
     let selected = crate::capabilities::for_profile_on(&mut **tx, &request.profile_name).await?;
     let (module_id, provider) = selected.currency_conversion()?;
     convert_with_provider(tx, request, context, module_id, &provider).await
-}
-
-/// The rate choice saved with an earlier conversion, so a later save can keep it.
-pub async fn recorded_options(
-    tx: &mut Transaction<'_, Postgres>,
-    profile_name: &str,
-    evidence_id: i64,
-) -> Result<Option<CurrencyConversionOptions>, Status> {
-    let selected = crate::capabilities::for_profile_on(&mut **tx, profile_name).await?;
-    let (_, provider) = selected.currency_conversion()?;
-    provider
-        .recorded_options(&mut **tx, profile_name, evidence_id)
-        .await
 }
 
 async fn convert_with_provider(

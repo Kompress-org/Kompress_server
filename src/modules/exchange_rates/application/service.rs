@@ -4,7 +4,7 @@ use tonic::Status;
 use super::capability::ExchangeRatesCapability;
 use crate::currency_conversion::{
     ConversionContext, ConversionDetails, ConversionQuote, ConversionRecord, ConversionRequest,
-    ConversionResult, CurrencyConversion, CurrencyConversionOptions,
+    ConversionResult, CurrencyConversion,
 };
 
 impl CurrencyConversion for ExchangeRatesCapability {
@@ -38,16 +38,7 @@ impl CurrencyConversion for ExchangeRatesCapability {
         connection: &mut PgConnection,
         request: &ConversionRequest,
     ) -> Result<Option<ConversionQuote>, Status> {
-        quote(connection, request, request.options.is_none()).await
-    }
-
-    async fn recorded_options(
-        &self,
-        connection: &mut PgConnection,
-        profile_name: &str,
-        evidence_id: i64,
-    ) -> Result<Option<CurrencyConversionOptions>, Status> {
-        super::storage::recorded_options(connection, profile_name, evidence_id).await
+        quote(connection, request, true).await
     }
 
     async fn validate_currency(
@@ -88,25 +79,25 @@ async fn quote(
             "server-99478c35ba90",
         ));
     }
+    let selection = super::resolve_exchange_rate_selection(
+        super::options::selection_for_request(request)?,
+        request.basis_date,
+    )
+    .map_err(error)?;
     ExchangeRatesCapability.validate_currency(
         connection,
         &request.profile_name,
         request.original.currency(),
-        !waiting_allowed,
+        !waiting_allowed && selection.custom_rate_record_id.is_none(),
     )
     .await?;
     ExchangeRatesCapability.validate_currency(
         connection,
         &request.profile_name,
         request.target_currency,
-        !waiting_allowed,
+        !waiting_allowed && selection.custom_rate_record_id.is_none(),
     )
     .await?;
-    let selection = super::resolve_exchange_rate_selection(
-        super::options::selection_for_request(request)?,
-        request.basis_date,
-    )
-    .map_err(error)?;
     let date_rule = selection.date_rule();
     let source = selection.source();
     let conversion = super::convert_with_selection_on_connection(
@@ -176,7 +167,7 @@ async fn quote(
     }))
 }
 
-fn error(error: super::ExchangeRateError) -> Status {
+pub(super) fn error(error: super::ExchangeRateError) -> Status {
     use super::ExchangeRateError;
     match error {
         ExchangeRateError::InvalidCurrency(_)

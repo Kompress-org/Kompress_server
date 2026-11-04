@@ -1,16 +1,17 @@
 //! Money columns converted when a row is saved.
 //!
-//! A converted money column brings two generated columns: its amount in the
-//! target currency, and a link to the conversion proving that amount. Only the
-//! server fills them, in the save's transaction. The value follows the row's
+//! A converted money column brings its target amount, proof link and rate
+//! choice companions. The server fills the amount and proof in the save's
+//! transaction. The value follows the row's
 //! amount, currency and date; it does not move when rates later change.
 
 use std::collections::HashSet;
 
 use common::alias::canonical_alias;
-use common::field_type::FieldType;
+use common::field_type::{FieldType, ExchangeRatesField, RateMode};
 use common::proto::komp_ac::table_definition::{ConversionDefinition, MoneyRounding};
 use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use rusty_money::iso::Currency;
 use sqlx::postgres::PgRow;
@@ -70,7 +71,7 @@ pub(crate) fn declared(
         .collect()
 }
 
-/// The two columns a converted money column generates, right after it.
+/// The columns a converted money column generates, right after it.
 pub(crate) fn expand(
     amount_column: &str,
     field_type: &FieldType,
@@ -79,7 +80,7 @@ pub(crate) fn expand(
     requested_names: &HashSet<String>,
     generated_names: &mut HashSet<String>,
     claimed: &mut HashSet<String>,
-) -> Result<[ExpandedColumn; 2], Status> {
+) -> Result<[ExpandedColumn; 5], Status> {
     if !field_type.is_money() {
         return Err(status("server-conversion-not-money", [amount_column.to_string()]));
     }
@@ -104,13 +105,18 @@ pub(crate) fn expand(
         Ok(name)
     };
     let link_default = format!("{default_name} conversion");
-    let mut converted = ColumnDeclaration::new(generated_name(default_name)?, field_type.clone());
+    let mut converted = ColumnDeclaration::new(generated_name(default_name.clone())?, field_type.clone());
     converted.currency = target.to_string();
     converted.rounding = MoneyRounding::HalfUp.into();
     let link = ColumnDeclaration::new(
         generated_name(link_default)?,
         FieldType::Link(CONVERSIONS_TABLE.into()),
     );
+    let mut mode = ColumnDeclaration::new(generated_name(format!("{default_name} rate mode"))?, ExchangeRatesField::RateMode);
+    mode.required = true;
+    let rate_date = ColumnDeclaration::new(generated_name(format!("{default_name} rate date"))?, FieldType::Date);
+    let rate = ColumnDeclaration::new(generated_name(format!("{default_name} rate"))?, FieldType::Link(
+        crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME.into()));
     Ok([
         ExpandedColumn {
             definition: converted,
@@ -122,6 +128,9 @@ pub(crate) fn expand(
             generated_from: Some(amount_column.to_string()),
             generated_role: Some(companion_role::CONVERSION),
         },
+        ExpandedColumn { definition: mode, generated_from: Some(amount_column.to_string()), generated_role: Some(companion_role::RATE_MODE) },
+        ExpandedColumn { definition: rate_date, generated_from: Some(amount_column.to_string()), generated_role: Some(companion_role::RATE_DATE) },
+        ExpandedColumn { definition: rate, generated_from: Some(amount_column.to_string()), generated_role: Some(companion_role::RATE) },
     ])
 }
 
@@ -263,6 +272,15 @@ pub(crate) async fn guard_column_removal(
     tx: &mut Transaction<'_, Postgres>,
     remove_ids: &[i64],
 ) -> Result<(), Status> {
+    let companion = sqlx::query_as::<_, (String, String)>(
+        "SELECT child.display_name, amount.display_name FROM table_definition_columns child
+         JOIN table_definition_columns amount ON amount.table_definition_id = child.table_definition_id
+           AND amount.physical_name = child.generated_from_physical_column
+         WHERE child.generated_role IN ('converted', 'conversion', 'rate_mode', 'rate_date', 'rate')
+           AND (child.id = ANY($1) OR amount.id = ANY($1))
+           AND NOT (child.id = ANY($1) AND amount.id = ANY($1)) LIMIT 1"
+    ).bind(remove_ids).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    if let Some((removed, amount)) = companion { return Err(status("server-conversion-removal", [removed, amount])); }
     let dependent = sqlx::query_as::<_, (String, String)>(
         "SELECT removed.display_name, amount.display_name
          FROM table_definition_conversions conversion
@@ -297,6 +315,9 @@ pub(crate) struct ConversionColumn {
     converted: String,
     link: String,
     date: String,
+    rate_mode: String,
+    rate_date: String,
+    rate: String,
     target: &'static Currency,
 }
 
@@ -337,6 +358,9 @@ pub(crate) async fn load(
                 currency_column: amount_mapping.row_currency.currency_column().map(str::to_owned),
                 fixed_currency: amount_mapping.currency.clone(),
                 target: require_iso_currency_code(target).map_err(crate::error::internal)?,
+                rate_mode: companion(mappings, &amount, companion_role::RATE_MODE)?.physical_name.clone(),
+                rate_date: companion(mappings, &amount, companion_role::RATE_DATE)?.physical_name.clone(),
+                rate: companion(mappings, &amount, companion_role::RATE)?.physical_name.clone(),
                 amount,
                 converted,
                 link,
@@ -344,6 +368,25 @@ pub(crate) async fn load(
             })
         })
         .collect()
+}
+
+pub(crate) fn companion<'a>(mappings: &'a [TableColumnMapping], amount: &str, role: &str) -> Result<&'a TableColumnMapping, Status> {
+    mappings.iter().find(|mapping| mapping.generated_from_physical_column.as_deref() == Some(amount)
+        && mapping.generated_role.as_deref() == Some(role))
+        .ok_or_else(|| crate::error::internal("A conversion companion is missing"))
+}
+
+pub(crate) fn prepare_modes(mappings: &[TableColumnMapping], data: &mut PhysicalRow<Cell>, insert: bool, names: &ColumnNames) -> Result<(), Status> {
+    for mapping in mappings.iter().filter(|mapping| mapping.field_type == FieldType::ExchangeRates(ExchangeRatesField::RateMode)) {
+        if insert && !data.contains_key(&mapping.physical_name) {
+            data.insert(mapping.physical_name.clone(), Cell::Text("none".into()));
+        }
+        if let Some(value) = data.get(&mapping.physical_name) {
+            let valid = matches!(value, Cell::Text(value) if RateMode::parse(value).is_ok());
+            if !valid { return Err(status("server-conversion-rate-mode", [names.alias(&mapping.physical_name)?.to_string()])); }
+        }
+    }
+    Ok(())
 }
 
 /// Only the server fills the generated columns.
@@ -375,11 +418,16 @@ pub(crate) struct SavedConversion {
     date: Option<Date>,
     converted: Option<Decimal>,
     link: Option<i64>,
+    rate_mode: RateMode,
+    rate_date: Option<Date>,
+    rate: Option<i64>,
+    rate_version: Option<i64>,
 }
 
 impl SavedConversion {
     fn inputs_differ(&self, other: &Self) -> bool {
         self.amount != other.amount || self.currency != other.currency || self.date != other.date
+            || self.rate_mode != other.rate_mode || self.rate_date != other.rate_date || self.rate != other.rate || self.rate_version != other.rate_version
     }
 }
 
@@ -433,6 +481,11 @@ fn read_saved_row(
             .map(|date| date.to_jiff()),
         converted: stored_decimal::read_optional(row, &format!("converted_{index}"))?,
         link: row.try_get(format!("link_{index}").as_str())?,
+        rate_mode: RateMode::parse(row.try_get::<String, _>(format!("rate_mode_{index}").as_str())?.as_str())
+            .map_err(|error| sqlx::Error::Decode(error.into()))?,
+        rate_date: row.try_get::<Option<jiff_sqlx::Date>, _>(format!("rate_date_{index}").as_str())?.map(|date| date.to_jiff()),
+        rate: row.try_get(format!("rate_{index}").as_str())?,
+        rate_version: row.try_get(format!("rate_version_{index}").as_str())?,
     })
 }
 
@@ -451,11 +504,15 @@ async fn read_row(
                 .as_deref()
                 .map_or("NULL::TEXT".to_string(), quote_identifier);
             format!(
-                "{} AS amount_{index}, {currency} AS currency_{index}, {} AS date_{index}, {} AS converted_{index}, {} AS link_{index}",
+                "{} AS amount_{index}, {currency} AS currency_{index}, {} AS date_{index}, {} AS converted_{index}, {} AS link_{index}, {} AS rate_mode_{index}, {} AS rate_date_{index}, {} AS rate_{index}, {} AS rate_version_{index}",
                 quote_identifier(&conversion.amount),
                 quote_identifier(&conversion.date),
                 quote_identifier(&conversion.converted),
                 quote_identifier(&conversion.link),
+                quote_identifier(&conversion.rate_mode),
+                quote_identifier(&conversion.rate_date),
+                quote_identifier(&conversion.rate),
+                quote_identifier(&link_version_column_name(&conversion.rate)),
             )
         })
         .collect::<Vec<_>>()
@@ -498,9 +555,6 @@ pub(crate) struct SaveContext<'a> {
     pub(crate) names: &'a ColumnNames,
     pub(crate) record_id: i64,
     pub(crate) actor: Option<Uuid>,
-    /// The rate this save chose. Without one a row keeps the choice it was
-    /// last converted with, or takes the published rate.
-    pub(crate) options: Option<&'a CurrencyConversionOptions>,
 }
 
 /// Fills the generated columns of a row just written. Runs in the save's
@@ -517,41 +571,47 @@ pub(crate) async fn settle(
     let (revision, current) = read_row(tx, conversions, context.source, context.record_id).await?;
     // The update below is the row's next revision, and the one holding the value.
     let revision = revision + 1;
+    // Written conversions are final; waiting rows try again on every save.
+    for (index, conversion) in conversions.iter().enumerate() {
+        if let Some(previous) = before.as_ref().and_then(|before| before.get(index)) {
+            if let Some(proof) = previous.link {
+                let final_error = || -> Result<Status, Status> {
+                    Ok(crate::i18n::status_args(
+                        Code::FailedPrecondition,
+                        "server-conversion-final",
+                        &[("v0", context.names.alias(&conversion.amount)?.to_string()),
+                          ("v1", proof.to_string())],
+                    ))
+                };
+                if previous.inputs_differ(&current[index]) {
+                    return Err(final_error()?);
+                }
+            }
+        }
+    }
     let mut writes = Vec::new();
     for (index, (conversion, saved)) in conversions.iter().zip(&current).enumerate() {
         let previous = before.as_ref().and_then(|before| before.get(index));
-        // A row saved without a rate tries again on every save.
-        let unchanged = previous.is_some_and(|previous| !previous.inputs_differ(saved))
-            && saved.link.is_some();
-        if unchanged && context.options.is_none() {
+        if previous.is_some_and(|previous| previous.link.is_some()) {
             continue;
         }
         let names = |name: &str| Ok(context.names.alias(name)?.to_string());
+        let options = if let (Some(date), Some(currency)) = (saved.date, saved.currency.as_deref()) {
+            row_options(tx, context.profile_name, saved.rate_mode, saved.rate_date, saved.rate, saved.rate_version,
+                date, currency, conversion.target.iso_alpha_code,
+                context.names.alias(&conversion.rate_mode)?, context.names.alias(&conversion.rate_date)?, context.names.alias(&conversion.rate)?).await?
+        } else {
+            validate_choice_inputs(saved.rate_mode, saved.rate_date, saved.rate,
+                context.names.alias(&conversion.rate_mode)?, context.names.alias(&conversion.rate_date)?, context.names.alias(&conversion.rate)?)?;
+            None
+        };
         let write = match outcome(conversion, saved, names)? {
-            Outcome::Empty => (None, None),
+            Outcome::Empty => (None, None, matches!(saved.rate_mode, RateMode::Date | RateMode::DateAndRate).then_some(saved.rate_date).flatten()),
             Outcome::Convert { amount, date } => {
                 let currency = saved
                     .currency
                     .as_deref()
                     .ok_or_else(|| crate::error::internal("A stored amount has no currency"))?;
-                let options = match context.options {
-                    Some(options) => Some(options.clone()),
-                    // A rate chosen for one currency says nothing about another.
-                    None => match previous
-                        .filter(|previous| previous.currency == saved.currency)
-                        .and_then(|previous| previous.link)
-                    {
-                        Some(evidence_id) => {
-                            crate::currency_conversion::recorded_options(
-                                tx,
-                                context.profile_name,
-                                evidence_id,
-                            )
-                            .await?
-                        }
-                        None => None,
-                    },
-                };
                 let request = ConversionRequest {
                     profile_name: context.profile_name.to_string(),
                     original: money_from_decimal(amount, currency)
@@ -562,10 +622,7 @@ pub(crate) async fn settle(
                     purpose: ConversionPurpose::RowValue,
                     options,
                 };
-                if request.options.is_none() && !crate::currency_conversion::row_rate_available(tx, &request).await? {
-                    if saved.converted.is_some() || saved.link.is_some() {
-                        writes.push((conversion, (None, None)));
-                    }
+                if !crate::currency_conversion::row_rate_available(tx, &request).await? {
                     continue;
                 }
                 let actor = context.actor.ok_or_else(|| {
@@ -585,10 +642,10 @@ pub(crate) async fn settle(
                     },
                 )
                 .await?;
-                (Some(*receipt.conversion.converted.amount()), Some(receipt.evidence_id))
+                (Some(*receipt.conversion.converted.amount()), Some(receipt.evidence_id), receipt.conversion.details.rate_date)
             }
         };
-        if write != (saved.converted, saved.link) || write.1.is_some() {
+        if write != (saved.converted, saved.link, saved.rate_date) || write.1.is_some() {
             writes.push((conversion, write));
         }
     }
@@ -599,14 +656,16 @@ pub(crate) async fn settle(
         .iter()
         .enumerate()
         .map(|(index, (conversion, _))| {
-            let first = index * 3 + 2;
+            let first = index * 4 + 2;
             format!(
-                "{} = ${first}, {} = ${}, {} = ${}",
+                "{} = ${first}, {} = ${}, {} = ${}, {} = ${}",
                 quote_identifier(&conversion.converted),
                 quote_identifier(&conversion.link),
                 first + 1,
                 quote_identifier(&link_version_column_name(&conversion.link)),
                 first + 2,
+                quote_identifier(&conversion.rate_date),
+                first + 3,
             )
         })
         .collect::<Vec<_>>()
@@ -617,12 +676,66 @@ pub(crate) async fn settle(
         context.source.scope_predicate(),
     );
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(context.record_id);
-    for (_, (converted, link)) in writes {
+    for (_, (converted, link, date)) in writes {
         // Recorded conversions never change, so every link is to their first version.
-        query = query.bind(converted).bind(link).bind(link.map(|_| 1_i64));
+        query = query.bind(converted).bind(link).bind(link.map(|_| 1_i64)).bind(date.map(|date| date.to_sqlx()));
     }
     query.execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(())
+}
+
+fn validate_choice_inputs(mode: RateMode, date: Option<Date>, rate: Option<i64>, mode_alias: &str, date_alias: &str, rate_alias: &str) -> Result<(), Status> {
+    let requires_date = matches!(mode, RateMode::Date | RateMode::DateAndRate);
+    let requires_rate = matches!(mode, RateMode::Rate | RateMode::DateAndRate);
+    for (present, required, alias) in [(date.is_some(), requires_date, date_alias), (rate.is_some(), requires_rate, rate_alias)] {
+        if present != required {
+            return Err(status(if required { "server-conversion-choice-required" } else { "server-conversion-choice-empty" }, [alias.to_string(), mode_alias.to_string()]));
+        }
+    }
+    Ok(())
+}
+
+/// Validates the row's inputs before constructing the provider request.
+pub(crate) async fn row_options(
+    tx: &mut Transaction<'_, Postgres>, profile: &str,
+    mode: RateMode, date: Option<Date>, rate: Option<i64>, rate_version: Option<i64>, basis: Date,
+    original_currency: &str, target_currency: &str,
+    mode_alias: &str, date_alias: &str, rate_alias: &str,
+) -> Result<Option<CurrencyConversionOptions>, Status> {
+    use common::proto::komp_ac::exchange_rates::{ExchangeRateSelection, ExchangeRateDateRule, ExchangeRateSource};
+    let requires_date = matches!(mode, RateMode::Date | RateMode::DateAndRate);
+    let requires_rate = matches!(mode, RateMode::Rate | RateMode::DateAndRate);
+    validate_choice_inputs(mode, date, rate, mode_alias, date_alias, rate_alias)?;
+    if let Some(date) = date {
+        if date > basis { return Err(status("server-conversion-choice-future", [date_alias.to_string()])); }
+    }
+    if let Some(id) = rate {
+        let custom = crate::modules::exchange_rates::rates::custom::rate_by_id(&mut **tx, profile, id, rate_version)
+            .await.map_err(|_| status("server-conversion-choice-rate", [rate_alias.to_string()]))?
+            .ok_or_else(|| status("server-conversion-choice-rate", [rate_alias.to_string()]))?;
+        let pair = (custom.quote.accounting_currency().code(), custom.quote.foreign_currency().code());
+        if !((pair.0 == original_currency && pair.1 == target_currency)
+            || (pair.1 == original_currency && pair.0 == target_currency)) {
+            return Err(status("server-conversion-choice-pair", [rate_alias.to_string()]));
+        }
+        if custom.rate_date > basis { return Err(status("server-conversion-choice-future", [rate_alias.to_string()])); }
+        if date.is_some_and(|date| date != custom.rate_date) {
+            return Err(status("server-conversion-choice-date-mismatch", [date_alias.to_string(), rate_alias.to_string()]));
+        }
+    } else if let Some(date) = date {
+        crate::modules::exchange_rates::ecb::required_publication_date(
+            crate::modules::exchange_rates::DirectConversionContext::SpecificPublicationDate { basis_date: basis, publication_date: date })
+            .map_err(|_| status("server-conversion-choice-publication", [date_alias.to_string()]))?;
+    }
+    if mode == RateMode::None { return Ok(None); }
+    crate::modules::exchange_rates::conversion_options(ExchangeRateSelection {
+        date_rule: i32::from(if requires_date { ExchangeRateDateRule::SpecificPublicationDate } else { ExchangeRateDateRule::PreviousPublication }),
+        source: i32::from(if requires_rate { ExchangeRateSource::SavedCustom } else { ExchangeRateSource::Official }),
+        specific_rate_date: date.map(|date| date.to_string()),
+        custom_rate_record_id: rate,
+        custom_rate_version: rate_version,
+        ..Default::default()
+    }).map(Some)
 }
 
 pub(crate) struct WaitingRow {
@@ -654,13 +767,14 @@ pub(crate) async fn waiting_rows(
         };
         let sql = format!(
             "SELECT id, {amount} AS amount_0, {currency} AS currency_0, {date} AS date_0,
-                    {converted} AS converted_0, {link} AS link_0
+                    {converted} AS converted_0, {link} AS link_0, {rate_mode} AS rate_mode_0, {rate_date} AS rate_date_0, {rate} AS rate_0, {rate_version} AS rate_version_0
              FROM {source} current_source
              WHERE NOT deleted AND {amount} IS NOT NULL AND {currency} <> $1 AND {date} IS NOT NULL
                AND {converted} IS NULL AND {link} IS NULL
              ORDER BY id LIMIT $3",
             amount = quote_identifier(&conversion.amount), date = quote_identifier(&conversion.date),
             converted = quote_identifier(&conversion.converted), link = quote_identifier(&conversion.link),
+            rate_mode = quote_identifier(&conversion.rate_mode), rate_date = quote_identifier(&conversion.rate_date), rate = quote_identifier(&conversion.rate), rate_version = quote_identifier(&link_version_column_name(&conversion.rate)),
             source = source.read_sql(),
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -771,6 +885,7 @@ mod tests {
             converted: "2".into(),
             link: "3".into(),
             date: "4".into(),
+            rate_mode: "5".into(), rate_date: "6".into(), rate: "7".into(),
             target: eur(),
         }
     }
@@ -782,6 +897,10 @@ mod tests {
             date,
             converted: None,
             link: None,
+            rate_mode: RateMode::None,
+            rate_date: None,
+            rate: None,
+            rate_version: None,
         }
     }
 
@@ -837,13 +956,24 @@ mod tests {
     }
 
     #[test]
-    fn only_the_amount_currency_and_date_ask_for_a_new_conversion() {
+    fn every_rate_input_is_part_of_the_written_conversion() {
         let date = Date::constant(2026, 11, 2);
         let before = saved(Some("10.0"), "USD", Some(date));
         let mut after = saved(Some("10.00"), "USD", Some(date));
         after.converted = Some(Decimal::from(9));
         after.link = Some(4);
         assert!(!before.inputs_differ(&after));
+        after.rate_mode = RateMode::Date;
+        assert!(before.inputs_differ(&after));
+        after.rate_mode = RateMode::None;
+        after.rate_date = Some(date);
+        assert!(before.inputs_differ(&after));
+        after.rate_date = None;
+        after.rate = Some(9);
+        assert!(before.inputs_differ(&after));
+        after.rate = None;
+        after.rate_version = Some(2);
+        assert!(before.inputs_differ(&after));
         assert!(before.inputs_differ(&saved(Some("11"), "USD", Some(date))));
         assert!(before.inputs_differ(&saved(Some("10"), "CZK", Some(date))));
         assert!(before.inputs_differ(&saved(Some("10"), "USD", Some(date.tomorrow().unwrap()))));
@@ -857,7 +987,7 @@ mod tests {
             target_currency: "EUR".into(),
             date_column: "Quote date".into(),
         };
-        let [converted, link] = expand(
+        let [converted, link, _, _, _] = expand(
             "Price",
             &FieldType::Money,
             &conversion,

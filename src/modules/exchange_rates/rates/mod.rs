@@ -11,7 +11,7 @@ pub use currency::CurrencyCode;
 pub use custom::{CUSTOM_EXCHANGE_RATES_TABLE_NAME, CustomRateObservation};
 pub use models::{
     ConversionRate, DirectConversion, DirectConversionContext, ExchangeRateError,
-    ManualRateObservation, OfficialRateObservation,
+    OfficialRateObservation,
 };
 pub use quote::DirectQuote;
 pub use registry::{install_sources, source, source_ids};

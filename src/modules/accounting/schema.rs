@@ -25,6 +25,9 @@ pub const ACCOUNTING_DEBIT_COLUMN: &str = "debit";
 pub const ACCOUNTING_CREDIT_COLUMN: &str = "credit";
 /// The link to the conversion behind the row's posted amount.
 pub const ACCOUNTING_CONVERSION_COLUMN: &str = "conversion";
+pub const ACCOUNTING_RATE_MODE_COLUMN: &str = "rate mode";
+pub const ACCOUNTING_RATE_DATE_COLUMN: &str = "rate date";
+pub const ACCOUNTING_RATE_COLUMN: &str = "rate";
 pub fn has_accounting_column(columns: &[ColumnDeclaration]) -> bool {
     columns.iter().any(|column| {
         column.field_type == FieldType::Accounting(AccountingField::Accounting)
@@ -178,6 +181,24 @@ pub(crate) fn expand_column(
                 generated_from: Some(aliases.of(ACCOUNTING_DEBIT_COLUMN).to_string()),
                 generated_role: Some(companion_role::CONVERSION),
             });
+            for (default_name, field_type, role) in [
+                (ACCOUNTING_RATE_MODE_COLUMN, FieldType::ExchangeRates(common::field_type::ExchangeRatesField::RateMode), companion_role::RATE_MODE),
+                (ACCOUNTING_RATE_DATE_COLUMN, FieldType::Date, companion_role::RATE_DATE),
+                (ACCOUNTING_RATE_COLUMN, FieldType::Link(crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME.into()), companion_role::RATE),
+            ] {
+                claimed.insert(default_name.to_string());
+                let name = aliases.of(default_name);
+                if requested_names.contains(&canonical_alias(name)) || !generated_names.insert(canonical_alias(name)) {
+                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-34c320955266", &[("v0", name.to_string())]));
+                }
+                let mut definition = ColumnDeclaration::new(name, field_type);
+                definition.required = role == companion_role::RATE_MODE;
+                expanded.push(ExpandedColumn {
+                    definition,
+                    generated_from: Some(aliases.of(ACCOUNTING_DEBIT_COLUMN).to_string()),
+                    generated_role: Some(role),
+                });
+            }
         }
         return Ok(Some(expanded));
     }

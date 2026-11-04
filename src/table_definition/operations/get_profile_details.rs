@@ -411,6 +411,15 @@ pub async fn get_profile_details(
                     (column.name.clone(), semantics)
                 })
                 .collect::<HashMap<_, _>>();
+            let rate_companions = sqlx::query_as::<_, (String, String)>(
+                "SELECT display_name, generated_role FROM table_definition_columns WHERE table_definition_id = $1 AND generated_role IN ('converted', 'conversion', 'rate_mode', 'rate_date', 'rate')"
+            ).bind(rec.id).fetch_all(db_pool).await.map_err(crate::error::internal)?;
+            for (name, role) in rate_companions {
+                if let Some(semantics) = column_semantics_by_name.get_mut(&name) {
+                    semantics.generated = true;
+                    semantics.read_only = matches!(role.as_str(), "converted" | "conversion");
+                }
+            }
             for (column_name, metadata) in module_semantics_by_table
                 .remove(&rec.id)
                 .unwrap_or_default()

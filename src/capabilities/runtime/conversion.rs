@@ -42,21 +42,6 @@ impl crate::currency_conversion::CurrencyConversion for ModuleConversion {
         }
     }
 
-    async fn recorded_options(
-        &self,
-        connection: &mut PgConnection,
-        profile_name: &str,
-        evidence_id: i64,
-    ) -> Result<Option<crate::currency_conversion::CurrencyConversionOptions>, Status> {
-        match self {
-            Self::ExchangeRates(module) => {
-                module
-                    .recorded_options(connection, profile_name, evidence_id)
-                    .await
-            }
-        }
-    }
-
     async fn validate_currency(
         &self,
         connection: &mut PgConnection,

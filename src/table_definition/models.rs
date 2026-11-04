@@ -289,6 +289,9 @@ pub mod companion_role {
     pub const CONVERTED: &str = "converted";
     /// The link to the conversion proving that amount.
     pub const CONVERSION: &str = "conversion";
+    pub const RATE_MODE: &str = "rate_mode";
+    pub const RATE_DATE: &str = "rate_date";
+    pub const RATE: &str = "rate";
 }
 
 /// The companions a PHONE column brings: the name each one takes by default,

@@ -12,6 +12,7 @@ pub(crate) use journal::{
     close_journal_in_transaction, journal_id_for_source, post_journal_in_transaction,
     refresh_journal_totals, reopen_journal_in_transaction,
 };
+pub(crate) use operations::guard_conversion_edit;
 pub use operations::{post_after_insert, repost_after_update};
 
 pub(crate) use crate::modules::accounting::accounts::AccountPath;

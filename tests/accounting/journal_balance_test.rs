@@ -13,7 +13,6 @@ use common::proto::komp_ac::exchange_rates::{
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
-use common::proto::komp_ac::common::CurrencyConversionOptions;
 use common::proto::komp_ac::tables_data::{
     GetTableDataRequest, PostTableDataRequest, PostTableDataResponse, PutTableDataRequest,
     PutTableDataResponse,
@@ -721,15 +720,6 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
                 ("debit".to_string(), crate::common::money_cell("2500", "CZK")),
             ]),
         },
-        server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
-            date_rule: ExchangeRateDateRule::PreviousPublication as i32,
-            source: ExchangeRateSource::Official as i32,
-            specific_rate_date: None,
-            manual_foreign_units: None,
-            reason: String::new(),
-            rate_source_id: None,
-        })
-        .unwrap(),
         accountant_id,
         Uuid::new_v4(),
         &indexer_tx,
@@ -793,15 +783,6 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
                 ("debit".to_string(), crate::common::money_cell("2500", "CZK")),
             ]),
         },
-        server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
-            date_rule: ExchangeRateDateRule::PreviousPublication as i32,
-            source: ExchangeRateSource::Official as i32,
-            specific_rate_date: None,
-            manual_foreign_units: None,
-            reason: String::new(),
-            rate_source_id: None,
-        })
-        .unwrap(),
         accountant_id,
         Uuid::new_v4(),
         &indexer_tx,
@@ -849,371 +830,6 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
     assert_eq!(
         projections[1].get::<Decimal, _>("denomination_balance"),
         dec!(5000)
-    );
-}
-
-#[tokio::test]
-#[serial]
-async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
-    let pool = setup_accounting_db().await;
-    let profile_name = test_profile_name(&pool).await;
-    let account = create_account_fixture(
-        &pool,
-        crate::common::AccountFixture {
-            profile_name: profile_name.clone(),
-            account: "221/CZK".to_string(),
-            denomination_currency: "CZK".to_string(),
-        },
-    )
-    .await
-    .expect("CZK account must be created");
-    post_table_definition(
-        &pool,
-        PostTableDefinitionRequest {
-            global: false,
-            accounting_currency: "EUR".to_string(),
-            rate_source_id: "ecb".to_string(),
-            foreign_currencies: vec!["CZK".to_string(), "USD".to_string()],
-            profile_name: profile_name.clone(),
-            table_name: "manual_rate_rows".to_string(),
-            columns: vec![ColumnDefinition {
-                linked_value: None,
-                row_currency: None,
-                conversion: None,
-                required: false,
-                quantity_ledger: false,
-                boolean_ledger: 0,
-                name: "accounting".to_string(),
-                field_type: "accounting".to_string(),
-                rounding: MoneyRounding::None.into(),
-                currency: "CZK".to_string(),
-            }],
-            row_display_columns: vec!["name".to_string()],
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("accounting source table must be created");
-    let accountant_id = sqlx::query_scalar::<_, Uuid>(
-        r#"INSERT INTO users (username, role, timezone, phone_country)
-           VALUES ('automatic-fx-accountant', 'accountant', 'Europe/Bratislava', 'SK')
-           RETURNING id"#,
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("accountant must be created");
-    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
-    let inserted = post_accounting_table_data_idempotent_for_timezone(
-        &pool,
-        PostTableDataRequest {
-            profile_name: profile_name.clone(),
-            table_name: "manual_rate_rows".to_string(),
-            data: std::collections::HashMap::from([
-                ("name".to_string(), text_value("MANUALFX")),
-                ("tax_point_date".to_string(), temporal_value("2026-08-13")),
-                ("account".to_string(), text_value(&account.account)),
-                ("debit".to_string(), crate::common::money_cell("2500", "CZK")),
-            ]),
-        },
-        server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
-            date_rule: ExchangeRateDateRule::SpecificPublicationDate as i32,
-            source: ExchangeRateSource::Manual as i32,
-            specific_rate_date: Some("2026-08-12".to_string()),
-            manual_foreign_units: Some("25".to_string()),
-            reason: "Rate stated on the accounting document".to_string(),
-            rate_source_id: None,
-        })
-        .unwrap(),
-        accountant_id,
-        Uuid::new_v4(),
-        &indexer_tx,
-        "Europe/Bratislava",
-        Some("SK"),
-    )
-    .await
-    .expect("automatic posting must accept an explicit manual rate");
-    assert!(inserted.inserted_id > 0);
-
-    let evidence =
-        sqlx::query_as::<_, (Decimal, String, String, Uuid)>(sqlx::AssertSqlSafe(format!(
-            r#"SELECT line.amount, metadata.method,
-                      metadata.reason, evidence.selected_by_user_id::UUID
-               FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) line
-               JOIN (SELECT * FROM public.conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) evidence
-                 ON evidence.id = line.conversion_evidence_id
-               JOIN (SELECT * FROM public.rate_evidence WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) metadata
-                 ON metadata.id = evidence.metadata_id
-               WHERE line.source_record_id = $1"#
-        )))
-        .bind(inserted.inserted_id)
-        .fetch_one(&pool)
-        .await
-        .expect("automatic posting evidence must exist");
-    assert_eq!(evidence.0, dec!(100));
-    assert_eq!(evidence.1, "manual");
-    assert_eq!(evidence.2, "Rate stated on the accounting document");
-    assert_eq!(evidence.3, accountant_id);
-}
-
-struct RateFixture {
-    pool: DatabaseContext,
-    profile_name: String,
-    account: String,
-    actor: Uuid,
-}
-
-const RATE_TABLE: &str = "rate_choice_rows";
-
-async fn rate_fixture() -> RateFixture {
-    let pool = setup_accounting_db().await;
-    let profile_name = test_profile_name(&pool).await;
-    let account = create_account_fixture(
-        &pool,
-        crate::common::AccountFixture {
-            profile_name: profile_name.clone(),
-            account: "221/CZK".to_string(),
-            denomination_currency: "CZK".to_string(),
-        },
-    )
-    .await
-    .expect("CZK account must be created")
-    .account;
-    post_table_definition(
-        &pool,
-        PostTableDefinitionRequest {
-            global: false,
-            accounting_currency: "EUR".to_string(),
-            rate_source_id: "ecb".to_string(),
-            foreign_currencies: vec!["CZK".to_string(), "USD".to_string()],
-            profile_name: profile_name.clone(),
-            table_name: RATE_TABLE.to_string(),
-            columns: vec![ColumnDefinition {
-                linked_value: None,
-                row_currency: None,
-                conversion: None,
-                required: false,
-                quantity_ledger: false,
-                boolean_ledger: 0,
-                name: "accounting".to_string(),
-                field_type: "accounting".to_string(),
-                rounding: MoneyRounding::None.into(),
-                currency: "CZK".to_string(),
-            }],
-            row_display_columns: vec!["name".to_string()],
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("accounting source table must be created");
-    let actor = sqlx::query_scalar::<_, Uuid>(
-        r#"INSERT INTO users (username, role, timezone, phone_country)
-           VALUES ('rate-choice-accountant', 'accountant', 'Europe/Bratislava', 'SK')
-           RETURNING id"#,
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("accountant must be created");
-    import_ecb_rate(&pool, Date::new(2026, 8, 12).unwrap(), "CZK", dec!(50)).await;
-    RateFixture {
-        pool,
-        profile_name,
-        account,
-        actor,
-    }
-}
-
-impl RateFixture {
-    fn row(&self) -> PostTableDataRequest {
-        PostTableDataRequest {
-            profile_name: self.profile_name.clone(),
-            table_name: RATE_TABLE.to_string(),
-            data: std::collections::HashMap::from([
-                ("name".to_string(), text_value("RATE")),
-                ("tax_point_date".to_string(), temporal_value("2026-08-13")),
-                ("account".to_string(), text_value(&self.account)),
-                ("debit".to_string(), crate::common::money_cell("2500", "CZK")),
-            ]),
-        }
-    }
-
-    async fn post(
-        &self,
-        options: Option<CurrencyConversionOptions>,
-        key: Uuid,
-    ) -> Result<PostTableDataResponse, tonic::Status> {
-        let (indexer, _receiver) = tokio::sync::mpsc::channel::<IndexCommand>(8);
-        match options {
-            Some(options) => {
-                post_accounting_table_data_idempotent_for_timezone(
-                    &self.pool, self.row(), options, self.actor, key, &indexer,
-                    "Europe/Bratislava", Some("SK"),
-                )
-                .await
-            }
-            None => {
-                post_table_data_idempotent_for_timezone(
-                    &self.pool, self.row(), self.actor, key, &indexer,
-                    "Europe/Bratislava", Some("SK"),
-                )
-                .await
-            }
-        }
-    }
-
-    async fn resave(
-        &self,
-        id: i64,
-        revision: i64,
-        date: &str,
-    ) -> Result<PutTableDataResponse, tonic::Status> {
-        let (indexer, _receiver) = tokio::sync::mpsc::channel::<IndexCommand>(8);
-        put_table_data_for_actor_timezone(
-            &self.pool,
-            PutTableDataRequest {
-                profile_name: self.profile_name.clone(),
-                table_name: RATE_TABLE.to_string(),
-                id,
-                data: std::collections::HashMap::from([(
-                    "tax_point_date".to_string(),
-                    temporal_value(date),
-                )]),
-                expected_revision: revision,
-            },
-            self.actor,
-            &indexer,
-            "Europe/Bratislava",
-            Some("SK"),
-        )
-        .await
-    }
-
-    async fn posted_amount(&self, id: i64) -> (Decimal, String) {
-        sqlx::query_as::<_, (Decimal, String)>(
-            r#"SELECT line.amount, metadata.method
-               FROM public.journal_lines line
-               JOIN public.conversions conversion ON conversion.id = line.conversion_evidence_id
-               JOIN public.rate_evidence metadata ON metadata.id = conversion.metadata_id
-               WHERE line.source_record_id = $1 AND line.deleted = FALSE
-                 AND line.schema_id = (SELECT id FROM schemas WHERE name = $2)
-               LIMIT 1"#,
-        )
-        .bind(id)
-        .bind(&self.profile_name)
-        .fetch_one(&self.pool)
-        .await
-        .expect("the posted line must exist")
-    }
-
-}
-
-fn manual_rate_options() -> CurrencyConversionOptions {
-    server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
-        date_rule: ExchangeRateDateRule::SpecificPublicationDate as i32,
-        source: ExchangeRateSource::Manual as i32,
-        specific_rate_date: Some("2026-08-12".to_string()),
-        manual_foreign_units: Some("25".to_string()),
-        reason: "Rate stated on the accounting document".to_string(),
-        rate_source_id: None,
-    })
-    .unwrap()
-}
-
-fn error_reason(status: &tonic::Status) -> &str {
-    status
-        .metadata()
-        .get(common::grpc_error::ERROR_REASON_METADATA_KEY)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-}
-
-#[tokio::test]
-#[serial]
-async fn resaving_without_a_choice_keeps_the_manual_rate() {
-    let fixture = rate_fixture().await;
-    let posted = fixture
-        .post(Some(manual_rate_options()), Uuid::new_v4())
-        .await
-        .expect("manual rate must post");
-    assert_eq!(
-        fixture.posted_amount(posted.inserted_id).await,
-        (dec!(100), "manual".to_string())
-    );
-    fixture
-        .resave(posted.inserted_id, posted.row_revision, "2026-08-14")
-        .await
-        .expect("a manual rate must survive a re-save");
-    assert_eq!(
-        fixture.posted_amount(posted.inserted_id).await,
-        (dec!(100), "manual".to_string())
-    );
-}
-
-#[tokio::test]
-#[serial]
-async fn a_saved_rate_is_not_reused_for_another_currency() {
-    let fixture = rate_fixture().await;
-    let usd_account = create_account_fixture(
-        &fixture.pool,
-        crate::common::AccountFixture {
-            profile_name: fixture.profile_name.clone(),
-            account: "221/USD".to_string(),
-            denomination_currency: "USD".to_string(),
-        },
-    )
-    .await
-    .expect("USD account must be created")
-    .account;
-    let posted = fixture
-        .post(Some(manual_rate_options()), Uuid::new_v4())
-        .await
-        .expect("manual rate must post");
-    let (indexer, _receiver) = tokio::sync::mpsc::channel::<IndexCommand>(8);
-    let rejected = put_table_data_for_actor_timezone(
-        &fixture.pool,
-        PutTableDataRequest {
-            profile_name: fixture.profile_name.clone(),
-            table_name: RATE_TABLE.to_string(),
-            id: posted.inserted_id,
-            data: std::collections::HashMap::from([
-                ("account".to_string(), text_value(&usd_account)),
-                ("debit".to_string(), crate::common::money_cell("1000", "USD")),
-            ]),
-            expected_revision: posted.row_revision,
-        },
-        fixture.actor,
-        &indexer,
-        "Europe/Bratislava",
-        Some("SK"),
-    )
-    .await
-    .expect_err("the CZK rate says nothing about USD");
-    assert_eq!(
-        error_reason(&rejected),
-        common::grpc_error::RATE_SELECTION_REQUIRED_REASON
-    );
-    assert_eq!(
-        fixture.posted_amount(posted.inserted_id).await,
-        (dec!(100), "manual".to_string())
-    );
-}
-
-#[tokio::test]
-#[serial]
-async fn a_foreign_save_that_names_no_rate_is_refused() {
-    let fixture = rate_fixture().await;
-    let rejected = fixture.post(None, Uuid::new_v4()).await.unwrap_err();
-    assert_eq!(rejected.code(), Code::FailedPrecondition);
-    assert_eq!(
-        error_reason(&rejected),
-        common::grpc_error::RATE_SELECTION_REQUIRED_REASON
-    );
-    let posted = fixture
-        .post(Some(manual_rate_options()), Uuid::new_v4())
-        .await
-        .expect("a named rate must post");
-    assert_eq!(
-        fixture.posted_amount(posted.inserted_id).await,
-        (dec!(100), "manual".to_string())
     );
 }
 
@@ -2921,12 +2537,15 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
     .await
     .expect("correcting accountant must be created");
 
-    let manual_selection = |rate: &str, reason: &str| {
+    let initial_rate = crate::common::saved_rate_fixture(&pool, &profile_name, "2026-08-12", "USD", "2").await;
+    let corrected_rate = crate::common::saved_rate_fixture(&pool, &profile_name, "2026-08-11", "USD", "4").await;
+    let saved_selection = |rate: &str, reason: &str| {
         server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
             date_rule: ExchangeRateDateRule::SpecificPublicationDate as i32,
-            source: ExchangeRateSource::Manual as i32,
-            specific_rate_date: Some("2026-08-12".to_string()),
-            manual_foreign_units: Some(rate.to_string()),
+            source: ExchangeRateSource::SavedCustom as i32,
+            specific_rate_date: Some(if rate == "2" { "2026-08-12" } else { "2026-08-11" }.to_string()),
+            custom_rate_record_id: Some(if rate == "2" { initial_rate } else { corrected_rate }),
+            custom_rate_version: None,
             reason: reason.to_string(),
             rate_source_id: None,
         })
@@ -2938,7 +2557,7 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
             account: account.to_string(),
             amount: money("100", "USD"),
             description: "foreign invoice".to_string(),
-            conversion_options: Some(manual_selection(rate, reason)),
+            conversion_options: Some(saved_selection(rate, reason)),
         };
 
     let created = post_journal_for_actor(
@@ -2958,7 +2577,7 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
         accountant_id,
     )
     .await
-    .expect("manual-rate journal must be posted");
+    .expect("saved-rate journal must be posted");
     assert_eq!(created.balance.as_ref().unwrap().amount, "0.00");
     assert!(created.lines.iter().all(|line| line.amount.as_ref().unwrap().amount == "50.00"));
 

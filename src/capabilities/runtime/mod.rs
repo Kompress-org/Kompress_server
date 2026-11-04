@@ -31,7 +31,6 @@ pub(crate) use selection::{
 };
 pub(crate) use state::{
     ModuleDefinition, ModuleRowOptions, ModuleWriteOutput, ModuleWriteState, RowOptions,
-    RowOptionsRequest,
 };
 
 pub(crate) type RowContext<'a, O = ModuleRowOptions> = super::contracts::RowContext<'a, O>;

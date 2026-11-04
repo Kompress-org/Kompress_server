@@ -632,8 +632,6 @@ pub(crate) struct ModuleRowOptions {
     pub(crate) accounting: Option<Arc<<AccountingCapability as Capability>::RowOptions>>,
     pub(crate) pricing: Option<Arc<<PricingCapability as Capability>::RowOptions>>,
     pub(crate) bank_reconciliation: Option<Arc<<BankReconciliationCapability as Capability>::RowOptions>>,
-    /// The rate a save's converted money columns use.
-    pub(crate) conversion: Option<Arc<crate::currency_conversion::CurrencyConversionOptions>>,
 }
 
 impl ModuleRowOptions {
@@ -647,9 +645,6 @@ impl ModuleRowOptions {
         }
         if self.bank_reconciliation.is_some() {
             modules.push(BankReconciliationCapability.id());
-        }
-        if self.conversion.is_some() {
-            modules.push(ExchangeRatesCapability.id());
         }
         modules
     }
@@ -707,45 +702,5 @@ impl RowOptions {
         fingerprint.extend_from_slice(&pricing_fingerprint);
         values.pricing = Some(Arc::new(options));
         Ok(Self::new(values, fingerprint))
-    }
-}
-
-pub(crate) enum RowOptionsRequest {
-    Accounting(crate::currency_conversion::CurrencyConversionOptions),
-    Conversion(crate::currency_conversion::CurrencyConversionOptions),
-}
-
-impl RowOptionsRequest {
-    pub(crate) fn module_id(&self) -> &'static str {
-        match self {
-            Self::Accounting(_) => AccountingCapability.id(),
-            Self::Conversion(_) => ExchangeRatesCapability.id(),
-        }
-    }
-
-    pub(crate) fn prepare(&self) -> RowOptions {
-        match self {
-            Self::Accounting(selection) => {
-                let (options, fingerprint) = AccountingCapability.row_options(selection);
-                RowOptions::new(
-                    ModuleRowOptions {
-                        accounting: Some(Arc::new(options)),
-                        ..Default::default()
-                    },
-                    fingerprint,
-                )
-            }
-            Self::Conversion(selection) => RowOptions::new(
-                ModuleRowOptions {
-                    conversion: Some(Arc::new(selection.clone())),
-                    ..Default::default()
-                },
-                [
-                    b"record-options:conversion:v1".as_slice(),
-                    &prost::Message::encode_to_vec(selection),
-                ]
-                .concat(),
-            ),
-        }
     }
 }

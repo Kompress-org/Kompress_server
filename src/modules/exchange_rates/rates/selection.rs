@@ -2,10 +2,8 @@ use common::proto::komp_ac::exchange_rates::{
     ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
 };
 use jiff::civil::Date;
-use rust_decimal::Decimal;
 
 use super::{DirectConversionContext, ExchangeRateError};
-use crate::column_types::money::parse_decimal_exact;
 
 const MAX_SELECTION_REASON_LENGTH: usize = 1_000;
 
@@ -14,9 +12,10 @@ pub struct ResolvedExchangeRateSelection {
     pub(in crate::modules::exchange_rates) date_rule: ExchangeRateDateRule,
     pub(crate) context: DirectConversionContext,
     pub(in crate::modules::exchange_rates) source: ExchangeRateSource,
-    pub(in crate::modules::exchange_rates) manual_foreign_units: Option<Decimal>,
     pub(in crate::modules::exchange_rates) requested_source_id: Option<String>,
     pub(in crate::modules::exchange_rates) reason: String,
+    pub(in crate::modules::exchange_rates) custom_rate_record_id: Option<i64>,
+    pub(in crate::modules::exchange_rates) custom_rate_version: Option<i64>,
 }
 impl ResolvedExchangeRateSelection {
     pub fn previous_publication(basis_date: Date) -> Self {
@@ -26,9 +25,10 @@ impl ResolvedExchangeRateSelection {
                 transaction_date: basis_date,
             },
             source: ExchangeRateSource::Official,
-            manual_foreign_units: None,
             requested_source_id: None,
             reason: String::new(),
+            custom_rate_record_id: None,
+            custom_rate_version: None,
         }
     }
     pub fn date_rule(&self) -> ExchangeRateDateRule {
@@ -62,6 +62,13 @@ pub fn resolve_exchange_rate_selection(
             crate::i18n::text("server-extra-a0c008b65cdf").as_str(),
         ));
     }
+    if selection.custom_rate_version.is_some_and(|version| version <= 0)
+        || (selection.custom_rate_version.is_some() && selection.custom_rate_record_id.is_none())
+        || selection.custom_rate_record_id.is_some_and(|id| id <= 0)
+        || (selection.custom_rate_record_id.is_some() && source_kind != ExchangeRateSource::SavedCustom)
+    {
+        return Err(ExchangeRateError::Internal(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-conversion-choice-rate", &[("v0", "rate".to_string())])));
+    }
     let reason = selection.reason.trim().to_string();
     if reason.chars().count() > MAX_SELECTION_REASON_LENGTH {
         return Err(invalid(&crate::i18n::text_args(
@@ -92,7 +99,7 @@ pub fn resolve_exchange_rate_selection(
             }
         })
         .transpose()?;
-    let mut context = match date_rule {
+    let context = match date_rule {
         ExchangeRateDateRule::PreviousPublication => {
             reject_date(specific)?;
             DirectConversionContext::OrdinaryTransaction {
@@ -106,7 +113,6 @@ pub fn resolve_exchange_rate_selection(
             }
         }
         ExchangeRateDateRule::SpecificPublicationDate => {
-            require_reason(&reason, "specific publication date")?;
             DirectConversionContext::SpecificPublicationDate {
                 basis_date,
                 publication_date: specific.ok_or_else(|| {
@@ -116,52 +122,14 @@ pub fn resolve_exchange_rate_selection(
         }
         ExchangeRateDateRule::Unspecified => unreachable!(),
     };
-    let manual_foreign_units = match source_kind {
-        ExchangeRateSource::Manual => {
-            require_reason(&reason, "manual rate")?;
-            let DirectConversionContext::SpecificPublicationDate {
-                publication_date: rate_date,
-                ..
-            } = context
-            else {
-                return Err(invalid(
-                    crate::i18n::text("server-extra-e0c37899d445").as_str(),
-                ));
-            };
-            context = DirectConversionContext::ManualRate {
-                basis_date,
-                rate_date,
-            };
-            let value = selection
-                .manual_foreign_units
-                .as_deref()
-                .ok_or_else(|| invalid(crate::i18n::text("server-extra-ffdbee04990b").as_str()))?;
-            let value = parse_decimal_exact(value)
-                .map_err(|_| invalid(crate::i18n::text("server-extra-9f18b4f5bfb9").as_str()))?;
-            if value <= Decimal::ZERO {
-                return Err(invalid(
-                    crate::i18n::text("server-extra-7a44e30f34d9").as_str(),
-                ));
-            }
-            Some(value)
-        }
-        ExchangeRateSource::Official | ExchangeRateSource::SavedCustom => {
-            if selection.manual_foreign_units.is_some() {
-                return Err(invalid(
-                    crate::i18n::text("server-extra-267c0adedc6b").as_str(),
-                ));
-            }
-            None
-        }
-        ExchangeRateSource::Unspecified => unreachable!(),
-    };
     Ok(ResolvedExchangeRateSelection {
         date_rule,
         context,
         source: source_kind,
-        manual_foreign_units,
         requested_source_id,
         reason,
+        custom_rate_record_id: selection.custom_rate_record_id,
+        custom_rate_version: selection.custom_rate_version,
     })
 }
 
@@ -182,16 +150,6 @@ fn reject_date(value: Option<Date>) -> Result<(), ExchangeRateError> {
         Err(invalid(
             crate::i18n::text("server-extra-5b9d5aad88a3").as_str(),
         ))
-    } else {
-        Ok(())
-    }
-}
-fn require_reason(reason: &str, description: &str) -> Result<(), ExchangeRateError> {
-    if reason.is_empty() {
-        Err(invalid(&crate::i18n::text_args(
-            "server-detail-0b38461f63cb",
-            &[("label0", format!("{}", description))],
-        )))
     } else {
         Ok(())
     }

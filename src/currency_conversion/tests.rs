@@ -58,14 +58,6 @@ impl CurrencyConversion for CorporateConversion {
         self.quote(connection, request).await.map(Some)
     }
 
-    async fn recorded_options(
-        &self,
-        _connection: &mut PgConnection,
-        _profile_name: &str,
-        _evidence_id: i64,
-    ) -> Result<Option<CurrencyConversionOptions>, Status> {
-        Ok(None)
-    }
     async fn quote(
         &self,
         _connection: &mut PgConnection,

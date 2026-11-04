@@ -199,6 +199,7 @@ pub async fn get_table_structure(
 
     let mut display_names_by_table = HashMap::<String, HashMap<String, String>>::new();
     let mut row_currency_by_table = HashMap::<String, HashMap<String, ColumnRowCurrency>>::new();
+    let mut roles_by_table = HashMap::new();
     let mut column_ids_by_table = HashMap::<String, HashMap<String, i64>>::new();
     let mut column_order_by_table = HashMap::<String, HashMap<String, i32>>::new();
     let mut quantity_ledger_by_table = HashMap::<String, HashMap<String, bool>>::new();
@@ -338,6 +339,14 @@ pub async fn get_table_structure(
             .map_err(|e| {
                 crate::error::internal(format!("Failed to load column mappings: {}", e))
             })?;
+        for mapping in &mappings {
+            if matches!(mapping.generated_role.as_deref(), Some("rate_mode" | "rate_date" | "rate")) {
+                if let Some(behavior) = behaviors.get_mut(&mapping.display_name) {
+                    behavior.generated = true;
+                    behavior.read_only = false;
+                }
+            }
+        }
         // The server fills a converted money column's generated columns on save.
         for mapping in &mappings {
             let generated_by_conversion = matches!(
@@ -363,6 +372,9 @@ pub async fn get_table_structure(
             }
         }
         behavior_by_table.insert(table_name.clone(), behaviors);
+        roles_by_table.insert(table_name.clone(), mappings.iter().map(|mapping| {
+            (mapping.display_name.clone(), mapping.generated_role.clone())
+        }).collect::<HashMap<_, _>>());
         column_ids_by_table.insert(
             table_name.clone(),
             mappings
@@ -586,13 +598,19 @@ pub async fn get_table_structure(
                 field_type,
                 currency,
                 cell_kind: cell_kind as i32,
-                name: display_name,
+                name: display_name.clone(),
                 data_type,
                 is_nullable: db_col.is_nullable,
                 is_primary_key: db_col.is_primary_key,
                 quantity_ledger,
                 generated: behavior.is_some_and(|behavior| behavior.generated),
                 read_only,
+                generated_role: roles_by_table.get(&table_name)
+                    .and_then(|roles| roles.get(&display_name))
+                    .and_then(|role| role.as_deref())
+                    .and_then(|role| common::proto::komp_ac::table_structure::CompanionRole::from_str_name(
+                        &format!("COMPANION_ROLE_{}", role.to_ascii_uppercase())))
+                    .unwrap_or(common::proto::komp_ac::table_structure::CompanionRole::Unspecified) as i32,
                 generated_from: behavior
                     .map(|behavior| behavior.generated_from.clone())
                     .unwrap_or_default(),

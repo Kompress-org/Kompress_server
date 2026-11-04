@@ -436,37 +436,6 @@ fn prepared_public_projections_compose_display_columns_and_stop_on_error() {
 }
 
 #[test]
-fn accounting_row_options_are_dispatched_only_by_an_enabled_owner() {
-    use prost::Message;
-    let conversion = crate::currency_conversion::CurrencyConversionOptions {
-        module_id: "exchange_rates".into(),
-        options_json: "{}".into(),
-    };
-    let request = super::RowOptionsRequest::Accounting(conversion.clone());
-    for modules in [vec![], vec!["exchange_rates".into()]] {
-        let selected = registry().selected(&modules).unwrap();
-        assert_eq!(
-            selected.row_options(&request).unwrap_err().code(),
-            Code::FailedPrecondition
-        );
-    }
-    let selected = registry().selected(&["accounting".into()]).unwrap();
-    let options = selected.row_options(&request).unwrap();
-    assert_eq!(options.fingerprint(), conversion.encode_to_vec());
-    let payload = options.values().accounting.as_ref().unwrap();
-    assert_eq!(payload.0, conversion);
-    assert!(options.values().pricing.is_none());
-    let disabled = registry().selected(&[]).unwrap();
-    assert_eq!(
-        disabled
-            .validate_row_options(Some(options.clone().values()))
-            .unwrap_err()
-            .code(),
-        Code::FailedPrecondition
-    );
-}
-
-#[test]
 fn hidden_display_columns_remove_their_values_without_shifting_visible_values() {
     let mut visibility = super::ColumnVisibility::default();
     visibility.hide("Foreign currency");

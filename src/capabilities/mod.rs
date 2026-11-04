@@ -23,7 +23,7 @@ pub(crate) use contracts::{
 pub(crate) use runtime::{
     CapabilityRegistry, IndexProjections, ModuleDefinition, ModuleRowOptions, ModuleScope,
     ModuleWriteOutput, ModuleWriteState, PublicProjections, RowContext, RowInput, RowOptions,
-    RowOptionsRequest, ValueBindings, for_profile, for_profile_on, for_schema, for_schema_on,
+    ValueBindings, for_profile, for_profile_on, for_schema, for_schema_on,
     for_table, for_table_on, registry,
 };
 

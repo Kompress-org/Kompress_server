@@ -1703,7 +1703,8 @@ fn saved_custom_selection() -> ExchangeRateSelection {
         date_rule: ExchangeRateDateRule::PreviousPublication as i32,
         source: ExchangeRateSource::SavedCustom as i32,
         specific_rate_date: None,
-        manual_foreign_units: None,
+        custom_rate_record_id: None,
+        custom_rate_version: None,
         reason: String::new(),
         rate_source_id: None,
     }

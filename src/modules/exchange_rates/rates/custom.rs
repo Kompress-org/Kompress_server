@@ -96,7 +96,7 @@ async fn custom_rate_on_connection(
         row_revision: row.try_get("row_revision")?,
         rate_date,
         quote,
-        note: row.try_get("note")?,
+        note: row.try_get::<Option<String>, _>("note")?.unwrap_or_default(),
     }))
 }
 
@@ -122,4 +122,42 @@ async fn definition_id(
     .ok_or_else(|| ExchangeRateError::CustomRateTableMissing {
         profile: profile_name.to_string(),
     })
+}
+
+pub(crate) async fn rate_by_id(
+    connection: &mut PgConnection,
+    profile_name: &str,
+    record_id: i64,
+    version: Option<i64>,
+) -> Result<Option<CustomRateObservation>, ExchangeRateError> {
+    let definition_id = definition_id(connection, profile_name).await?;
+    let source = crate::catalog::shared::table_source::load(&mut *connection, definition_id)
+        .await.map_err(ExchangeRateError::Internal)?;
+    let fields = ["id", "row_revision", "rate_date", "accounting_currency", "accounting_units", "foreign_currency", "foreign_units", "note"]
+        .iter().map(|field| format!("CASE WHEN $2::BIGINT IS NULL OR rates.version = $2 THEN rates.{field} ELSE archived.{field} END AS {field}"))
+        .collect::<Vec<_>>().join(", ");
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {fields} FROM {} rates
+         LEFT JOIN table_row_archives archive_row ON archive_row.table_definition_id = $3
+           AND archive_row.source_row_id = rates.id AND archive_row.version_number = $2
+         LEFT JOIN LATERAL jsonb_populate_record(NULL::{}, archive_row.snapshot) archived ON archive_row.id IS NOT NULL
+         WHERE rates.id = $1 AND ($2::BIGINT IS NULL OR rates.version = $2 OR archive_row.id IS NOT NULL)
+           AND NOT CASE WHEN $2::BIGINT IS NULL OR rates.version = $2 THEN rates.deleted ELSE archived.deleted END",
+        source.read_sql(), source.physical_relation(),
+    )))
+    .bind(record_id).bind(version).bind(definition_id).fetch_optional(connection).await?;
+    let Some(row) = row else { return Ok(None) };
+    Ok(Some(CustomRateObservation {
+        table_definition_id: definition_id,
+        record_id,
+        row_revision: row.try_get("row_revision")?,
+        rate_date: row.try_get::<jiff_sqlx::Date, _>("rate_date")?.to_jiff(),
+        quote: DirectQuote::new(
+            CurrencyCode::from_stored_code(row.try_get::<String, _>("accounting_currency")?.as_str())?,
+            crate::column_types::stored_decimal::read(&row, "accounting_units")?,
+            CurrencyCode::from_stored_code(row.try_get::<String, _>("foreign_currency")?.as_str())?,
+            crate::column_types::stored_decimal::read(&row, "foreign_units")?,
+        )?,
+        note: row.try_get::<Option<String>, _>("note")?.unwrap_or_default(),
+    }))
 }

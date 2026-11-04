@@ -534,6 +534,7 @@ async fn post_table_data_attempt(
     super::link_projections::reject_user_writes(db_pool, table_def.id, &data).await?;
     let conversions =
         crate::column_types::conversion::load(db_pool, table_def.id, &column_mappings).await?;
+    crate::column_types::conversion::prepare_modes(&column_mappings, &mut data, true, &column_names)?;
     crate::column_types::conversion::reject_user_writes(&column_mappings, &data, &column_names)?;
     enrich_phone_values(&mut data, &logical_types, &companions, phone_country, true)?;
     enrich_iban_values(&mut data, &logical_types, &companions)?;
@@ -1109,7 +1110,6 @@ async fn post_table_data_attempt(
             names: &column_names,
             record_id: inserted_id,
             actor: selected_by_user_id,
-            options: capability_values.and_then(|values| values.conversion.as_deref()),
         },
         None,
     )
@@ -1232,7 +1232,7 @@ async fn post_table_data_attempt(
 #[cfg(test)]
 mod capability_tests {
     use super::*;
-    use crate::capabilities::RowOptionsRequest;
+    use crate::capabilities::{ModuleRowOptions, RowOptions};
 
     #[test]
     fn idempotency_includes_domain_options_and_ignores_input_map_order() {
@@ -1244,18 +1244,8 @@ mod capability_tests {
             table_name: "entries".to_string(),
             data: HashMap::from([("a".to_string(), value("1")), ("b".to_string(), value("2"))]),
         };
-        let first =
-            RowOptionsRequest::Accounting(crate::currency_conversion::CurrencyConversionOptions {
-                module_id: "exchange_rates".into(),
-                options_json: "{}".into(),
-            })
-            .prepare();
-        let second =
-            RowOptionsRequest::Accounting(crate::currency_conversion::CurrencyConversionOptions {
-                module_id: "exchange_rates".into(),
-                options_json: "{\"policy\":\"custom\"}".into(),
-            })
-            .prepare();
+        let first = RowOptions::new(ModuleRowOptions::default(), b"first-choice".to_vec());
+        let second = RowOptions::new(ModuleRowOptions::default(), b"second-choice".to_vec());
         let hash = post_request_hash(&request, Some(&first));
         assert_ne!(hash, post_request_hash(&request, Some(&second)));
         assert_ne!(hash, post_request_hash(&request, None));
