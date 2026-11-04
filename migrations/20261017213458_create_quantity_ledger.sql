@@ -1,6 +1,11 @@
 CREATE TABLE quantity_ledger (
     id BIGSERIAL PRIMARY KEY,
     corrects_entry_id BIGINT REFERENCES quantity_ledger(id) ON DELETE RESTRICT,
+    source_table_definition_id BIGINT,
+    source_row_id BIGINT,
+    source_row_revision BIGINT,
+    source_script_id BIGINT,
+    source_effect_index INTEGER,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
     name TEXT NOT NULL,
     quantity_type INTEGER NOT NULL,
@@ -12,6 +17,8 @@ CREATE TABLE quantity_ledger (
 );
 
 CREATE INDEX quantity_ledger_name_latest ON quantity_ledger (schema_id, name, id DESC);
+
+CREATE INDEX quantity_ledger_source ON quantity_ledger (schema_id, source_table_definition_id, source_row_id);
 
 ALTER TABLE quantity_ledger_script_contributions
 ADD COLUMN entry_id BIGINT REFERENCES quantity_ledger(id) ON DELETE RESTRICT;

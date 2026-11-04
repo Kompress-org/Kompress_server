@@ -38,6 +38,7 @@ fn same_quantity_post(
         QuantityChange::Subtract(amount)
     };
     let new = quantity_post(QuantityEntry {
+        source: None,
         corrects_entry_id: None,
         profile_name: profile.to_string(),
         name: name.to_string(),
@@ -81,6 +82,7 @@ fn same_money_post(
         MoneyChange::Subtract(amount)
     };
     let new = money_post(MoneyEntry {
+        source: None,
         corrects_entry_id: None,
         profile_name: profile.to_string(),
         name: name.to_string(),

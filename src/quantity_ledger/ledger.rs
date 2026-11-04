@@ -5,8 +5,8 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 
 use super::model::{
-    MoneyChange, MoneyEntry, MoneyLedgerEntry, QuantityChange, QuantityEntry, QuantityLedgerEntry,
-    QuantityType, validate_money, validate_names, validate_quantity,
+    LedgerSource, MoneyChange, MoneyEntry, MoneyLedgerEntry, QuantityChange, QuantityEntry,
+    QuantityLedgerEntry, QuantityType, validate_money, validate_names, validate_quantity,
 };
 use super::relations::{
     resolve_quantity_ledger_relation, resolve_quantity_ledger_relation_in_transaction,
@@ -114,6 +114,7 @@ impl<A: Copy> LedgerChange<A> {
 
 struct LedgerPost<A> {
     corrects_entry_id: Option<i64>,
+    source: Option<LedgerSource>,
     profile_name: String,
     name: String,
     quantity_type: QuantityType,
@@ -123,6 +124,7 @@ struct LedgerPost<A> {
 
 struct LedgerRow<A> {
     corrects_entry_id: Option<i64>,
+    source: Option<LedgerSource>,
     id: i64,
     profile_name: String,
     name: String,
@@ -140,6 +142,7 @@ impl TryFrom<LedgerRow<Decimal>> for QuantityLedgerEntry {
     fn try_from(row: LedgerRow<Decimal>) -> Result<Self, Status> {
         Ok(Self {
             corrects_entry_id: row.corrects_entry_id,
+            source: row.source,
             id: row.id,
             profile_name: row.profile_name,
             name: row.name,
@@ -159,6 +162,7 @@ impl From<LedgerRow<IsoMoney>> for MoneyLedgerEntry {
     fn from(row: LedgerRow<IsoMoney>) -> Self {
         Self {
             corrects_entry_id: row.corrects_entry_id,
+            source: row.source,
             id: row.id,
             profile_name: row.profile_name,
             name: row.name,
@@ -175,6 +179,7 @@ fn quantity_post(entry: QuantityEntry) -> Result<LedgerPost<Decimal>, Status> {
     validate_quantity(entry.change.amount(), entry.kind)?;
     Ok(LedgerPost {
         corrects_entry_id: entry.corrects_entry_id,
+        source: entry.source,
         profile_name: entry.profile_name,
         name: entry.name,
         quantity_type: QuantityType::from_code(entry.kind.code())?,
@@ -193,6 +198,7 @@ fn money_post(entry: MoneyEntry) -> Result<LedgerPost<IsoMoney>, Status> {
     validate_money(amount)?;
     Ok(LedgerPost {
         corrects_entry_id: entry.corrects_entry_id,
+        source: entry.source,
         profile_name: entry.profile_name,
         name: entry.name,
         quantity_type: QuantityType::Money,
@@ -319,9 +325,11 @@ async fn post_in_transaction<A: LedgerValue>(
     let (subtract, add, balance) = apply_change(previous_balance, entry.change)?;
 
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO {} (name, quantity_type, unit, subtracted_amount, added_amount, balance, schema_id, corrects_entry_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-           RETURNING id, corrects_entry_id, name, quantity_type::SMALLINT AS quantity_type, unit, subtracted_amount, added_amount, balance, created_at"#,
+        r#"INSERT INTO {} (name, quantity_type, unit, subtracted_amount, added_amount, balance, schema_id, corrects_entry_id,
+            source_table_definition_id, source_row_id, source_row_revision, source_script_id, source_effect_index)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+           RETURNING id, corrects_entry_id, source_table_definition_id, source_row_id, source_row_revision, source_script_id, source_effect_index,
+                name, quantity_type::SMALLINT AS quantity_type, unit, subtracted_amount, added_amount, balance, created_at"#,
         relation.storage()
     )))
     .bind(&entry.name)
@@ -332,6 +340,11 @@ async fn post_in_transaction<A: LedgerValue>(
     .bind(balance.storage_amount())
     .bind(relation.schema_id())
     .bind(entry.corrects_entry_id)
+    .bind(entry.source.as_ref().map(|source| source.table_definition_id))
+    .bind(entry.source.as_ref().map(|source| source.row_id))
+    .bind(entry.source.as_ref().map(|source| source.row_revision))
+    .bind(entry.source.as_ref().map(|source| source.script_id))
+    .bind(entry.source.as_ref().map(|source| source.effect_index))
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to post quantity entry: {error}")))?;
@@ -409,7 +422,8 @@ async fn read_current_in_transaction<A: LedgerValue>(
 ) -> Result<Option<LedgerRow<A>>, Status> {
     let relation = resolve_quantity_ledger_relation_in_transaction(tx, profile_name).await?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT id, corrects_entry_id, name, quantity_type::SMALLINT AS quantity_type, unit, subtracted_amount, added_amount, balance, created_at
+        "SELECT id, corrects_entry_id, source_table_definition_id, source_row_id, source_row_revision, source_script_id, source_effect_index,
+                name, quantity_type::SMALLINT AS quantity_type, unit, subtracted_amount, added_amount, balance, created_at
          FROM {} WHERE name = $1 ORDER BY id DESC LIMIT 1", relation.table()
     )))
     .bind(name).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
@@ -431,7 +445,8 @@ async fn get_current<A: LedgerValue>(
     }
     let relation = resolve_quantity_ledger_relation(pool, profile_name).await?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id, corrects_entry_id, name, quantity_type::SMALLINT AS quantity_type, unit, subtracted_amount, added_amount, balance, created_at
+        r#"SELECT id, corrects_entry_id, source_table_definition_id, source_row_id, source_row_revision, source_script_id, source_effect_index,
+                name, quantity_type::SMALLINT AS quantity_type, unit, subtracted_amount, added_amount, balance, created_at
            FROM {}
            WHERE name = $1
            ORDER BY id DESC
@@ -474,7 +489,20 @@ fn entry_from_row<A: LedgerValue>(
     let subtract = A::read_optional(row, "subtracted_amount", &unit)?;
     let add = A::read_optional(row, "added_amount", &unit)?;
     let balance = A::read(row, "balance", &unit)?;
+    let source = match row.try_get::<Option<i64>, _>("source_table_definition_id")
+        .map_err(crate::error::internal)?
+    {
+        Some(table_definition_id) => Some(LedgerSource {
+            table_definition_id,
+            row_id: row.try_get("source_row_id").map_err(crate::error::internal)?,
+            row_revision: row.try_get("source_row_revision").map_err(crate::error::internal)?,
+            script_id: row.try_get("source_script_id").map_err(crate::error::internal)?,
+            effect_index: row.try_get("source_effect_index").map_err(crate::error::internal)?,
+        }),
+        None => None,
+    };
     let entry = LedgerRow {
+        source,
         corrects_entry_id: row.try_get("corrects_entry_id").map_err(crate::error::internal)?,
         id: row.try_get("id").map_err(|error| {
             crate::error::internal(format!("Failed to read quantity id: {error}"))

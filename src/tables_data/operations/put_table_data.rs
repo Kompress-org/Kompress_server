@@ -1025,7 +1025,7 @@ async fn put_table_data_attempt_with_transaction(
     // Execute the UPDATE query
     let set_clause = set_clauses.join(", ");
     let sql = format!(
-        "UPDATE {} SET {} WHERE id = ${} AND ({}) RETURNING id",
+        "UPDATE {} SET {} WHERE id = ${} AND ({}) RETURNING id, row_revision",
         physical_table,
         set_clause,
         param_idx,
@@ -1036,11 +1036,11 @@ async fn put_table_data_attempt_with_transaction(
         .add(record_id)
         .map_err(|e| crate::error::internal(format!("Failed to add record_id parameter: {}", e)))?;
 
-    let result = sqlx::query_scalar_with::<_, i64, _>(sqlx::AssertSqlSafe(sql), params)
+    let result = sqlx::query_as_with::<_, (i64, i64), _>(sqlx::AssertSqlSafe(sql), params)
         .fetch_optional(&mut **tx)
         .await;
 
-    let updated_id = match result {
+    let (updated_id, source_row_revision) = match result {
         Ok(Some(id)) => id,
         Ok(None) => {
             return Err(crate::i18n::status(
@@ -1081,6 +1081,7 @@ async fn put_table_data_attempt_with_transaction(
             &profile_name,
             table_def.id,
             updated_id,
+            source_row_revision,
             script_id,
             &final_context_data,
             &effects.quantity,

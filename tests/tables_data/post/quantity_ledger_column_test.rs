@@ -681,7 +681,8 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
         "80"
     );
 
-    assert_effect_history(&pool, profile, &[(80, None, 80)]).await;
+    let mut sources = vec![(delivery.inserted_id, delivery.row_revision)];
+    assert_effect_history(&pool, profile, &sources, &[(80, None, 80)]).await;
 
     let updated = put_table_data(
         &pool,
@@ -713,7 +714,8 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
         .data["stock"],
         "70"
     );
-    assert_effect_history(&pool, profile, &[(80, None, 80), (-80, Some(0), 0), (70, Some(0), 70)]).await;
+    sources.extend([(delivery.inserted_id, updated.row_revision); 2]);
+    assert_effect_history(&pool, profile, &sources, &[(80, None, 80), (-80, Some(0), 0), (70, Some(0), 70)]).await;
     let updated = put_table_data(
         &pool,
         PutTableDataRequest {
@@ -730,7 +732,8 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
     )
     .await
     .unwrap();
-    assert_effect_history(&pool, profile, &[
+    sources.extend([(delivery.inserted_id, updated.row_revision); 2]);
+    assert_effect_history(&pool, profile, &sources, &[
         (80, None, 80), (-80, Some(0), 0), (70, Some(0), 70),
         (-70, Some(0), 0), (75, Some(0), 75),
     ]).await;
@@ -787,7 +790,8 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
     )
     .await
     .unwrap();
-    assert_effect_history(&pool, profile, &[
+    sources.push((delivery.inserted_id, unchanged.row_revision + 1));
+    assert_effect_history(&pool, profile, &sources, &[
         (80, None, 80), (-80, Some(0), 0), (70, Some(0), 70),
         (-70, Some(0), 0), (75, Some(0), 75), (-75, Some(0), 0),
     ]).await;
@@ -860,7 +864,9 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
         "70"
     );
 
-    assert_effect_history(&pool, profile, &[
+    sources.push((delivery.inserted_id, delivery.row_revision));
+    sources.extend([(delivery.inserted_id, moved.row_revision); 2]);
+    assert_effect_history(&pool, profile, &sources, &[
         (80, None, 80), (-80, Some(0), 0), (70, Some(0), 70),
         (-70, Some(0), 0), (75, Some(0), 75), (-75, Some(0), 0),
         (70, None, 70), (-70, Some(6), 0), (70, None, 70),
@@ -893,7 +899,8 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
         .data["stock"],
         "0"
     );
-    assert_effect_history(&pool, profile, &[
+    sources.push((delivery.inserted_id, moved.row_revision + 1));
+    assert_effect_history(&pool, profile, &sources, &[
         (80, None, 80), (-80, Some(0), 0), (70, Some(0), 70),
         (-70, Some(0), 0), (75, Some(0), 75), (-75, Some(0), 0),
         (70, None, 70), (-70, Some(6), 0), (70, None, 70), (-70, Some(8), 0),
@@ -903,11 +910,21 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
 async fn assert_effect_history(
     pool: &DatabaseContext,
     profile: &str,
+    sources: &[(i64, i64)],
     expected: &[(i64, Option<usize>, i64)],
 ) {
-    let rows = sqlx::query_as::<_, (i64, i64, Option<i64>, i64)>(
+    let source_table_id = table_id(pool, profile, "delivery").await;
+    let script_id = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM table_scripts WHERE table_definitions_id = $1 AND target_column = 'processed'",
+    )
+    .bind(source_table_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let rows = sqlx::query_as::<_, (i64, i64, Option<i64>, i64, Option<i64>, Option<i64>, Option<i64>, Option<i64>, Option<i32>)>(
         "SELECT id, (COALESCE(added_amount, 0) - COALESCE(subtracted_amount, 0))::BIGINT,
-                corrects_entry_id, balance::BIGINT
+                corrects_entry_id, balance::BIGINT, source_table_definition_id, source_row_id,
+                source_row_revision, source_script_id, source_effect_index
          FROM quantity_ledger
          WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND name LIKE 'column:%'
          ORDER BY id",
@@ -917,7 +934,12 @@ async fn assert_effect_history(
     .await
     .unwrap();
     assert_eq!(rows.len(), expected.len());
-    for (row, (amount, original, balance)) in rows.iter().zip(expected) {
+    assert_eq!(rows.len(), sources.len());
+    for ((row, (amount, original, balance)), (source_row_id, revision)) in rows.iter().zip(expected).zip(sources) {
+        assert_eq!(
+            (row.4, row.5, row.6, row.7, row.8),
+            (Some(source_table_id), Some(*source_row_id), Some(*revision), Some(script_id), Some(0)),
+        );
         assert_eq!((row.1, row.2, row.3), (*amount, original.map(|index| rows[index].0), *balance));
     }
     let contributions = sqlx::query_scalar::<_, Option<i64>>(

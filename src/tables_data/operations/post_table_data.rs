@@ -995,19 +995,19 @@ async fn post_table_data_attempt(
 
     // SQL INJECTION chatgpt said its safe I didnt verify
     let sql = format!(
-        "INSERT INTO {} ({}) VALUES ({}) RETURNING id",
+        "INSERT INTO {} ({}) VALUES ({}) RETURNING id, row_revision",
         physical_table,
         columns_list.join(", "),
         placeholders.join(", ")
     );
 
     let phase_start = Instant::now();
-    let result = sqlx::query_scalar_with::<_, i64, _>(sqlx::AssertSqlSafe(sql), params)
+    let result = sqlx::query_as_with::<_, (i64, i64), _>(sqlx::AssertSqlSafe(sql), params)
         .fetch_one(&mut **tx)
         .await;
     let insert_ms = phase_start.elapsed().as_millis();
 
-    let inserted_id = match result {
+    let (inserted_id, source_row_revision) = match result {
         Ok(id) => id,
         Err(e) => {
             if let Some(status) = dangling_link_status(&e, &column_mappings) {
@@ -1064,6 +1064,7 @@ async fn post_table_data_attempt(
             &profile_name,
             table_def.id,
             inserted_id,
+            source_row_revision,
             script_id,
             &script_data,
             &effects.quantity,

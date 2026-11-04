@@ -221,13 +221,6 @@ async fn delete_table_data_attempt_with_transaction(
         )
         .await?;
 
-    crate::quantity_ledger::reverse_row_effects(
-        &mut tx,
-        &request.profile_name,
-        resolved.table_definition_id,
-        request.record_id,
-    )
-    .await?;
     crate::boolean_ledger::reverse_row_effects(
         &mut tx,
         &request.profile_name,
@@ -271,6 +264,23 @@ async fn delete_table_data_attempt_with_transaction(
     let success = rows_affected > 0;
 
     if success {
+        let source_row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "SELECT row_revision FROM {} WHERE id = $1 AND {scope}",
+            qualified_table
+        )))
+        .bind(request.record_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        crate::quantity_ledger::reverse_row_effects(
+            &mut tx,
+            &request.profile_name,
+            resolved.table_definition_id,
+            request.record_id,
+            source_row_revision,
+        )
+        .await?;
+
         crate::capabilities::registry()
             .row(
                 &mut tx,

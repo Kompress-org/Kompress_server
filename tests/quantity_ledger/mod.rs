@@ -24,6 +24,7 @@ fn entry(
     change: QuantityChange,
 ) -> QuantityEntry {
     QuantityEntry {
+        source: None,
         corrects_entry_id: None,
         profile_name: profile_name.to_string(),
         name: name.to_string(),
@@ -51,6 +52,7 @@ async fn quantity_entries_keep_running_balance_in_one_system_table() {
     .await
     .expect("first quantity addition must post");
     assert_eq!(first.balance, dec!(100));
+    assert_eq!(first.source, None);
 
     let second = post_quantity_entry(
         &pool,
@@ -72,6 +74,7 @@ async fn quantity_entries_keep_running_balance_in_one_system_table() {
         .await
         .expect("current quantity must be readable");
     assert_eq!(current.id, second.id);
+    assert_eq!(current.source, None);
     assert_eq!(current.balance, dec!(80));
 
     let metadata = sqlx::query(
@@ -165,6 +168,7 @@ async fn money_entries_keep_currency_and_share_the_quantity_namespace() {
     let (pool, profile_name) = setup_quantity_ledger().await;
     let eur = |amount| money_from_decimal(amount, "EUR").unwrap();
     let money_entry = |name: &str, change| MoneyEntry {
+        source: None,
         corrects_entry_id: None,
         profile_name: profile_name.clone(),
         name: name.to_string(),
@@ -174,6 +178,7 @@ async fn money_entries_keep_currency_and_share_the_quantity_namespace() {
         .await
         .unwrap();
     assert_eq!(first.add, Some(eur(dec!(10))));
+    assert_eq!(first.source, None);
     assert_eq!(first.subtract, None);
     let second = post_money_entry(
         &pool,
@@ -345,6 +350,7 @@ async fn money_balance_follows_rusty_money_rounding_at_decimal_precision_limit()
     let initial = post_money_entry(
         &pool,
         MoneyEntry {
+            source: None,
             corrects_entry_id: None,
             profile_name: profile_name.clone(),
             name: "exact-money".to_string(),
@@ -358,6 +364,7 @@ async fn money_balance_follows_rusty_money_rounding_at_decimal_precision_limit()
     let rounded = post_money_entry(
         &pool,
         MoneyEntry {
+            source: None,
             corrects_entry_id: None,
             profile_name: profile_name.clone(),
             name: "exact-money".to_string(),
@@ -460,6 +467,7 @@ async fn corrections_require_an_original_in_the_same_stream_and_profile() {
     );
 
     let money = |corrects_entry_id| MoneyEntry {
+        source: None,
         corrects_entry_id,
         profile_name: profile_name.clone(),
         name: "cash".to_string(),

@@ -307,6 +307,7 @@ async fn public_opening_adoption_attaches_existing_quantity_without_reposting_it
     crate::quantity_ledger::ledger::post_quantity_entry_in_transaction(
         &mut tx,
         crate::quantity_ledger::QuantityEntry {
+            source: None,
             corrects_entry_id: None,
             profile_name: actor.profile_name.into(),
             name: creation.ledger_name.clone(),

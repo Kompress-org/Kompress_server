@@ -17,7 +17,7 @@ use crate::steel::builtins::functions::{
 };
 
 use super::ledger::{post_money_entry_in_transaction, post_quantity_entry_in_transaction};
-use super::model::QuantityType;
+use super::model::{LedgerSource, QuantityType};
 use super::{MoneyChange, MoneyEntry, QuantityChange, QuantityEntry, QuantityKind};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +97,7 @@ pub async fn reconcile_script_effects(
     profile_name: &str,
     source_table_definition_id: i64,
     source_row_id: i64,
+    source_row_revision: i64,
     script_id: i64,
     row_data: &PhysicalRow<Cell>,
     effects: &[QuantityLedgerEffect],
@@ -132,6 +133,13 @@ pub async fn reconcile_script_effects(
         let effect_index = i32::try_from(effect_index).map_err(|_| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-67633a03aa19")
         })?;
+        let source = LedgerSource {
+            table_definition_id: source_table_definition_id,
+            row_id: source_row_id,
+            row_revision: source_row_revision,
+            script_id,
+            effect_index,
+        };
         let target = resolve_target(
             tx,
             profile_name,
@@ -156,12 +164,13 @@ pub async fn reconcile_script_effects(
                         &target,
                         previous.signed_amount.negate(),
                         Some(entry_id),
+                        &source,
                     )
                     .await?;
-                    apply_delta(tx, profile_name, &target, signed_amount.clone(), Some(entry_id)).await?;
+                    apply_delta(tx, profile_name, &target, signed_amount.clone(), Some(entry_id), &source).await?;
                     Some(entry_id)
                 } else {
-                    apply_delta(tx, profile_name, &target, signed_amount.clone(), None).await?
+                    apply_delta(tx, profile_name, &target, signed_amount.clone(), None, &source).await?
                 }
             } else {
                 let previous_target = resolve_stored_target(
@@ -179,13 +188,14 @@ pub async fn reconcile_script_effects(
                         &previous_target,
                         previous.signed_amount.negate(),
                         Some(entry_id),
+                        &source,
                     )
                     .await?;
                 }
-                apply_delta(tx, profile_name, &target, signed_amount.clone(), None).await?
+                apply_delta(tx, profile_name, &target, signed_amount.clone(), None, &source).await?
             }
         } else {
-            apply_delta(tx, profile_name, &target, signed_amount.clone(), None).await?
+            apply_delta(tx, profile_name, &target, signed_amount.clone(), None, &source).await?
         };
 
         sqlx::query(
@@ -225,6 +235,13 @@ pub async fn reconcile_script_effects(
     }
 
     for previous in existing.into_values() {
+        let source = LedgerSource {
+            table_definition_id: source_table_definition_id,
+            row_id: source_row_id,
+            row_revision: source_row_revision,
+            script_id,
+            effect_index: previous.effect_index,
+        };
         let previous_target = resolve_stored_target(
             tx,
             previous.target_table_definition_id,
@@ -240,6 +257,7 @@ pub async fn reconcile_script_effects(
                 &previous_target,
                 previous.signed_amount.negate(),
                 Some(entry_id),
+                &source,
             )
             .await?;
         }
@@ -271,9 +289,10 @@ pub async fn reverse_row_effects(
     profile_name: &str,
     source_table_definition_id: i64,
     source_row_id: i64,
+    source_row_revision: i64,
 ) -> Result<(), Status> {
     let rows = sqlx::query(
-        r#"SELECT effect_index, target_table_definition_id, target_row_id,
+        r#"SELECT script_id, effect_index, target_table_definition_id, target_row_id,
                   target_physical_column, quantity_type, unit, signed_amount, entry_id
            FROM quantity_ledger_script_contributions
            WHERE source_table_definition_id = $1 AND source_row_id = $2
@@ -290,7 +309,15 @@ pub async fn reverse_row_effects(
     })?;
 
     for row in rows {
+        let script_id = row.try_get("script_id").map_err(internal_row_error)?;
         let contribution = stored_contribution_from_row(row)?;
+        let source = LedgerSource {
+            table_definition_id: source_table_definition_id,
+            row_id: source_row_id,
+            row_revision: source_row_revision,
+            script_id,
+            effect_index: contribution.effect_index,
+        };
         let target = resolve_stored_target(
             tx,
             contribution.target_table_definition_id,
@@ -306,6 +333,7 @@ pub async fn reverse_row_effects(
                 &target,
                 contribution.signed_amount.negate(),
                 Some(entry_id),
+                &source,
             )
             .await?;
         }
@@ -591,6 +619,7 @@ async fn apply_delta(
     target: &ResolvedTarget,
     delta: Contribution,
     corrects_entry_id: Option<i64>,
+    source: &LedgerSource,
 ) -> Result<Option<i64>, Status> {
     if delta.is_zero() {
         return Ok(None);
@@ -606,6 +635,7 @@ async fn apply_delta(
                 tx,
                 MoneyEntry {
                     corrects_entry_id,
+                    source: Some(source.clone()),
                     profile_name: profile_name.to_string(),
                     name,
                     change: MoneyChange::from_signed(amount),
@@ -619,6 +649,7 @@ async fn apply_delta(
                 tx,
                 QuantityEntry {
                     corrects_entry_id,
+                    source: Some(source.clone()),
                     profile_name: profile_name.to_string(),
                     name,
                     kind,

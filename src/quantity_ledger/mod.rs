@@ -9,7 +9,7 @@ mod relations;
 pub(crate) use contribution::{reconcile_script_effects, reverse_row_effects};
 pub use ledger::{get_current_money, get_current_quantity, post_money_entry, post_quantity_entry};
 pub use model::{
-    MoneyChange, MoneyEntry, MoneyLedgerEntry, QuantityChange, QuantityEntry, QuantityKind,
+    LedgerSource, MoneyChange, MoneyEntry, MoneyLedgerEntry, QuantityChange, QuantityEntry, QuantityKind,
     QuantityLedgerEntry,
 };
 pub use provisioning::provision_quantity_ledger_system_table;
