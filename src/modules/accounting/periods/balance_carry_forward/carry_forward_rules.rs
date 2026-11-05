@@ -22,6 +22,8 @@ use common::proto::komp_ac::accounting::{
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
+use uuid::Uuid;
+use jiff_sqlx::ToSqlx;
 
 use super::{
     DenominationBalanceKey, PeriodContext, PeriodStatus, account_balances,
@@ -418,6 +420,7 @@ enum Issue {
         account: AccountNumber,
         line_ids: Vec<i64>,
     },
+    Unbalanced { difference: IsoMoney },
     MissingTarget {
         line_id: i64,
         target: AccountNumber,
@@ -2123,6 +2126,9 @@ pub(super) async fn year_openings(
     let denominations = load_account_denomination_currencies(tx, period).await?;
     let mut openings = YearOpenings::default();
     for transfer in &transfers {
+        if transfer.source_period_id.is_some() {
+            continue;
+        }
         let allocations = match stored_allocations(tx, transfer, &period.currency).await? {
             Some((allocations, _)) => allocations,
             None => {
@@ -2161,22 +2167,35 @@ pub(super) async fn year_openings(
 
 /// Recomputes what a profile's transfers store: allocations while their
 /// predecessor year is closed, nothing while it is open.
-async fn refresh(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<(), Status> {
+async fn refresh(tx: &mut Transaction<'_, Postgres>, schema_id: i64, actor: Option<Uuid>) -> Result<(), Status> {
     let Some(year) = profile_year(tx, schema_id).await? else {
         return Ok(());
     };
     let transfers = load_transfers(tx, schema_id, &year.profile_name, &year).await?;
     validate(tx, &year, &transfers).await?;
-    store(tx, &year, &transfers).await
+    let removed: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT posting.transfer_id
+         FROM carryover_postings posting
+         JOIN carryovers transfer ON transfer.id = posting.transfer_id
+         WHERE posting.schema_id = $1 AND posting.reversed_at IS NULL AND transfer.deleted",
+    ).bind(schema_id).fetch_all(&mut **tx).await.map_err(read_error)?;
+    for transfer in removed {
+        reverse_postings(tx, &year, transfer, actor).await?;
+        sqlx::query("DELETE FROM carryover_allocations WHERE transfer_id = $1")
+            .bind(transfer).execute(&mut **tx).await.map_err(write_error)?;
+    }
+    store(tx, &year, &transfers, actor).await
 }
 
 async fn store(
     tx: &mut Transaction<'_, Postgres>,
     year: &PeriodContext,
     transfers: &[Transfer],
+    actor: Option<Uuid>,
 ) -> Result<(), Status> {
     let denominations = load_account_denomination_currencies(tx, year).await?;
     for transfer in transfers {
+        reverse_postings(tx, year, transfer.id, actor).await?;
         sqlx::query("DELETE FROM carryover_allocations WHERE transfer_id = $1")
             .bind(transfer.id)
             .execute(&mut **tx)
@@ -2220,6 +2239,170 @@ async fn store(
             .await
             .map_err(write_error)?;
         }
+        if posting_difference(&evaluation.allocations, &year.currency)?.is_zero()
+            && !evaluation.issues.iter().any(|issue| matches!(issue, Issue::MissingTarget { .. }))
+        {
+            post_allocations(tx, year, transfer, &evaluation.allocations, actor).await?;
+        }
+    }
+    Ok(())
+}
+
+fn posting_difference(allocations: &[Allocation], currency: &str) -> Result<IsoMoney, Status> {
+    let mut total = zero_money(currency)?;
+    for allocation in allocations {
+        add(&mut total, allocation.amount)?;
+    }
+    Ok(total)
+}
+
+fn posting_actor(actor: Option<Uuid>) -> Result<Uuid, Status> {
+    actor.ok_or_else(|| Status::unauthenticated("An acting user is required to post carry-forward journals"))
+}
+
+async fn post_allocations(
+    tx: &mut Transaction<'_, Postgres>,
+    year: &PeriodContext,
+    transfer: &Transfer,
+    allocations: &[Allocation],
+    actor: Option<Uuid>,
+) -> Result<(), Status> {
+    let mut groups = BTreeMap::<Option<i64>, Vec<&Allocation>>::new();
+    for allocation in allocations.iter().filter(|allocation| !allocation.amount.is_zero()) {
+        let line = transfer.lines.iter().find(|line| line.id == allocation.line_id)
+            .ok_or_else(|| crate::error::internal("Carry-forward allocation has no rule"))?;
+        let key = line.counter_account.as_ref().map(|_| line.id);
+        groups.entry(key).or_default().push(allocation);
+    }
+    if groups.is_empty() {
+        return Ok(());
+    }
+    let actor = posting_actor(actor)?;
+    let relations = resolve_accounting_relations_for_schema_id(tx, year.schema_id).await?;
+    let tracking = crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
+        &mut **tx, &year.profile_name,
+    ).await?;
+    let paths = crate::modules::accounting::accounts::tracking::load_account_numbers(&mut **tx, &tracking).await?;
+    let accounts: BTreeMap<_, _> = paths.into_iter().map(|(id, path)| (path, id)).collect();
+    let evidence_table: i64 = sqlx::query_scalar(
+        "SELECT id FROM table_definitions WHERE schema_id = $1 AND canonical_table_name = $2 AND NOT deleted",
+    ).bind(year.schema_id).bind(LINES).fetch_one(&mut **tx).await.map_err(read_error)?;
+    for (line_id, allocations) in groups {
+        let description = match line_id {
+            Some(id) => {
+                let label = transfer.lines.iter().find(|line| line.id == id)
+                    .and_then(|line| line.label.clone()).unwrap_or_else(|| id.to_string());
+                format!("Opening: carry-forward rule {label}")
+            }
+            None => "Opening: carry-forward".to_string(),
+        };
+        let journal = create_opening_journal(tx, &relations, year, &description).await?;
+        let mut ids = Vec::new();
+        for (index, allocation) in allocations.iter().enumerate() {
+            let account = accounts.get(&allocation.target).ok_or_else(|| missing_target(&allocation.target))?;
+            let side = if allocation.amount.is_positive() { Side::Debit } else { Side::Credit };
+            let original = allocation.quantity.map(|quantity| {
+                if side == Side::Debit { quantity } else { -quantity }
+            });
+            let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "INSERT INTO {} (schema_id, journal_book_id, line_number, account_ref, side, amount, description, original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id, posting_date) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
+                relations.journal_lines_storage(),
+            )))
+                .bind(year.schema_id).bind(journal)
+                .bind(i32::try_from(index + 1).map_err(crate::error::internal)?)
+                .bind(account).bind(match side { Side::Debit => "debit", Side::Credit => "credit" })
+                .bind(*allocation.amount.abs().amount()).bind(&description)
+                .bind(original.map(|money| money.currency().iso_alpha_code))
+                .bind(original.map(|money| *money.amount()))
+                .bind(original.map(|_| allocation.line_id)).bind(original.map(|_| evidence_table))
+                .bind(year.start.to_sqlx()).fetch_one(&mut **tx).await.map_err(write_error)?;
+            ids.push(id);
+        }
+        finish_opening_journal(tx, &relations, journal, &ids, actor).await?;
+        sqlx::query("INSERT INTO carryover_postings (schema_id, transfer_id, line_id, journal_id, created_by) VALUES ($1, $2, $3, $4, $5)")
+            .bind(year.schema_id).bind(transfer.id).bind(line_id).bind(journal).bind(actor)
+            .execute(&mut **tx).await.map_err(write_error)?;
+    }
+    Ok(())
+}
+
+async fn create_opening_journal(
+    tx: &mut Transaction<'_, Postgres>,
+    relations: &crate::modules::accounting::relations::AccountingRelations,
+    year: &PeriodContext,
+    description: &str,
+) -> Result<i64, Status> {
+    let period = super::super::lifecycle::lookup_accounting_period(tx, year.schema_id, year.start).await?;
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO {} (schema_id, journal_name, currency, description, accounting_period_id) VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        relations.journal_books_storage(),
+    )))
+        .bind(year.schema_id).bind(format!("O{}", &Uuid::new_v4().simple().to_string()[..9]))
+        .bind(&year.currency).bind(description).bind(period)
+        .fetch_one(&mut **tx).await.map_err(write_error)
+}
+
+async fn finish_opening_journal(
+    tx: &mut Transaction<'_, Postgres>,
+    relations: &crate::modules::accounting::relations::AccountingRelations,
+    journal: i64,
+    lines: &[i64],
+    actor: Uuid,
+) -> Result<(), Status> {
+    crate::modules::accounting::accounts::tracking::record_journal_lines(tx, relations, lines).await?;
+    crate::modules::accounting::posting::refresh_journal_totals(tx, relations, journal).await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {} SET closed_at = CURRENT_TIMESTAMP, closed_by = $2 WHERE id = $1 AND schema_id = $3",
+        relations.journal_books_storage(),
+    ))).bind(journal).bind(actor).bind(relations.schema_id()).execute(&mut **tx).await.map_err(write_error)?;
+    crate::search::enqueue_search_index_job(
+        tx, relations.profile_name(), common::search::JOURNAL_TABLE_NAME,
+        journal, crate::search::SearchIndexOperation::Upsert,
+    ).await.map_err(crate::error::internal)?;
+    Ok(())
+}
+
+async fn reverse_postings(
+    tx: &mut Transaction<'_, Postgres>,
+    year: &PeriodContext,
+    transfer: i64,
+    actor: Option<Uuid>,
+) -> Result<(), Status> {
+    let postings: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT id, journal_id FROM carryover_postings WHERE transfer_id = $1 AND reversed_at IS NULL ORDER BY id FOR UPDATE",
+    ).bind(transfer).fetch_all(&mut **tx).await.map_err(read_error)?;
+    if postings.is_empty() {
+        return Ok(());
+    }
+    let actor = posting_actor(actor)?;
+    let relations = resolve_accounting_relations_for_schema_id(tx, year.schema_id).await?;
+    for (posting, original) in postings {
+        let description = format!("Reversal of opening: carry-forward journal {original}");
+        let journal = create_opening_journal(tx, &relations, year, &description).await?;
+        let ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {} (schema_id, journal_book_id, line_number, account_ref, side, amount, description, original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id, posting_date)
+             SELECT schema_id, $2, line_number, account_ref,
+                    CASE side WHEN 'debit' THEN 'credit' ELSE 'debit' END,
+                    amount, $3, original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id, posting_date
+             FROM {} WHERE journal_book_id = $1 AND schema_id = $4 AND NOT deleted RETURNING id",
+            relations.journal_lines_storage(), relations.journal_lines_storage(),
+        ))).bind(original).bind(journal).bind(&description).bind(year.schema_id)
+            .fetch_all(&mut **tx).await.map_err(write_error)?;
+        finish_opening_journal(tx, &relations, journal, &ids, actor).await?;
+        sqlx::query("UPDATE carryover_postings SET reversal_journal_id = $2, reversed_at = CURRENT_TIMESTAMP, reversed_by = $3 WHERE id = $1")
+            .bind(posting).bind(journal).bind(actor).execute(&mut **tx).await.map_err(write_error)?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn ensure_not_generated(
+    tx: &mut Transaction<'_, Postgres>, schema: i64, journal: i64,
+) -> Result<(), Status> {
+    let generated: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM carryover_postings WHERE schema_id = $1 AND (journal_id = $2 OR reversal_journal_id = $2))",
+    ).bind(schema).bind(journal).fetch_one(&mut **tx).await.map_err(read_error)?;
+    if generated {
+        return Err(Status::failed_precondition("Generated carry-forward journals cannot be changed by hand"));
     }
     Ok(())
 }
@@ -2230,7 +2413,9 @@ async fn store(
 pub(crate) async fn store_after_close(
     tx: &mut Transaction<'_, Postgres>,
     period_id: i64,
+    actor: Uuid,
 ) -> Result<(), Status> {
+    let actor = Some(actor);
     let schemas: Vec<i64> = sqlx::query_scalar(
         "SELECT DISTINCT schema_id FROM carryovers WHERE source_period_id = $1 AND deleted = FALSE",
     )
@@ -2247,7 +2432,7 @@ pub(crate) async fn store_after_close(
             .await
             .map_err(write_error)?;
         let stored = match load_transfers(tx, schema_id, &year.profile_name, &year).await {
-            Ok(transfers) => store(tx, &year, &transfers).await,
+            Ok(transfers) => store(tx, &year, &transfers, actor).await,
             Err(error) => Err(error),
         };
         match stored {
@@ -2279,7 +2464,15 @@ pub(crate) async fn store_after_close(
 pub(crate) async fn clear_after_reopen(
     tx: &mut Transaction<'_, Postgres>,
     period_id: i64,
+    actor: Uuid,
 ) -> Result<(), Status> {
+    let transfers: Vec<(i64, i64)> = sqlx::query_as("SELECT id, schema_id FROM carryovers WHERE source_period_id = $1")
+        .bind(period_id).fetch_all(&mut **tx).await.map_err(read_error)?;
+    for (transfer_id, schema_id) in transfers {
+        if let Some(year) = profile_year(tx, schema_id).await? {
+            reverse_postings(tx, &year, transfer_id, Some(actor)).await?;
+        }
+    }
     sqlx::query(
         r#"DELETE FROM carryover_allocations
            WHERE transfer_id IN (SELECT id FROM carryovers WHERE source_period_id = $1)"#,
@@ -2348,7 +2541,7 @@ pub(crate) async fn row<O>(
 ) -> Result<(), Status> {
     match phase {
         RowPhase::BeforeWrite => guard_change(tx, context.table.schema_id).await,
-        RowPhase::AfterWrite => refresh(tx, context.table.schema_id).await,
+        RowPhase::AfterWrite => refresh(tx, context.table.schema_id, context.actor_id).await,
     }
 }
 
@@ -2368,6 +2561,7 @@ fn report_allocation(
         None => (String::new(), None),
     };
     Ok(CarryForwardAllocation {
+        journal_id: 0,
         transfer_id: transfer.id,
         is_counter: allocation.is_counter,
         line_id: allocation.line_id,
@@ -2404,6 +2598,10 @@ fn report_issue(transfer_id: i64, issue: &Issue) -> Result<CarryForwardIssue, St
         ..Default::default()
     };
     let (kind, account) = match issue {
+        Issue::Unbalanced { difference } => {
+            report.amount = Some(money_to_proto(difference));
+            (CarryForwardIssueKind::Unbalanced, None)
+        }
         Issue::LeftBehind {
             account,
             amount,
@@ -2507,11 +2705,23 @@ async fn carry_forward_report(
             .as_ref()
             .map(|(allocations, _)| allocations)
             .unwrap_or(&live.allocations);
+        let difference = posting_difference(allocations, &year.currency)?;
+        if transfer.source_period_id.is_some() && !difference.is_zero() {
+            response.issues.push(report_issue(transfer.id, &Issue::Unbalanced { difference })?);
+        }
+        let postings: Vec<(Option<i64>, i64)> = sqlx::query_as(
+            "SELECT line_id, journal_id FROM carryover_postings WHERE transfer_id = $1 AND reversed_at IS NULL",
+        ).bind(transfer.id).fetch_all(&mut **tx).await.map_err(read_error)?;
         for allocation in allocations {
             add(&mut total, allocation.amount)?;
-            response
-                .allocations
-                .push(report_allocation(transfer, allocation)?);
+            let mut report = report_allocation(transfer, allocation)?;
+            let posting_line = transfer.lines.iter()
+                .find(|line| line.id == allocation.line_id)
+                .and_then(|line| line.counter_account.as_ref().map(|_| line.id));
+            report.journal_id = postings.iter()
+                .find(|(line, _)| *line == posting_line)
+                .map(|(_, journal)| *journal).unwrap_or_default();
+            response.allocations.push(report);
         }
         for issue in &live.issues {
             response
@@ -2690,6 +2900,23 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn posting_difference_is_exact_and_reported_as_money() {
+        let mut result = evaluate(
+            &[typed(1, 100, None, &["211"]), typed(2, -99, None, &["701"])],
+            Vec::new(), "EUR", &eur(&[&["211"], &["701"]]),
+        ).unwrap();
+        assert_eq!(posting_difference(&result.allocations, "EUR").unwrap(), d(1));
+        result.allocations[1].amount = money_from_decimal(Decimal::new(-9999, 2), "EUR").unwrap();
+        let difference = posting_difference(&result.allocations, "EUR").unwrap();
+        assert_eq!(difference, cents(1));
+        let report = report_issue(7, &Issue::Unbalanced { difference }).unwrap();
+        assert_eq!(report.kind, i32::from(CarryForwardIssueKind::Unbalanced));
+        assert_eq!(report.amount.unwrap(), money_to_proto(&cents(1)));
+        result.allocations[1].amount = d(-100);
+        assert!(posting_difference(&result.allocations, "EUR").unwrap().is_zero());
     }
 
     #[test]

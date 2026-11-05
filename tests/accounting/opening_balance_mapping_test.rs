@@ -41,20 +41,19 @@ async fn post_row(
     data: Vec<(&str, Value)>,
 ) -> Result<i64, tonic::Status> {
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
-    server::tables_data::post_table_data(
-        pool,
-        PostTableDataRequest {
-            profile_name: profile_name.to_string(),
-            table_name: table.to_string(),
-            data: data
-                .into_iter()
-                .map(|(name, value)| (name.to_string(), value))
-                .collect(),
-        },
-        &indexer,
-    )
-    .await
-    .map(|response| response.inserted_id)
+    let actor: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE role = 'accountant' ORDER BY created_at, id LIMIT 1")
+        .fetch_optional(pool).await.unwrap();
+    let request = PostTableDataRequest {
+        profile_name: profile_name.to_string(),
+        table_name: table.to_string(),
+        data: data.into_iter().map(|(name, value)| (name.to_string(), value)).collect(),
+    };
+    match actor {
+        Some(actor) => server::tables_data::post_table_data_idempotent_for_timezone(
+            pool, request, actor, Uuid::new_v4(), &indexer, "Europe/Bratislava", Some("SK"),
+        ).await,
+        None => server::tables_data::post_table_data(pool, request, &indexer).await,
+    }.map(|response| response.inserted_id)
 }
 
 async fn delete_row(pool: &DatabaseContext, profile_name: &str, table: &str, id: i64) {
@@ -75,7 +74,8 @@ async fn delete_row(pool: &DatabaseContext, profile_name: &str, table: &str, id:
             expected_revision: revision,
         },
         &indexer,
-        None,
+        sqlx::query_scalar("SELECT id FROM users WHERE role = 'accountant' ORDER BY created_at, id LIMIT 1")
+            .fetch_optional(pool).await.unwrap(),
     )
     .await
     .expect("carry-forward row must delete");
@@ -2149,7 +2149,10 @@ async fn counter_allocations_are_stored_separately_and_open_the_counter_account(
     }, accountant_id).await.unwrap();
     let stored = carry_forward(&pool, target_period.id).await;
     assert!(!source(&stored).stored_at.is_empty());
-    assert_eq!(live.allocations, stored.allocations);
+    assert!(stored.allocations.iter().all(|allocation| allocation.journal_id > 0));
+    let mut unlinked = stored.allocations.clone();
+    for allocation in &mut unlinked { allocation.journal_id = 0; }
+    assert_eq!(live.allocations, unlinked);
     let mut counters = allocations(&stored, "701");
     counters.sort_by(|left, right| left.source_account.cmp(&right.source_account));
     assert_eq!(counters.len(), 2);
@@ -2173,4 +2176,238 @@ async fn counter_allocations_are_stored_separately_and_open_the_counter_account(
     }).await.unwrap();
     let counter = balances.balances.iter().find(|row| row.account == "701").unwrap();
     assert_eq!(counter.opening_balance.as_ref().unwrap().amount, "-1200.00");
+}
+
+struct PostingFixture {
+    pool: DatabaseContext,
+    source: i64,
+    target: i64,
+    profile: String,
+    actor: Uuid,
+}
+
+impl PostingFixture {
+    async fn new() -> Self {
+        let pool = setup_isolated_db().await;
+        let source_profile = test_profile_name(&pool).await;
+        let profile = format!("{source_profile}_posted");
+        provision_profile(&pool, &source_profile, false).await;
+        provision_profile(&pool, &profile, true).await;
+        let actor = sqlx::query_scalar(
+            "INSERT INTO users (username, role, timezone, phone_country) VALUES ('posting-accountant', 'accountant', 'Europe/Bratislava', 'SK') RETURNING id",
+        ).fetch_one(&pool).await.unwrap();
+        let source = configure_accounting_period(&pool, ConfigureAccountingPeriodRequest {
+            profile_name: source_profile.clone(), period_start: "2026-01-01".into(),
+            period_type: AccountingPeriodType::Year.into(), ..Default::default()
+        }).await.unwrap().id;
+        create_accounts(&pool, &source_profile, "EUR", &["211", "221", "311", "602"]).await;
+        post_closed(&pool, &source_profile, "CASH", "2026-01-15", lines("211", "602", "100", "EUR"), actor).await;
+        post_closed(&pool, &source_profile, "BANK", "2026-01-15", lines("221", "602", "200", "EUR"), actor).await;
+        post_closed(&pool, &source_profile, "SALE", "2026-01-15", lines("311", "602", "300", "EUR"), actor).await;
+        let target = configure_accounting_period(&pool, ConfigureAccountingPeriodRequest {
+            profile_name: profile.clone(), period_start: "2027-01-01".into(),
+            previous_period_id: Some(source), period_type: AccountingPeriodType::Year.into(),
+            ..Default::default()
+        }).await.unwrap().id;
+        create_accounts(&pool, &profile, "EUR", &["211", "221", "311", "315", "602", "701"]).await;
+        Self { pool, source, target, profile, actor }
+    }
+
+    async fn rules(&self) {
+        let counter = account_id(&self.pool, &self.profile, "701").await;
+        for account in ["211", "221"] {
+            carry(&self.pool, &self.profile, vec![
+                ("take", text("all")), ("counter_account", crate::common::link_cell(counter)),
+            ], &[("account", "is", account)], account).await.unwrap();
+        }
+        carry_balance(&self.pool, &self.profile, "311", "311").await.unwrap();
+        carry(&self.pool, &self.profile, vec![
+            ("take", text("percent")), ("take_amount", crate::common::decimal_cell("50")),
+        ], &[("account", "is", "602")], "602").await.unwrap();
+    }
+
+    async fn close(&self) {
+        close_accounting_period(&self.pool, CloseAccountingPeriodRequest {
+            period_id: self.source, revaluation_preview: String::new(),
+        }, self.actor).await.unwrap();
+    }
+
+    async fn reopen(&self) {
+        reopen_accounting_period(&self.pool, ReopenAccountingPeriodRequest {
+            period_id: self.source,
+        }, self.actor).await.unwrap();
+    }
+
+    async fn postings(&self) -> Vec<(Option<i64>, i64, Option<i64>)> {
+        sqlx::query_as("SELECT line_id, journal_id, reversal_journal_id FROM carryover_postings WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) ORDER BY id")
+            .bind(&self.profile).fetch_all(&self.pool).await.unwrap()
+    }
+
+    async fn ledger(&self, account: &str) -> Decimal {
+        let id = account_id(&self.pool, &self.profile, account).await;
+        sqlx::query_scalar("SELECT COALESCE(SUM(COALESCE(added_amount, 0) - COALESCE(subtracted_amount, 0)), 0) FROM quantity_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND name = $2")
+            .bind(&self.profile).bind(format!("accounts:{id}")).fetch_one(&self.pool).await.unwrap()
+    }
+
+    /// Balances exist only for a closed year, so the target year is closed to read
+    /// them and reopened afterwards. While the source year is open the target year
+    /// cannot close, so only the ledger is checked.
+    async fn assert_opening(&self, account: &str, expected: &str) {
+        let source_closed: bool = sqlx::query_scalar("SELECT status = 'closed' FROM periods WHERE id = $1")
+            .bind(self.source).fetch_one(&self.pool).await.unwrap();
+        if !source_closed {
+            assert_eq!(self.ledger(account).await, expected.parse::<Decimal>().unwrap());
+            return;
+        }
+        close_accounting_period(&self.pool, CloseAccountingPeriodRequest {
+            period_id: self.target, revaluation_preview: String::new(),
+        }, self.actor).await.unwrap();
+        let balances = list_period_balances(&self.pool, ListPeriodBalancesRequest {
+            period_id: self.target, preview_revaluation: false,
+        }).await.unwrap();
+        reopen_accounting_period(&self.pool, ReopenAccountingPeriodRequest {
+            period_id: self.target,
+        }, self.actor).await.unwrap();
+        let balance = balances.balances.iter().find(|balance| balance.account == account).unwrap();
+        assert_eq!(balance.opening_balance.as_ref().unwrap().amount, expected);
+        assert_eq!(balance.closing_balance.as_ref().unwrap().amount, expected);
+        assert_eq!(balance.period_debit.as_ref().unwrap().amount, "0.00");
+        assert_eq!(balance.period_credit.as_ref().unwrap().amount, "0.00");
+        assert_eq!(self.ledger(account).await, expected.parse::<Decimal>().unwrap());
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn carry_forward_posts_counter_rules_and_one_shared_entry() {
+    let f = PostingFixture::new().await;
+    f.rules().await;
+    f.assert_opening("311", "0.00").await;
+    assert!(carry_forward(&f.pool, f.target).await.allocations.iter().all(|allocation| allocation.journal_id == 0));
+    f.close().await;
+    let postings = f.postings().await;
+    assert_eq!(postings.len(), 3);
+    assert_eq!(postings.iter().filter(|(line, _, _)| line.is_none()).count(), 1);
+    assert!(postings.iter().all(|(_, _, reversal)| reversal.is_none()));
+    let report = carry_forward(&f.pool, f.target).await;
+    assert!(report.allocations.iter().all(|allocation| postings.iter().any(|(_, journal, _)| *journal == allocation.journal_id)));
+    let shared = postings.iter().find(|(line, _, _)| line.is_none()).unwrap().1;
+    for allocation in &report.allocations {
+        let expected = if ["311", "602"].contains(&allocation.target_account.as_str()) {
+            shared
+        } else {
+            postings.iter().find(|(line, _, _)| *line == Some(allocation.line_id)).unwrap().1
+        };
+        assert_eq!(allocation.journal_id, expected);
+    }
+    for (account, expected) in [("211", "100.00"), ("221", "200.00"), ("311", "300.00"), ("602", "-300.00"), ("701", "-300.00")] {
+        f.assert_opening(account, expected).await;
+    }
+    let journals: Vec<(Decimal, Decimal, bool, Date)> = sqlx::query_as(
+        "SELECT journal.total_debit, journal.total_credit, journal.closed_at IS NOT NULL, MIN(line.posting_date) FROM journal_books journal JOIN journal_lines line ON line.journal_book_id = journal.id WHERE journal.id = ANY($1) GROUP BY journal.id",
+    ).bind(postings.iter().map(|(_, journal, _)| *journal).collect::<Vec<_>>())
+        .fetch_all(&f.pool).await.unwrap().into_iter()
+        .map(|(debit, credit, closed, date): (Decimal, Decimal, bool, jiff_sqlx::Date)| (debit, credit, closed, date.to_jiff())).collect();
+    assert_eq!(journals.len(), 3);
+    assert!(journals.iter().all(|(debit, credit, closed, date)| debit == credit && *closed && *date == Date::new(2027, 1, 1).unwrap()));
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn carry_forward_reopen_reverses_and_reclose_posts_once() {
+    let f = PostingFixture::new().await;
+    f.rules().await;
+    f.close().await;
+    f.reopen().await;
+    assert!(f.postings().await.iter().all(|(_, _, reversal)| reversal.is_some()));
+    for account in ["211", "221", "311", "602", "701"] { f.assert_opening(account, "0.00").await; }
+    assert!(carry_forward(&f.pool, f.target).await.allocations.iter().all(|allocation| allocation.journal_id == 0));
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM carryover_allocations WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)")
+        .bind(&f.profile).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(count, 0);
+    f.close().await;
+    let postings = f.postings().await;
+    assert_eq!(postings.len(), 6);
+    assert_eq!(postings.iter().filter(|(_, _, reversal)| reversal.is_none()).count(), 3);
+    f.assert_opening("311", "300.00").await;
+    f.assert_opening("701", "-300.00").await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn carry_forward_closed_source_rule_edit_reverses_and_reposts() {
+    let f = PostingFixture::new().await;
+    let rule = carry_balance(&f.pool, &f.profile, "311", "311").await.unwrap();
+    carry_balance(&f.pool, &f.profile, "602", "602").await.unwrap();
+    carry_balance(&f.pool, &f.profile, "211", "211").await.unwrap();
+    carry_balance(&f.pool, &f.profile, "221", "221").await.unwrap();
+    f.close().await;
+    let original = f.postings().await[0].1;
+    let target = account_id(&f.pool, &f.profile, "315").await;
+    let revision: i64 = sqlx::query_scalar("SELECT row_revision FROM carryover_lines WHERE id = $1")
+        .bind(rule.line_id).fetch_one(&f.pool).await.unwrap();
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    server::tables_data::put_table_data_confirmed_for_actor_timezone(&f.pool,
+        common::proto::komp_ac::tables_data::PutTableDataRequest {
+            profile_name: f.profile.clone(), table_name: LINES.into(), id: rule.line_id,
+            expected_revision: revision,
+            data: [("target_account".into(), crate::common::link_cell(target))].into_iter().collect(),
+        }, f.actor, &indexer, "Europe/Bratislava", Some("SK"), vec![f.profile.clone()],
+    ).await.unwrap();
+    let postings = f.postings().await;
+    assert_eq!(postings.len(), 2);
+    assert_eq!(postings[0].1, original);
+    assert!(postings[0].2.is_some());
+    assert!(postings[1].2.is_none());
+    f.assert_opening("311", "0.00").await;
+    f.assert_opening("315", "300.00").await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn carry_forward_unbalanced_transfer_posts_nothing() {
+    let f = PostingFixture::new().await;
+    let counter = account_id(&f.pool, &f.profile, "701").await;
+    carry(&f.pool, &f.profile, vec![("take", text("all")), ("counter_account", crate::common::link_cell(counter))],
+        &[("account", "is", "211")], "211").await.unwrap();
+    carry_balance(&f.pool, &f.profile, "311", "311").await.unwrap();
+    f.close().await;
+    assert!(f.postings().await.is_empty());
+    let report = carry_forward(&f.pool, f.target).await;
+    let issue = report.issues.iter().find(|issue| issue.kind == i32::from(CarryForwardIssueKind::Unbalanced)).unwrap();
+    assert_eq!(issue.amount.as_ref().unwrap().amount, "300.00");
+    assert_eq!(issue.amount.as_ref().unwrap().currency, "EUR");
+    assert!(report.allocations.iter().all(|allocation| allocation.journal_id == 0));
+    f.assert_opening("211", "0.00").await;
+    f.assert_opening("311", "0.00").await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn carry_forward_generated_postings_and_reversals_refuse_manual_changes() {
+    let f = PostingFixture::new().await;
+    f.rules().await;
+    f.close().await;
+    f.reopen().await;
+    let postings = f.postings().await;
+    for journal in postings.iter().flat_map(|(_, journal, reversal)| [*journal, reversal.unwrap()]) {
+        let line: i64 = sqlx::query_scalar("SELECT id FROM journal_lines WHERE journal_book_id = $1 ORDER BY id LIMIT 1")
+            .bind(journal).fetch_one(&f.pool).await.unwrap();
+        let error = server::modules::accounting::soft_delete_journal_line(&f.pool,
+            common::proto::komp_ac::accounting::SoftDeleteJournalLineRequest {
+                profile_name: f.profile.clone(), journal_id: journal, journal_line_id: line,
+            },
+        ).await.unwrap_err();
+        assert_eq!(error.code(), Code::FailedPrecondition);
+        let error = correct_journal(&f.pool, CorrectJournalRequest {
+            profile_name: f.profile.clone(), journal_id: journal, tax_point_date: "2027-01-01".into(),
+            corrections: vec![JournalLineCorrection {
+                journal_line_id: line, replacement: Some(JournalLineInput {
+                    account: "211".into(), side: JournalSide::Debit.into(), amount: money("1", "EUR"),
+                    description: String::new(), conversion_options: None,
+                }), currency: "EUR".into(), correction_reason: "manual change".into(),
+            }],
+        }, f.actor).await.unwrap_err();
+        assert_eq!(error.code(), Code::FailedPrecondition);
+    }
 }

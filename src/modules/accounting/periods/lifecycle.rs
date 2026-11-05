@@ -429,7 +429,7 @@ pub(super) async fn close_period_in_transaction(
         crate::error::internal(format!("Failed to close accounting period: {error}"))
     })?;
     if financial_year_id.is_none() {
-        super::balance_carry_forward::store_carry_forward_after_close(tx, request.period_id)
+        super::balance_carry_forward::store_carry_forward_after_close(tx, request.period_id, closed_by_user_id)
             .await?;
     }
 
@@ -561,7 +561,7 @@ pub async fn reopen_accounting_period(
     )
     .await?;
     super::closing::reopen_children(&mut tx, request.period_id, reopened_by_user_id).await?;
-    super::balance_carry_forward::clear_carry_forward_after_reopen(&mut tx, request.period_id)
+    super::balance_carry_forward::clear_carry_forward_after_reopen(&mut tx, request.period_id, reopened_by_user_id)
         .await?;
     tx.commit().await.map_err(|error| {
         crate::error::internal(format!("Failed to commit period reopen: {error}"))
@@ -956,6 +956,7 @@ pub(crate) async fn ensure_journal_period_mutable(
 ) -> Result<i64, Status> {
     super::revaluation::ensure_not_generated(tx, relations.schema_id(), journal_id).await?;
     super::profit_loss::ensure_not_generated(tx, relations.schema_id(), journal_id).await?;
+    super::balance_carry_forward::ensure_not_generated(tx, relations.schema_id(), journal_id).await?;
     lock_schema_periods_shared(tx, relations.schema_id()).await?;
     ensure_profile_unapproved(tx, relations.schema_id(), "changed").await?;
     let (period_id, start, end, status) = sqlx::query_as::<

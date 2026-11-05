@@ -172,6 +172,24 @@ pub(crate) async fn calculate_period_balances(
         }
     }
 
+    for (account_id, debit, credit) in load_activity(
+        tx, relations, ActivityRange::CarryForward { start: period_start, end: period_end },
+        currency, JournalScope::Posted,
+    ).await? {
+        let path = account_paths.get(&account_id).ok_or_else(|| crate::error::internal("Opening account is missing"))?;
+        add_opening_at_path(&mut balances, path, debit.sub(credit).map_err(crate::error::money)?)?;
+    }
+    for (account_id, debit, credit) in load_denomination_activity(
+        tx, relations, ActivityRange::CarryForward { start: period_start, end: period_end },
+        JournalScope::Posted,
+    ).await? {
+        let path = account_paths.get(&account_id).ok_or_else(|| crate::error::internal("Opening denomination account is missing"))?;
+        ensure_account_denomination(account_id, debit.currency().iso_alpha_code, &account_currencies)?;
+        if debit.currency().iso_alpha_code != currency {
+            add_denomination_opening(&mut denomination_balances, path, debit.sub(credit).map_err(crate::error::money)?)?;
+        }
+    }
+
     match previous_period_id {
         Some(previous_period_id) => {
             let openings = super::balance_carry_forward::period_opening_balances(
@@ -316,6 +334,7 @@ pub(crate) async fn calculate_period_balances(
 enum ActivityRange {
     /// Entries dated inside the period, inclusive on both ends.
     Period { start: Date, end: Date },
+    CarryForward { start: Date, end: Date },
     /// Entries dated strictly before the period, used to derive an opening balance
     /// when there is no previous period to carry forward from.
     Before(Date),
@@ -324,7 +343,10 @@ enum ActivityRange {
 impl ActivityRange {
     fn predicate(&self) -> &'static str {
         match self {
-            Self::Period { .. } => "journal.period_start >= $1 AND journal.period_end <= $2",
+            Self::Period { .. } => "journal.period_start >= $1 AND journal.period_end <= $2
+                AND NOT EXISTS (SELECT 1 FROM carryover_postings posting WHERE posting.schema_id = journal.schema_id AND (posting.journal_id = journal.id OR posting.reversal_journal_id = journal.id))",
+            Self::CarryForward { .. } => "journal.period_start >= $1 AND journal.period_end <= $2
+                AND EXISTS (SELECT 1 FROM carryover_postings posting WHERE posting.schema_id = journal.schema_id AND (posting.journal_id = journal.id OR posting.reversal_journal_id = journal.id))",
             Self::Before(_) => "journal.period_end < $1",
         }
     }
@@ -332,6 +354,7 @@ impl ActivityRange {
     fn context(&self) -> &'static str {
         match self {
             Self::Period { .. } => "period activity",
+            Self::CarryForward { .. } => "carry-forward opening",
             Self::Before(_) => "opening activity",
         }
     }
@@ -360,7 +383,7 @@ async fn load_activity(
         relations.journal_books(),
     )));
     let query = match range {
-        ActivityRange::Period { start, end } => query.bind(start.to_sqlx()).bind(end.to_sqlx()),
+        ActivityRange::Period { start, end } | ActivityRange::CarryForward { start, end } => query.bind(start.to_sqlx()).bind(end.to_sqlx()),
         ActivityRange::Before(start) => query.bind(start.to_sqlx()),
     };
     let rows = query.fetch_all(&mut **tx).await.map_err(|error| {
@@ -417,7 +440,7 @@ async fn load_denomination_activity(
         relations.journal_books(),
     )));
     let query = match range {
-        ActivityRange::Period { start, end } => query.bind(start.to_sqlx()).bind(end.to_sqlx()),
+        ActivityRange::Period { start, end } | ActivityRange::CarryForward { start, end } => query.bind(start.to_sqlx()).bind(end.to_sqlx()),
         ActivityRange::Before(start) => query.bind(start.to_sqlx()),
     };
     let rows = query.fetch_all(&mut **tx).await.map_err(|error| {

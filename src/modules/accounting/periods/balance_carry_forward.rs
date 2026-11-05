@@ -9,6 +9,7 @@ mod carry_forward_rules;
 
 pub(super) use carry_forward_rules::clear_after_reopen as clear_carry_forward_after_reopen;
 pub use carry_forward_rules::list_carry_forward;
+pub(crate) use carry_forward_rules::ensure_not_generated;
 pub(super) use carry_forward_rules::store_after_close as store_carry_forward_after_close;
 pub(crate) use carry_forward_rules::{
     ALLOCATIONS as CARRY_FORWARD_ALLOCATIONS, CONDITIONS as CARRY_FORWARD_CONDITIONS, LINES as CARRY_FORWARD_LINES,

@@ -72,3 +72,21 @@ CREATE TABLE carryover_allocations (
 
 CREATE INDEX accounting_carry_forward_allocations_transfer
     ON carryover_allocations (schema_id, transfer_id);
+
+CREATE TABLE carryover_postings (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
+    transfer_id BIGINT NOT NULL REFERENCES carryovers(id),
+    line_id BIGINT REFERENCES carryover_lines(id),
+    journal_id BIGINT NOT NULL,
+    reversal_journal_id BIGINT,
+    created_by UUID NOT NULL REFERENCES users(id),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    reversed_at TIMESTAMPTZ,
+    reversed_by UUID REFERENCES users(id)
+);
+
+CREATE INDEX accounting_carry_forward_postings_transfer
+    ON carryover_postings (schema_id, transfer_id);
+CREATE INDEX accounting_carry_forward_postings_journals
+    ON carryover_postings (schema_id, journal_id, reversal_journal_id);
