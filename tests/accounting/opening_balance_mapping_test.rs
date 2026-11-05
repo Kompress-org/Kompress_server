@@ -2092,3 +2092,85 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
         "remapping replaces the stored allocations instead of adding to them"
     );
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn counter_allocations_are_stored_separately_and_open_the_counter_account() {
+    let pool = setup_isolated_db().await;
+    let source_profile = test_profile_name(&pool).await;
+    let target_profile = format!("{source_profile}_next");
+    provision_profile(&pool, &source_profile, false).await;
+    provision_profile(&pool, &target_profile, true).await;
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO users (username, role, timezone, phone_country)
+         VALUES ($1, 'accountant', 'Europe/Bratislava', 'SK') RETURNING id",
+    )
+    .bind(format!("counter-accountant-{}", Uuid::new_v4()))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let source_period = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: source_profile.clone(),
+            period_start: "2026-01-01".into(),
+            previous_period_id: None,
+            period_type: AccountingPeriodType::Year.into(),
+            period_end: String::new(),
+        },
+    ).await.unwrap();
+    create_accounts(&pool, &source_profile, "EUR", &["221", "211", "602"]).await;
+    post_closed(&pool, &source_profile, "BANK1000", "2026-01-15",
+        lines("221", "602", "1000", "EUR"), accountant_id).await;
+    post_closed(&pool, &source_profile, "CASH200", "2026-01-16",
+        lines("211", "602", "200", "EUR"), accountant_id).await;
+    let target_period = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: target_profile.clone(),
+            period_start: "2027-01-01".into(),
+            previous_period_id: Some(source_period.id),
+            period_type: AccountingPeriodType::Year.into(),
+            period_end: String::new(),
+        },
+    ).await.unwrap();
+    create_accounts(&pool, &target_profile, "EUR", &["221", "211", "701"]).await;
+    let counter_id = account_id(&pool, &target_profile, "701").await;
+    carry(&pool, &target_profile, vec![
+        ("take", text("all")),
+        ("counter_account", crate::common::link_cell(counter_id)),
+    ], &[("account", "under", "2")], "221").await.unwrap();
+    let live = carry_forward(&pool, target_period.id).await;
+    assert_eq!(live.allocations.len(), 4);
+    assert_eq!(allocations(&live, "701").len(), 2);
+    assert_eq!(landed(&live, "701"), "-1200");
+    close_accounting_period(&pool, CloseAccountingPeriodRequest {
+        revaluation_preview: String::new(), period_id: source_period.id,
+    }, accountant_id).await.unwrap();
+    let stored = carry_forward(&pool, target_period.id).await;
+    assert!(!source(&stored).stored_at.is_empty());
+    assert_eq!(live.allocations, stored.allocations);
+    let mut counters = allocations(&stored, "701");
+    counters.sort_by(|left, right| left.source_account.cmp(&right.source_account));
+    assert_eq!(counters.len(), 2);
+    assert!(counters.iter().all(|row| row.is_counter && row.quantity.is_none()));
+    assert_eq!(counters.iter().map(|row| row.source_account.as_str()).collect::<Vec<_>>(),
+        vec!["211", "221"]);
+    assert_eq!(counters.iter().map(|row| row.amount.as_ref().unwrap().amount.as_str()).collect::<Vec<_>>(),
+        vec!["-200.00", "-1000.00"]);
+    let rows = sqlx::query_as::<_, (String, Decimal, bool)>(
+        "SELECT source_account, amount, is_counter FROM carryover_allocations
+         WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND is_counter = TRUE
+         ORDER BY source_account",
+    ).bind(&target_profile).fetch_all(&pool).await.unwrap();
+    assert_eq!(rows, vec![("211".into(), Decimal::from(-200), true),
+        ("221".into(), Decimal::from(-1000), true)]);
+    close_accounting_period(&pool, CloseAccountingPeriodRequest {
+        revaluation_preview: String::new(), period_id: target_period.id,
+    }, accountant_id).await.unwrap();
+    let balances = list_period_balances(&pool, ListPeriodBalancesRequest {
+        preview_revaluation: false, period_id: target_period.id,
+    }).await.unwrap();
+    let counter = balances.balances.iter().find(|row| row.account == "701").unwrap();
+    assert_eq!(counter.opening_balance.as_ref().unwrap().amount, "-1200.00");
+}

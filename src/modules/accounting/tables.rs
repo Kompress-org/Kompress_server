@@ -86,6 +86,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
                 "when_sign",
                 "target_mode",
                 "target_account",
+                "counter_account",
                 "rewrite_from",
             ])
             .catalog_managed()
@@ -99,6 +100,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
                 "ledger_accounts",
                 "target_account_version",
             )
+            .link("counter_account", "ledger_accounts", "counter_account_version")
             .logical_type(
                 "kind",
                 AccountingField::CarryForwardLineKind,

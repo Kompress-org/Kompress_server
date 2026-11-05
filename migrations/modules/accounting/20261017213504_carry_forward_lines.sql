@@ -20,6 +20,8 @@ CREATE TABLE carryover_lines (
     -- The receiving account, or the new prefix of a rewrite.
     target_account BIGINT,
     target_account_version BIGINT,
+    counter_account BIGINT,
+    counter_account_version BIGINT,
     -- Old prefix a rewrite replaces.
     rewrite_from TEXT,
     deleted BOOLEAN NOT NULL DEFAULT FALSE,
@@ -62,6 +64,7 @@ CREATE TABLE carryover_allocations (
     share TEXT,
     target_account TEXT NOT NULL,
     amount NUMERIC NOT NULL,
+    is_counter BOOLEAN NOT NULL DEFAULT FALSE,
     quantity NUMERIC,
     quantity_currency TEXT,
     stored_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP

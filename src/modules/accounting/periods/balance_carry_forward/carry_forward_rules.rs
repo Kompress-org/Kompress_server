@@ -374,6 +374,7 @@ struct Line {
     id: i64,
     label: Option<String>,
     body: Body,
+    counter_account: Option<AccountNumber>,
 }
 
 #[derive(Clone, Debug)]
@@ -389,6 +390,7 @@ struct Transfer {
 #[derive(Clone, Debug, PartialEq)]
 struct Allocation {
     line_id: i64,
+    is_counter: bool,
     source: Option<AccountNumber>,
     source_amount: Option<IsoMoney>,
     share: Option<Decimal>,
@@ -632,7 +634,24 @@ struct LineRow {
     when: String,
     target_mode: String,
     target_account: Option<AccountNumber>,
+    counter_account: Option<AccountNumber>,
     rewrite_from: Option<String>,
+}
+
+fn validate_counter(
+    id: i64,
+    counter: Option<&AccountNumber>,
+    currency: &str,
+    denominations: &BTreeMap<AccountNumber, String>,
+) -> Result<(), Status> {
+    if let Some(denomination) = counter.and_then(|account| denominations.get(account)) {
+        if denomination != currency {
+            return Err(invalid(format!(
+                "Carry-forward line {id}: the counter account must be kept in the accounting currency {currency}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn parse_line(
@@ -642,6 +661,7 @@ fn parse_line(
     denominations: &BTreeMap<AccountNumber, String>,
 ) -> Result<Line, Status> {
     let id = row.id;
+    validate_counter(id, row.counter_account.as_ref(), currency, denominations)?;
     let refuse = |what: &str| invalid(format!("Carry-forward line {id}: {what}"));
     let kind = parse_choice(
         id,
@@ -715,6 +735,7 @@ fn parse_line(
         return Ok(Line {
             id,
             label: present(row.label),
+            counter_account: row.counter_account,
             body: Body::Typed {
                 amount: typed_money(id, amount, currency)?,
                 quantity: typed_quantity(id, row.take_quantity, &target, currency, denominations)?,
@@ -747,6 +768,7 @@ fn parse_line(
     Ok(Line {
         id,
         label: present(row.label),
+        counter_account: row.counter_account,
         body,
     })
 }
@@ -768,7 +790,7 @@ async fn load_transfers(
     .map_err(read_error)?;
     let line_rows = sqlx::query(
         r#"SELECT id, transfer_id, label, kind, group_by, take, take_amount, take_quantity,
-                  when_sign, target_mode, target_account, rewrite_from
+                  when_sign, target_mode, target_account, counter_account, rewrite_from
            FROM carryover_lines WHERE schema_id = $1 AND deleted = FALSE ORDER BY id"#,
     )
     .bind(schema_id)
@@ -826,6 +848,15 @@ async fn load_transfers(
             })?),
             None => None,
         };
+        let counter_account = match row
+            .try_get::<Option<i64>, _>("counter_account")
+            .map_err(row_error)?
+        {
+            Some(account) => Some(paths.get(&account).cloned().ok_or_else(|| {
+                invalid(format!("The counter account of carry-forward line {id} no longer exists"))
+            })?),
+            None => None,
+        };
         let line = parse_line(
             LineRow {
                 id,
@@ -840,6 +871,7 @@ async fn load_transfers(
                 when: row.try_get("when_sign").map_err(row_error)?,
                 target_mode: row.try_get("target_mode").map_err(row_error)?,
                 target_account,
+                counter_account,
                 rewrite_from: row.try_get("rewrite_from").map_err(row_error)?,
             },
             conditions.remove(&id).unwrap_or_default(),
@@ -1590,6 +1622,15 @@ fn evaluate(
         ..Default::default()
     };
     for line in lines {
+        validate_counter(line.id, line.counter_account.as_ref(), currency, denominations)?;
+        if let Some(counter) = &line.counter_account {
+            if !denominations.contains_key(counter) {
+                evaluation.issues.push(Issue::MissingTarget {
+                    line_id: line.id,
+                    target: counter.clone(),
+                });
+            }
+        }
         let Body::Typed {
             amount,
             quantity,
@@ -1607,6 +1648,7 @@ fn evaluate(
         }
         evaluation.allocations.push(Allocation {
             line_id: line.id,
+            is_counter: false,
             source: None,
             source_amount: None,
             share: None,
@@ -1648,6 +1690,7 @@ fn evaluate(
             };
         evaluation.allocations.push(Allocation {
             line_id,
+            is_counter: false,
             source: Some(record.account.clone()),
             source_amount: Some(record.amount),
             share: Some(share),
@@ -1962,6 +2005,27 @@ fn evaluate(
             });
         }
     }
+    let mut allocations = Vec::with_capacity(evaluation.allocations.len());
+    for allocation in std::mem::take(&mut evaluation.allocations) {
+        let line = lines
+            .iter()
+            .find(|line| line.id == allocation.line_id)
+            .expect("allocations belong to an evaluated line");
+        allocations.push(allocation.clone());
+        if let Some(counter) = &line.counter_account {
+            if !denominations.contains_key(counter) {
+                continue;
+            }
+            allocations.push(Allocation {
+                target: counter.clone(),
+                amount: -allocation.amount,
+                quantity: None,
+                is_counter: true,
+                ..allocation
+            });
+        }
+    }
+    evaluation.allocations = allocations;
     evaluation.records = records;
     Ok(evaluation)
 }
@@ -1998,7 +2062,7 @@ async fn stored_allocations(
     }
     let rows = sqlx::query(
         r#"SELECT line_id, source_account, source_amount, share, target_account, amount,
-                  quantity, quantity_currency, stored_at
+                  quantity, quantity_currency, is_counter, stored_at
            FROM carryover_allocations WHERE transfer_id = $1 ORDER BY id"#,
     )
     .bind(transfer.id)
@@ -2019,6 +2083,7 @@ async fn stored_allocations(
         );
         allocations.push(Allocation {
             line_id: row.try_get("line_id").map_err(row_error)?,
+            is_counter: row.try_get("is_counter").map_err(row_error)?,
             source: source.map(|number| AccountNumber::parse(&number).map_err(crate::error::internal)).transpose()?,
             source_amount: stored_money::read_optional_money(
                 row,
@@ -2137,8 +2202,8 @@ async fn store(
             sqlx::query(
                 r#"INSERT INTO carryover_allocations (
                        schema_id, transfer_id, line_id, source_account, source_amount, share,
-                       target_account, amount, quantity, quantity_currency
-                   ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
+                       target_account, amount, quantity, quantity_currency, is_counter
+                   ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
             )
             .bind(year.schema_id)
             .bind(transfer.id)
@@ -2150,6 +2215,7 @@ async fn store(
             .bind(*allocation.amount.amount())
             .bind(quantity)
             .bind(quantity_currency)
+            .bind(allocation.is_counter)
             .execute(&mut **tx)
             .await
             .map_err(write_error)?;
@@ -2303,6 +2369,7 @@ fn report_allocation(
     };
     Ok(CarryForwardAllocation {
         transfer_id: transfer.id,
+        is_counter: allocation.is_counter,
         line_id: allocation.line_id,
         line_label: transfer
             .lines
@@ -2566,6 +2633,7 @@ mod tests {
         Line {
             id,
             label: None,
+            counter_account: None,
             body: Body::Read {
                 reader: LineReader::Query(Query {
                     conditions,
@@ -2593,6 +2661,7 @@ mod tests {
         Line {
             id,
             label: None,
+            counter_account: None,
             body: Body::Typed {
                 amount: d(amount),
                 quantity: quantity
@@ -2621,6 +2690,81 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn counter_rows_are_separate_for_each_allocation() {
+        let mut line = read(1, vec![under(&["2"])], GroupBy::Account,
+            Take::All, When::Any, Target::Same);
+        line.counter_account = Some(path(&["701"]));
+        let result = evaluate(&[line], vec![record(&["221"], 1000), record(&["211"], 200)],
+            "EUR", &eur(&[&["221"], &["211"], &["701"]])).unwrap();
+        assert_eq!(landed(&result), vec![
+            (1, path(&["221"]), d(1000)), (1, path(&["701"]), d(-1000)),
+            (1, path(&["211"]), d(200)), (1, path(&["701"]), d(-200)),
+        ]);
+        assert_eq!(result.allocations.iter().map(|row| row.is_counter).collect::<Vec<_>>(),
+            vec![false, true, false, true]);
+        assert!(result.allocations.iter().filter(|row| row.is_counter).all(|row| row.quantity.is_none()));
+        assert!(result.issues.is_empty());
+    }
+
+    #[test]
+    fn typed_line_produces_a_counter_row() {
+        let mut line = typed(1, 100, None, &["211"]);
+        line.counter_account = Some(path(&["701"]));
+        let result = evaluate(&[line], Vec::new(), "EUR", &eur(&[&["211"], &["701"]])).unwrap();
+        assert_eq!(landed(&result), vec![(1, path(&["211"]), d(100)), (1, path(&["701"]), d(-100))]);
+        assert!(result.allocations[1].is_counter);
+        assert!(result.allocations[1].source.is_none());
+    }
+
+    #[test]
+    fn counter_rows_do_not_change_source_consumption_or_rest() {
+        let targets = eur(&[&["221"], &["211"], &["701"]]);
+        for take in [Take::Percent(Decimal::from(50)), Take::Percent(Decimal::from(150))] {
+            let mut lines = vec![read(1, vec![under(&["221"])], GroupBy::Account,
+                take, When::Any, Target::Same)];
+            let records = vec![record(&["221"], 1000), record(&["701"], 200)];
+            let plain = evaluate(&lines, records.clone(), "EUR", &targets).unwrap();
+            lines[0].counter_account = Some(path(&["701"]));
+            let countered = evaluate(&lines, records, "EUR", &targets).unwrap();
+            assert_eq!(plain.issues, countered.issues);
+            assert_eq!(plain.taken, countered.taken);
+            assert_eq!(plain.taken_share, countered.taken_share);
+            assert_eq!(plain.takers, countered.takers);
+        }
+        let mut lines = vec![
+            read(1, vec![under(&["221"])], GroupBy::Account,
+                Take::Percent(Decimal::from(50)), When::Any, Target::Same),
+            read(2, vec![under(&["221"])], GroupBy::Account,
+                Take::Rest, When::Any, Target::Same),
+        ];
+        let plain = evaluate(&lines, vec![record(&["221"], 1000)], "EUR", &targets).unwrap();
+        lines[0].counter_account = Some(path(&["701"]));
+        let countered = evaluate(&lines, vec![record(&["221"], 1000)], "EUR", &targets).unwrap();
+        assert_eq!(plain.issues, countered.issues);
+        assert_eq!(plain.allocations, countered.allocations.into_iter().filter(|row| !row.is_counter).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn foreign_currency_counter_account_is_rejected() {
+        let mut line = row("all", None, "fixed", Some(&["211"]), None);
+        line.counter_account = Some(path(&["701"]));
+        let mut targets = eur(&[&["211"]]);
+        targets.insert(path(&["701"]), "CZK".into());
+        let error = parse_line(line, vec![under(&["221"])], "EUR", &targets).unwrap_err();
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        assert!(error.message().contains("counter account must be kept in the accounting currency EUR"));
+    }
+
+    #[test]
+    fn missing_counter_account_is_reported_as_a_missing_target() {
+        let mut line = typed(1, 100, None, &["211"]);
+        line.counter_account = Some(path(&["701"]));
+        let result = evaluate(&[line], Vec::new(), "EUR", &eur(&[&["211"]])).unwrap();
+        assert_eq!(result.issues, vec![Issue::MissingTarget { line_id: 1, target: path(&["701"]) }]);
+        assert_eq!(result.allocations.len(), 1);
     }
 
     #[test]
@@ -3533,6 +3677,7 @@ mod tests {
             when: "any".into(),
             target_mode: target_mode.into(),
             target_account: target.map(path),
+            counter_account: None,
             rewrite_from: rewrite.map(str::to_string),
         }
     }
