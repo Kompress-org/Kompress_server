@@ -40,6 +40,12 @@ struct Fixture {
 
 impl Fixture {
     async fn new(module: Option<&str>, liability: bool, missing: bool) -> Self {
+        Self::configured(module, liability, missing, true).await
+    }
+    async fn configured(module: Option<&str>, liability: bool, missing: bool, rules: bool) -> Self {
+        Self::configured_chain(module, liability, missing, rules, false).await
+    }
+    async fn configured_chain(module: Option<&str>, liability: bool, missing: bool, rules: bool, chain: bool) -> Self {
         let db = setup_isolated_db().await;
         let old = test_profile_name(&db).await;
         let new = format!("{old}_next");
@@ -53,8 +59,18 @@ impl Fixture {
             "INSERT INTO users (username, role, timezone, phone_country)
              VALUES ('carry-accountant', 'accountant', 'Europe/Bratislava', 'SK') RETURNING id",
         ).fetch_one(&db).await.unwrap();
+        let predecessor = if chain {
+            let previous = format!("{old}_previous");
+            provision_accounting(&db, &previous).await;
+            create_accounts(&db, &previous, &["702"]).await;
+            let period = configure_accounting_period(&db, ConfigureAccountingPeriodRequest {
+                profile_name: previous, period_start: "2025-01-01".into(), period_type: AccountingPeriodType::Year.into(), ..Default::default()
+            }).await.unwrap().id;
+            close_balance_only_fixture(&db, CloseAccountingPeriodRequest { period_id: period, ..Default::default() }, actor).await.unwrap();
+            Some(period)
+        } else { None };
         let source = configure_accounting_period(&db, ConfigureAccountingPeriodRequest {
-            profile_name: old.clone(), period_start: "2026-01-01".into(),
+            profile_name: old.clone(), period_start: "2026-01-01".into(), previous_period_id: predecessor,
             period_type: AccountingPeriodType::Year.into(), ..Default::default()
         }).await.unwrap().id;
         let target = configure_accounting_period(&db, ConfigureAccountingPeriodRequest {
@@ -74,6 +90,14 @@ impl Fixture {
                 ("opening_account", integer(opening)), ("root_level", integer(3)),
             ]).await;
         }
+        if module.is_some() && rules {
+            for number in ["123", "311", "321", "702"] {
+                fixture.post("carry_account_closing_rules", vec![
+                    ("settings_id", integer(fixture.settings)), ("account_number", text(number)),
+                    ("action", text("include")),
+                ]).await;
+            }
+        }
         let counter = if liability { "321" } else { "702" };
         let lines = [("123", 1000_i64), ("311101", 200), ("311102", 300), (counter, -1500)]
             .into_iter().map(|(number, amount)| JournalLineInput {
@@ -83,17 +107,48 @@ impl Fixture {
         post_closed(&fixture.db, &fixture.old, lines, actor).await;
         fixture
     }
+    async fn select(&self, field: &str, value: &str, action: &str) -> i64 {
+        self.post("carry_account_closing_rules", vec![
+            ("settings_id", integer(self.settings)), (field, text(value)), ("action", text(action)),
+        ]).await
+    }
+    async fn classify(&self, values: &[(&str, &str)]) {
+        use common::proto::komp_ac::table_definition::{AddTableColumnsRequest, ColumnDefinition};
+        let table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND table_name = 'chart_of_accounts'")
+            .bind(&self.old).fetch_one(&self.db).await.unwrap();
+        let class: Option<String> = sqlx::query_scalar("SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND LOWER(field_type) = 'account_statement_class'")
+            .bind(table).fetch_optional(&self.db).await.unwrap();
+        if class.is_none() {
+            server::table_definition::add_table_columns(&self.db, AddTableColumnsRequest {
+                profile_name: self.old.clone(), table_name: "chart_of_accounts".into(),
+                columns: vec![ColumnDefinition { name: "Selection class".into(), field_type: "account_statement_class".into(), ..Default::default() }],
+                ..Default::default()
+            }).await.unwrap();
+        }
+        let column: String = sqlx::query_scalar("SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND LOWER(field_type) = 'account_statement_class'")
+            .bind(table).fetch_one(&self.db).await.unwrap();
+        let account_column: String = sqlx::query_scalar("SELECT physical_name FROM table_definition_columns WHERE id = (SELECT account_column_id FROM profile_account_definitions WHERE table_definition_id = $1)")
+            .bind(table).fetch_one(&self.db).await.unwrap();
+        for (number, class) in values {
+            let id = self.account(&self.old, number).await;
+            sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE \"{}\".chart_of_accounts SET \"{}\" = $1 WHERE \"{}\" = $2", self.old, column, account_column)))
+                .bind(class).bind(id).execute(&self.db).await.unwrap();
+        }
+    }
     async fn account(&self, profile: &str, number: &str) -> i64 {
         server::modules::accounting::resolve_external_account_id(&self.db, profile, number)
             .await
             .unwrap()
     }
     async fn post(&self, table: &str, values: Vec<(&str, CellValue)>) -> i64 {
+        self.post_profile(&self.new, table, values).await
+    }
+    async fn post_profile(&self, profile: &str, table: &str, values: Vec<(&str, CellValue)>) -> i64 {
         let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
         server::tables_data::post_table_data_idempotent_for_timezone(
             &self.db,
             PostTableDataRequest {
-                profile_name: self.new.clone(),
+                profile_name: profile.into(),
                 table_name: table.into(),
                 data: values
                     .into_iter()
@@ -224,7 +279,7 @@ async fn create_accounts(db: &DatabaseContext, profile: &str, accounts: &[&str])
 
 async fn post_closed(db: &DatabaseContext, profile: &str, lines: Vec<JournalLineInput>, actor: Uuid) {
     let journal = post_journal_for_actor(db, PostJournalRequest {
-        profile_name: profile.into(), currency: "EUR".into(), journal_name: "SEED".into(),
+        profile_name: profile.into(), currency: "EUR".into(), journal_name: format!("S{}", &Uuid::new_v4().simple().to_string()[..9]),
         accounting_date: "2026-06-01".into(), lines, ..Default::default()
     }, actor).await.unwrap();
     close_journal(db, CloseJournalRequest { profile_name: profile.into(), journal_id: journal.id }, actor).await.unwrap();
@@ -588,3 +643,184 @@ async fn carry_accounts_closed_source_rule_and_settings_changes_repost_only_affe
         std::panic::resume_unwind(panic);
     }
 }
+
+macro_rules! selection_test {
+    ($name:ident, $f:ident, $body:block) => { selection_test!($name, $f, $body, false); };
+    ($name:ident, $f:ident, $body:block, $chain:expr) => {
+        #[tokio::test]
+        #[serial_test::serial]
+        async fn $name() {
+            let $f = Fixture::configured_chain(Some("carry_exact"), true, false, false, $chain).await;
+            let result = std::panic::AssertUnwindSafe(async $body).catch_unwind().await;
+            $f.finish().await;
+            if let Err(panic) = result { std::panic::resume_unwind(panic); }
+        }
+    };
+}
+
+selection_test!(carry_accounts_no_selection_rules_close_nothing, f, {
+    let live = f.report().await;
+    assert_eq!(live.accounts.len(), 4);
+    assert!(live.accounts.iter().all(|a| a.status == CarryAccountsSelectionStatus::NotCovered as i32));
+    assert_eq!(live.not_covered_count, 4);
+    assert!(live.issues.iter().any(|i| i.kind == CarryAccountsIssueKind::NoRules as i32));
+    f.close().await;
+    let closed = f.report().await;
+    assert!(closed.closing_journal_ids.is_empty());
+    assert!(closed.opening_journal_ids.is_empty());
+    assert_eq!(closed.accounts, live.accounts);
+    assert_eq!(f.raw(&f.old, "311101").await, Decimal::from(200));
+});
+
+selection_test!(carry_accounts_types_and_explicit_result_selection, f, {
+    f.classify(&[("123", "A"), ("311", "A"), ("321", "P"), ("703", "P")]).await;
+    f.select("account_type", "A", "include").await;
+    f.select("account_type", "P", "include").await;
+    f.select("account_number", "703", "include").await;
+    let live = f.report().await;
+    assert!(live.accounts.iter().all(|a| a.status == CarryAccountsSelectionStatus::Closed as i32));
+    assert_eq!(amount(&live.closing_account_balance), Decimal::ZERO);
+    f.close().await;
+    assert_eq!(f.raw(&f.old, "702").await, Decimal::ZERO);
+});
+
+selection_test!(carry_accounts_number_exception_beats_type, f, {
+    create_accounts(&f.db, &f.old, &["395"]).await;
+    create_accounts(&f.db, &f.new, &["395"]).await;
+    post_closed(&f.db, &f.old, vec![
+        JournalLineInput { account: "395".into(), side: JournalSide::Debit.into(), amount: money("50", "EUR"), ..Default::default() },
+        JournalLineInput { account: "321".into(), side: JournalSide::Credit.into(), amount: money("50", "EUR"), ..Default::default() },
+    ], f.actor).await;
+    f.classify(&[("123", "A"), ("311", "A"), ("395", "A"), ("321", "P")]).await;
+    f.select("account_type", "A", "include").await;
+    let exception = f.select("account_number", "395", "leave_out").await;
+    let report = f.report().await;
+    let row = report.accounts.iter().find(|a| a.account == "395").unwrap();
+    assert_eq!(row.status, CarryAccountsSelectionStatus::LeftOut as i32);
+    assert_eq!(row.deciding_rule_id, exception);
+    assert!(report.accounts.iter().filter(|a| a.account.starts_with("311")).all(|a| a.status == CarryAccountsSelectionStatus::Closed as i32));
+    f.close().await;
+    assert_eq!(f.raw(&f.old, "395").await, Decimal::from(50));
+});
+
+selection_test!(carry_accounts_forgotten_accounts_have_summary_and_control_balance, f, {
+    f.select("account_number", "123", "include").await;
+    f.select("account_number", "311", "include").await;
+    let report = f.report().await;
+    assert_eq!(report.not_covered_count, 1);
+    assert_eq!(amount(&report.not_covered_total), Decimal::from(-1500));
+    assert_eq!(amount(&report.closing_account_balance), Decimal::from(1500));
+    assert!(report.issues.iter().any(|i| i.kind == CarryAccountsIssueKind::ClosingAccountBalance as i32));
+});
+
+selection_test!(carry_accounts_partial_roots_require_explicit_flag, f, {
+    let rule = f.select("account_number", "311", "include").await;
+    let rejected = f.update("carry_account_closing_rules", rule, vec![("account_number", text("311102"))]).await.unwrap_err();
+    assert_eq!(rejected.code(), Code::FailedPrecondition);
+    assert_eq!(rejected.message(), "Leaving out a sub-account is not enabled");
+    f.update("carry_account_settings", f.settings, vec![("allow_partial_roots", CellValue { kind: Some(Kind::Boolean(true)) })]).await.unwrap();
+    f.select("account_number", "311102", "leave_out").await;
+    let report = f.report().await;
+    assert_eq!(report.partial_roots.len(), 1);
+    assert_eq!(amount(&report.partial_roots[0].closed), Decimal::from(200));
+    assert_eq!(amount(&report.partial_roots[0].kept), Decimal::from(300));
+    let rejected = f.update("carry_account_settings", f.settings, vec![("allow_partial_roots", CellValue { kind: Some(Kind::Boolean(false)) })]).await.unwrap_err();
+    assert_eq!(rejected.code(), Code::FailedPrecondition);
+    assert_eq!(rejected.message(), "Remove the sub-account rules first");
+    f.close().await;
+    assert_eq!(f.raw(&f.old, "311101").await, Decimal::ZERO);
+    assert_eq!(f.raw(&f.old, "311102").await, Decimal::from(300));
+    let closed = f.report().await;
+    assert_eq!(amount(&closed.visible_rows.iter().find(|r| r.root == "311").unwrap().amount), Decimal::from(200));
+});
+
+selection_test!(carry_accounts_conflicts_leave_accounts_out, f, {
+    f.select("account_number", "311", "include").await;
+    let exclude = f.select("account_number", "311", "leave_out").await;
+    let report = f.report().await;
+    for row in report.accounts.iter().filter(|a| a.account.starts_with("311")) {
+        assert_eq!(row.status, CarryAccountsSelectionStatus::Conflict as i32);
+        assert_eq!(row.deciding_rule_id, exclude);
+    }
+    assert!(report.issues.iter().any(|i| i.kind == CarryAccountsIssueKind::Conflict as i32));
+    f.close().await;
+    assert_eq!(f.raw(&f.old, "311101").await, Decimal::from(200));
+});
+
+selection_test!(carry_accounts_selection_change_reposts_closing_and_opening, f, {
+    let rule = f.select("account_number", "311", "include").await;
+    f.close().await;
+    let before = f.report().await;
+    f.update("carry_account_closing_rules", rule, vec![("action", text("leave_out"))]).await.unwrap();
+    let after = f.report().await;
+    assert!(!before.closing_journal_ids.is_empty());
+    assert!(after.closing_journal_ids.is_empty());
+    assert!(after.opening_journal_ids.is_empty());
+    assert_eq!(f.raw(&f.old, "311101").await, Decimal::from(200));
+    assert_eq!(f.raw(&f.new, "311101").await, Decimal::ZERO);
+    f.update("carry_account_closing_rules", rule, vec![("action", text("include"))]).await.unwrap();
+    assert_ne!(f.report().await.closing_journal_ids, before.closing_journal_ids);
+    assert_eq!(f.raw(&f.old, "311101").await, Decimal::ZERO);
+});
+
+selection_test!(carry_accounts_selection_preview_is_frozen, f, {
+    f.select("account_number", "311", "include").await;
+    let live = f.report().await;
+    f.close().await;
+    let closed = f.report().await;
+    assert_eq!(closed.accounts, live.accounts);
+    assert_eq!(closed.not_covered_count, live.not_covered_count);
+    assert_eq!(closed.not_covered_total, live.not_covered_total);
+    assert_eq!(closed.closing_account_balance, live.closing_account_balance);
+    assert_eq!(closed.partial_roots, live.partial_roots);
+});
+
+selection_test!(carry_accounts_copy_previous_closing_rules, f, {
+    let previous = format!("{}_previous", f.old);
+    enable_profile_modules(&f.db, &f.old, &["carry_exact"]).await;
+    create_accounts(&f.db, &f.old, &["701"]).await;
+    let closing = f.account(&previous, "702").await;
+    let opening = f.account(&f.old, "701").await;
+    let settings = f.post_profile(&f.old, "carry_account_settings", vec![
+        ("target_period_id", integer(f.source)), ("closing_account", integer(closing)), ("opening_account", integer(opening)),
+        ("root_level", integer(3)), ("allow_partial_roots", CellValue { kind: Some(Kind::Boolean(true)) }),
+    ]).await;
+    for (field, value, action) in [("account_type", "A", "include"), ("account_number", "311102", "leave_out")] {
+        f.post_profile(&f.old, "carry_account_closing_rules", vec![
+            ("settings_id", integer(settings)), (field, text(value)), ("action", text(action)),
+        ]).await;
+    }
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
+    let request = CopyCarryAccountsClosingRulesRequest { target_period_id: f.target };
+    let copied = server::modules::carry_accounts::copy_closing_rules(&f.db, request, f.actor, &indexer).await.unwrap();
+    assert_eq!(copied.copied_rules, 2);
+    let settings = f.report().await.settings.unwrap();
+    assert!(settings.allow_partial_roots);
+    assert_eq!(settings.closing_rules.len(), 2);
+    let rejected = server::modules::carry_accounts::copy_closing_rules(&f.db, CopyCarryAccountsClosingRulesRequest { target_period_id: f.target }, f.actor, &indexer).await.unwrap_err();
+    assert_eq!(rejected.code(), Code::FailedPrecondition);
+}, true);
+
+selection_test!(carry_accounts_profit_loss_preview_uses_transfer_selection, f, {
+    create_accounts(&f.db, &f.old, &["501"]).await;
+    create_accounts(&f.db, &f.new, &["703"]).await;
+    f.classify(&[("123", "A"), ("311", "A"), ("321", "P"), ("501", "N"), ("703", "P")]).await;
+    let result = f.account(&f.old, "703").await;
+    f.post_profile(&f.old, "pl_rules", vec![("result_account", crate::common::link_cell(result))]).await;
+    post_closed(&f.db, &f.old, vec![
+        JournalLineInput { account: "501".into(), side: JournalSide::Debit.into(), amount: money("50", "EUR"), ..Default::default() },
+        JournalLineInput { account: "321".into(), side: JournalSide::Credit.into(), amount: money("50", "EUR"), ..Default::default() },
+    ], f.actor).await;
+    f.select("account_type", "A", "include").await;
+    f.select("account_type", "P", "include").await;
+    f.select("account_number", "703", "include").await;
+    let live = f.report().await;
+    let pl = live.accounts.iter().find(|a| a.account == "501").unwrap();
+    assert_eq!(pl.status, CarryAccountsSelectionStatus::ProfitLoss as i32);
+    assert_eq!(amount(&pl.balance), Decimal::from(50));
+    assert_eq!(amount(&live.closing_account_balance), Decimal::ZERO);
+    f.close().await;
+    assert_eq!(f.report().await.accounts, live.accounts);
+    assert_eq!(f.raw(&f.old, "702").await, Decimal::ZERO);
+    assert_eq!(f.raw(&f.new, "703").await, Decimal::from(50));
+});

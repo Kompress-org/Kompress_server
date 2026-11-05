@@ -103,12 +103,10 @@ async fn targets(tx: &mut Transaction<'_, Postgres>, source: i64) -> Result<Vec<
         .bind(source).fetch_all(&mut **tx).await.map_err(db)
 }
 
-async fn source_balances(
+pub(super) async fn source_balances(
     tx: &mut Transaction<'_, Postgres>,
     source: &PeriodContext,
-    closing: i64,
-    level: usize,
-) -> Result<Vec<RootBalance>, Status> {
+) -> Result<Vec<AccountBalance>, Status> {
     let relations = resolve_accounting_relations_for_schema_id(tx, source.schema_id).await?;
     let calculated = periods::calculate_period_balances(
         tx,
@@ -144,9 +142,6 @@ async fn source_balances(
         .collect();
     let mut accounts = Vec::new();
     for (id, path) in paths {
-        if id == closing {
-            continue;
-        }
         let amount = amounts
             .get(&path)
             .copied()
@@ -175,7 +170,7 @@ async fn source_balances(
             });
         }
     }
-    calculation::group(accounts, level)
+    Ok(accounts)
 }
 
 fn closing_spec(
@@ -409,7 +404,9 @@ pub(super) async fn refresh(
             return Ok(());
         }
         if let Some(settings) = settings {
-            if old.closing == settings.closing && old.level == settings.level {
+            if old.closing == settings.closing && old.level == settings.level
+                && old.allow_partial_roots == settings.allow_partial_roots
+                && old.closing_rules == settings.closing_rules {
                 let rows = sqlx::query("SELECT DISTINCT ON (root) id, evidence, opening_journal_id FROM carry_account_rows WHERE run_id = $1 ORDER BY root, id DESC").bind(run).fetch_all(&mut **tx).await.map_err(db)?;
                 let mode = super::mode(tx, target.schema_id)
                     .await?
@@ -476,9 +473,9 @@ pub(super) async fn refresh(
     let mode = super::mode(tx, target.schema_id)
         .await?
         .ok_or_else(|| Status::failed_precondition("Year carry is disabled"))?;
-    let balances = source_balances(tx, source, settings.closing, settings.level).await?;
-    let run: i64 = sqlx::query_scalar("INSERT INTO carry_account_runs (schema_id, source_schema_id, target_period_id, source_period_id, settings_snapshot, created_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id")
-        .bind(target.schema_id).bind(source.schema_id).bind(target.id).bind(source.id).bind(json(settings)?).bind(actor).fetch_one(&mut **tx).await.map_err(db)?;
+    let (preview, balances) = super::preview::calculate(tx, source, settings).await?;
+    let run: i64 = sqlx::query_scalar("INSERT INTO carry_account_runs (schema_id, source_schema_id, target_period_id, source_period_id, settings_snapshot, preview_snapshot, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id")
+        .bind(target.schema_id).bind(source.schema_id).bind(target.id).bind(source.id).bind(json(settings)?).bind(json(&preview)?).bind(actor).fetch_one(&mut **tx).await.map_err(db)?;
     for balance in balances {
         let closing = closing_spec(&balance, source, settings)?;
         let closing_id = post(tx, run, &closing, actor, false).await?;
@@ -665,6 +662,8 @@ pub async fn list_carry_accounts(
         closing_account: settings.closing_number.clone(),
         opening_account: settings.opening_number.clone(),
         root_level: settings.level as u32,
+        allow_partial_roots: settings.allow_partial_roots,
+        closing_rules: settings.closing_rules.iter().map(|rule| rule.proto()).collect(),
         conversion_rate: settings
             .rate
             .as_ref()
@@ -681,9 +680,16 @@ pub async fn list_carry_accounts(
             .collect(),
     });
     let run: Option<i64> = sqlx::query_scalar("SELECT id FROM carry_account_runs WHERE target_period_id = $1 AND reversed_at IS NULL ORDER BY id DESC LIMIT 1").bind(target.id).fetch_optional(&mut *tx).await.map_err(db)?;
-    let Some(run) = run else {
-        return Ok(report);
+    let source = load_period_context(&mut tx, settings.source).await?;
+    let preview = if let Some(run) = run {
+        let value = sqlx::query_scalar("SELECT preview_snapshot FROM carry_account_runs WHERE id = $1")
+            .bind(run).fetch_one(&mut *tx).await.map_err(db)?;
+        decode(value)?
+    } else {
+        super::preview::calculate(&mut tx, &source, &settings).await?.0
     };
+    super::preview::apply(&mut report, preview);
+    let Some(run) = run else { return Ok(report); };
     let rows = sqlx::query("SELECT DISTINCT ON (root) root, evidence, opening_journal_id FROM carry_account_rows WHERE run_id = $1 ORDER BY root, id DESC").bind(run).fetch_all(&mut *tx).await.map_err(db)?;
     let closing: BTreeMap<String, i64> = sqlx::query_as::<_, (String, i64)>("SELECT root, closing_journal_id FROM carry_account_rows WHERE run_id = $1 AND closing_journal_id IS NOT NULL AND closing_reversal_id IS NULL").bind(run).fetch_all(&mut *tx).await.map_err(db)?.into_iter().collect();
     report.closing_journal_ids = closing.values().copied().collect();
@@ -799,81 +805,6 @@ pub async fn list_carry_accounts(
                 root,
                 "",
                 None,
-            ));
-        }
-    }
-    let source = load_period_context(&mut tx, settings.source).await?;
-    let relations = resolve_accounting_relations_for_schema_id(&mut tx, source.schema_id).await?;
-    let tracking = resolve_account_tracking_relation(&mut *tx, &source.profile_name).await?;
-    let closing_effects: BTreeMap<String, Decimal> = sqlx::query_as::<_, (String, Decimal)>(sqlx::AssertSqlSafe(format!(
-        "SELECT account.number, SUM(CASE line.side WHEN 'debit' THEN line.amount ELSE -line.amount END)
-         FROM carry_account_rows row JOIN carry_account_runs run ON run.id = row.run_id
-         JOIN {} journal ON journal.id = row.closing_journal_id
-         JOIN {} line ON line.journal_book_id = journal.id
-         JOIN {} account ON account.id = line.account_ref
-         WHERE run.id = $1 AND row.closing_reversal_id IS NULL AND NOT line.deleted
-           AND journal.closed_at IS NOT NULL GROUP BY account.number",
-        relations.journal_books(), relations.journal_lines(), tracking.table(),
-    ))).bind(run).fetch_all(&mut *tx).await.map_err(db)?.into_iter().collect();
-    let calculated = periods::calculate_period_balances(
-        &mut tx,
-        &relations,
-        source.id,
-        source.schema_id,
-        source.start,
-        source.end,
-        source.previous_period_id,
-        &source.currency,
-        periods::JournalScope::Posted,
-    )
-    .await?;
-    for balance in calculated.balances {
-        let number = balance.account_number.to_string();
-        let actual = balance
-            .closing
-            .add(money(
-                closing_effects.get(&number).copied().unwrap_or_default(),
-                &source.currency,
-            )?)
-            .map_err(crate::error::money)?;
-        if actual.is_zero() {
-            continue;
-        }
-        let kind = if number == settings.closing_number {
-            CarryAccountsIssueKind::ClosingAccountBalance
-        } else {
-            CarryAccountsIssueKind::LeftNonzero
-        };
-        report.issues.push(issue(kind, "", &number, Some(actual)));
-    }
-    let foreign_effects: BTreeMap<(String, String), Decimal> = sqlx::query_as::<_, (String, String, Decimal)>(sqlx::AssertSqlSafe(format!(
-        "SELECT account.number, line.original_currency, SUM(CASE line.side WHEN 'debit' THEN line.original_amount ELSE -line.original_amount END)
-         FROM carry_account_rows row JOIN carry_account_runs run ON run.id = row.run_id
-         JOIN {} journal ON journal.id = row.closing_journal_id
-         JOIN {} line ON line.journal_book_id = journal.id
-         JOIN {} account ON account.id = line.account_ref
-         WHERE run.id = $1 AND row.closing_reversal_id IS NULL AND NOT line.deleted
-           AND journal.closed_at IS NOT NULL AND line.original_currency IS NOT NULL
-         GROUP BY account.number, line.original_currency",
-        relations.journal_books(), relations.journal_lines(), tracking.table(),
-    ))).bind(run).fetch_all(&mut *tx).await.map_err(db)?.into_iter().map(|(account, currency, value)| ((account, currency), value)).collect();
-    for balance in calculated.denomination_balances {
-        let number = balance.account_number.to_string();
-        let currency = balance.closing.currency().iso_alpha_code;
-        let effect = foreign_effects
-            .get(&(number.clone(), currency.to_owned()))
-            .copied()
-            .unwrap_or_default();
-        let actual = balance
-            .closing
-            .add(money(effect, currency)?)
-            .map_err(crate::error::money)?;
-        if !actual.is_zero() {
-            report.issues.push(issue(
-                CarryAccountsIssueKind::LeftNonzero,
-                "",
-                &number,
-                Some(actual),
             ));
         }
     }

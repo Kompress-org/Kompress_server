@@ -68,7 +68,7 @@ pub(crate) fn apply_account_balance_side_defaults(
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum StatementClass {
     Assets,
     EquityAndLiabilities,

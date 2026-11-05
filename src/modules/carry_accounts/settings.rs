@@ -25,6 +25,8 @@ pub(super) struct Settings {
     pub closing_number: String,
     pub opening_number: String,
     pub level: usize,
+    pub allow_partial_roots: bool,
+    pub closing_rules: Vec<super::selection::Rule>,
     pub rate: Option<Decimal>,
     pub reason: Option<String>,
     pub rules: BTreeMap<String, String>,
@@ -34,7 +36,7 @@ pub(super) async fn load(
     tx: &mut Transaction<'_, Postgres>,
     target: &PeriodContext,
 ) -> Result<Option<Settings>, Status> {
-    let rows = sqlx::query("SELECT id, target_period_id, closing_account, opening_account, root_level, conversion_rate, conversion_reason FROM carry_account_settings WHERE schema_id = $1 AND NOT deleted ORDER BY id")
+    let rows = sqlx::query("SELECT id, target_period_id, closing_account, opening_account, root_level, allow_partial_roots, conversion_rate, conversion_reason FROM carry_account_settings WHERE schema_id = $1 AND NOT deleted ORDER BY id")
         .bind(target.schema_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     if rows.len() > 1 {
         return Err(Status::invalid_argument(
@@ -42,7 +44,7 @@ pub(super) async fn load(
         ));
     }
     let Some(row) = rows.first() else {
-        let orphan_rules: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM carry_account_rules WHERE schema_id = $1 AND NOT deleted)")
+        let orphan_rules: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM carry_account_rules WHERE schema_id = $1 AND NOT deleted) OR EXISTS (SELECT 1 FROM carry_account_closing_rules WHERE schema_id = $1 AND NOT deleted)")
             .bind(target.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if orphan_rules {
             return Err(Status::invalid_argument(
@@ -147,6 +149,8 @@ pub(super) async fn load(
             ));
         }
     }
+    let allow_partial_roots = row.try_get("allow_partial_roots").map_err(crate::error::internal)?;
+    let closing_rules = super::selection::load(tx, target.schema_id, id, level as usize, allow_partial_roots).await?;
     Ok(Some(Settings {
         id,
         target: period,
@@ -156,6 +160,8 @@ pub(super) async fn load(
         closing_number,
         opening_number,
         level: level as usize,
+        allow_partial_roots,
+        closing_rules,
         rate,
         reason,
         rules,
@@ -182,6 +188,7 @@ pub(super) async fn year(
 pub(super) async fn row(
     tx: &mut Transaction<'_, Postgres>,
     phase: RowPhase,
+    table: &str,
     schema: i64,
     actor: Option<Uuid>,
 ) -> Result<(), Status> {
@@ -205,6 +212,17 @@ pub(super) async fn row(
             return Err(Status::failed_precondition("Opening period is closed"));
         }
         return Ok(());
+    }
+    if table == "carry_account_settings" {
+        let rules: Vec<(bool, i32, Option<String>)> = sqlx::query_as(
+            "SELECT settings.allow_partial_roots, settings.root_level, rule.account_number
+             FROM carry_account_settings settings
+             JOIN carry_account_closing_rules rule ON rule.settings_id = settings.id AND NOT rule.deleted
+             WHERE settings.schema_id = $1 AND NOT settings.deleted",
+        ).bind(schema).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        if rules.iter().any(|(partial, level, number)| !partial && number.as_ref().is_some_and(|number| number.len() > (*level).max(0) as usize)) {
+            return Err(Status::failed_precondition("Remove the sub-account rules first"));
+        }
     }
     let settings = load(tx, &target).await?;
     if let Some(source) = target.previous_period_id {

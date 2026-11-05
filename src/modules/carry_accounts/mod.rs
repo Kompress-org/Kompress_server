@@ -2,6 +2,11 @@ mod calculation;
 mod capability;
 mod engine;
 mod settings;
+mod selection;
+mod preview;
+mod copy;
+
+pub use copy::copy_closing_rules;
 
 pub(crate) use capability::CarryAccountsCapability;
 pub use engine::list_carry_accounts;

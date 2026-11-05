@@ -485,6 +485,18 @@ impl Accounting for AccountingServiceImpl {
         Ok(Response::new(response))
     }
 
+    async fn copy_carry_accounts_closing_rules(
+        &self,
+        request: Request<common::proto::komp_ac::accounting::CopyCarryAccountsClosingRulesRequest>,
+    ) -> Result<Response<common::proto::komp_ac::accounting::CopyCarryAccountsClosingRulesResponse>, Status> {
+        let actor = authorize_accounting_setup(&self.db_pool, &request).await?;
+        authorize_period(&self.db_pool, &request, request.get_ref().target_period_id, rbac::action::READ).await?;
+        let response = crate::modules::carry_accounts::copy_closing_rules(
+            &self.db_pool, request.into_inner(), actor, &self.indexer_tx,
+        ).await?;
+        Ok(Response::new(response))
+    }
+
     async fn list_carry_accounts(
         &self,
         request: Request<common::proto::komp_ac::accounting::ListCarryAccountsRequest>,

@@ -1,5 +1,5 @@
 use crate::capabilities::contracts::{
-    Capability, ModuleContext, RowContext, RowPhase, SystemAccess, SystemTablePolicy,
+    Capability, ModuleContext, RowContext, RowInput, RowMutation, RowPhase, SystemAccess, SystemTablePolicy,
 };
 use crate::catalog::module_tables::exposure::ExposedTable;
 use common::proto::komp_ac::table_definition::ModuleRole;
@@ -16,11 +16,19 @@ const REQUESTED_DATA: &[crate::capabilities::contracts::DataExportId] =
 const TABLES: &[&str] = &[
     "carry_account_settings",
     "carry_account_rules",
+    "carry_account_closing_rules",
     "carry_account_runs",
     "carry_account_rows",
 ];
-const EDITABLE: &[&str] = &["carry_account_settings", "carry_account_rules"];
+const EDITABLE: &[&str] = &["carry_account_settings", "carry_account_rules", "carry_account_closing_rules"];
 const POLICIES: &[SystemTablePolicy] = &[
+    SystemTablePolicy {
+        name: "carry_account_closing_rules",
+        blocks_deactivation: true,
+        access: SystemAccess::Editable,
+        write_error: None,
+        delete_error: None,
+    },
     SystemTablePolicy {
         name: "carry_account_runs",
         blocks_deactivation: true,
@@ -84,11 +92,16 @@ impl Capability for CarryAccountsCapability {
                     "closing_account",
                     "opening_account",
                     "root_level",
+                    "allow_partial_roots",
                     "conversion_rate",
                     "conversion_reason",
                 ])
                 .catalog_managed()
                 .display_by("target_period_id"),
+            ExposedTable::shared("carry_account_closing_rules")
+                .columns(["settings_id", "account_number", "account_type", "action"])
+                .catalog_managed()
+                .display_columns(["account_number", "account_type", "action"]),
             ExposedTable::shared("carry_account_rules")
                 .columns(["settings_id", "source_root", "target_root"])
                 .catalog_managed()
@@ -99,6 +112,7 @@ impl Capability for CarryAccountsCapability {
                     "target_period_id",
                     "source_period_id",
                     "settings_snapshot",
+                    "preview_snapshot",
                     "created_by",
                     "reversed_at",
                 ])
@@ -115,6 +129,17 @@ impl Capability for CarryAccountsCapability {
         }
         Ok(())
     }
+    async fn row_input(
+        &self,
+        _pool: &sqlx::PgPool,
+        input: &mut RowInput<'_, ()>,
+    ) -> Result<(), Status> {
+        if input.table.table_name == "carry_account_settings" && input.mutation == RowMutation::Insert {
+            input.data.entry("allow_partial_roots".into())
+                .or_insert(crate::catalog::shared::cell::Cell::Boolean(false));
+        }
+        Ok(())
+    }
     async fn row(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -122,7 +147,7 @@ impl Capability for CarryAccountsCapability {
         context: &RowContext<'_, ()>,
     ) -> Result<Option<()>, Status> {
         if EDITABLE.contains(&context.table.table_name) {
-            super::settings::row(tx, phase, context.table.schema_id, context.actor_id).await?;
+            super::settings::row(tx, phase, context.table.table_name, context.table.schema_id, context.actor_id).await?;
         }
         Ok(None)
     }

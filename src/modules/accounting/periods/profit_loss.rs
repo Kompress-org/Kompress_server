@@ -270,6 +270,47 @@ fn direct_balances(
         .collect())
 }
 
+pub(crate) struct CarryProjection {
+    pub posted: bool,
+    pub destination: Option<i64>,
+    pub sources: Vec<(i64, IsoMoney, IsoMoney)>,
+}
+
+pub(crate) async fn carry_projection(
+    tx: &mut Transaction<'_, Postgres>,
+    period: &super::balance_carry_forward::PeriodContext,
+    balances: &[(i64, IsoMoney, IsoMoney)],
+) -> Result<CarryProjection, Status> {
+    let evidence: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT evidence FROM pl_transfers WHERE period_id = $1 AND reversed_at IS NULL",
+    ).bind(period.id).fetch_optional(&mut **tx).await.map_err(db)?;
+    if let Some(evidence) = evidence {
+        let transfer: Transfer = serde_json::from_value(evidence).map_err(crate::error::internal)?;
+        return Ok(CarryProjection {
+            posted: true,
+            destination: Some(transfer.result_account),
+            sources: transfer.sources.into_iter().map(|s| (s.account, s.balance, s.quantity)).collect(),
+        });
+    }
+    let destination = configured_account(tx, &period.profile_name).await?;
+    let policy = transfer_policy::load(tx, period.schema_id).await?;
+    let accounts = catalogue_accounts(tx, &period.profile_name).await?;
+    let selected = if policy.unrestricted_transfers {
+        selected_accounts(tx, &period.profile_name).await?
+    } else { Vec::new() };
+    let mut sources = Vec::new();
+    if destination.is_some() {
+        for &(id, balance, quantity) in balances {
+            if Some(id) == destination || (balance.is_zero() && quantity.is_zero()) { continue; }
+            let class = transfer_policy::class(accounts.get(&id).and_then(|c| c.as_deref()))?;
+            if policy.selects_for_closing(class, selected.contains(&id)) {
+                sources.push((id, balance, quantity));
+            }
+        }
+    }
+    Ok(CarryProjection { posted: false, destination, sources })
+}
+
 pub(crate) async fn post_close(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
