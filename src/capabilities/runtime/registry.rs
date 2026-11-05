@@ -288,7 +288,7 @@ impl CapabilityRegistry {
         self.validate_profile_blueprint_owners()?;
         let mut ids = HashSet::new();
         let mut types = HashSet::new();
-        let mut system_tables = HashSet::new();
+        let mut system_tables = std::collections::HashMap::new();
         let mut column_roles = HashSet::new();
         for entry in &self.entries {
             if !valid_name(entry.id()) || !ids.insert(entry.id()) {
@@ -297,7 +297,10 @@ impl CapabilityRegistry {
                 )));
             }
             for table in entry.system_tables() {
-                if !valid_name(table.name) || !system_tables.insert(table.name) {
+                let previous = system_tables.insert(table.name, (entry.id(), entry.migration_id(), table));
+                if !valid_name(table.name) || previous.is_some_and(|(owner, migration, policy)| {
+                    owner == entry.id() || migration != entry.migration_id() || policy != table
+                }) {
                     return Err(Status::failed_precondition(crate::i18n::text(
                         "server-extra-157a9378a605",
                     )));

@@ -21,6 +21,7 @@ use crate::modules::inventory_valuation::InventoryValuationCapability;
 use crate::modules::legal_archive::LegalArchiveCapability;
 use crate::modules::posting_templates::PostingTemplatesCapability;
 use crate::modules::carry_manual::CarryManualCapability;
+use crate::modules::carry_accounts::CarryAccountsCapability;
 use crate::modules::pricing::PricingCapability;
 use crate::modules::sales::SalesCapability;
 use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
@@ -84,6 +85,10 @@ pub(crate) enum ModuleDefinition {
         CarryManualCapability,
         Option<<CarryManualCapability as Capability>::DefinitionState>,
     ),
+    CarryAccounts(
+        CarryAccountsCapability,
+        Option<<CarryAccountsCapability as Capability>::DefinitionState>,
+    ),
     LegalArchive(
         LegalArchiveCapability,
         Option<<LegalArchiveCapability as Capability>::DefinitionState>,
@@ -140,6 +145,7 @@ impl std::fmt::Debug for ModuleDefinition {
             Self::FinancialReports(_, _) => formatter.write_str("FinancialReports"),
             Self::PostingTemplates(_, _) => formatter.write_str("PostingTemplates"),
             Self::CarryManual(_, _) => formatter.write_str("CarryManual"),
+            Self::CarryAccounts(_, _) => formatter.write_str("CarryAccounts"),
             Self::LegalArchive(_, _) => formatter.write_str("LegalArchive"),
             Self::Xml(_, _) => formatter.write_str("Xml"),
             Self::Einvoicing(_, _) => formatter.write_str("Einvoicing"),
@@ -183,6 +189,10 @@ pub(crate) enum ModuleWriteState {
     CarryManual(
         CarryManualCapability,
         Option<<CarryManualCapability as Capability>::WriteState>,
+    ),
+    CarryAccounts(
+        CarryAccountsCapability,
+        Option<<CarryAccountsCapability as Capability>::WriteState>,
     ),
     LegalArchive(
         LegalArchiveCapability,
@@ -240,6 +250,7 @@ impl std::fmt::Debug for ModuleWriteState {
             Self::FinancialReports(_, _) => formatter.write_str("FinancialReports"),
             Self::PostingTemplates(_, _) => formatter.write_str("PostingTemplates"),
             Self::CarryManual(_, _) => formatter.write_str("CarryManual"),
+            Self::CarryAccounts(_, _) => formatter.write_str("CarryAccounts"),
             Self::LegalArchive(_, _) => formatter.write_str("LegalArchive"),
             Self::Xml(_, _) => formatter.write_str("Xml"),
             Self::Einvoicing(_, _) => formatter.write_str("Einvoicing"),
@@ -280,6 +291,10 @@ pub(crate) enum ModuleWriteOutput {
     CarryManual(
         CarryManualCapability,
         <CarryManualCapability as Capability>::WriteOutput,
+    ),
+    CarryAccounts(
+        CarryAccountsCapability,
+        <CarryAccountsCapability as Capability>::WriteOutput,
     ),
     LegalArchive(
         LegalArchiveCapability,
@@ -334,6 +349,7 @@ impl std::fmt::Debug for ModuleWriteOutput {
             Self::FinancialReports(_, _) => formatter.write_str("FinancialReports"),
             Self::PostingTemplates(_, _) => formatter.write_str("PostingTemplates"),
             Self::CarryManual(_, _) => formatter.write_str("CarryManual"),
+            Self::CarryAccounts(_, _) => formatter.write_str("CarryAccounts"),
             Self::LegalArchive(_, _) => formatter.write_str("LegalArchive"),
             Self::Xml(_, _) => formatter.write_str("Xml"),
             Self::Einvoicing(_, _) => formatter.write_str("Einvoicing"),
@@ -359,6 +375,7 @@ impl ModuleDefinition {
             Self::FinancialReports(module, _) => module.id(),
             Self::PostingTemplates(module, _) => module.id(),
             Self::CarryManual(module, _) => module.id(),
+            Self::CarryAccounts(module, _) => module.id(),
             Self::LegalArchive(module, _) => module.id(),
             Self::Xml(module, _) => module.id(),
             Self::Einvoicing(module, _) => module.id(),
@@ -394,6 +411,9 @@ impl ModuleDefinition {
                 Capability::definition_column_names(module, state.as_ref(), names)
             }
             Self::CarryManual(module, state) => {
+                Capability::definition_column_names(module, state.as_ref(), names)
+            }
+            Self::CarryAccounts(module, state) => {
                 Capability::definition_column_names(module, state.as_ref(), names)
             }
             Self::LegalArchive(module, state) => {
@@ -455,6 +475,9 @@ impl ModuleDefinition {
             Self::CarryManual(module, state) => {
                 Capability::column_policy(module, column, state.as_ref())
             }
+            Self::CarryAccounts(module, state) => {
+                Capability::column_policy(module, column, state.as_ref())
+            }
             Self::LegalArchive(module, state) => {
                 Capability::column_policy(module, column, state.as_ref())
             }
@@ -512,6 +535,9 @@ impl ModuleDefinition {
                 Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
             }
             Self::CarryManual(module, state) => {
+                Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
+            }
+            Self::CarryAccounts(module, state) => {
                 Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
             }
             Self::LegalArchive(module, state) => {
@@ -575,6 +601,9 @@ impl ModuleWriteState {
             Self::CarryManual(module, state) => {
                 Capability::storage_error(module, error, state.as_ref())
             }
+            Self::CarryAccounts(module, state) => {
+                Capability::storage_error(module, error, state.as_ref())
+            }
             Self::LegalArchive(module, state) => {
                 Capability::storage_error(module, error, state.as_ref())
             }
@@ -628,6 +657,9 @@ impl ModuleWriteOutput {
                 Capability::decorate_response(module, state, response)
             }
             Self::CarryManual(module, state) => {
+                Capability::decorate_response(module, state, response)
+            }
+            Self::CarryAccounts(module, state) => {
                 Capability::decorate_response(module, state, response)
             }
             Self::LegalArchive(module, state) => {

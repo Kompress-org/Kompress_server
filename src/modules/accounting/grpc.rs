@@ -485,6 +485,15 @@ impl Accounting for AccountingServiceImpl {
         Ok(Response::new(response))
     }
 
+    async fn list_carry_accounts(
+        &self,
+        request: Request<common::proto::komp_ac::accounting::ListCarryAccountsRequest>,
+    ) -> Result<Response<common::proto::komp_ac::accounting::ListCarryAccountsResponse>, Status> {
+        authorize_period(&self.db_pool, &request, request.get_ref().target_period_id, rbac::action::READ).await?;
+        let response = crate::modules::carry_accounts::list_carry_accounts(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
+
     async fn list_carry_forward(
         &self,
         request: Request<ListCarryForwardRequest>,

@@ -179,6 +179,8 @@ module_storage_contract_tests!(
     sales,
     posting_templates,
     carry_manual,
+    carry_basic,
+    carry_exact,
     xml,
     einvoicing,
     legal_archive
@@ -201,6 +203,8 @@ module_storage_contract_tests!(
     sales,
     posting_templates,
     carry_manual,
+    carry_basic,
+    carry_exact,
     xml,
     einvoicing,
     legal_archive

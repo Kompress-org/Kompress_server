@@ -16,6 +16,7 @@ use crate::modules::inventory_valuation::InventoryValuationCapability;
 use crate::modules::legal_archive::LegalArchiveCapability;
 use crate::modules::posting_templates::PostingTemplatesCapability;
 use crate::modules::carry_manual::CarryManualCapability;
+use crate::modules::carry_accounts::CarryAccountsCapability;
 use crate::modules::pricing::PricingCapability;
 use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
 use crate::modules::xml::XmlCapability;
@@ -28,6 +29,7 @@ pub(crate) enum ModuleIndexProjection {
     FinancialReports(<ReportsCapability as Capability>::IndexProjection),
     PostingTemplates(<PostingTemplatesCapability as Capability>::IndexProjection),
     CarryManual(<CarryManualCapability as Capability>::IndexProjection),
+    CarryAccounts(<CarryAccountsCapability as Capability>::IndexProjection),
     LegalArchive(<LegalArchiveCapability as Capability>::IndexProjection),
     Xml(<XmlCapability as Capability>::IndexProjection),
     Einvoicing(<EinvoicingCapability as Capability>::IndexProjection),
@@ -53,6 +55,7 @@ impl IndexProjection for ModuleIndexProjection {
             Self::FinancialReports(module) => IndexProjection::apply(module, row_id, row),
             Self::PostingTemplates(module) => IndexProjection::apply(module, row_id, row),
             Self::CarryManual(module) => IndexProjection::apply(module, row_id, row),
+            Self::CarryAccounts(module) => IndexProjection::apply(module, row_id, row),
             Self::LegalArchive(module) => IndexProjection::apply(module, row_id, row),
             Self::Xml(module) => IndexProjection::apply(module, row_id, row),
             Self::Einvoicing(module) => IndexProjection::apply(module, row_id, row),
@@ -74,6 +77,7 @@ pub(crate) enum ModulePublicProjection {
     FinancialReports(<ReportsCapability as Capability>::PublicProjection),
     PostingTemplates(<PostingTemplatesCapability as Capability>::PublicProjection),
     CarryManual(<CarryManualCapability as Capability>::PublicProjection),
+    CarryAccounts(<CarryAccountsCapability as Capability>::PublicProjection),
     LegalArchive(<LegalArchiveCapability as Capability>::PublicProjection),
     Xml(<XmlCapability as Capability>::PublicProjection),
     Einvoicing(<EinvoicingCapability as Capability>::PublicProjection),
@@ -95,6 +99,7 @@ impl PublicProjection for ModulePublicProjection {
             Self::FinancialReports(module) => PublicProjection::apply(module, row_id, output),
             Self::PostingTemplates(module) => PublicProjection::apply(module, row_id, output),
             Self::CarryManual(module) => PublicProjection::apply(module, row_id, output),
+            Self::CarryAccounts(module) => PublicProjection::apply(module, row_id, output),
             Self::LegalArchive(module) => PublicProjection::apply(module, row_id, output),
             Self::Xml(module) => PublicProjection::apply(module, row_id, output),
             Self::Einvoicing(module) => PublicProjection::apply(module, row_id, output),
@@ -115,6 +120,7 @@ impl PublicProjection for ModulePublicProjection {
             Self::FinancialReports(module) => module.row_display_columns(columns),
             Self::PostingTemplates(module) => module.row_display_columns(columns),
             Self::CarryManual(module) => module.row_display_columns(columns),
+            Self::CarryAccounts(module) => module.row_display_columns(columns),
             Self::LegalArchive(module) => module.row_display_columns(columns),
             Self::Xml(module) => module.row_display_columns(columns),
             Self::Einvoicing(module) => module.row_display_columns(columns),

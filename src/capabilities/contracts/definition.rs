@@ -130,6 +130,7 @@ pub(crate) enum SystemAccess {
     Locked,
 }
 
+#[derive(PartialEq, Eq)]
 pub(crate) struct SystemTablePolicy {
     pub blocks_deactivation: bool,
     pub name: &'static str,

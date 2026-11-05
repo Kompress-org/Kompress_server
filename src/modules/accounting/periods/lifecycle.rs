@@ -71,7 +71,7 @@ pub async fn configure_accounting_period(
         .fetch_one(&mut *tx)
         .await
         .map_err(period_row_error)?;
-        if *status != PeriodStatus::Open || has_dependents || crate::modules::carry_manual::has_dependents(&mut tx, relations.schema_id(), *id).await? || has_journals {
+        if *status != PeriodStatus::Open || has_dependents || crate::modules::carry_manual::has_dependents(&mut tx, relations.schema_id(), *id).await? || crate::modules::carry_accounts::has_dependents(&mut tx, relations.schema_id(), *id).await? || has_journals {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
                 "server-886d3f0afe50",
@@ -396,6 +396,7 @@ pub(super) async fn close_period_in_transaction(
             closed_by_user_id,
         )
         .await?;
+        crate::modules::carry_accounts::post_close(tx, request.period_id, closed_by_user_id).await?;
         super::closing::close_remaining(tx, request.period_id, closed_by_user_id).await?;
     }
 
@@ -545,6 +546,7 @@ pub async fn reopen_accounting_period(
         crate::error::internal(format!("Failed to reopen accounting period: {error}"))
     })?;
     let relations = resolve_accounting_relations_for_schema(&mut tx, schema_id).await?;
+    crate::modules::carry_accounts::reverse_on_reopen(&mut tx, request.period_id, reopened_by_user_id).await?;
     super::profit_loss::reverse_on_reopen(
         &mut tx,
         &relations,
@@ -953,6 +955,7 @@ pub(crate) async fn ensure_journal_period_mutable(
     relations: &AccountingRelations,
     journal_id: i64,
 ) -> Result<i64, Status> {
+    crate::modules::carry_accounts::ensure_not_generated(tx, relations.schema_id(), journal_id).await?;
     super::revaluation::ensure_not_generated(tx, relations.schema_id(), journal_id).await?;
     super::profit_loss::ensure_not_generated(tx, relations.schema_id(), journal_id).await?;
     super::balance_carry_forward::ensure_not_generated(tx, relations.schema_id(), journal_id).await?;

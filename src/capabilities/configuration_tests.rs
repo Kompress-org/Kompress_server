@@ -44,7 +44,7 @@ async fn module_data_grants_are_explicit_scoped_and_revocable(pool: sqlx::PgPool
     let mut selection = request("first", &modules);
     selection.accounting_currency = "EUR".into();
     let pending = set_configuration(&db, selection.clone()).await.unwrap();
-    assert_eq!(pending.data_access_requests.len(), 4);
+    assert_eq!(pending.data_access_requests.len(), 6);
     assert!(
         pending
             .data_access_requests

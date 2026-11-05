@@ -213,12 +213,15 @@ async fn calculate_open_period_denomination_balances(
         .collect::<Result<BTreeMap<_, _>, Status>>()?;
     let mut balances = BTreeMap::new();
     let root_period = matches!(&carry, OpeningCarry::None);
+    let carry_accounts = crate::modules::carry_accounts::mode(tx, period.schema_id).await?.is_some();
 
     match carry {
         OpeningCarry::None => {}
         OpeningCarry::SamePath => {
             for ((segments, currency), balance) in previous_balances {
-                ensure_target_denomination(segments, currency, &paths_to_currencies)?;
+                if !carry_accounts {
+                    ensure_target_denomination(segments, currency, &paths_to_currencies)?;
+                }
                 add_denomination_balance(
                     &mut balances,
                     &(segments.clone(), currency.clone()),
@@ -228,12 +231,15 @@ async fn calculate_open_period_denomination_balances(
         }
         OpeningCarry::Year(openings) => {
             for ((segments, currency), quantity) in openings.quantities {
-                ensure_target_denomination(&segments, &currency, &paths_to_currencies)?;
+                if !carry_accounts {
+                    ensure_target_denomination(&segments, &currency, &paths_to_currencies)?;
+                }
                 add_denomination_balance(&mut balances, &(segments, currency), quantity)?;
             }
         }
     }
 
+    let closing_predicate = crate::modules::carry_accounts::closing_predicate(tx, period.schema_id).await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.account_ref AS account_id,
                   COALESCE(line.original_currency, journal.currency) AS currency,
@@ -245,6 +251,7 @@ async fn calculate_open_period_denomination_balances(
            JOIN {} journal ON journal.id = line.journal_book_id
            WHERE journal.period_start >= $1 AND journal.period_end <= $2
              AND journal.closed_at IS NOT NULL
+             AND {closing_predicate}
              AND line.deleted = FALSE
            GROUP BY line.account_ref,
                     COALESCE(line.original_currency, journal.currency)"#,
@@ -272,7 +279,9 @@ async fn calculate_open_period_denomination_balances(
                 "Account {account_id} from denomination activity is missing from the account hierarchy"
             ))
         })?;
-        ensure_target_denomination(segments, &currency, &paths_to_currencies)?;
+        if !carry_accounts {
+            ensure_target_denomination(segments, &currency, &paths_to_currencies)?;
+        }
         add_denomination_balance(&mut balances, &(segments.clone(), currency), balance)?;
     }
     if root_period {
@@ -287,6 +296,7 @@ async fn calculate_open_period_denomination_balances(
                JOIN {} journal ON journal.id = line.journal_book_id
                WHERE journal.period_end < $1
                  AND journal.closed_at IS NOT NULL
+                 AND {closing_predicate}
                  AND line.deleted = FALSE
                GROUP BY line.account_ref,
                         COALESCE(line.original_currency, journal.currency)"#,
@@ -313,7 +323,9 @@ async fn calculate_open_period_denomination_balances(
                     "Account {account_id} from opening denomination activity is missing from the account hierarchy"
                 ))
             })?;
-            ensure_target_denomination(segments, &currency, &paths_to_currencies)?;
+            if !carry_accounts {
+                ensure_target_denomination(segments, &currency, &paths_to_currencies)?;
+            }
             add_denomination_balance(&mut balances, &(segments.clone(), currency), balance)?;
         }
     }
@@ -521,6 +533,7 @@ async fn calculate_open_period_balances(
         .collect::<BTreeMap<_, _>>();
     let root_period = matches!(&carry, OpeningCarry::None);
 
+    let closing_predicate = crate::modules::carry_accounts::closing_predicate(tx, period.schema_id).await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.account_ref AS account_id, journal.currency,
                   COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0)
@@ -529,6 +542,7 @@ async fn calculate_open_period_balances(
            JOIN {} journal ON journal.id = line.journal_book_id
            WHERE journal.period_start >= $1 AND journal.period_end <= $2
              AND journal.closed_at IS NOT NULL
+             AND {closing_predicate}
              AND line.deleted = FALSE
            GROUP BY line.account_ref, journal.currency"#,
         relations.journal_lines(),
@@ -562,6 +576,7 @@ async fn calculate_open_period_balances(
                JOIN {} journal ON journal.id = line.journal_book_id
                WHERE journal.period_end < $1
                  AND journal.closed_at IS NOT NULL
+                 AND {closing_predicate}
                  AND line.deleted = FALSE
                GROUP BY line.account_ref, journal.currency"#,
             relations.journal_lines(),
@@ -813,14 +828,16 @@ pub(super) async fn period_opening_denomination_balances(
         return Ok(denomination_rows(openings.quantities));
     }
     let previous_rows = load_effective_denomination_balance_rows(tx, &previous).await?;
-    for row in &previous_rows {
-        ensure_known_target_denomination(
-            tx,
-            &target,
-            &row.account_number,
-            row.balance.currency().iso_alpha_code,
-        )
-        .await?;
+    if crate::modules::carry_accounts::mode(tx, target.schema_id).await?.is_none() {
+        for row in &previous_rows {
+            ensure_known_target_denomination(
+                tx,
+                &target,
+                &row.account_number,
+                row.balance.currency().iso_alpha_code,
+            )
+            .await?;
+        }
     }
     Ok(previous_rows)
 }

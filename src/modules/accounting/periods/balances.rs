@@ -51,18 +51,18 @@ struct DenominationSnapshotAmounts {
     credit: IsoMoney,
 }
 
-pub(super) struct CalculatedDenominationBalance {
-    pub(super) account_number: AccountNumber,
+pub(crate) struct CalculatedDenominationBalance {
+    pub(crate) account_number: AccountNumber,
     denomination_currency: String,
     opening: IsoMoney,
     debit: IsoMoney,
     credit: IsoMoney,
-    pub(super) closing: IsoMoney,
+    pub(crate) closing: IsoMoney,
 }
 
 pub(crate) struct CalculatedPeriodBalances {
     pub(crate) balances: Vec<CalculatedAccountBalance>,
-    pub(super) denomination_balances: Vec<CalculatedDenominationBalance>,
+    pub(crate) denomination_balances: Vec<CalculatedDenominationBalance>,
 }
 
 pub(super) async fn create_period_balance_snapshot(
@@ -184,7 +184,9 @@ pub(crate) async fn calculate_period_balances(
         JournalScope::Posted,
     ).await? {
         let path = account_paths.get(&account_id).ok_or_else(|| crate::error::internal("Opening denomination account is missing"))?;
-        ensure_account_denomination(account_id, debit.currency().iso_alpha_code, &account_currencies)?;
+        if crate::modules::carry_accounts::mode(tx, schema_id).await?.is_none() {
+            ensure_account_denomination(account_id, debit.currency().iso_alpha_code, &account_currencies)?;
+        }
         if debit.currency().iso_alpha_code != currency {
             add_denomination_opening(&mut denomination_balances, path, debit.sub(credit).map_err(crate::error::money)?)?;
         }
@@ -376,6 +378,20 @@ async fn load_activity(
 ) -> Result<Vec<(i64, IsoMoney, IsoMoney)>, Status> {
     let carry_manual = crate::modules::carry_manual::enabled(tx, relations.schema_id()).await?;
     let predicate = range.predicate(carry_manual);
+    let carry_accounts = crate::modules::carry_accounts::mode(tx, relations.schema_id()).await?.is_some();
+    let closing_accounts = crate::modules::carry_accounts::touches_source(tx, relations.schema_id()).await?;
+    let predicate = if carry_accounts {
+        let opening = "EXISTS (SELECT 1 FROM carry_account_rows row JOIN carry_account_runs run ON run.id = row.run_id WHERE run.schema_id = journal.schema_id AND (row.opening_journal_id = journal.id OR row.opening_reversal_id = journal.id))";
+        match range {
+            ActivityRange::Period { .. } => format!("({predicate}) AND NOT {opening}"),
+            ActivityRange::CarryForward { .. } => format!("journal.period_start >= $1 AND journal.period_end <= $2 AND {opening}"),
+            ActivityRange::Before(_) => predicate.to_string(),
+        }
+    } else { predicate.to_string() };
+    let predicate = if closing_accounts {
+        format!("({predicate}) AND NOT EXISTS (SELECT 1 FROM carry_account_rows row JOIN carry_account_runs run ON run.id = row.run_id WHERE run.source_schema_id = journal.schema_id AND (row.closing_journal_id = journal.id OR row.closing_reversal_id = journal.id))")
+    } else { predicate };
+
     let journal_predicate = journal_scope.predicate();
     let query = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.account_ref AS account_id, journal.currency,
@@ -430,6 +446,20 @@ async fn load_denomination_activity(
 ) -> Result<Vec<(i64, IsoMoney, IsoMoney)>, Status> {
     let carry_manual = crate::modules::carry_manual::enabled(tx, relations.schema_id()).await?;
     let predicate = range.predicate(carry_manual);
+    let carry_accounts = crate::modules::carry_accounts::mode(tx, relations.schema_id()).await?.is_some();
+    let closing_accounts = crate::modules::carry_accounts::touches_source(tx, relations.schema_id()).await?;
+    let predicate = if carry_accounts {
+        let opening = "EXISTS (SELECT 1 FROM carry_account_rows row JOIN carry_account_runs run ON run.id = row.run_id WHERE run.schema_id = journal.schema_id AND (row.opening_journal_id = journal.id OR row.opening_reversal_id = journal.id))";
+        match range {
+            ActivityRange::Period { .. } => format!("({predicate}) AND NOT {opening}"),
+            ActivityRange::CarryForward { .. } => format!("journal.period_start >= $1 AND journal.period_end <= $2 AND {opening}"),
+            ActivityRange::Before(_) => predicate.to_string(),
+        }
+    } else { predicate.to_string() };
+    let predicate = if closing_accounts {
+        format!("({predicate}) AND NOT EXISTS (SELECT 1 FROM carry_account_rows row JOIN carry_account_runs run ON run.id = row.run_id WHERE run.source_schema_id = journal.schema_id AND (row.closing_journal_id = journal.id OR row.closing_reversal_id = journal.id))")
+    } else { predicate };
+
     let journal_predicate = journal_scope.predicate();
     let query = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.account_ref AS account_id,

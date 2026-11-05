@@ -23,6 +23,8 @@ static MODULES: &[Module] = &[
     Module::DocumentsText(crate::modules::documents_text::TextCapability),
     Module::FinancialReports(crate::modules::financial_reports_basic::ReportsCapability),
     Module::PostingTemplates(crate::modules::posting_templates::PostingTemplatesCapability),
+    Module::CarryAccounts(crate::modules::carry_accounts::CarryAccountsCapability::Basic),
+    Module::CarryAccounts(crate::modules::carry_accounts::CarryAccountsCapability::Exact),
     Module::CarryManual(crate::modules::carry_manual::CarryManualCapability),
     Module::Xml(crate::modules::xml::XmlCapability),
     // After xml: its channels reference XML mappings.

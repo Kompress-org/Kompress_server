@@ -36,7 +36,10 @@ impl CapabilityRegistry {
         let canonical = common::alias::canonical_table_name(table_name);
         for entry in &self.entries {
             if entry.row_write_tables().contains(&canonical.as_str())
-                && !selected.contains(entry.id())
+                && !selected.entries.iter().any(|provider| {
+                    provider.migration_id() == entry.migration_id()
+                        && provider.row_write_tables().contains(&canonical.as_str())
+                })
             {
                 return Err(crate::i18n::status_args(
                     tonic::Code::FailedPrecondition,
@@ -101,5 +104,25 @@ impl CapabilityRegistry {
             state.push(entry.prepare_write(tx, input).await?);
         }
         Ok(state)
+    }
+}
+
+#[cfg(test)]
+mod carry_accounts_tests {
+    use super::*;
+
+    #[test]
+    fn carry_accounts_writes_accept_either_selected_provider_and_require_one() {
+        let installed = registry();
+        for provider in ["carry_basic", "carry_exact"] {
+            let selected = installed.selected(&["accounting".into(), provider.into()]).unwrap();
+            for table in ["carry_account_settings", "carry_account_rules"] {
+                installed.validate_table_module_write(table, &selected).unwrap();
+            }
+        }
+        for modules in [vec!["accounting".into()], vec!["accounting".into(), "carry_manual".into()]] {
+            let selected = installed.selected(&modules).unwrap();
+            assert!(installed.validate_table_module_write("carry_account_settings", &selected).is_err());
+        }
     }
 }

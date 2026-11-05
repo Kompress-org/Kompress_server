@@ -234,12 +234,17 @@ pub(crate) async fn load_reporting_input_on(
         &all_closings,
     )
     .await?;
+    // Balance transfers are already excluded by the period balance source.
+    let included_generated: Vec<_> = generated_closing_journals.iter()
+        .filter(|journal| journal.kind == TechnicalClosingKind::IncomeTransfer)
+        .cloned()
+        .collect();
     let generated_closing_activity = load_closing_activity(
         tx,
         requester,
         &snapshot,
         &metadata,
-        &generated_closing_journals,
+        &included_generated,
         true,
         &all_closings,
     )
@@ -281,7 +286,7 @@ async fn generated_transfers(
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    rows.into_iter()
+    let mut journals: Vec<ClosingJournal> = rows.into_iter()
         .map(|(id, path)| {
             Ok(ClosingJournal {
                 id,
@@ -290,7 +295,25 @@ async fn generated_transfers(
                     .map_err(crate::error::internal)?,
             })
         })
-        .collect()
+        .collect::<Result<_, Status>>()?;
+    if crate::modules::carry_accounts::touches_source(tx, relations.schema_id()).await? {
+        let rows: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT journal.id, run.settings_snapshot->>'closing_number' FROM carry_account_rows row
+             JOIN carry_account_runs run ON run.id = row.run_id
+             JOIN {} journal ON journal.id = row.closing_journal_id OR journal.id = row.closing_reversal_id
+             WHERE run.source_schema_id = $1 AND journal.closed_at IS NOT NULL
+               AND journal.period_start >= $2 AND journal.period_end <= $3 ORDER BY journal.id",
+            relations.journal_books(),
+        ))).bind(relations.schema_id()).bind(start.to_sqlx()).bind(end.to_sqlx()).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        for (id, number) in rows {
+            journals.push(ClosingJournal {
+                id,
+                kind: TechnicalClosingKind::BalanceTransfer,
+                account: AccountNumber::parse(&number).map_err(crate::error::internal)?,
+            });
+        }
+    }
+    Ok(journals)
 }
 
 fn optional_column(columns: &[(FieldType, String)], field_type: FieldType) -> Result<String, Status> {
