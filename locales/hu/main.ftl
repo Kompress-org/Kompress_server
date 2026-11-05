@@ -2643,3 +2643,5 @@ server-quantity-ledger-invalid-correction = A helyesbítésnek ugyanazon profil 
 server-account-number-empty = A számlaszám nem lehet üres.
 server-account-number-invalid-digits = A számlaszám csak ASCII-számjegyeket (0–9) tartalmazhat.
 server-account-number-too-long = A számlaszám legfeljebb { $v0 } számjegyből állhat.
+
+server-7f934dab6021 = A számla pénzneme és kimutatási osztálya nem módosítható könyvelési tételek után.

@@ -2643,3 +2643,5 @@ server-quantity-ledger-invalid-correction = A correction must reference an origi
 server-account-number-empty = Account number must not be empty.
 server-account-number-invalid-digits = Account number must contain only ASCII digits (0–9).
 server-account-number-too-long = Account number must not exceed { $v0 } digits.
+
+server-7f934dab6021 = An account's currency and statement class cannot change after it has postings.

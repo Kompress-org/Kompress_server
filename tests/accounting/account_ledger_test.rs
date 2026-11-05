@@ -461,3 +461,81 @@ async fn source_delete_appends_a_storno_correcting_the_root() {
     );
     f.assert_effective_balances().await;
 }
+
+#[tokio::test]
+#[serial]
+async fn chart_fields_depending_on_postings_are_locked() {
+    use common::proto::komp_ac::table_definition::AddTableColumnsRequest;
+
+    let f = Fixture::new("EUR").await;
+    server::table_definition::add_table_columns(
+        &f.pool,
+        AddTableColumnsRequest {
+            profile_name: f.profile.clone(),
+            table_name: "chart_of_accounts".into(),
+            columns: vec![
+                ColumnDefinition {
+                    name: "APNV".into(),
+                    field_type: "account_statement_class".into(),
+                    ..Default::default()
+                },
+                ColumnDefinition {
+                    name: "Account name".into(),
+                    field_type: "text".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let account_column: String = sqlx::query_scalar(
+        "SELECT column_definition.physical_name FROM profile_account_definitions catalogue
+         JOIN table_definition_columns column_definition ON column_definition.id = catalogue.account_column_id
+         WHERE catalogue.schema_id = (SELECT id FROM schemas WHERE name = $1)",
+    ).bind(&f.profile).fetch_one(&f.pool).await.unwrap();
+    let load_sql = format!(
+        "SELECT id, row_revision FROM \"{}\".chart_of_accounts WHERE \"{}\" = $1 AND NOT deleted",
+        f.profile, account_column,
+    );
+    let update = |id, revision, column: &str, value: &str| {
+        put_table_data_for_actor_timezone(
+            &f.pool,
+            PutTableDataRequest {
+                profile_name: f.profile.clone(),
+                table_name: "chart_of_accounts".into(),
+                id,
+                expected_revision: revision,
+                data: HashMap::from([(column.into(), text(value))]),
+            },
+            f.actor,
+            &f.indexer,
+            "Europe/Bratislava",
+            Some("SK"),
+        )
+    };
+    let (id, revision): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(load_sql.clone()))
+        .bind(f.accounts[0]).fetch_one(&f.pool).await.unwrap();
+    let revision = update(id, revision, "APNV", "A").await.unwrap().row_revision;
+    f.post("311", "debit", "100", None).await;
+    for (column, value) in [("Account currency", "CZK"), ("APNV", "P")] {
+        let error = update(id, revision, column, value).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert_eq!(
+            error.metadata().get("komp-ac-message-key").unwrap(),
+            "server-7f934dab6021"
+        );
+    }
+    let revision = update(id, revision, "APNV", "A").await.unwrap().row_revision;
+    update(id, revision, "Account name", "Renamed posted account").await.unwrap();
+
+    let (id, revision): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(load_sql))
+        .bind(f.accounts[2]).fetch_one(&f.pool).await.unwrap();
+    let revision = update(id, revision, "APNV", "N").await.unwrap().row_revision;
+    update(id, revision, "Account currency", "CZK").await.unwrap();
+    let currency: String = sqlx::query_scalar(
+        "SELECT denomination_currency FROM public.ledger_accounts WHERE id = $1",
+    ).bind(f.accounts[2]).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(currency, "CZK");
+}

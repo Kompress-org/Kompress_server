@@ -2643,3 +2643,5 @@ server-quantity-ledger-invalid-correction = Oprava musí odkazovat na původní 
 server-account-number-empty = Číslo účtu nesmí být prázdné.
 server-account-number-invalid-digits = Číslo účtu smí obsahovat pouze číslice ASCII (0–9).
 server-account-number-too-long = Číslo účtu nesmí mít více než { $v0 } číslic.
+
+server-7f934dab6021 = Měnu a výkazovou třídu účtu nelze změnit po zaúčtování položek.

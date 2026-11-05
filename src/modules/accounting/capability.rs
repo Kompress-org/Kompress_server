@@ -637,6 +637,15 @@ impl Capability for AccountingCapability {
                 let changes = context
                     .changes
                     .ok_or_else(|| crate::error::internal("Update hook has no changes"))?;
+                super::accounts::tracking::guard_account_edit(
+                    tx,
+                    table.profile_name,
+                    table.table_definition_id,
+                    record_id()?,
+                    previous,
+                    changes,
+                )
+                .await?;
                 super::periods::revaluation::guard_config_edit(
                     tx,
                     table.table_definition_id,

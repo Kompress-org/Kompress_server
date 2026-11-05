@@ -234,6 +234,120 @@ pub(crate) async fn account_source_for_profile(
     .map_err(|error| crate::error::internal(format!("Account source lookup failed: {error}")))
 }
 
+/// Keeps a chart-of-accounts edit from contradicting what is already posted.
+///
+/// Once an account has journal lines, its currency and statement class (APNV)
+/// are fixed: lines posted in one currency or reported as one class must not be
+/// relabelled. Accounts without lines stay editable, and a currency change is
+/// carried over to the ledger account. Other columns, such as the name, are free.
+pub(crate) async fn guard_account_edit(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    table_definition_id: i64,
+    row_id: i64,
+    previous: &crate::catalog::shared::row_data::PhysicalRow<Cell>,
+    changes: &crate::catalog::shared::row_data::PhysicalRow<Cell>,
+) -> Result<(), Status> {
+    use common::field_type::{AccountingField, FieldType};
+
+    if account_column_physical_name(&mut **tx, table_definition_id).await?.is_none() {
+        return Ok(());
+    }
+    let columns = sqlx::query(
+        "SELECT field_type, physical_name FROM table_definition_columns WHERE table_definition_id = $1",
+    )
+    .bind(table_definition_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(row_error)?;
+    let mut changed = false;
+    let mut currency = None;
+    for column in columns {
+        let kind = crate::table_definition::models::read_field_type(&column, "field_type")
+            .map_err(row_error)?;
+        if !matches!(
+            kind,
+            FieldType::Accounting(AccountingField::AccountCurrency | AccountingField::StatementClass)
+        ) {
+            continue;
+        }
+        let physical: String = column.try_get("physical_name").map_err(row_error)?;
+        let Some(value) = changes.get(&physical) else {
+            continue;
+        };
+        if value.same_value(previous.get(&physical).unwrap_or(&Cell::Empty)) {
+            continue;
+        }
+        changed = true;
+        if kind == FieldType::Accounting(AccountingField::AccountCurrency) {
+            let Cell::Text(value) = value else {
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-21a7d0868413",
+                ));
+            };
+            currency = Some(crate::column_types::money::normalize_currency_code(value)?);
+        }
+    }
+    if !changed {
+        return Ok(());
+    }
+    let (source_table, account_column) = account_source_for_profile(&mut **tx, profile_name)
+        .await?
+        .ok_or_else(|| crate::error::internal("Account catalogue is missing"))?;
+    let account_id_sql = format!(
+        "SELECT {} FROM {}.{} WHERE id = $1",
+        quote(&account_column),
+        quote(profile_name),
+        quote(&source_table),
+    );
+    let account_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(account_id_sql))
+        .bind(row_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(row_error)?;
+    let relations = crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(
+        tx,
+        profile_name,
+    )
+    .await?;
+    crate::modules::accounting::periods::lifecycle::lock_schema_periods_exclusive(
+        tx,
+        relations.schema_id(),
+    )
+    .await?;
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM {} WHERE account_ref = $1)",
+        relations.journal_lines(),
+    );
+    let posted = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
+        .bind(account_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(row_error)?;
+    if posted {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-7f934dab6021",
+        ));
+    }
+    if let Some(currency) = currency {
+        let tracking = super::resolve_account_tracking_relation(&mut **tx, profile_name).await?;
+        let sql = format!(
+            "UPDATE {} SET denomination_currency = $1 WHERE id = $2 AND schema_id = $3",
+            tracking.storage(),
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(currency)
+            .bind(account_id)
+            .bind(relations.schema_id())
+            .execute(&mut **tx)
+            .await
+            .map_err(row_error)?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn remove_account_row(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
