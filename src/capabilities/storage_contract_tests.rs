@@ -178,6 +178,7 @@ module_storage_contract_tests!(
     inventory_valuation,
     sales,
     posting_templates,
+    carry_manual,
     xml,
     einvoicing,
     legal_archive
@@ -199,6 +200,7 @@ module_storage_contract_tests!(
     inventory_valuation,
     sales,
     posting_templates,
+    carry_manual,
     xml,
     einvoicing,
     legal_archive

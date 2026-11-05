@@ -5,18 +5,12 @@
 //! a destination opens at zero. A first year may open from manual values.
 //! Preview and period closing share the same calculations.
 
-mod carry_forward_rules;
+use crate::modules::carry_manual::rules as carry_forward_rules;
 
 pub(super) use carry_forward_rules::clear_after_reopen as clear_carry_forward_after_reopen;
 pub use carry_forward_rules::list_carry_forward;
 pub(crate) use carry_forward_rules::ensure_not_generated;
 pub(super) use carry_forward_rules::store_after_close as store_carry_forward_after_close;
-pub(crate) use carry_forward_rules::{
-    ALLOCATIONS as CARRY_FORWARD_ALLOCATIONS, CONDITIONS as CARRY_FORWARD_CONDITIONS, LINES as CARRY_FORWARD_LINES,
-    TABLES as CARRY_FORWARD_TABLES,
-    TRANSFERS as CARRY_FORWARD_TRANSFERS, enum_values as carry_forward_enum_values, row as carry_forward_row,
-    row_input as carry_forward_row_input,
-};
 
 use super::PeriodStatus;
 use crate::column_types::money::{IsoMoney, money_from_decimal};
@@ -34,16 +28,16 @@ use crate::modules::accounting::AccountNumber;
 use crate::modules::accounting::relations::resolve_accounting_relations_for_schema_id;
 
 #[derive(Clone)]
-struct PeriodContext {
-    id: i64,
-    schema_id: i64,
-    start: Date,
-    end: Date,
-    status: PeriodStatus,
-    previous_period_id: Option<i64>,
-    profile_name: String,
-    currency: String,
-    denomination_balances_frozen: bool,
+pub(crate) struct PeriodContext {
+    pub(crate) id: i64,
+    pub(crate) schema_id: i64,
+    pub(crate) start: Date,
+    pub(crate) end: Date,
+    pub(crate) status: PeriodStatus,
+    pub(crate) previous_period_id: Option<i64>,
+    pub(crate) profile_name: String,
+    pub(crate) currency: String,
+    pub(crate) denomination_balances_frozen: bool,
 }
 
 enum OpeningCarry {
@@ -58,7 +52,7 @@ pub(super) struct ClosedBalanceRow {
     pub(super) balance: IsoMoney,
 }
 
-type DenominationBalanceKey = (AccountNumber, String);
+pub(crate) type DenominationBalanceKey = (AccountNumber, String);
 #[derive(Clone, Debug)]
 pub(super) struct ClosedDenominationBalanceRow {
     pub(super) account_number: AccountNumber,
@@ -73,7 +67,7 @@ pub(super) struct InitialOpenings {
 
 /// Direct closing balance for every defined account.
 /// Open periods use grouped activity queries and exact-account openings.
-async fn account_balances(
+pub(crate) async fn account_balances(
     tx: &mut Transaction<'_, Postgres>,
     period: PeriodContext,
 ) -> Result<BTreeMap<AccountNumber, IsoMoney>, Status> {
@@ -128,7 +122,7 @@ async fn account_balances(
 
 /// Exact-account foreign-currency quantities. These never roll up into parent
 /// accounts because a hierarchy may contain several denomination currencies.
-async fn account_denomination_balances(
+pub(crate) async fn account_denomination_balances(
     tx: &mut Transaction<'_, Postgres>,
     period: PeriodContext,
 ) -> Result<BTreeMap<DenominationBalanceKey, IsoMoney>, Status> {
@@ -738,7 +732,7 @@ fn denomination_rows(
         .collect()
 }
 
-async fn load_account_denomination_currencies(
+pub(crate) async fn load_account_denomination_currencies(
     tx: &mut Transaction<'_, Postgres>,
     period: &PeriodContext,
 ) -> Result<BTreeMap<AccountNumber, String>, Status> {
@@ -892,7 +886,7 @@ fn ensure_matching_denomination_currency(
     ))
 }
 
-async fn load_period_context(
+pub(crate) async fn load_period_context(
     tx: &mut Transaction<'_, Postgres>,
     period_id: i64,
 ) -> Result<PeriodContext, Status> {
@@ -951,7 +945,7 @@ async fn load_period_context(
     })
 }
 
-fn ensure_target_is_mutable(target: &PeriodContext) -> Result<(), Status> {
+pub(crate) fn ensure_target_is_mutable(target: &PeriodContext) -> Result<(), Status> {
     if target.status == PeriodStatus::Open {
         Ok(())
     } else {
@@ -963,10 +957,12 @@ fn ensure_target_is_mutable(target: &PeriodContext) -> Result<(), Status> {
     }
 }
 
-pub(super) async fn lock_carry_forward_rules(
+pub(crate) async fn lock_carry_forward_rules(
     tx: &mut Transaction<'_, Postgres>,
     target_period_id: i64,
 ) -> Result<(), Status> {
+    let period = load_period_context(tx, target_period_id).await?;
+    if !crate::modules::carry_manual::enabled(tx, period.schema_id).await? { return Ok(()); }
     let lock_name = format!("carry-forward-rules:{target_period_id}");
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(lock_name)
@@ -978,7 +974,7 @@ pub(super) async fn lock_carry_forward_rules(
     Ok(())
 }
 
-fn parsed_number(account: &str, field: &str) -> Result<AccountNumber, Status> {
+pub(crate) fn parsed_number(account: &str, field: &str) -> Result<AccountNumber, Status> {
     AccountNumber::parse(account)
         .map_err(|error| {
             crate::i18n::status_args(
@@ -992,11 +988,11 @@ fn parsed_number(account: &str, field: &str) -> Result<AccountNumber, Status> {
         })
 }
 
-fn external_account(segments: AccountNumber) -> Result<String, Status> {
+pub(crate) fn external_account(segments: AccountNumber) -> Result<String, Status> {
     Ok(segments.to_string())
 }
 
-fn validate_period_id(period_id: i64) -> Result<(), Status> {
+pub(crate) fn validate_period_id(period_id: i64) -> Result<(), Status> {
     if period_id > 0 {
         Ok(())
     } else {
@@ -1030,21 +1026,21 @@ async fn accounts_table(
     ))
 }
 
-fn zero_money(currency: &str) -> Result<IsoMoney, Status> {
+pub(crate) fn zero_money(currency: &str) -> Result<IsoMoney, Status> {
     money_from_decimal(Decimal::ZERO, currency).map_err(crate::error::internal)
 }
 
-fn row_error(error: sqlx::Error) -> Status {
+pub(crate) fn row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Failed to read opening balance data: {error}"))
 }
 
-fn internal_start(error: sqlx::Error) -> Status {
+pub(crate) fn internal_start(error: sqlx::Error) -> Status {
     crate::error::internal(format!(
         "Failed to start opening balance transaction: {error}"
     ))
 }
 
-fn internal_commit(error: sqlx::Error) -> Status {
+pub(crate) fn internal_commit(error: sqlx::Error) -> Status {
     crate::error::internal(format!(
         "Failed to commit opening balance transaction: {error}"
     ))

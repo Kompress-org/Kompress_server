@@ -26,10 +26,6 @@ pub(crate) const CATALOG_TABLES: &[&str] = &[
     "closing_accounts",
     "rounding_accounts",
     "rounding_rules",
-    "carryovers",
-    "carryover_lines",
-    "carryover_conditions",
-    "carryover_allocations",
 ];
 
 pub(crate) fn declarations() -> Vec<ExposedTable> {
@@ -70,89 +66,6 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
             .catalog_managed()
             .link("account", "ledger_accounts", "account_version")
             .display_by("account"),
-        ExposedTable::shared(super::periods::balance_carry_forward::CARRY_FORWARD_TRANSFERS)
-            .columns(["source_period_id", "conversion_rate", "conversion_reason"])
-            .catalog_managed()
-            .display_by("source_period_id"),
-        ExposedTable::shared(super::periods::balance_carry_forward::CARRY_FORWARD_LINES)
-            .columns([
-                "transfer_id",
-                "label",
-                "kind",
-                "group_by",
-                "take",
-                "take_amount",
-                "take_quantity",
-                "when_sign",
-                "target_mode",
-                "target_account",
-                "counter_account",
-                "rewrite_from",
-            ])
-            .catalog_managed()
-            .link(
-                "transfer_id",
-                super::periods::balance_carry_forward::CARRY_FORWARD_TRANSFERS,
-                "transfer_version",
-            )
-            .link(
-                "target_account",
-                "ledger_accounts",
-                "target_account_version",
-            )
-            .link("counter_account", "ledger_accounts", "counter_account_version")
-            .logical_type(
-                "kind",
-                AccountingField::CarryForwardLineKind,
-            )
-            .logical_type(
-                "group_by",
-                AccountingField::CarryForwardGroupBy,
-            )
-            .logical_type(
-                "take",
-                AccountingField::CarryForwardTake,
-            )
-            .logical_type(
-                "when_sign",
-                AccountingField::CarryForwardWhen,
-            )
-            .logical_type(
-                "target_mode",
-                AccountingField::CarryForwardTargetMode,
-            )
-            .display_columns(["label", "target_account"]),
-        ExposedTable::shared(super::periods::balance_carry_forward::CARRY_FORWARD_CONDITIONS)
-            .columns(["line_id", "attribute", "operator", "value"])
-            .catalog_managed()
-            .link(
-                "line_id",
-                super::periods::balance_carry_forward::CARRY_FORWARD_LINES,
-                "line_version",
-            )
-            .logical_type(
-                "attribute",
-                AccountingField::CarryForwardAttribute,
-            )
-            .logical_type(
-                "operator",
-                AccountingField::CarryForwardOperator,
-            )
-            .display_columns(["attribute", "operator", "value"]),
-        ExposedTable::shared(super::periods::balance_carry_forward::CARRY_FORWARD_ALLOCATIONS)
-            .columns([
-                "transfer_id",
-                "line_id",
-                "source_account",
-                "source_amount",
-                "share",
-                "target_account",
-                "amount",
-                "quantity",
-                "quantity_currency",
-            ])
-            .created_at("stored_at")
-            .display_by("target_account"),
         ExposedTable::shared("transfer_policy_history")
             .columns(["policy", "changed_by", "changed_at"])
             .created_at("changed_at"),

@@ -1,4 +1,5 @@
 pub mod accounting;
+pub mod carry_manual;
 pub mod bank_reconciliation;
 pub mod companies;
 pub mod company_directory;

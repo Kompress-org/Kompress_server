@@ -341,7 +341,14 @@ enum ActivityRange {
 }
 
 impl ActivityRange {
-    fn predicate(&self) -> &'static str {
+    fn predicate(&self, carry_manual: bool) -> &'static str {
+        if !carry_manual {
+            return match self {
+                Self::Period { .. } => "journal.period_start >= $1 AND journal.period_end <= $2",
+                Self::CarryForward { .. } => "FALSE AND journal.period_start >= $1 AND journal.period_end <= $2",
+                Self::Before(_) => "journal.period_end < $1",
+            };
+        }
         match self {
             Self::Period { .. } => "journal.period_start >= $1 AND journal.period_end <= $2
                 AND NOT EXISTS (SELECT 1 FROM carryover_postings posting WHERE posting.schema_id = journal.schema_id AND (posting.journal_id = journal.id OR posting.reversal_journal_id = journal.id))",
@@ -367,7 +374,8 @@ async fn load_activity(
     currency: &str,
     journal_scope: JournalScope,
 ) -> Result<Vec<(i64, IsoMoney, IsoMoney)>, Status> {
-    let predicate = range.predicate();
+    let carry_manual = crate::modules::carry_manual::enabled(tx, relations.schema_id()).await?;
+    let predicate = range.predicate(carry_manual);
     let journal_predicate = journal_scope.predicate();
     let query = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.account_ref AS account_id, journal.currency,
@@ -420,7 +428,8 @@ async fn load_denomination_activity(
     range: ActivityRange,
     journal_scope: JournalScope,
 ) -> Result<Vec<(i64, IsoMoney, IsoMoney)>, Status> {
-    let predicate = range.predicate();
+    let carry_manual = crate::modules::carry_manual::enabled(tx, relations.schema_id()).await?;
+    let predicate = range.predicate(carry_manual);
     let journal_predicate = journal_scope.predicate();
     let query = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.account_ref AS account_id,

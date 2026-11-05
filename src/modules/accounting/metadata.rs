@@ -57,27 +57,6 @@ pub(super) const SYSTEM_TABLES: &[SystemTablePolicy] = &[
         write_error: None,
         delete_error: None,
     },
-    SystemTablePolicy {
-        blocks_deactivation: true,
-        name: super::periods::balance_carry_forward::CARRY_FORWARD_TRANSFERS,
-        access: SystemAccess::Editable,
-        write_error: None,
-        delete_error: None,
-    },
-    SystemTablePolicy {
-        blocks_deactivation: true,
-        name: super::periods::balance_carry_forward::CARRY_FORWARD_LINES,
-        access: SystemAccess::Editable,
-        write_error: None,
-        delete_error: None,
-    },
-    SystemTablePolicy {
-        blocks_deactivation: true,
-        name: super::periods::balance_carry_forward::CARRY_FORWARD_CONDITIONS,
-        access: SystemAccess::Editable,
-        write_error: None,
-        delete_error: None,
-    },
 ];
 
 pub(super) fn column_presentation(context: &ColumnPresentationContext<'_>) -> ColumnPresentation {
@@ -122,8 +101,7 @@ pub(super) fn column_presentation(context: &ColumnPresentationContext<'_>) -> Co
             .then_some(crate::capabilities::contracts::ColumnCapability::CurrencyConversion),
         data_type: text.then_some("TEXT"),
         read_only: context.table_name == super::LEDGER_ACCOUNTS_TABLE_NAME
-            || context.table_name
-                == super::periods::balance_carry_forward::CARRY_FORWARD_ALLOCATIONS,
+,
     }
 }
 

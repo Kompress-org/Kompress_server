@@ -173,7 +173,7 @@ pub(super) async fn require_annual(
     Ok(())
 }
 
-pub(super) async fn opening_period_id(
+pub(crate) async fn opening_period_id(
     tx: &mut Transaction<'_, Postgres>,
     period_id: i64,
 ) -> Result<i64, Status> {
@@ -184,7 +184,7 @@ pub(super) async fn opening_period_id(
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b7cd3a1f6a68"))
 }
 
-pub(super) async fn ensure_openings_mutable(
+pub(crate) async fn ensure_openings_mutable(
     tx: &mut Transaction<'_, Postgres>,
     year_id: i64,
 ) -> Result<(), Status> {

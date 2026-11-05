@@ -406,6 +406,7 @@ async fn provision_profile(pool: &DatabaseContext, profile_name: &str, create: b
     .expect("profile rate coverage must exist");
     tx.commit().await.expect("profile provisioning must commit");
     provision_accounting(pool, profile_name).await;
+    crate::common::enable_profile_modules(pool, profile_name, &["carry_manual"]).await;
 }
 
 async fn set_manual_revaluation(pool: &DatabaseContext, profile_name: &str, accounts: &[&str]) {
@@ -2410,4 +2411,64 @@ async fn carry_forward_generated_postings_and_reversals_refuse_manual_changes() 
         }, f.actor).await.unwrap_err();
         assert_eq!(error.code(), Code::FailedPrecondition);
     }
+}
+
+#[tokio::test]
+async fn years_without_carry_manual_open_at_zero_and_never_query_carry_storage() {
+    let pool = setup_isolated_db().await;
+    let source_profile = test_profile_name(&pool).await;
+    let target_profile = format!("{source_profile}_next");
+    for profile in [&source_profile, &target_profile] {
+        provision_accounting(&pool, profile).await;
+        create_accounts(&pool, profile, "EUR", &["311", "321"]).await;
+    }
+    let actor: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, role, timezone, phone_country)
+         VALUES ('disabled-carry-accountant', 'accountant', 'Europe/Bratislava', 'SK') RETURNING id",
+    ).fetch_one(&pool).await.unwrap();
+    let source = configure_accounting_period(&pool, ConfigureAccountingPeriodRequest {
+        profile_name: source_profile.clone(),
+        period_start: "2026-01-01".into(),
+        period_type: AccountingPeriodType::Year.into(),
+        ..Default::default()
+    }).await.unwrap();
+    let target = configure_accounting_period(&pool, ConfigureAccountingPeriodRequest {
+        profile_name: target_profile.clone(),
+        period_start: "2027-01-01".into(),
+        previous_period_id: Some(source.id),
+        period_type: AccountingPeriodType::Year.into(),
+        ..Default::default()
+    }).await.unwrap();
+    // Without the module its tables do not exist, so any accidental read fails.
+    let carry_tables: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pg_tables WHERE tablename LIKE 'carryover%'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(carry_tables, 0);
+    post_closed(&pool, &source_profile, "NOCARRY100", "2026-01-15",
+        lines("311", "321", "100", "EUR"), actor).await;
+    for closed in [false, true] {
+        if closed {
+            close_accounting_period(&pool, CloseAccountingPeriodRequest {
+                period_id: source.id, revaluation_preview: String::new(),
+            }, actor).await.unwrap();
+        }
+        let error = list_carry_forward(&pool, ListCarryForwardRequest { target_period_id: target.id })
+            .await.unwrap_err();
+        assert_eq!(error.code(), Code::FailedPrecondition);
+        assert!(error.message().contains("carry_manual"));
+    }
+    // Balances exist only for a closed year.
+    close_accounting_period(&pool, CloseAccountingPeriodRequest {
+        period_id: target.id, revaluation_preview: String::new(),
+    }, actor).await.unwrap();
+    let balances = list_period_balances(&pool, ListPeriodBalancesRequest {
+        period_id: target.id, preview_revaluation: false,
+    }).await.unwrap();
+    assert!(!balances.balances.is_empty());
+    assert!(balances.balances.iter().all(|balance|
+        balance.opening_balance.as_ref().unwrap().amount.parse::<Decimal>().unwrap().is_zero()
+        && balance.closing_balance.as_ref().unwrap().amount.parse::<Decimal>().unwrap().is_zero()));
+    reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: target.id }, actor)
+        .await.unwrap();
+    reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: source.id }, actor)
+        .await.unwrap();
 }

@@ -11,6 +11,7 @@
 //! they are reported.
 
 use crate::modules::accounting::AccountNumber;
+use crate::modules::accounting::periods::PeriodStatus;
 use common::field_type::AccountingField;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,8 +26,8 @@ use tonic::Status;
 use uuid::Uuid;
 use jiff_sqlx::ToSqlx;
 
-use super::{
-    DenominationBalanceKey, PeriodContext, PeriodStatus, account_balances,
+use crate::modules::accounting::periods::balance_carry_forward::{
+    DenominationBalanceKey, PeriodContext, account_balances,
     account_denomination_balances, ensure_target_is_mutable,
     external_account, internal_commit, internal_start, load_account_denomination_currencies,
     load_period_context, lock_carry_forward_rules, parsed_number, row_error, validate_period_id,
@@ -486,9 +487,9 @@ impl SourceData {
 /// Openings a new year receives from all its transfers: book value posted
 /// directly to each target account, and foreign quantities by exact account.
 #[derive(Default)]
-pub(super) struct YearOpenings {
-    pub(super) book: BTreeMap<AccountNumber, IsoMoney>,
-    pub(super) quantities: BTreeMap<DenominationBalanceKey, IsoMoney>,
+pub(crate) struct YearOpenings {
+    pub(crate) book: BTreeMap<AccountNumber, IsoMoney>,
+    pub(crate) quantities: BTreeMap<DenominationBalanceKey, IsoMoney>,
 }
 
 fn invalid(detail: impl Into<String>) -> Status {
@@ -1042,7 +1043,7 @@ async fn load_classes(
     tx: &mut Transaction<'_, Postgres>,
     source: &PeriodContext,
 ) -> Result<Classes, Status> {
-    let catalogue = super::super::profit_loss::catalogue_accounts(tx, &source.profile_name).await?;
+    let catalogue = crate::modules::accounting::periods::profit_loss::catalogue_accounts(tx, &source.profile_name).await?;
     let tracking =
         crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
             &mut **tx,
@@ -2106,7 +2107,7 @@ async fn stored_allocations(
     Ok(stored_at.map(|at| (allocations, at)))
 }
 
-pub(super) fn missing_target(target: &AccountNumber) -> Status {
+pub(crate) fn missing_target(target: &AccountNumber) -> Status {
     Status::failed_precondition(format!(
         "Carry-forward target account {} no longer exists in this profile; change the line that uses it",
         target.to_string()
@@ -2115,10 +2116,11 @@ pub(super) fn missing_target(target: &AccountNumber) -> Status {
 
 /// Openings of the financial year `period` belongs to, from its carry-forward
 /// tables. `None` when the profile has no carry-forward tables filled in.
-pub(super) async fn year_openings(
+pub(crate) async fn year_openings(
     tx: &mut Transaction<'_, Postgres>,
     period: &PeriodContext,
 ) -> Result<Option<YearOpenings>, Status> {
+    if !super::enabled(tx, period.schema_id).await? { return Ok(None); }
     let transfers = load_transfers(tx, period.schema_id, &period.profile_name, period).await?;
     if transfers.is_empty() {
         return Ok(None);
@@ -2332,7 +2334,7 @@ async fn create_opening_journal(
     year: &PeriodContext,
     description: &str,
 ) -> Result<i64, Status> {
-    let period = super::super::lifecycle::lookup_accounting_period(tx, year.schema_id, year.start).await?;
+    let period = crate::modules::accounting::periods::lifecycle::lookup_accounting_period(tx, year.schema_id, year.start).await?;
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "INSERT INTO {} (schema_id, journal_name, currency, description, accounting_period_id) VALUES ($1, $2, $3, $4, $5) RETURNING id",
         relations.journal_books_storage(),
@@ -2398,6 +2400,7 @@ async fn reverse_postings(
 pub(crate) async fn ensure_not_generated(
     tx: &mut Transaction<'_, Postgres>, schema: i64, journal: i64,
 ) -> Result<(), Status> {
+    if !super::enabled(tx, schema).await? { return Ok(()); }
     let generated: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM carryover_postings WHERE schema_id = $1 AND (journal_id = $2 OR reversal_journal_id = $2))",
     ).bind(schema).bind(journal).fetch_one(&mut **tx).await.map_err(read_error)?;
@@ -2415,6 +2418,8 @@ pub(crate) async fn store_after_close(
     period_id: i64,
     actor: Uuid,
 ) -> Result<(), Status> {
+    let period = load_period_context(tx, period_id).await?;
+    if !super::enabled(tx, period.schema_id).await? { return Ok(()); }
     let actor = Some(actor);
     let schemas: Vec<i64> = sqlx::query_scalar(
         "SELECT DISTINCT schema_id FROM carryovers WHERE source_period_id = $1 AND deleted = FALSE",
@@ -2424,6 +2429,7 @@ pub(crate) async fn store_after_close(
     .await
     .map_err(read_error)?;
     for schema_id in schemas {
+        if !super::enabled(tx, schema_id).await? { continue; }
         let Some(year) = profile_year(tx, schema_id).await? else {
             continue;
         };
@@ -2466,16 +2472,23 @@ pub(crate) async fn clear_after_reopen(
     period_id: i64,
     actor: Uuid,
 ) -> Result<(), Status> {
+    let period = load_period_context(tx, period_id).await?;
+    if !super::enabled(tx, period.schema_id).await? { return Ok(()); }
     let transfers: Vec<(i64, i64)> = sqlx::query_as("SELECT id, schema_id FROM carryovers WHERE source_period_id = $1")
         .bind(period_id).fetch_all(&mut **tx).await.map_err(read_error)?;
     for (transfer_id, schema_id) in transfers {
+        if !super::enabled(tx, schema_id).await? { continue; }
         if let Some(year) = profile_year(tx, schema_id).await? {
             reverse_postings(tx, &year, transfer_id, Some(actor)).await?;
         }
     }
     sqlx::query(
         r#"DELETE FROM carryover_allocations
-           WHERE transfer_id IN (SELECT id FROM carryovers WHERE source_period_id = $1)"#,
+           WHERE transfer_id IN (
+               SELECT transfer.id FROM carryovers transfer
+               JOIN schemas profile ON profile.id = transfer.schema_id
+               JOIN profile_modules selection ON selection.scope_name = profile.name AND selection.module_id = 'carry_manual'
+               WHERE transfer.source_period_id = $1)"#,
     )
     .bind(period_id)
     .execute(&mut **tx)
@@ -2486,15 +2499,15 @@ pub(crate) async fn clear_after_reopen(
 
 /// Locks the financial year whose carry-forward tables are about to change.
 async fn guard_change(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<(), Status> {
-    super::super::lifecycle::lock_schema_periods_shared(tx, schema_id).await?;
-    super::super::lifecycle::ensure_profile_unapproved(tx, schema_id, "changed").await?;
+    crate::modules::accounting::periods::lifecycle::lock_schema_periods_shared(tx, schema_id).await?;
+    crate::modules::accounting::periods::lifecycle::ensure_profile_unapproved(tx, schema_id, "changed").await?;
     let year = profile_year(tx, schema_id).await?.ok_or_else(|| {
         Status::failed_precondition(
             "Configure this profile's financial year before its carry-forward",
         )
     })?;
     lock_carry_forward_rules(tx, year.id).await?;
-    super::super::closing::ensure_openings_mutable(tx, year.id).await?;
+    crate::modules::accounting::periods::closing::ensure_openings_mutable(tx, year.id).await?;
     ensure_target_is_mutable(&year)
 }
 
@@ -2765,8 +2778,9 @@ pub async fn list_carry_forward(
     crate::modules::accounting::require_enabled_anywhere(db_pool).await?;
     let mut tx = db_pool.begin().await.map_err(internal_start)?;
     let year_id =
-        super::super::closing::opening_period_id(&mut tx, request.target_period_id).await?;
+        crate::modules::accounting::periods::closing::opening_period_id(&mut tx, request.target_period_id).await?;
     let year = load_period_context(&mut tx, year_id).await?;
+    crate::capabilities::for_schema_on(&mut *tx, year.schema_id).await?.require_modules(&[super::ID])?;
     // A period inside a year opens from the one before it, not from transfers.
     let report = if profile_year(&mut tx, year.schema_id)
         .await?

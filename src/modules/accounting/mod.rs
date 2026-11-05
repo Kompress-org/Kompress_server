@@ -30,7 +30,7 @@ mod inventory_tables;
 pub mod periods;
 pub mod posting;
 mod provisioning;
-mod relations;
+pub(crate) mod relations;
 pub mod reports;
 pub(crate) mod transfer_policy;
 

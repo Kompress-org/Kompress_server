@@ -203,14 +203,14 @@ impl Capability for AccountingCapability {
             | AccountingField::RevaluationPeriod
             | AccountingField::PaymentMethod
             | AccountingField::InventoryAccountingEffect
-            | AccountingField::InventoryRecognitionTrigger
-            | AccountingField::CarryForwardLineKind
+            | AccountingField::InventoryRecognitionTrigger => Some(Storage::Text),
+            AccountingField::CarryForwardLineKind
             | AccountingField::CarryForwardGroupBy
             | AccountingField::CarryForwardTake
             | AccountingField::CarryForwardWhen
             | AccountingField::CarryForwardTargetMode
             | AccountingField::CarryForwardAttribute
-            | AccountingField::CarryForwardOperator => Some(Storage::Text),
+            | AccountingField::CarryForwardOperator => None,
         }
     }
 
@@ -267,8 +267,8 @@ impl Capability for AccountingCapability {
             | AccountingField::CarryForwardWhen
             | AccountingField::CarryForwardTargetMode
             | AccountingField::CarryForwardAttribute
-            | AccountingField::CarryForwardOperator => (super::periods::balance_carry_forward::carry_forward_enum_values(*kind)?, false),
-            AccountingField::Account
+            | AccountingField::CarryForwardOperator
+            | AccountingField::Account
             | AccountingField::Accounting
             | AccountingField::AccountGroup
             | AccountingField::AccountCurrency
@@ -350,9 +350,6 @@ impl Capability for AccountingCapability {
             super::LEDGER_ACCOUNTS_TABLE_NAME,
             super::periods::revaluation_setup::TABLE,
             super::periods::profit_loss_setup::TABLE,
-            super::periods::balance_carry_forward::CARRY_FORWARD_TRANSFERS,
-            super::periods::balance_carry_forward::CARRY_FORWARD_LINES,
-            super::periods::balance_carry_forward::CARRY_FORWARD_CONDITIONS,
         ]
     }
 
@@ -462,18 +459,6 @@ impl Capability for AccountingCapability {
             && input.mutation == RowMutation::Insert
         {
             super::transfer_policy::fill_defaults(input.data)?;
-        }
-        if super::periods::balance_carry_forward::CARRY_FORWARD_TABLES
-            .contains(&input.table.table_name)
-        {
-            super::periods::balance_carry_forward::carry_forward_row_input(
-                pool,
-                input.table.table_name,
-                input.table.schema_id,
-                input.mutation,
-                input.data,
-            )
-            .await?;
         }
         if input.mutation == RowMutation::Update {
             if let Some(column) =
@@ -609,10 +594,6 @@ impl Capability for AccountingCapability {
             super::cash_rounding::ACCOUNTS | super::cash_rounding::RULES
         ) {
             super::cash_rounding::row(tx, phase, context).await?;
-            return Ok(None);
-        }
-        if super::periods::balance_carry_forward::CARRY_FORWARD_TABLES.contains(&table.table_name) {
-            super::periods::balance_carry_forward::carry_forward_row(tx, phase, context).await?;
             return Ok(None);
         }
         if table.table_name == super::transfer_policy::TABLE {

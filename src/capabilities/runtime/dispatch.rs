@@ -24,6 +24,7 @@ use crate::modules::financial_reports_basic::ReportsCapability;
 use crate::modules::inventory_valuation::InventoryValuationCapability;
 use crate::modules::legal_archive::LegalArchiveCapability;
 use crate::modules::posting_templates::PostingTemplatesCapability;
+use crate::modules::carry_manual::CarryManualCapability;
 use crate::modules::pricing::PricingCapability;
 use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
 use crate::modules::xml::XmlCapability;
@@ -36,6 +37,7 @@ pub(crate) enum Module {
     DocumentsText(TextCapability),
     FinancialReports(ReportsCapability),
     PostingTemplates(PostingTemplatesCapability),
+    CarryManual(CarryManualCapability),
     LegalArchive(LegalArchiveCapability),
     Xml(XmlCapability),
     Einvoicing(EinvoicingCapability),
@@ -73,6 +75,9 @@ impl Module {
                 Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
             }
             Self::PostingTemplates(module) => {
+                Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
+            }
+            Self::CarryManual(module) => {
                 Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
             }
             Self::LegalArchive(module) => {
@@ -119,6 +124,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::supports_inventory_accounting(module),
             Self::FinancialReports(module) => Capability::supports_inventory_accounting(module),
             Self::PostingTemplates(module) => Capability::supports_inventory_accounting(module),
+            Self::CarryManual(module) => Capability::supports_inventory_accounting(module),
             Self::LegalArchive(module) => Capability::supports_inventory_accounting(module),
             Self::Xml(module) => Capability::supports_inventory_accounting(module),
             Self::Einvoicing(module) => Capability::supports_inventory_accounting(module),
@@ -157,6 +163,9 @@ impl Module {
                 Capability::authorize_inventory_accounting_read(module, role, profile)
             }
             Self::PostingTemplates(module) => {
+                Capability::authorize_inventory_accounting_read(module, role, profile)
+            }
+            Self::CarryManual(module) => {
                 Capability::authorize_inventory_accounting_read(module, role, profile)
             }
             Self::LegalArchive(module) => {
@@ -219,6 +228,9 @@ impl Module {
             Self::PostingTemplates(module) => {
                 Capability::inventory_accounting_currency(module, tx, schema_id).await
             }
+            Self::CarryManual(module) => {
+                Capability::inventory_accounting_currency(module, tx, schema_id).await
+            }
             Self::LegalArchive(module) => {
                 Capability::inventory_accounting_currency(module, tx, schema_id).await
             }
@@ -279,6 +291,9 @@ impl Module {
             Self::PostingTemplates(module) => {
                 Capability::inventory_accounting_revisions(module, tx, schema_id).await
             }
+            Self::CarryManual(module) => {
+                Capability::inventory_accounting_revisions(module, tx, schema_id).await
+            }
             Self::LegalArchive(module) => {
                 Capability::inventory_accounting_revisions(module, tx, schema_id).await
             }
@@ -325,6 +340,7 @@ impl Module {
             Self::DocumentsText(module) => module.exclusive_roles(),
             Self::FinancialReports(module) => module.exclusive_roles(),
             Self::PostingTemplates(module) => module.exclusive_roles(),
+            Self::CarryManual(module) => module.exclusive_roles(),
             Self::LegalArchive(module) => module.exclusive_roles(),
             Self::Xml(module) => module.exclusive_roles(),
             Self::Einvoicing(module) => module.exclusive_roles(),
@@ -347,6 +363,7 @@ impl Module {
             Self::DocumentsText(module) => module.exposed_data(),
             Self::FinancialReports(module) => module.exposed_data(),
             Self::PostingTemplates(module) => module.exposed_data(),
+            Self::CarryManual(module) => module.exposed_data(),
             Self::LegalArchive(module) => module.exposed_data(),
             Self::Xml(module) => module.exposed_data(),
             Self::Einvoicing(module) => module.exposed_data(),
@@ -369,6 +386,7 @@ impl Module {
             Self::DocumentsText(module) => module.requested_data(),
             Self::FinancialReports(module) => module.requested_data(),
             Self::PostingTemplates(module) => module.requested_data(),
+            Self::CarryManual(module) => module.requested_data(),
             Self::LegalArchive(module) => module.requested_data(),
             Self::Xml(module) => module.requested_data(),
             Self::Einvoicing(module) => module.requested_data(),
@@ -391,6 +409,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::tables(module),
             Self::FinancialReports(module) => Capability::tables(module),
             Self::PostingTemplates(module) => Capability::tables(module),
+            Self::CarryManual(module) => Capability::tables(module),
             Self::LegalArchive(module) => Capability::tables(module),
             Self::Xml(module) => Capability::tables(module),
             Self::Einvoicing(module) => Capability::tables(module),
@@ -415,6 +434,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::global_tables(module),
             Self::FinancialReports(module) => Capability::global_tables(module),
             Self::PostingTemplates(module) => Capability::global_tables(module),
+            Self::CarryManual(module) => Capability::global_tables(module),
             Self::LegalArchive(module) => Capability::global_tables(module),
             Self::Xml(module) => Capability::global_tables(module),
             Self::Einvoicing(module) => Capability::global_tables(module),
@@ -479,6 +499,7 @@ impl Module {
             Self::DocumentsText(_) => Some(crate::documents::DocumentFormat::PlainText),
             Self::FinancialReports(_) => None,
             Self::PostingTemplates(_) => None,
+            Self::CarryManual(_) => None,
             Self::LegalArchive(_) => None,
             Self::Xml(_) => None,
             Self::Einvoicing(_) => None,
@@ -511,7 +532,8 @@ impl Module {
             | Self::Einvoicing(_)
             | Self::Xml(_)
             | Self::LegalArchive(_)
-            | Self::PostingTemplates(_) => self.id(),
+            | Self::PostingTemplates(_)
+            | Self::CarryManual(_) => self.id(),
         }
     }
 
@@ -523,6 +545,7 @@ impl Module {
             Self::DocumentsText(_) => None,
             Self::FinancialReports(_) => None,
             Self::PostingTemplates(_) => None,
+            Self::CarryManual(_) => None,
             Self::LegalArchive(_) => None,
             Self::Xml(_) => None,
             Self::Einvoicing(_) => None,
@@ -545,6 +568,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::id(module),
             Self::FinancialReports(module) => Capability::id(module),
             Self::PostingTemplates(module) => Capability::id(module),
+            Self::CarryManual(module) => Capability::id(module),
             Self::LegalArchive(module) => Capability::id(module),
             Self::Xml(module) => Capability::id(module),
             Self::Einvoicing(module) => Capability::id(module),
@@ -567,6 +591,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::migrations(module),
             Self::FinancialReports(module) => Capability::migrations(module),
             Self::PostingTemplates(module) => Capability::migrations(module),
+            Self::CarryManual(module) => Capability::migrations(module),
             Self::LegalArchive(module) => Capability::migrations(module),
             Self::Xml(module) => Capability::migrations(module),
             Self::Einvoicing(module) => Capability::migrations(module),
@@ -589,6 +614,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::profile_migrations(module),
             Self::FinancialReports(module) => Capability::profile_migrations(module),
             Self::PostingTemplates(module) => Capability::profile_migrations(module),
+            Self::CarryManual(module) => Capability::profile_migrations(module),
             Self::LegalArchive(module) => Capability::profile_migrations(module),
             Self::Xml(module) => Capability::profile_migrations(module),
             Self::Einvoicing(module) => Capability::profile_migrations(module),
@@ -629,6 +655,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::activate(module, tx, context).await,
             Self::FinancialReports(module) => Capability::activate(module, tx, context).await,
             Self::PostingTemplates(module) => Capability::activate(module, tx, context).await,
+            Self::CarryManual(module) => Capability::activate(module, tx, context).await,
             Self::LegalArchive(module) => Capability::activate(module, tx, context).await,
             Self::Xml(module) => Capability::activate(module, tx, context).await,
             Self::Einvoicing(module) => Capability::activate(module, tx, context).await,
@@ -656,6 +683,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::enabled(module, tx, context).await,
             Self::FinancialReports(module) => Capability::enabled(module, tx, context).await,
             Self::PostingTemplates(module) => Capability::enabled(module, tx, context).await,
+            Self::CarryManual(module) => Capability::enabled(module, tx, context).await,
             Self::LegalArchive(module) => Capability::enabled(module, tx, context).await,
             Self::Xml(module) => Capability::enabled(module, tx, context).await,
             Self::Einvoicing(module) => Capability::enabled(module, tx, context).await,
@@ -692,6 +720,9 @@ impl Module {
                 Capability::validate_deactivation(module, tx, context).await
             }
             Self::PostingTemplates(module) => {
+                Capability::validate_deactivation(module, tx, context).await
+            }
+            Self::CarryManual(module) => {
                 Capability::validate_deactivation(module, tx, context).await
             }
             Self::LegalArchive(module) => {
@@ -734,6 +765,7 @@ impl Module {
             }
             Self::FinancialReports(_) => None,
             Self::PostingTemplates(_) => None,
+            Self::CarryManual(_) => None,
             Self::LegalArchive(_) => None,
             Self::Xml(module) => Capability::profile_blueprint(module).map(ModuleBlueprint::Xml),
             Self::Einvoicing(module) => {
@@ -764,6 +796,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::column_roles(module),
             Self::FinancialReports(module) => Capability::column_roles(module),
             Self::PostingTemplates(module) => Capability::column_roles(module),
+            Self::CarryManual(module) => Capability::column_roles(module),
             Self::LegalArchive(module) => Capability::column_roles(module),
             Self::Xml(module) => Capability::column_roles(module),
             Self::Einvoicing(module) => Capability::column_roles(module),
@@ -796,6 +829,9 @@ impl Module {
                 Capability::allows_system_column_alias(module, canonical_alias)
             }
             Self::PostingTemplates(module) => {
+                Capability::allows_system_column_alias(module, canonical_alias)
+            }
+            Self::CarryManual(module) => {
                 Capability::allows_system_column_alias(module, canonical_alias)
             }
             Self::LegalArchive(module) => {
@@ -853,6 +889,9 @@ impl Module {
             Self::PostingTemplates(module) => {
                 Capability::resolve_column_role(module, tx, table_definition_id, role).await
             }
+            Self::CarryManual(module) => {
+                Capability::resolve_column_role(module, tx, table_definition_id, role).await
+            }
             Self::LegalArchive(module) => {
                 Capability::resolve_column_role(module, tx, table_definition_id, role).await
             }
@@ -897,6 +936,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::operations(module),
             Self::FinancialReports(module) => Capability::operations(module),
             Self::PostingTemplates(module) => Capability::operations(module),
+            Self::CarryManual(module) => Capability::operations(module),
             Self::LegalArchive(module) => Capability::operations(module),
             Self::Xml(module) => Capability::operations(module),
             Self::Einvoicing(module) => Capability::operations(module),
@@ -919,6 +959,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::column_types(module),
             Self::FinancialReports(module) => Capability::column_types(module),
             Self::PostingTemplates(module) => Capability::column_types(module),
+            Self::CarryManual(module) => Capability::column_types(module),
             Self::LegalArchive(module) => Capability::column_types(module),
             Self::Xml(module) => Capability::column_types(module),
             Self::Einvoicing(module) => Capability::column_types(module),
@@ -941,6 +982,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::storage_type(module, field_type),
             Self::FinancialReports(module) => Capability::storage_type(module, field_type),
             Self::PostingTemplates(module) => Capability::storage_type(module, field_type),
+            Self::CarryManual(module) => Capability::storage_type(module, field_type),
             Self::LegalArchive(module) => Capability::storage_type(module, field_type),
             Self::Xml(module) => Capability::storage_type(module, field_type),
             Self::Einvoicing(module) => Capability::storage_type(module, field_type),
@@ -963,6 +1005,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::validation_type(module, field_type),
             Self::FinancialReports(module) => Capability::validation_type(module, field_type),
             Self::PostingTemplates(module) => Capability::validation_type(module, field_type),
+            Self::CarryManual(module) => Capability::validation_type(module, field_type),
             Self::LegalArchive(module) => Capability::validation_type(module, field_type),
             Self::Xml(module) => Capability::validation_type(module, field_type),
             Self::Einvoicing(module) => Capability::validation_type(module, field_type),
@@ -985,6 +1028,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::intrinsic_options(module, field_type),
             Self::FinancialReports(module) => Capability::intrinsic_options(module, field_type),
             Self::PostingTemplates(module) => Capability::intrinsic_options(module, field_type),
+            Self::CarryManual(module) => Capability::intrinsic_options(module, field_type),
             Self::LegalArchive(module) => Capability::intrinsic_options(module, field_type),
             Self::Xml(module) => Capability::intrinsic_options(module, field_type),
             Self::Einvoicing(module) => Capability::intrinsic_options(module, field_type),
@@ -1009,6 +1053,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::validate_declarations(module, columns),
             Self::FinancialReports(module) => Capability::validate_declarations(module, columns),
             Self::PostingTemplates(module) => Capability::validate_declarations(module, columns),
+            Self::CarryManual(module) => Capability::validate_declarations(module, columns),
             Self::LegalArchive(module) => Capability::validate_declarations(module, columns),
             Self::Xml(module) => Capability::validate_declarations(module, columns),
             Self::Einvoicing(module) => Capability::validate_declarations(module, columns),
@@ -1037,6 +1082,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::expand_column(module, column, context),
             Self::FinancialReports(module) => Capability::expand_column(module, column, context),
             Self::PostingTemplates(module) => Capability::expand_column(module, column, context),
+            Self::CarryManual(module) => Capability::expand_column(module, column, context),
             Self::LegalArchive(module) => Capability::expand_column(module, column, context),
             Self::Xml(module) => Capability::expand_column(module, column, context),
             Self::Einvoicing(module) => Capability::expand_column(module, column, context),
@@ -1061,6 +1107,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::indexes(module, context),
             Self::FinancialReports(module) => Capability::indexes(module, context),
             Self::PostingTemplates(module) => Capability::indexes(module, context),
+            Self::CarryManual(module) => Capability::indexes(module, context),
             Self::LegalArchive(module) => Capability::indexes(module, context),
             Self::Xml(module) => Capability::indexes(module, context),
             Self::Einvoicing(module) => Capability::indexes(module, context),
@@ -1083,6 +1130,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::reserved_tables(module),
             Self::FinancialReports(module) => Capability::reserved_tables(module),
             Self::PostingTemplates(module) => Capability::reserved_tables(module),
+            Self::CarryManual(module) => Capability::reserved_tables(module),
             Self::LegalArchive(module) => Capability::reserved_tables(module),
             Self::Xml(module) => Capability::reserved_tables(module),
             Self::Einvoicing(module) => Capability::reserved_tables(module),
@@ -1105,6 +1153,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::row_write_tables(module),
             Self::FinancialReports(module) => Capability::row_write_tables(module),
             Self::PostingTemplates(module) => Capability::row_write_tables(module),
+            Self::CarryManual(module) => Capability::row_write_tables(module),
             Self::LegalArchive(module) => Capability::row_write_tables(module),
             Self::Xml(module) => Capability::row_write_tables(module),
             Self::Einvoicing(module) => Capability::row_write_tables(module),
@@ -1127,6 +1176,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::system_tables(module),
             Self::FinancialReports(module) => Capability::system_tables(module),
             Self::PostingTemplates(module) => Capability::system_tables(module),
+            Self::CarryManual(module) => Capability::system_tables(module),
             Self::LegalArchive(module) => Capability::system_tables(module),
             Self::Xml(module) => Capability::system_tables(module),
             Self::Einvoicing(module) => Capability::system_tables(module),
@@ -1152,6 +1202,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::column_presentation(module, context),
             Self::FinancialReports(module) => Capability::column_presentation(module, context),
             Self::PostingTemplates(module) => Capability::column_presentation(module, context),
+            Self::CarryManual(module) => Capability::column_presentation(module, context),
             Self::LegalArchive(module) => Capability::column_presentation(module, context),
             Self::Xml(module) => Capability::column_presentation(module, context),
             Self::Einvoicing(module) => Capability::column_presentation(module, context),
@@ -1188,6 +1239,9 @@ impl Module {
                 Capability::column_metadata(module, pool, table_definition_ids).await
             }
             Self::PostingTemplates(module) => {
+                Capability::column_metadata(module, pool, table_definition_ids).await
+            }
+            Self::CarryManual(module) => {
                 Capability::column_metadata(module, pool, table_definition_ids).await
             }
             Self::LegalArchive(module) => {
@@ -1248,6 +1302,9 @@ impl Module {
                 Capability::column_restrictions(module, connection, table_definition_id).await
             }
             Self::PostingTemplates(module) => {
+                Capability::column_restrictions(module, connection, table_definition_id).await
+            }
+            Self::CarryManual(module) => {
                 Capability::column_restrictions(module, connection, table_definition_id).await
             }
             Self::LegalArchive(module) => {
@@ -1311,6 +1368,9 @@ impl Module {
             Self::PostingTemplates(module) => {
                 Capability::remove_columns(module, tx, table_definition_id, physicals).await
             }
+            Self::CarryManual(module) => {
+                Capability::remove_columns(module, tx, table_definition_id, physicals).await
+            }
             Self::LegalArchive(module) => {
                 Capability::remove_columns(module, tx, table_definition_id, physicals).await
             }
@@ -1355,6 +1415,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::validate_table_rename(module, new_name),
             Self::FinancialReports(module) => Capability::validate_table_rename(module, new_name),
             Self::PostingTemplates(module) => Capability::validate_table_rename(module, new_name),
+            Self::CarryManual(module) => Capability::validate_table_rename(module, new_name),
             Self::LegalArchive(module) => Capability::validate_table_rename(module, new_name),
             Self::Xml(module) => Capability::validate_table_rename(module, new_name),
             Self::Einvoicing(module) => Capability::validate_table_rename(module, new_name),
@@ -1379,6 +1440,7 @@ impl Module {
             Self::DocumentsText(module) => module.uses_definition(request),
             Self::FinancialReports(module) => module.uses_definition(request),
             Self::PostingTemplates(module) => module.uses_definition(request),
+            Self::CarryManual(module) => module.uses_definition(request),
             Self::LegalArchive(module) => module.uses_definition(request),
             Self::Xml(module) => module.uses_definition(request),
             Self::Einvoicing(module) => module.uses_definition(request),
@@ -1414,6 +1476,10 @@ impl Module {
             Self::PostingTemplates(module) => {
                 Capability::prepare_definition(module, request, global)
                     .map(|state| ModuleDefinition::PostingTemplates(*module, state))
+            }
+            Self::CarryManual(module) => {
+                Capability::prepare_definition(module, request, global)
+                    .map(|state| ModuleDefinition::CarryManual(*module, state))
             }
             Self::LegalArchive(module) => Capability::prepare_definition(module, request, global)
                 .map(|state| ModuleDefinition::LegalArchive(*module, state)),
@@ -1461,6 +1527,9 @@ impl Module {
             Self::PostingTemplates(module) => {
                 Capability::validate_public_definition(module, request)
             }
+            Self::CarryManual(module) => {
+                Capability::validate_public_definition(module, request)
+            }
             Self::LegalArchive(module) => Capability::validate_public_definition(module, request),
             Self::Xml(module) => Capability::validate_public_definition(module, request),
             Self::Einvoicing(module) => Capability::validate_public_definition(module, request),
@@ -1489,6 +1558,7 @@ impl Module {
             Self::DocumentsText(module) => ModuleDefinition::DocumentsText(*module, None),
             Self::FinancialReports(module) => ModuleDefinition::FinancialReports(*module, None),
             Self::PostingTemplates(module) => ModuleDefinition::PostingTemplates(*module, None),
+            Self::CarryManual(module) => ModuleDefinition::CarryManual(*module, None),
             Self::LegalArchive(module) => ModuleDefinition::LegalArchive(*module, None),
             Self::Xml(module) => ModuleDefinition::Xml(*module, None),
             Self::Einvoicing(module) => ModuleDefinition::Einvoicing(*module, None),
@@ -1564,6 +1634,16 @@ impl Module {
                 .await
             }
             Self::PostingTemplates(module) => {
+                Capability::authorize_structured_search(
+                    module,
+                    pool,
+                    role,
+                    profile_name,
+                    canonical_table_name,
+                )
+                .await
+            }
+            Self::CarryManual(module) => {
                 Capability::authorize_structured_search(
                     module,
                     pool,
@@ -1706,6 +1786,9 @@ impl Module {
             Self::PostingTemplates(module) => {
                 Capability::search_text_column(module, canonical_table_name)
             }
+            Self::CarryManual(module) => {
+                Capability::search_text_column(module, canonical_table_name)
+            }
             Self::LegalArchive(module) => {
                 Capability::search_text_column(module, canonical_table_name)
             }
@@ -1774,6 +1857,13 @@ impl Module {
                     .await?
                     .into_iter()
                     .map(ModulePublicProjection::PostingTemplates)
+                    .collect())
+            }
+            Self::CarryManual(module) => {
+                Ok(Capability::public_projections(module, pool, context)
+                    .await?
+                    .into_iter()
+                    .map(ModulePublicProjection::CarryManual)
                     .collect())
             }
             Self::LegalArchive(module) => Ok(Capability::public_projections(module, pool, context)
@@ -1898,6 +1988,16 @@ impl Module {
             .await?
             .into_iter()
             .map(ModuleIndexProjection::PostingTemplates)
+            .collect()),
+            Self::CarryManual(module) => Ok(Capability::index_projections(
+                module,
+                connection,
+                profile_name,
+                table_definition_id,
+            )
+            .await?
+            .into_iter()
+            .map(ModuleIndexProjection::CarryManual)
             .collect()),
             Self::LegalArchive(module) => Ok(Capability::index_projections(
                 module,
@@ -2054,6 +2154,15 @@ impl Module {
                         .collect(),
                 )
             }
+            Self::CarryManual(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::CarryManual)
+                        .collect(),
+                )
+            }
             Self::LegalArchive(module) => {
                 Ok(
                     Capability::value_bindings(module, connection, table_definition_id)
@@ -2177,6 +2286,9 @@ impl Module {
             Self::PostingTemplates(module) => {
                 Capability::profile_copy(module, tx, phase, context).await
             }
+            Self::CarryManual(module) => {
+                Capability::profile_copy(module, tx, phase, context).await
+            }
             Self::LegalArchive(module) => {
                 Capability::profile_copy(module, tx, phase, context).await
             }
@@ -2227,6 +2339,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::bootstrap(module, tx, context).await,
             Self::FinancialReports(module) => Capability::bootstrap(module, tx, context).await,
             Self::PostingTemplates(module) => Capability::bootstrap(module, tx, context).await,
+            Self::CarryManual(module) => Capability::bootstrap(module, tx, context).await,
             Self::LegalArchive(module) => Capability::bootstrap(module, tx, context).await,
             Self::Xml(module) => Capability::bootstrap(module, tx, context).await,
             Self::Einvoicing(module) => Capability::bootstrap(module, tx, context).await,
@@ -2256,6 +2369,9 @@ impl Module {
                 Capability::delete_profile(module, tx, schema_id).await
             }
             Self::PostingTemplates(module) => {
+                Capability::delete_profile(module, tx, schema_id).await
+            }
+            Self::CarryManual(module) => {
                 Capability::delete_profile(module, tx, schema_id).await
             }
             Self::LegalArchive(module) => Capability::delete_profile(module, tx, schema_id).await,
@@ -2312,6 +2428,11 @@ impl Module {
                 Capability::row_input(module, pool, &mut input).await
             }
             Self::PostingTemplates(module) => {
+                let options = None;
+                let mut input = input.with_options(options);
+                Capability::row_input(module, pool, &mut input).await
+            }
+            Self::CarryManual(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
                 Capability::row_input(module, pool, &mut input).await
@@ -2435,6 +2556,15 @@ impl Module {
                     .await
                     .map(|output| {
                         output.map(|output| ModuleWriteOutput::PostingTemplates(*module, output))
+                    })
+            }
+            Self::CarryManual(module) => {
+                let options = None;
+                let context = context.with_options(options);
+                Capability::row(module, tx, phase, &context)
+                    .await
+                    .map(|output| {
+                        output.map(|output| ModuleWriteOutput::CarryManual(*module, output))
                     })
             }
             Self::LegalArchive(module) => {
@@ -2586,6 +2716,13 @@ impl Module {
                     .await
                     .map(|state| ModuleWriteState::PostingTemplates(*module, state))
             }
+            Self::CarryManual(module) => {
+                let options = None;
+                let mut input = input.with_options(options);
+                Capability::prepare_write(module, tx, &mut input)
+                    .await
+                    .map(|state| ModuleWriteState::CarryManual(*module, state))
+            }
             Self::LegalArchive(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
@@ -2690,6 +2827,9 @@ impl Module {
                 Capability::execute(module, tx, context, operation, input).await
             }
             Self::PostingTemplates(module) => {
+                Capability::execute(module, tx, context, operation, input).await
+            }
+            Self::CarryManual(module) => {
                 Capability::execute(module, tx, context, operation, input).await
             }
             Self::LegalArchive(module) => {

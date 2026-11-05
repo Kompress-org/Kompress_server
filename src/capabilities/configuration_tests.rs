@@ -44,7 +44,7 @@ async fn module_data_grants_are_explicit_scoped_and_revocable(pool: sqlx::PgPool
     let mut selection = request("first", &modules);
     selection.accounting_currency = "EUR".into();
     let pending = set_configuration(&db, selection.clone()).await.unwrap();
-    assert_eq!(pending.data_access_requests.len(), 3);
+    assert_eq!(pending.data_access_requests.len(), 4);
     assert!(
         pending
             .data_access_requests
@@ -638,10 +638,6 @@ async fn accounting_activation_registers_empty_profile_scoped_catalogs(pool: sql
             tables,
             [
                 "book_approvals",
-                "carryover_allocations",
-                "carryover_conditions",
-                "carryover_lines",
-                "carryovers",
                 "closing_accounts",
                 "denomination_balances",
                 "fx_rules",

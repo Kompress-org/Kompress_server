@@ -61,8 +61,7 @@ pub async fn configure_accounting_period(
             return load_period(db_pool, *id).await;
         }
         let has_dependents = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM periods WHERE previous_period_id = $1 OR financial_year_id = $1)
-                 OR EXISTS (SELECT 1 FROM carryovers WHERE source_period_id = $1 AND deleted = FALSE)",
+            "SELECT EXISTS (SELECT 1 FROM periods WHERE previous_period_id = $1 OR financial_year_id = $1)",
         )
         .bind(id).fetch_one(&mut *tx).await.map_err(period_row_error)?;
         let has_journals = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
@@ -72,7 +71,7 @@ pub async fn configure_accounting_period(
         .fetch_one(&mut *tx)
         .await
         .map_err(period_row_error)?;
-        if *status != PeriodStatus::Open || has_dependents || has_journals {
+        if *status != PeriodStatus::Open || has_dependents || crate::modules::carry_manual::has_dependents(&mut tx, relations.schema_id(), *id).await? || has_journals {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
                 "server-886d3f0afe50",
@@ -934,7 +933,7 @@ pub(crate) async fn resolve_accounting_period(
     lookup_accounting_period(tx, schema_id, date).await
 }
 
-pub(super) async fn lookup_accounting_period(
+pub(crate) async fn lookup_accounting_period(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     date: Date,
