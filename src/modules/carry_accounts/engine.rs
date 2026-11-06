@@ -201,6 +201,45 @@ fn closing_spec(
     })
 }
 
+/// The new-year account a source account opens on.
+fn target_number(account: &str, root: &str, target_root: &str, mode: Mode) -> Result<String, Status> {
+    match mode {
+        Mode::Basic => Ok(target_root.to_owned()),
+        Mode::Exact => calculation::renumber(account, root, target_root),
+    }
+}
+
+/// Plans one root's closing and opening journals without posting them.
+async fn evidence(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &PeriodContext,
+    target: &PeriodContext,
+    settings: &Settings,
+    balance: RootBalance,
+    mode: Mode,
+) -> Result<Evidence, Status> {
+    let closing = closing_spec(&balance, source, settings)?;
+    let (opening, target_root, missing) =
+        opening_spec(tx, target, settings, &balance, mode).await?;
+    let visible_amount = sum(
+        balance.accounts.iter().map(|account| account.amount),
+        &source.currency,
+    )?;
+    let foreign_quantities = quantities(&balance)?
+        .into_iter()
+        .map(ForeignQuantity)
+        .collect();
+    Ok(Evidence {
+        balance,
+        visible_amount,
+        foreign_quantities,
+        closing,
+        opening,
+        target_root,
+        missing,
+    })
+}
+
 async fn opening_spec(
     tx: &mut Transaction<'_, Postgres>,
     target: &PeriodContext,
@@ -223,10 +262,7 @@ async fn opening_spec(
         .collect();
     let mut grouped = BTreeMap::<String, (IsoMoney, BTreeMap<String, IsoMoney>)>::new();
     for account in &balance.accounts {
-        let number = match mode {
-            Mode::Basic => target_root.clone(),
-            Mode::Exact => calculation::renumber(&account.account, &balance.root, &target_root)?,
-        };
+        let number = target_number(&account.account, &balance.root, &target_root, mode)?;
         let value = converted(account.amount, &target.currency, settings.rate)?;
         let entry = grouped
             .entry(number)
@@ -477,31 +513,12 @@ pub(super) async fn refresh(
     let run: i64 = sqlx::query_scalar("INSERT INTO carry_account_runs (schema_id, source_schema_id, target_period_id, source_period_id, settings_snapshot, preview_snapshot, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id")
         .bind(target.schema_id).bind(source.schema_id).bind(target.id).bind(source.id).bind(json(settings)?).bind(json(&preview)?).bind(actor).fetch_one(&mut **tx).await.map_err(db)?;
     for balance in balances {
-        let closing = closing_spec(&balance, source, settings)?;
-        let closing_id = post(tx, run, &closing, actor, false).await?;
-        let (opening, target_root, missing) =
-            opening_spec(tx, target, settings, &balance, mode).await?;
-        let opening_id = if let Some(spec) = &opening {
+        let evidence = evidence(tx, source, target, settings, balance, mode).await?;
+        let closing_id = post(tx, run, &evidence.closing, actor, false).await?;
+        let opening_id = if let Some(spec) = &evidence.opening {
             Some(post(tx, run, spec, actor, false).await?)
         } else {
             None
-        };
-        let visible_amount = sum(
-            balance.accounts.iter().map(|account| account.amount),
-            &source.currency,
-        )?;
-        let foreign_quantities = quantities(&balance)?
-            .into_iter()
-            .map(ForeignQuantity)
-            .collect();
-        let evidence = Evidence {
-            balance,
-            visible_amount,
-            foreign_quantities,
-            closing,
-            opening,
-            target_root,
-            missing,
         };
         sqlx::query("INSERT INTO carry_account_rows (run_id, root, evidence, closing_journal_id, opening_journal_id) VALUES ($1, $2, $3, $4, $5)")
             .bind(run).bind(&evidence.balance.root).bind(json(&evidence)?).bind(closing_id).bind(opening_id).execute(&mut **tx).await.map_err(db)?;
@@ -643,11 +660,11 @@ pub async fn list_carry_accounts(
         .await
         .map_err(db)?;
     let target = load_period_context(&mut tx, request.target_period_id).await?;
-    if super::mode(&mut tx, target.schema_id).await?.is_none() {
+    let Some(mode) = super::mode(&mut tx, target.schema_id).await? else {
         return Err(Status::failed_precondition(
             "Select carry_basic or carry_exact in the target profile",
         ));
-    }
+    };
     let settings = settings::load(&mut tx, &target).await?;
     let mut report = ListCarryAccountsResponse::default();
     let Some(settings) = settings else {
@@ -681,23 +698,31 @@ pub async fn list_carry_accounts(
     });
     let run: Option<i64> = sqlx::query_scalar("SELECT id FROM carry_account_runs WHERE target_period_id = $1 AND reversed_at IS NULL ORDER BY id DESC LIMIT 1").bind(target.id).fetch_optional(&mut *tx).await.map_err(db)?;
     let source = load_period_context(&mut tx, settings.source).await?;
-    let preview = if let Some(run) = run {
+    // Without a run, the rows show what closing the source year now would post.
+    let mut roots = Vec::new();
+    if let Some(run) = run {
         let value = sqlx::query_scalar("SELECT preview_snapshot FROM carry_account_runs WHERE id = $1")
             .bind(run).fetch_one(&mut *tx).await.map_err(db)?;
-        decode(value)?
+        super::preview::apply(&mut report, decode(value)?);
+        let rows = sqlx::query("SELECT DISTINCT ON (root) root, evidence, opening_journal_id FROM carry_account_rows WHERE run_id = $1 ORDER BY root, id DESC").bind(run).fetch_all(&mut *tx).await.map_err(db)?;
+        let closing: BTreeMap<String, i64> = sqlx::query_as::<_, (String, i64)>("SELECT root, closing_journal_id FROM carry_account_rows WHERE run_id = $1 AND closing_journal_id IS NOT NULL AND closing_reversal_id IS NULL").bind(run).fetch_all(&mut *tx).await.map_err(db)?.into_iter().collect();
+        report.closing_journal_ids = closing.values().copied().collect();
+        for row in rows {
+            let evidence: Evidence = decode(row.try_get("evidence").map_err(db)?)?;
+            let closing_id = closing.get(&evidence.balance.root).copied().unwrap_or_default();
+            let opening_id: Option<i64> = row.try_get("opening_journal_id").map_err(db)?;
+            roots.push((evidence, closing_id, opening_id));
+        }
     } else {
-        super::preview::calculate(&mut tx, &source, &settings).await?.0
-    };
-    super::preview::apply(&mut report, preview);
-    let Some(run) = run else { return Ok(report); };
-    let rows = sqlx::query("SELECT DISTINCT ON (root) root, evidence, opening_journal_id FROM carry_account_rows WHERE run_id = $1 ORDER BY root, id DESC").bind(run).fetch_all(&mut *tx).await.map_err(db)?;
-    let closing: BTreeMap<String, i64> = sqlx::query_as::<_, (String, i64)>("SELECT root, closing_journal_id FROM carry_account_rows WHERE run_id = $1 AND closing_journal_id IS NOT NULL AND closing_reversal_id IS NULL").bind(run).fetch_all(&mut *tx).await.map_err(db)?.into_iter().collect();
-    report.closing_journal_ids = closing.values().copied().collect();
-    for row in rows {
-        let evidence: Evidence = decode(row.try_get("evidence").map_err(db)?)?;
+        let (preview, balances) = super::preview::calculate(&mut tx, &source, &settings).await?;
+        super::preview::apply(&mut report, preview);
+        for balance in balances {
+            let evidence = evidence(&mut tx, &source, &target, &settings, balance, mode).await?;
+            roots.push((evidence, 0, None));
+        }
+    }
+    for (evidence, closing_id, opening_id) in roots {
         let root = &evidence.balance.root;
-        let closing_id = closing.get(root).copied().unwrap_or_default();
-        let opening_id: Option<i64> = row.try_get("opening_journal_id").map_err(db)?;
         if let Some(id) = opening_id {
             report.opening_journal_ids.push(id);
         }
@@ -751,7 +776,7 @@ pub async fn list_carry_accounts(
             report.internal_rows.push(CarryAccountsRow {
                 root: root.clone(),
                 account: account.clone(),
-                target_account: calculation::renumber(&account, root, &evidence.target_root)?,
+                target_account: target_number(&account, root, &evidence.target_root, mode)?,
                 amount: Some(money_to_proto(&amount)),
                 opening_amount: Some(money_to_proto(&converted(
                     amount,

@@ -429,6 +429,64 @@ async fn carry_accounts_rule_renumbers_exact_accounts() {
 
 #[tokio::test]
 #[serial_test::serial]
+async fn carry_accounts_report_previews_rows_before_close() {
+    let f = Fixture::new(Some("carry_exact"), true, false).await;
+    let result = std::panic::AssertUnwindSafe(async {
+        f.post(
+            "carry_account_rules",
+            vec![
+                ("settings_id", integer(f.settings)),
+                ("source_root", text("311")),
+                ("target_root", text("315")),
+            ],
+        )
+        .await;
+        let report = f.report().await;
+        let row = report.internal_rows.iter().find(|row| row.account == "311101").unwrap();
+        assert_eq!(row.target_account, "315101");
+        assert_eq!(amount(&row.amount), Decimal::from(200));
+        assert_eq!(amount(&row.opening_amount), Decimal::from(200));
+        assert_eq!((row.closing_journal_id, row.opening_journal_id), (0, 0));
+        let total = report.visible_rows.iter().find(|row| row.root == "311").unwrap();
+        assert_eq!(total.target_account, "315");
+        assert_eq!(amount(&total.amount), Decimal::from(500));
+        assert!(report.closing_journal_ids.is_empty() && report.opening_journal_ids.is_empty());
+        assert_eq!(f.raw(&f.old, "311101").await, Decimal::from(200));
+        assert_eq!(f.raw(&f.new, "315101").await, Decimal::ZERO);
+    })
+    .catch_unwind()
+    .await;
+    f.finish().await;
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn carry_accounts_basic_report_shows_root_as_target() {
+    let f = Fixture::new(Some("carry_basic"), false, false).await;
+    let result = std::panic::AssertUnwindSafe(async {
+        let before = f.report().await;
+        f.close().await;
+        let after = f.report().await;
+        for report in [before, after] {
+            for account in ["311101", "311102"] {
+                let row = report.internal_rows.iter().find(|row| row.account == account).unwrap();
+                assert_eq!(row.target_account, "311");
+            }
+        }
+    })
+    .catch_unwind()
+    .await;
+    f.finish().await;
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn carry_accounts_missing_target_skips_whole_root() {
     let f = Fixture::new(Some("carry_exact"), true, true).await;
     let result = std::panic::AssertUnwindSafe(async {
