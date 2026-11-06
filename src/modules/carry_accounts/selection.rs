@@ -17,6 +17,8 @@ pub(super) enum WhatAccount {
 pub(super) enum Action {
     Include,
     LeaveOut,
+    /// Closed and opened without 702/701; the selected accounts balance each other.
+    CarryDirect,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Rule {
@@ -43,6 +45,7 @@ impl Rule {
             action: match self.action {
                 Action::Include => CarryAccountsSelectionAction::Include,
                 Action::LeaveOut => CarryAccountsSelectionAction::LeaveOut,
+                Action::CarryDirect => CarryAccountsSelectionAction::CarryDirect,
             }
             .into(),
         }
@@ -93,9 +96,10 @@ pub(super) async fn load(
             let action = match action.as_str() {
                 "include" => Action::Include,
                 "leave_out" => Action::LeaveOut,
+                "carry_direct" => Action::CarryDirect,
                 _ => {
                     return Err(Status::invalid_argument(
-                        "Closing action must be include or leave_out",
+                        "Closing action must be include, leave_out or carry_direct",
                     ));
                 }
             };
@@ -142,20 +146,22 @@ pub(super) fn decide(
     };
     let mut include = None;
     let mut exclude = None;
+    let mut direct = None;
     for (_, rule) in matching.into_iter().filter(|(p, _)| *p == precision) {
         match rule.action {
-            Action::Include => {
-                include.get_or_insert(rule.id);
-            }
-            Action::LeaveOut => {
-                exclude.get_or_insert(rule.id);
-            }
-        }
+            Action::Include => include.get_or_insert(rule.id),
+            Action::LeaveOut => exclude.get_or_insert(rule.id),
+            Action::CarryDirect => direct.get_or_insert(rule.id),
+        };
     }
-    match (include, exclude) {
-        (Some(_), Some(id)) => (SelectionStatus::Conflict, id),
-        (_, Some(id)) => (SelectionStatus::LeftOut, id),
-        (Some(id), _) => (SelectionStatus::Closed, id),
+    if [include, exclude, direct].iter().flatten().count() > 1 {
+        let id = exclude.or(direct).expect("a conflict has a non-include rule");
+        return (SelectionStatus::Conflict, id);
+    }
+    match (include, exclude, direct) {
+        (_, Some(id), _) => (SelectionStatus::LeftOut, id),
+        (_, _, Some(id)) => (SelectionStatus::CarriedDirectly, id),
+        (Some(id), _, _) => (SelectionStatus::Closed, id),
         _ => unreachable!(),
     }
 }
@@ -176,6 +182,17 @@ mod tests {
         ];
         assert_eq!(decide("311101", 3, true, &types, &rules), (SelectionStatus::Closed, 2));
         assert_eq!(decide("311101", 3, false, &types, &rules), (SelectionStatus::Closed, 2));
+    }
+
+    #[test]
+    fn carry_accounts_selection_carry_direct_and_its_conflicts() {
+        let types = BTreeMap::new();
+        let mut rules = vec![Rule { id: 1, what: WhatAccount::Number("75".into()), action: Action::CarryDirect }];
+        assert_eq!(decide("751001", 3, false, &types, &rules), (SelectionStatus::CarriedDirectly, 1));
+        rules.push(Rule { id: 2, what: WhatAccount::Number("75".into()), action: Action::Include });
+        assert_eq!(decide("751001", 3, false, &types, &rules), (SelectionStatus::Conflict, 1));
+        rules.push(Rule { id: 3, what: WhatAccount::Number("751".into()), action: Action::CarryDirect });
+        assert_eq!(decide("751001", 3, false, &types, &rules), (SelectionStatus::CarriedDirectly, 3));
     }
 
     #[test]

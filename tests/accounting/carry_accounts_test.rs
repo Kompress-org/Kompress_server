@@ -427,6 +427,71 @@ async fn carry_accounts_rule_renumbers_exact_accounts() {
     }
 }
 
+impl Fixture {
+    async fn off_balance(&self, lines: &[(&str, i64)]) {
+        create_accounts(&self.db, &self.old, &["751", "799"]).await;
+        create_accounts(&self.db, &self.new, &["751", "799"]).await;
+        let lines = lines.iter().map(|(number, amount)| JournalLineInput {
+            account: (*number).into(),
+            side: if *amount > 0 { JournalSide::Debit.into() } else { JournalSide::Credit.into() },
+            amount: money(&amount.abs().to_string(), "EUR"),
+            ..Default::default()
+        }).collect();
+        post_closed(&self.db, &self.old, lines, self.actor).await;
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn carry_accounts_carry_direct_skips_control_accounts() {
+    let f = Fixture::new(Some("carry_exact"), true, false).await;
+    let result = std::panic::AssertUnwindSafe(async {
+        f.off_balance(&[("751", 100), ("799", -100)]).await;
+        for number in ["751", "799"] {
+            f.select("account_number", number, "carry_direct").await;
+        }
+        let report = f.report().await;
+        let group = report.visible_rows.iter().find(|row| row.direct).unwrap();
+        assert_eq!(amount(&group.amount), Decimal::ZERO);
+        assert_eq!(report.internal_rows.iter().filter(|row| row.direct).count(), 2);
+        f.close().await;
+        assert_eq!(f.raw(&f.old, "751").await, Decimal::ZERO);
+        assert_eq!(f.raw(&f.new, "751").await, Decimal::from(100));
+        assert_eq!(f.raw(&f.new, "799").await, Decimal::from(-100));
+        assert_eq!(f.raw(&f.old, "702").await, Decimal::ZERO);
+        assert_eq!(f.raw(&f.new, "701").await, Decimal::ZERO);
+        assert!(f.report().await.issues.is_empty());
+    })
+    .catch_unwind()
+    .await;
+    f.finish().await;
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn carry_accounts_unbalanced_carry_direct_carries_nothing() {
+    let f = Fixture::new(Some("carry_exact"), true, false).await;
+    let result = std::panic::AssertUnwindSafe(async {
+        f.off_balance(&[("751", 100), ("799", -100)]).await;
+        f.select("account_number", "751", "carry_direct").await;
+        let report = f.report().await;
+        let issue = report.issues.iter().find(|issue| issue.kind == CarryAccountsIssueKind::DirectUnbalanced as i32).unwrap();
+        assert_eq!(amount(&issue.amount), Decimal::from(100));
+        f.close().await;
+        assert_eq!(f.raw(&f.old, "751").await, Decimal::from(100));
+        assert_eq!(f.raw(&f.new, "751").await, Decimal::ZERO);
+    })
+    .catch_unwind()
+    .await;
+    f.finish().await;
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 #[tokio::test]
 #[serial_test::serial]
 async fn carry_accounts_sub_account_rule_beats_root_rule() {

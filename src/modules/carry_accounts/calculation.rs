@@ -18,8 +18,11 @@ pub(super) struct AccountBalance {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct RootBalance {
+    /// Empty for the direct group, which spans roots; `direct` says which it is.
     pub root: String,
     pub accounts: Vec<AccountBalance>,
+    /// Closed and opened without the control accounts.
+    pub direct: bool,
 }
 
 pub(super) fn root(account: &str, level: usize) -> Result<String, Status> {
@@ -79,7 +82,11 @@ pub(super) fn group(
     }
     Ok(groups
         .into_iter()
-        .map(|(root, accounts)| RootBalance { root, accounts })
+        .map(|(root, accounts)| RootBalance {
+            root,
+            accounts,
+            direct: false,
+        })
         .collect())
 }
 

@@ -188,15 +188,17 @@ fn closing_spec(
             quantity: -a.quantity,
         })
         .collect();
-    lines.push(Line {
-        account: settings.closing,
-        amount: total,
-        quantity: money(Decimal::ZERO, &source.currency)?,
-    });
+    if !balance.direct {
+        lines.push(Line {
+            account: settings.closing,
+            amount: total,
+            quantity: money(Decimal::ZERO, &source.currency)?,
+        });
+    }
     Ok(JournalSpec {
         schema: source.schema_id,
         date: source.end.to_string(),
-        description: format!("Closing {}", balance.root),
+        description: format!("Closing {}", label(balance)),
         lines,
     })
 }
@@ -232,6 +234,14 @@ async fn evidence(
     })
 }
 
+fn label(balance: &RootBalance) -> String {
+    if balance.direct {
+        "directly carried accounts".into()
+    } else {
+        balance.root.clone()
+    }
+}
+
 async fn opening_spec(
     tx: &mut Transaction<'_, Postgres>,
     target: &PeriodContext,
@@ -254,7 +264,8 @@ async fn opening_spec(
         .collect();
     let mut grouped = BTreeMap::<String, (IsoMoney, BTreeMap<String, IsoMoney>)>::new();
     for account in &balance.accounts {
-        let number = calculation::target(&account.account, &balance.root, &settings.rules, mode)?;
+        let root = calculation::root(&account.account, settings.level)?;
+        let number = calculation::target(&account.account, &root, &settings.rules, mode)?;
         let value = converted(account.amount, &target.currency, settings.rate)?;
         let entry = grouped
             .entry(number)
@@ -276,7 +287,7 @@ async fn opening_spec(
         .filter(|number| !accounts.contains_key(*number))
         .cloned()
         .collect();
-    if !accounts.values().any(|id| *id == settings.opening) {
+    if !balance.direct && !accounts.values().any(|id| *id == settings.opening) {
         missing.push(settings.opening_number.clone());
     }
     if !missing.is_empty() {
@@ -310,17 +321,22 @@ async fn opening_spec(
             }
         }
     }
-    let total = sum(lines.iter().map(|line| line.amount), &target.currency)?;
-    lines.push(Line {
-        account: settings.opening,
-        amount: -total,
-        quantity: money(Decimal::ZERO, &target.currency)?,
-    });
+    if !balance.direct {
+        let total = sum(lines.iter().map(|line| line.amount), &target.currency)?;
+        lines.push(Line {
+            account: settings.opening,
+            amount: -total,
+            quantity: money(Decimal::ZERO, &target.currency)?,
+        });
+    }
     Ok((
         Some(JournalSpec {
             schema: target.schema_id,
             date: target.start.to_string(),
-            description: format!("Opening {target_root}"),
+            description: format!(
+                "Opening {}",
+                if balance.direct { label(balance) } else { target_root.clone() }
+            ),
             lines,
         }),
         target_root,
@@ -740,9 +756,10 @@ pub async fn list_carry_accounts(
                 .into_iter(),
             &target.currency,
         )?;
+        let direct = evidence.balance.direct;
         report.visible_rows.push(CarryAccountsRow {
             root: root.clone(),
-            account: settings.closing_number.clone(),
+            account: if direct { String::new() } else { settings.closing_number.clone() },
             target_account: evidence.target_root.clone(),
             amount: Some(money_to_proto(&evidence.visible_amount)),
             opening_amount: Some(money_to_proto(&opening_total)),
@@ -753,6 +770,7 @@ pub async fn list_carry_accounts(
                 .collect(),
             closing_journal_id: closing_id,
             opening_journal_id: opening_id.unwrap_or_default(),
+            direct,
         });
         let mut internal = BTreeMap::<String, (IsoMoney, Vec<IsoMoney>)>::new();
         for account in &evidence.balance.accounts {
@@ -765,10 +783,11 @@ pub async fn list_carry_accounts(
             }
         }
         for (account, (amount, foreign)) in internal {
+            let account_root = calculation::root(&account, settings.level)?;
             report.internal_rows.push(CarryAccountsRow {
                 root: root.clone(),
                 account: account.clone(),
-                target_account: calculation::target(&account, root, &settings.rules, mode)?,
+                target_account: calculation::target(&account, &account_root, &settings.rules, mode)?,
                 amount: Some(money_to_proto(&amount)),
                 opening_amount: Some(money_to_proto(&converted(
                     amount,
@@ -778,6 +797,7 @@ pub async fn list_carry_accounts(
                 foreign_quantities: foreign.iter().map(money_to_proto).collect(),
                 closing_journal_id: closing_id,
                 opening_journal_id: opening_id.unwrap_or_default(),
+                direct,
             });
         }
         for number in &evidence.missing {
@@ -788,12 +808,17 @@ pub async fn list_carry_accounts(
                 None,
             ));
         }
-        let closed_total = evidence
-            .closing
-            .lines
-            .last()
-            .ok_or_else(|| crate::error::internal("Closing control row missing"))?
-            .amount;
+        // The direct group has no control row; its accounts balance each other.
+        let closed_total = if direct {
+            total
+        } else {
+            evidence
+                .closing
+                .lines
+                .last()
+                .ok_or_else(|| crate::error::internal("Closing control row missing"))?
+                .amount
+        };
         if total != closed_total || total != evidence.visible_amount {
             report.issues.push(issue(
                 CarryAccountsIssueKind::InternalMismatch,
@@ -869,6 +894,7 @@ mod tests {
                 amount: eur,
                 quantity: money(Decimal::from(100), "CZK").unwrap(),
             }],
+            direct: false,
         };
         let quantities = quantities(&root).unwrap();
         assert_eq!(quantities.len(), 1);
@@ -898,6 +924,7 @@ mod quantity_tests {
                 quantity: money(Decimal::from(quantity), currency).unwrap(),
             })
             .collect(),
+            direct: false,
         };
         let quantities = quantities(&balance).unwrap();
         let values: BTreeMap<_, _> = quantities

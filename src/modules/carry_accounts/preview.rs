@@ -112,6 +112,7 @@ pub(super) async fn calculate(
             .push(issue(CarryAccountsIssueKind::NoRules, "", "", None));
     }
     let mut selected = Vec::new();
+    let mut direct = Vec::new();
     let mut roots = BTreeMap::<String, (IsoMoney, IsoMoney, bool, bool)>::new();
     let mut rows =
         BTreeMap::<String, (IsoMoney, Vec<IsoMoney>, CarryAccountsSelectionStatus, i64)>::new();
@@ -128,7 +129,10 @@ pub(super) async fn calculate(
         );
         if balance.account_id == settings.closing {
             add(&mut preview.closing, balance.amount)?;
-            if status == CarryAccountsSelectionStatus::Closed {
+            if matches!(
+                status,
+                CarryAccountsSelectionStatus::Closed | CarryAccountsSelectionStatus::CarriedDirectly
+            ) {
                 status = CarryAccountsSelectionStatus::LeftOut;
             }
         }
@@ -139,6 +143,11 @@ pub(super) async fn calculate(
             add(&mut totals.0, balance.amount)?;
             totals.2 = true;
             selected.push(balance.clone());
+        } else if status == CarryAccountsSelectionStatus::CarriedDirectly {
+            // Carried, but outside the control accounts, so not part of their balance.
+            add(&mut totals.0, balance.amount)?;
+            totals.2 = true;
+            direct.push(balance.clone());
         } else {
             add(&mut totals.1, balance.amount)?;
             totals.3 = true;
@@ -214,7 +223,29 @@ pub(super) async fn calculate(
             Some(&preview.closing),
         ));
     }
-    Ok((preview, calculation::group(selected, settings.level)?))
+    let mut groups = calculation::group(selected, settings.level)?;
+    direct.retain(|balance| balance.account.len() >= settings.level);
+    if !direct.is_empty() {
+        let mut total = zero;
+        for balance in &direct {
+            add(&mut total, balance.amount)?;
+        }
+        if total.is_zero() {
+            groups.push(RootBalance {
+                root: String::new(),
+                accounts: direct,
+                direct: true,
+            });
+        } else {
+            preview.issues.push(issue(
+                CarryAccountsIssueKind::DirectUnbalanced,
+                "",
+                "",
+                Some(&total),
+            ));
+        }
+    }
+    Ok((preview, groups))
 }
 
 pub(super) fn apply(report: &mut ListCarryAccountsResponse, preview: Preview) {
