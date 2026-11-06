@@ -18,3 +18,4 @@ docs/reviews/
 !/docs/einvoicing_providers.md
 !/docs/einvoicing_todo.md
 test-results.log
+!/bug_hunter/*.md
