@@ -137,15 +137,15 @@ pub(super) async fn load(
         }
         for number in [&source, &target] {
             AccountNumber::parse(number).map_err(Status::invalid_argument)?;
-            if number.len() != level as usize {
-                return Err(Status::invalid_argument(
-                    "Rules must map roots of the configured length",
-                ));
-            }
+        }
+        if source.len() < level as usize {
+            return Err(Status::invalid_argument(
+                "A rule must map a root or one of its sub-accounts",
+            ));
         }
         if rules.insert(source, target).is_some() {
             return Err(Status::invalid_argument(
-                "A root may have only one carry rule",
+                "An account may have only one carry rule",
             ));
         }
     }

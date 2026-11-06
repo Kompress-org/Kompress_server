@@ -1,3 +1,4 @@
+use super::Mode;
 use crate::column_types::money::IsoMoney;
 use crate::modules::accounting::AccountNumber;
 use rust_decimal::Decimal;
@@ -38,6 +39,27 @@ pub(super) fn renumber(account: &str, source: &str, target: &str) -> Result<Stri
     let number = format!("{target}{suffix}");
     AccountNumber::parse(&number).map_err(Status::invalid_argument)?;
     Ok(number)
+}
+
+/// The new-year account a source account opens on. The longest matching rule
+/// decides: exact keeps the digits after the rule's prefix, basic merges onto
+/// the rule's target. Without a rule, exact keeps the number and basic merges
+/// onto the root.
+pub(super) fn target(
+    account: &str,
+    root: &str,
+    rules: &BTreeMap<String, String>,
+    mode: Mode,
+) -> Result<String, Status> {
+    let rule = (1..=account.len())
+        .rev()
+        .find_map(|length| rules.get_key_value(&account[..length]));
+    match (mode, rule) {
+        (Mode::Exact, Some((source, target))) => renumber(account, source, target),
+        (Mode::Exact, None) => Ok(account.to_owned()),
+        (Mode::Basic, Some((_, target))) => Ok(target.clone()),
+        (Mode::Basic, None) => Ok(root.to_owned()),
+    }
 }
 
 pub(super) fn group(
@@ -132,6 +154,22 @@ mod tests {
         assert_eq!(renumber("311", "311", "315").unwrap(), "315");
         assert_eq!(renumber("001101", "001", "002").unwrap(), "002101");
         assert!(renumber("321101", "311", "315").is_err());
+    }
+    #[test]
+    fn carry_accounts_most_specific_rule_picks_target() {
+        let rules = BTreeMap::from([
+            ("311".to_owned(), "315".to_owned()),
+            ("311001".to_owned(), "378005".to_owned()),
+        ]);
+        let exact = |account| target(account, "311", &rules, Mode::Exact).unwrap();
+        assert_eq!(exact("311001"), "378005");
+        assert_eq!(exact("311002"), "315002");
+        assert_eq!(exact("311"), "315");
+        assert_eq!(target("321001", "321", &rules, Mode::Exact).unwrap(), "321001");
+        let basic = |account| target(account, "311", &rules, Mode::Basic).unwrap();
+        assert_eq!(basic("311001"), "378005");
+        assert_eq!(basic("311002"), "315");
+        assert_eq!(target("321001", "321", &rules, Mode::Basic).unwrap(), "321");
     }
     #[test]
     fn carry_accounts_closing_and_opening_sides_mirror() {

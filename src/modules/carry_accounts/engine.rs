@@ -201,14 +201,6 @@ fn closing_spec(
     })
 }
 
-/// The new-year account a source account opens on.
-fn target_number(account: &str, root: &str, target_root: &str, mode: Mode) -> Result<String, Status> {
-    match mode {
-        Mode::Basic => Ok(target_root.to_owned()),
-        Mode::Exact => calculation::renumber(account, root, target_root),
-    }
-}
-
 /// Plans one root's closing and opening journals without posting them.
 async fn evidence(
     tx: &mut Transaction<'_, Postgres>,
@@ -262,7 +254,7 @@ async fn opening_spec(
         .collect();
     let mut grouped = BTreeMap::<String, (IsoMoney, BTreeMap<String, IsoMoney>)>::new();
     for account in &balance.accounts {
-        let number = target_number(&account.account, &balance.root, &target_root, mode)?;
+        let number = calculation::target(&account.account, &balance.root, &settings.rules, mode)?;
         let value = converted(account.amount, &target.currency, settings.rate)?;
         let entry = grouped
             .entry(number)
@@ -776,7 +768,7 @@ pub async fn list_carry_accounts(
             report.internal_rows.push(CarryAccountsRow {
                 root: root.clone(),
                 account: account.clone(),
-                target_account: target_number(&account, root, &evidence.target_root, mode)?,
+                target_account: calculation::target(&account, root, &settings.rules, mode)?,
                 amount: Some(money_to_proto(&amount)),
                 opening_amount: Some(money_to_proto(&converted(
                     amount,
