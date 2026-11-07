@@ -2,6 +2,14 @@
 
 Track specific invariants and scenarios, not whole files as bug-free. Resume elsewhere unless relevant code changes or a new hypothesis requires revisiting an entry. Paths are relative to `server/`.
 
+## 2026-11-07 — Scope clarification: define, write, read
+
+The requested scope is correctness of the general table engine: define tables, push data, read it back. It does not require an ERP-specific business operation, the demos, or module workflows. Earlier workflow suitability questions are not the acceptance criteria for this review.
+
+Traced column rounding through definition, raw script inputs, script-result comparison, SQL binding, and stored-value reads at `5e366cd0`. [Source-supported counterexample](write_validates_input_not_stored_row.md): the script accepts `b = 2 × a` using raw `a = 10.005`, while binding stores rounded `a = 10.01` alongside `b = 20.01`. This is another consequence of validating request data rather than constructing the complete proposed row first; do not count it separately from the omitted-defaults root cause. No severity assigned and no server/Rust test run. Exact decimal arithmetic was checked independently.
+
+Reviewed `src/column_types/money.rs:74–128`, `src/tables_data/operations/{post_table_data.rs:672,816–877,put_table_data.rs:806,computed_value.rs:22–67,cell_binding.rs:100–110,get_table_data.rs:808–839}`, `src/steel/snapshot.rs:132–140`, and `../common/src/{iso_money.rs:116–121,steel/mod.rs:37–55,steel/money.rs:81–89}`. Read production form/native-save code for context; no demo is used as evidence for this finding.
+
 ## 2026-11-07 — INSERT confuses request input with the proposed row
 
 Source-established contradiction at `5e366cd0`: [script context omits server defaults](insert_script_context_omits_server_defaults.md). A numeric ledger field is guaranteed to default to zero, forbidden in caller input, and permitted as a script input. INSERT's request-derived context lacks that value, so a valid definition whose computed column reads it has no successful insertion request. No additional business rule is assumed and no severity assigned; integration reproduction remains pending.
