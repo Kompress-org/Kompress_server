@@ -2,6 +2,18 @@
 
 Track specific invariants and scenarios, not whole files as bug-free. Resume elsewhere unless relevant code changes or a new hypothesis requires revisiting an entry. Paths are relative to `server/`.
 
+## 2026-11-07 — INSERT confuses request input with the proposed row
+
+Source-established contradiction at `5e366cd0`: [script context omits server defaults](insert_script_context_omits_server_defaults.md). A numeric ledger field is guaranteed to default to zero, forbidden in caller input, and permitted as a script input. INSERT's request-derived context lacks that value, so a valid definition whose computed column reads it has no successful insertion request. No additional business rule is assumed and no severity assigned; integration reproduction remains pending.
+
+Reviewed `src/table_definition/managed_table.rs:265–288`, `src/tables_data/operations/post_table_data.rs:474–500,641–703,780–830`, `src/steel/snapshot.rs:95–145`, and `src/table_script/{operations/post.rs:180–224,validation.rs:438–466,682–706}`. Read existing zero/read-only ledger tests for context. This concerns constructing the initial row for validation; it is distinct from later ledger projections leaving computed columns stale. No code changes, builds or existing tests run.
+
+## 2026-11-07 — Incorrect decomposition of anchored path search
+
+Established an algorithmic counterexample at `5e366cd0`: [two shortest legs do not solve an anchored route](anchored_path_search_has_invalid_decomposition.md). The implementation can reject the only valid route through an anchor because its independently selected shortest legs overlap. This concerns existing supported aggregate-path behavior, without assuming an additional product workflow. No severity assigned.
+
+Reviewed `../common/src/relationship.rs:25–102`, `src/table_script/dependencies.rs:610–674`, `src/table_script/operations/post.rs:250–254`, `src/table_definition/operations/copy_profile/portable.rs:841–885`, and the declared aggregate-path contract in `../common/proto/table_script.proto:104–112`. Independently enumerated all simple paths of the six-node counterexample with a small standard-library Python script. No Rust builds or existing tests were run; the Rust regression remains pending. This revisits aggregate routing with a concrete algorithmic hypothesis rather than treating unsupported sibling traversal as a finding.
+
 ## 2026-11-07 — Further core model review (incomplete)
 
 The earlier completed checklist records a foundational implementation pass, not exhaustive coverage of either directory or confirmation of model suitability. This deeper pass remains incomplete. No new severity ratings or confirmed conceptual findings in this pass.
