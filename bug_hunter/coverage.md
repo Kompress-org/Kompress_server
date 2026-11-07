@@ -2,6 +2,10 @@
 
 Track specific invariants and scenarios, not whole files as bug-free. Resume elsewhere unless relevant code changes or a new hypothesis requires revisiting an entry. Paths are relative to `server/`.
 
+## 2026-11-06 — Model suitability: historical evidence and live state
+
+Status: source-traced at `50d9d318`; runtime reproduction pending. [Model review](model_review.md) examines a receipt that must retain a product description and change that product's stock. The documented row-wide immutability rule conflicts with its live ledger role; see [model finding](model_snapshot_freezes_live_ledger_target.md), severity 8/10. Revisited the earlier link/ledger paths because this checks the rules themselves, rather than inconsistent enforcement. Other model questions remain open.
+
 ## 2026-11-06 — Core table definitions and data
 
 Status: foundational source review completed at server revision `1028908c`; no runtime tests. Modules and auth excluded. The [core review checklist](core_review.md) records coverage by mechanic and path, six findings rated 7–8/10, and reproduction scenarios to revisit after fixes. Covered creation/schema changes, lifecycle/copying, row writes, links/history, derived ledger effects, imports/batches, and reads/navigation. Full arithmetic proofs and exhaustive concurrency testing remain outside this pass.

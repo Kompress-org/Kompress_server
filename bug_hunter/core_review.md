@@ -2,6 +2,8 @@
 
 Scope: table definitions and table data, including their shared core dependencies. Skip module implementations and auth. Read-only implementation review; no builds or existing tests. A completed entry covers the listed mechanics, not every possible defect in its files.
 
+Classification: the findings below concern implementation inconsistencies. Workflow suitability and the model's own assumptions are tracked separately in [model_review.md](model_review.md).
+
 - [x] Definition creation: identifiers, aliases, physical identity, generated columns, atomic DDL/metadata.
 - [x] Definition changes: add/remove/rename, required fields, indexes, dependency protection.
 - [x] Definition lifecycle: table/profile deletion, copying, portable definitions.
