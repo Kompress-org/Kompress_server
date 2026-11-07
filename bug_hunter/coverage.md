@@ -2,6 +2,20 @@
 
 Track specific invariants and scenarios, not whole files as bug-free. Resume elsewhere unless relevant code changes or a new hypothesis requires revisiting an entry. Paths are relative to `server/`.
 
+## 2026-11-07 — Further core model review (incomplete)
+
+The earlier completed checklist records a foundational implementation pass, not exhaustive coverage of either directory or confirmation of model suitability. This deeper pass remains incomplete. No new severity ratings or confirmed conceptual findings in this pass.
+
+Reviewed additional mechanics at `3c5f7928`: `src/tables_data/mod.rs` source field representations; `src/table_definition/models.rs` declaration conversion, generated companions, shared row-currency expansion, and ledger configuration; `src/table_definition/operations/link_column_projection.rs` source-type/currency restrictions; and `src/tables_data/operations/{link_projections,put_table_data,row_versioning}.rs` direct versus inherited historical references. Read existing versioning scenarios for context; no tests or builds run.
+
+Also traced `../common/src/relationship.rs`, `src/table_script/dependencies.rs:610–674`, `src/steel/snapshot.rs:548–588`, and `tests/tables_data/post/related_aggregate_path_test.rs`. Routes model tables as graph nodes and reject repeating a table, including a row-to-parent-to-siblings route. That restriction is established; a required workflow beyond the documented path subset has not been established, so it is not a confirmed conceptual finding. Examined core quantity-ledger source revision references and optional row archives for audit context; no additional conceptual finding established.
+
+New [unrated candidate](candidate_late_entry_requires_current_link.md): late-entered records cannot explicitly choose an archived version for a new direct link. The source restriction is established; its suitability for required workflows and runtime reproduction remain unverified. Broader aggregate/path semantics, rule evolution, full blueprint reconciliation, and concurrency remain unfinished.
+
+## 2026-11-07 — Model suitability: the complete save set
+
+User-confirmed requirement: all items in one save must succeed or fail together. Source-traced at `3c5f7928`; no runtime tests. [Finding](model_save_boundary_is_one_row.md), severity 8/10: the normal grid save and public core API model independent row commits, so one user save can remain partially applied. [Model review](model_review.md) records the client save loop, core contracts/commits, internal RowBatch, and insert-only import transaction examined for this question. Modules and auth excluded.
+
 ## 2026-11-06 — Model suitability: historical evidence and live state
 
 Status: source-traced at `50d9d318`; runtime reproduction pending. [Model review](model_review.md) examines a receipt that must retain a product description and change that product's stock. The documented row-wide immutability rule conflicts with its live ledger role; see [model finding](model_snapshot_freezes_live_ledger_target.md), severity 8/10. Revisited the earlier link/ledger paths because this checks the rules themselves, rather than inconsistent enforcement. Other model questions remain open.

@@ -4,13 +4,25 @@ Scope: table definitions and table data; modules and auth excluded. This review 
 
 The earlier [core review](core_review.md) records implementation inconsistencies. Its completed checklist does not establish that the model fits the required workflows.
 
+## 2026-11-07 — The unit of saving is the item set
+
+Requirement confirmed by the user: all items belonging to one save should be saved together. This concerns ordinary configurable tables; the Documents module is excluded. It does not imply that every linked row in the database belongs to the same save.
+
+Finding: [one Save is modeled as independent row commits](model_save_boundary_is_one_row.md), severity 8/10. At revision `3c5f7928`, the public editing contract treats a row as the completed operation, while the grid's Save changes command submits a set of edits. Every individual request can behave correctly and still leave a partially applied save.
+
+Reviewed: `../client-gui2/src/components/records/grid/RecordGridView.tsx:649–719`, `../client-gui2/src/api/tauri.ts:306–309`, `../common/proto/tables_data.proto:13–89`, and `src/tables_data/operations/{post_table_data,put_table_data,delete_table_data,row_batch}.rs`. Also checked `src/tables_data/import/apply.rs`: its shared transaction supports inserts, not the ordinary existing-row editing contract. No implementation changes or runtime tests.
+
+Boundary to express in a future design: which edits belong to one save, their expected revisions, and one commit or rollback for the set and its effects. Existing `RowBatch` provides internal transaction machinery; the finding concerns the public operation's meaning, not the absence of database transaction support.
+
+Required-reference cycles, repeated-table relationship paths, and rule evolution were also surveyed as hypotheses. They are not recorded as additional conceptual errors because their intended workflows have not been established.
+
 ## 2026-11-06 — Historical evidence versus live entity state
 
 Reviewed at server revision `50d9d318`; source tracing only. No builds or tests.
 
 Workflow: receive stock while retaining the product description as evidence. A definition may combine a versioned product reference, a stored linked description, and a quantity effect targeting the product's stock.
 
-Finding: [historical evidence freezes the live ledger target](model_snapshot_freezes_live_ledger_target.md), severity 8/10. The row-wide version is used as both the immutable evidence boundary and the live stock owner. The receipt's reference freezes the row its effect must update. Archiving before a fresh receipt cannot satisfy both rules.
+Recorded bug: [historical evidence freezes the live ledger target](model_snapshot_freezes_live_ledger_target.md), severity 8/10. The user classified this as a bug rather than the conceptual error being sought. Retained here as reviewed history, not a confirmed model finding. The receipt's reference freezes the row its effect must update; archiving before a fresh receipt does not resolve that failure.
 
 Paths reviewed for this model question:
 
