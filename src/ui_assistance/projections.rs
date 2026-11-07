@@ -4,7 +4,7 @@ use ui_guide::{protocol as g, types::*};
 /// Only the type discriminant and temporal precision are projected, never link payloads.
 pub(super) fn field_type(value: &FieldType) -> Result<g::FieldType, tonic::Status> {
     Ok(g::FieldType {
-        kind: if *value == FieldType::ValueSource { FieldKind::Text } else { value.name().parse().map_err(super::internal)? },
+        kind: value.name().parse().map_err(super::internal)?,
         precision: value.precision().map(|p| u32::from(p.get())),
     })
 }

@@ -399,10 +399,7 @@ pub async fn get_profile_details(
             .push((name, role));
     }
 
-    let mut value_sources_by_table = HashMap::new();
-    for record in &table_records {
-        value_sources_by_table.insert(record.id, super::sourced_values::details(db_pool, record.id).await?);
-    }
+    let mut value_sources_by_table = super::sourced_values::details(db_pool, &visible_table_ids).await?;
 
     let tables = table_records
         .into_iter()

@@ -6,6 +6,7 @@ use common::proto::komp_ac::table_definition as pb;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
+use crate::capabilities::contracts::{PortableSource, PortableSourceKind};
 use crate::catalog::shared::cell::{Cell, read_cast};
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
@@ -250,7 +251,17 @@ pub(crate) async fn record(
 #[derive(Debug)]
 struct WriteSource {
     key: String,
-    target: Option<(i64, String, String, Option<String>)>,
+    /// `None` for the manual source.
+    target: Option<TableTarget>,
+}
+
+/// Where a table source copies its value from, by physical names.
+#[derive(Debug)]
+struct TableTarget {
+    table_id: i64,
+    link: String,
+    column: String,
+    currency: Option<String>,
 }
 
 fn effective<'a>(
@@ -272,12 +283,16 @@ fn selected(value: Option<&Cell>) -> Result<Option<&str>, Status> {
 }
 
 /// Returns the selected row to copy, or leaves the manual/snapshot value alone.
+/// `restore` is set for imports and server-built rows: a supplied table-sourced
+/// value is the snapshot copied when the row was first written, so it is kept
+/// rather than recopied.
 fn prepare_write<'a>(
     output: &str,
     selector: &str,
     sources: &'a [WriteSource],
     data: &mut PhysicalRow<Cell>,
     previous: Option<&PhysicalRow<Cell>>,
+    restore: bool,
 ) -> Result<Option<(&'a WriteSource, Option<i64>)>, Status> {
     let choice = selected(effective(data, previous, selector))?.map(str::to_owned);
     let old_choice = selected(previous.and_then(|row| row.get(selector)))?;
@@ -291,14 +306,16 @@ fn prepare_write<'a>(
                 .ok_or_else(|| invalid("server-sourced-option"))
         })
         .transpose()?;
-    if chosen.is_some_and(|source| source.target.is_some()) && data.contains_key(output) {
+    let table_source = chosen.is_some_and(|source| source.target.is_some());
+    let restored = restore && table_source && data.contains_key(output);
+    if table_source && !restored && data.contains_key(output) {
         return Err(invalid("server-sourced-owned"));
     }
     if chosen.is_none() && effective(data, previous, output).is_some_and(|cell| !cell.is_empty()) {
         return Err(invalid("server-sourced-choose"));
     }
     for source in sources {
-        let Some((_, link, _, _)) = &source.target else {
+        let Some(TableTarget { link, .. }) = &source.target else {
             continue;
         };
         if chosen.is_some_and(|chosen| chosen.key == source.key) {
@@ -322,10 +339,13 @@ fn prepare_write<'a>(
             }));
         }
     }
+    if restored {
+        return Ok(None);
+    }
     let Some(chosen) = chosen else {
         return Ok(None);
     };
-    let Some((_, link, _, _)) = &chosen.target else {
+    let Some(TableTarget { link, .. }) = &chosen.target else {
         return Ok(None);
     };
     let value = effective(data, previous, link);
@@ -385,6 +405,7 @@ pub(crate) async fn enrich(
     table_id: i64,
     data: &mut PhysicalRow<Cell>,
     previous: Option<&PhysicalRow<Cell>>,
+    restore: bool,
 ) -> Result<CopiedValues, Status> {
     let mut copied = CopiedValues::default();
     let rows = sqlx::query(
@@ -416,15 +437,18 @@ pub(crate) async fn enrich(
         )
         .map_err(crate::error::internal)?;
         let target = match kind {
-            pb::ValueSourceKind::Table => Some((
-                row.try_get("target_table_id")
+            pb::ValueSourceKind::Table => Some(TableTarget {
+                table_id: row
+                    .try_get("target_table_id")
                     .map_err(crate::error::internal)?,
-                row.try_get("link").map_err(crate::error::internal)?,
-                row.try_get("source_column")
+                link: row.try_get("link").map_err(crate::error::internal)?,
+                column: row
+                    .try_get("source_column")
                     .map_err(crate::error::internal)?,
-                row.try_get("source_currency")
+                currency: row
+                    .try_get("source_currency")
                     .map_err(crate::error::internal)?,
-            )),
+            }),
             pb::ValueSourceKind::Manual => None,
             pb::ValueSourceKind::Unspecified => {
                 return Err(crate::error::internal("Invalid stored value source kind"));
@@ -442,9 +466,14 @@ pub(crate) async fn enrich(
             });
     }
     for (output, (selector, field_type, sources)) in groups {
-        if let Some((source, id)) = prepare_write(&output, &selector, &sources, data, previous)? {
+        if let Some((source, id)) = prepare_write(&output, &selector, &sources, data, previous, restore)? {
             let cell = if let Some(id) = id {
-                let (table_id, _, column, currency) = source
+                let TableTarget {
+                    table_id,
+                    column,
+                    currency,
+                    ..
+                } = source
                     .target
                     .as_ref()
                     .ok_or_else(|| crate::error::internal("Missing source target"))?;
@@ -488,11 +517,13 @@ pub(crate) async fn enrich(
     Ok(copied)
 }
 
+/// Table id -> output display name -> (selector display name, options).
 pub(crate) async fn details(
     executor: impl sqlx::PgExecutor<'_>,
-    table_id: i64,
-) -> Result<HashMap<String, (String, Vec<pb::ValueSourceOption>)>, Status> {
-    let rows = sqlx::query(r#"SELECT output.display_name AS output, selector.display_name AS selector, source.kind,
+    table_ids: &[i64],
+) -> Result<HashMap<i64, HashMap<String, (String, Vec<pb::ValueSourceOption>)>>, Status> {
+    let rows = sqlx::query(r#"SELECT output.table_definition_id, output.display_name AS output,
+                  selector.display_name AS selector, source.kind,
                   COALESCE(alias.display_alias, source.option_value) AS value,
                   target.table_name, target_column.display_name AS source_column,
                   linked.display_name AS link
@@ -504,11 +535,14 @@ pub(crate) async fn details(
            LEFT JOIN table_definitions target ON target.id = source.target_table_id
            LEFT JOIN table_definition_columns target_column ON target_column.id = source.source_column_id
            LEFT JOIN table_definition_columns linked ON linked.id = source.link_column_id
-           WHERE output.table_definition_id = $1
-           ORDER BY source.position"#)
-        .bind(table_id).fetch_all(executor).await.map_err(crate::error::internal)?;
-    let mut result = HashMap::new();
+           WHERE output.table_definition_id = ANY($1)
+           ORDER BY output.table_definition_id, source.position"#)
+        .bind(table_ids).fetch_all(executor).await.map_err(crate::error::internal)?;
+    let mut result: HashMap<i64, HashMap<_, _>> = HashMap::new();
     for row in rows {
+        let table_id: i64 = row
+            .try_get("table_definition_id")
+            .map_err(crate::error::internal)?;
         let output: String = row.try_get("output").map_err(crate::error::internal)?;
         let selector: String = row.try_get("selector").map_err(crate::error::internal)?;
         let option = pb::ValueSourceOption {
@@ -528,6 +562,8 @@ pub(crate) async fn details(
                 .unwrap_or_default(),
         };
         result
+            .entry(table_id)
+            .or_default()
             .entry(output)
             .or_insert_with(|| (selector, Vec::new()))
             .1
@@ -547,28 +583,6 @@ pub(crate) async fn write_columns(
              ON column_definition.id IN (source.output_column_id, source.selector_column_id, source.link_column_id)
            WHERE output.table_definition_id = $1"#)
         .bind(table_id).fetch_all(executor).await.map_err(crate::error::internal)
-}
-
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PortableSource {
-    pub output: String,
-    pub selector: String,
-    pub position: i32,
-    pub option: String,
-    pub source: PortableSourceKind,
-}
-
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) enum PortableSourceKind {
-    Table {
-        global: bool,
-        table: String,
-        column: String,
-        link: String,
-    },
-    Manual,
 }
 
 pub(crate) async fn export(
@@ -852,17 +866,26 @@ mod tests {
         vec![
             WriteSource {
                 key: "first".into(),
-                target: Some((1, "3".into(), "1".into(), None)),
+                target: Some(target(1, "3")),
             },
             WriteSource {
                 key: "second".into(),
-                target: Some((2, "4".into(), "2".into(), None)),
+                target: Some(target(2, "4")),
             },
             WriteSource {
                 key: "manual".into(),
                 target: None,
             },
         ]
+    }
+
+    fn target(table_id: i64, link: &str) -> TableTarget {
+        TableTarget {
+            table_id,
+            link: link.into(),
+            column: table_id.to_string(),
+            currency: None,
+        }
     }
 
     fn text(value: &str) -> Cell {
@@ -963,16 +986,16 @@ mod tests {
             vec![("2", text("first")), ("4", link(8))],
             vec![("2", text("manual")), ("3", link(7))],
         ] {
-            assert!(prepare_write("1", "2", &sources, &mut row(&values), None).is_err());
+            assert!(prepare_write("1", "2", &sources, &mut row(&values), None, false).is_err());
         }
         assert!(
-            prepare_write("1", "2", &sources, &mut row(&[]), None)
+            prepare_write("1", "2", &sources, &mut row(&[]), None, false)
                 .unwrap()
                 .is_none()
         );
         let mut manual = row(&[("2", text("manual")), ("1", Cell::Integer(12))]);
         assert!(
-            prepare_write("1", "2", &sources, &mut manual, None)
+            prepare_write("1", "2", &sources, &mut manual, None, false)
                 .unwrap()
                 .is_none()
         );
@@ -989,13 +1012,13 @@ mod tests {
         ]);
         let mut unchanged = row(&[("2", text("first")), ("3", link(7))]);
         assert!(
-            prepare_write("1", "2", &sources, &mut unchanged, Some(&previous))
+            prepare_write("1", "2", &sources, &mut unchanged, Some(&previous), false)
                 .unwrap()
                 .is_none()
         );
         let mut changed = row(&[("3", link(8))]);
         assert_eq!(
-            prepare_write("1", "2", &sources, &mut changed, Some(&previous))
+            prepare_write("1", "2", &sources, &mut changed, Some(&previous), false)
                 .unwrap()
                 .unwrap()
                 .1,
@@ -1003,14 +1026,50 @@ mod tests {
         );
         let mut cleared = row(&[("3", Cell::Empty)]);
         assert_eq!(
-            prepare_write("1", "2", &sources, &mut cleared, Some(&previous))
+            prepare_write("1", "2", &sources, &mut cleared, Some(&previous), false)
                 .unwrap()
                 .unwrap()
                 .1,
             None
         );
         let mut supplied = row(&[("1", Cell::Empty)]);
-        assert!(prepare_write("1", "2", &sources, &mut supplied, Some(&previous)).is_err());
+        assert!(prepare_write("1", "2", &sources, &mut supplied, Some(&previous), false).is_err());
+    }
+
+    #[test]
+    fn sourced_imports_keep_the_supplied_snapshot() {
+        let sources = sources();
+        let mut imported = row(&[
+            ("1", Cell::Integer(12)),
+            ("2", text("first")),
+            ("3", link(7)),
+        ]);
+        assert!(
+            prepare_write("1", "2", &sources, &mut imported, None, true)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(imported.get("1"), Some(&Cell::Integer(12)));
+        let mut not_imported = row(&[
+            ("1", Cell::Integer(12)),
+            ("2", text("first")),
+            ("3", link(7)),
+        ]);
+        assert!(prepare_write("1", "2", &sources, &mut not_imported, None, false).is_err());
+        let mut copied = row(&[("2", text("first")), ("3", link(7))]);
+        assert_eq!(
+            prepare_write("1", "2", &sources, &mut copied, None, true)
+                .unwrap()
+                .unwrap()
+                .1,
+            Some(7)
+        );
+        let mut foreign = row(&[
+            ("1", Cell::Integer(12)),
+            ("2", text("first")),
+            ("4", link(8)),
+        ]);
+        assert!(prepare_write("1", "2", &sources, &mut foreign, None, true).is_err());
     }
 
     #[test]
@@ -1023,7 +1082,7 @@ mod tests {
         ]);
         let mut changed = row(&[("2", text("second")), ("4", link(8))]);
         assert_eq!(
-            prepare_write("1", "2", &sources, &mut changed, Some(&previous))
+            prepare_write("1", "2", &sources, &mut changed, Some(&previous), false)
                 .unwrap()
                 .unwrap()
                 .1,
@@ -1032,16 +1091,16 @@ mod tests {
         assert_eq!(changed.get("3"), Some(&Cell::Empty));
         let mut manual = row(&[("2", text("manual")), ("1", Cell::Integer(42))]);
         assert!(
-            prepare_write("1", "2", &sources, &mut manual, Some(&previous))
+            prepare_write("1", "2", &sources, &mut manual, Some(&previous), false)
                 .unwrap()
                 .is_none()
         );
         assert_eq!(manual.get("3"), Some(&Cell::Empty));
         let mut empty = row(&[("2", Cell::Empty)]);
-        assert!(prepare_write("1", "2", &sources, &mut empty, Some(&previous)).is_err());
+        assert!(prepare_write("1", "2", &sources, &mut empty, Some(&previous), false).is_err());
         let mut cleared = row(&[("1", Cell::Empty), ("2", Cell::Empty), ("3", Cell::Empty)]);
         assert!(
-            prepare_write("1", "2", &sources, &mut cleared, Some(&previous))
+            prepare_write("1", "2", &sources, &mut cleared, Some(&previous), false)
                 .unwrap()
                 .is_none()
         );

@@ -442,6 +442,8 @@ async fn post_table_data_attempt(
     value_bindings.add_input_names(&mut column_names)?;
     let mut import_display_columns = None;
     let mut reference_match = common::proto::komp_ac::tables_data::ImportReferenceMatch::Key;
+    // Imports and server-built rows carry stored snapshots of sourced values.
+    let restores_snapshots = !matches!(input, IncomingRow::Public(_));
     let mut data = match input {
         IncomingRow::Import {
             data,
@@ -670,7 +672,7 @@ async fn post_table_data_attempt(
     }
 
     let sourced_values = crate::table_definition::operations::sourced_values::enrich(
-        &mut *tx, table_def.id, &mut data, None,
+        &mut *tx, table_def.id, &mut data, None, restores_snapshots,
     ).await?;
     let mut script_data = data.clone();
 

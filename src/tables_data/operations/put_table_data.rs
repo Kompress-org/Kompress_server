@@ -676,7 +676,7 @@ async fn put_table_data_attempt_with_transaction(
         current_row_data.insert(col_name.clone(), value);
     }
     let sourced_values = crate::table_definition::operations::sourced_values::enrich(
-        &mut tx, table_def.id, &mut data, Some(&current_row_data),
+        &mut tx, table_def.id, &mut data, Some(&current_row_data), false,
     ).await?;
     validate_put_input(&validations, &column_types, &data)?;
     let capability_state = crate::capabilities::registry()
