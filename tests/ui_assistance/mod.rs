@@ -44,6 +44,7 @@ fn text(value: &str) -> p::UserText {
 
 fn column(name: &str, field_type: &str) -> ColumnDefinition {
     ColumnDefinition {
+        sourced_value: None,
         linked_value: None,
         row_currency: None,
         conversion: None,

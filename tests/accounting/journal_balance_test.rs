@@ -178,6 +178,7 @@ async fn create_accounting_table(pool: &DatabaseContext, profile_name: &str, tab
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
             columns: vec![ColumnDefinition {
+                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -685,6 +686,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
             profile_name: profile_name.clone(),
             table_name: "czk_bank_rows".to_string(),
             columns: vec![ColumnDefinition {
+                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -834,6 +836,7 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
             profile_name: profile_name.clone(),
             table_name: "closed_source_rows".to_string(),
             columns: vec![ColumnDefinition {
+                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -982,6 +985,7 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
             profile_name: profile_name.clone(),
             table_name: "journal_rows".into(),
             columns: vec![ColumnDefinition {
+                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,

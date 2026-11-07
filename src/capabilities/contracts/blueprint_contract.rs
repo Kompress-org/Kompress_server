@@ -16,6 +16,8 @@ pub(crate) struct TableContract {
     pub columns: Vec<ColumnContract>,
     pub links: Vec<LinkContract>,
     pub projections: Vec<ProjectionContract>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub value_sources: Vec<crate::table_definition::operations::sourced_values::PortableSource>,
     pub conversions: Vec<ConversionContract>,
     pub validations: Vec<ValidationContract>,
     pub scripts: Vec<ScriptContract>,

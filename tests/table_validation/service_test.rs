@@ -41,6 +41,7 @@ async fn setup_validation_table() -> ValidationTestContext {
             table_name: table_name.clone(),
             columns: vec![
                 ColumnDefinition {
+                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -53,6 +54,7 @@ async fn setup_validation_table() -> ValidationTestContext {
                     currency: String::new(),
                 },
                 ColumnDefinition {
+                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,

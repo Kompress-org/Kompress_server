@@ -45,6 +45,7 @@ fn text_value(value: &str) -> Value {
 
 fn text_column(name: &str) -> ColumnDefinition {
     ColumnDefinition {
+        sourced_value: None,
         linked_value: None,
         row_currency: None,
         conversion: None,
@@ -66,6 +67,7 @@ fn indexer_channel() -> mpsc::Sender<IndexCommand> {
 
 fn int_column(name: &str) -> ColumnDefinition {
     ColumnDefinition {
+        sourced_value: None,
         linked_value: None,
         row_currency: None,
         conversion: None,
@@ -138,6 +140,7 @@ async fn invoice_and_lines(pool: &DatabaseContext) {
             table_name: "line".to_string(),
             columns: vec![
                 ColumnDefinition {
+                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,

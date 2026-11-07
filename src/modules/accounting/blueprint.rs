@@ -700,6 +700,7 @@ mod tests {
             columns: Vec::new(),
             links: Vec::new(),
             projections: Vec::new(),
+            value_sources: Vec::new(),
             conversions: Vec::new(),
             validations: Vec::new(),
             scripts: Vec::new(),

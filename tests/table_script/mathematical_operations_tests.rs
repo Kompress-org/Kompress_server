@@ -156,6 +156,7 @@ async fn test_steel_decimal_literal_operations(
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
+        sourced_value: None,
         linked_value: None,
         row_currency: None,
         conversion: None,
@@ -203,6 +204,7 @@ async fn test_steel_decimal_column_operations(#[case] column_type: &str, #[case]
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -215,6 +217,7 @@ async fn test_steel_decimal_column_operations(#[case] column_type: &str, #[case]
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -272,6 +275,7 @@ async fn test_complex_financial_calculation(
     // Create a realistic financial calculation table
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -284,6 +288,7 @@ async fn test_complex_financial_calculation(
             currency: String::new(),
         }, // Principal amount
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -296,6 +301,7 @@ async fn test_complex_financial_calculation(
             currency: String::new(),
         }, // Interest rate
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -308,6 +314,7 @@ async fn test_complex_financial_calculation(
             currency: String::new(),
         }, // Time period
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -320,6 +327,7 @@ async fn test_complex_financial_calculation(
             currency: String::new(),
         }, // Compounding frequency
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -369,6 +377,7 @@ async fn test_scientific_precision_calculations() {
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -381,6 +390,7 @@ async fn test_scientific_precision_calculations() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -393,6 +403,7 @@ async fn test_scientific_precision_calculations() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -405,6 +416,7 @@ async fn test_scientific_precision_calculations() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -456,6 +468,7 @@ async fn test_precision_boundary_conditions(#[case] numeric_type: &str, #[case] 
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -468,6 +481,7 @@ async fn test_precision_boundary_conditions(#[case] numeric_type: &str, #[case] 
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -508,6 +522,7 @@ async fn test_mixed_integer_and_numeric_operations() {
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -520,6 +535,7 @@ async fn test_mixed_integer_and_numeric_operations() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -532,6 +548,7 @@ async fn test_mixed_integer_and_numeric_operations() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -544,6 +561,7 @@ async fn test_mixed_integer_and_numeric_operations() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -597,6 +615,7 @@ async fn test_mathematical_edge_cases(
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -609,6 +628,7 @@ async fn test_mathematical_edge_cases(
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -676,6 +696,7 @@ async fn test_comparison_operations_with_valid_types() {
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -688,6 +709,7 @@ async fn test_comparison_operations_with_valid_types() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -700,6 +722,7 @@ async fn test_comparison_operations_with_valid_types() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -754,6 +777,7 @@ async fn test_nested_mathematical_expressions() {
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -766,6 +790,7 @@ async fn test_nested_mathematical_expressions() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -778,6 +803,7 @@ async fn test_nested_mathematical_expressions() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -790,6 +816,7 @@ async fn test_nested_mathematical_expressions() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,

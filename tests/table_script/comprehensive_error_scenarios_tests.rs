@@ -162,6 +162,7 @@ async fn test_comprehensive_error_scenarios(
     // Create comprehensive error test table
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -174,6 +175,7 @@ async fn test_comprehensive_error_scenarios(
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -186,6 +188,7 @@ async fn test_comprehensive_error_scenarios(
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -198,6 +201,7 @@ async fn test_comprehensive_error_scenarios(
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -210,6 +214,7 @@ async fn test_comprehensive_error_scenarios(
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -222,6 +227,7 @@ async fn test_comprehensive_error_scenarios(
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -234,6 +240,7 @@ async fn test_comprehensive_error_scenarios(
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -246,6 +253,7 @@ async fn test_comprehensive_error_scenarios(
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -258,6 +266,7 @@ async fn test_comprehensive_error_scenarios(
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -270,6 +279,7 @@ async fn test_comprehensive_error_scenarios(
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -320,6 +330,7 @@ async fn test_malformed_script_scenarios(#[case] script: &str, #[case] descripti
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
+        sourced_value: None,
         linked_value: None,
         row_currency: None,
         conversion: None,
@@ -357,6 +368,7 @@ async fn test_advanced_validation_scenarios(#[case] script: &str, #[case] descri
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
+        sourced_value: None,
         linked_value: None,
         row_currency: None,
         conversion: None,
@@ -449,6 +461,7 @@ async fn test_circular_dependency_is_recorded() {
     // Create table_b first
     let table_b_columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -461,6 +474,7 @@ async fn test_circular_dependency_is_recorded() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -478,6 +492,7 @@ async fn test_circular_dependency_is_recorded() {
     // Create table_a
     let table_a_columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -490,6 +505,7 @@ async fn test_circular_dependency_is_recorded() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -550,6 +566,7 @@ async fn test_edge_case_identifiers(#[case] identifier: String, #[case] descript
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
+        sourced_value: None,
         linked_value: None,
         row_currency: None,
         conversion: None,
@@ -599,6 +616,7 @@ async fn test_sql_injection_prevention() {
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
+        sourced_value: None,
         linked_value: None,
         row_currency: None,
         conversion: None,
@@ -661,6 +679,7 @@ async fn test_performance_with_deeply_nested_expressions() {
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -673,6 +692,7 @@ async fn test_performance_with_deeply_nested_expressions() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -733,6 +753,7 @@ async fn test_concurrent_script_creation() {
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -745,6 +766,7 @@ async fn test_concurrent_script_creation() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -757,6 +779,7 @@ async fn test_concurrent_script_creation() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -769,6 +792,7 @@ async fn test_concurrent_script_creation() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -845,6 +869,7 @@ async fn test_error_message_localization_and_clarity() {
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -857,6 +882,7 @@ async fn test_error_message_localization_and_clarity() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,

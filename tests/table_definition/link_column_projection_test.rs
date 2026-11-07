@@ -35,6 +35,7 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
         boolean_ledger: 0,
         currency: String::new(),
         required: false,
+        sourced_value: None,
         linked_value: None,
         row_currency: None,
         conversion: None,
@@ -1197,4 +1198,236 @@ fn selection(id: i64, version: i64) -> Value {
             version: Some(version),
         })),
     }
+}
+
+#[tokio::test]
+async fn sourced_values_validate_definitions_resolve_aliases_and_copy_snapshots() {
+    use common::proto::komp_ac::table_definition::{
+        ManualValueSource, SourcedValueDefinition, TableValueSource, ValueSourceDefinition,
+        ValueSourceKind, GeneratedColumnAlias, OptionValueAlias, SetColumnOptionAliasesRequest,
+        value_source_definition::Source,
+    };
+    let pool = setup_isolated_db().await;
+    let profile = test_profile_name(&pool).await;
+    let (indexer, _receiver) = mpsc::channel::<IndexCommand>(32);
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "Price_list".into(),
+        columns: vec![column("Unit price", "numeric"), column("Label", "text")],
+        ..Default::default()
+    }).await.unwrap();
+    crate::common::set_single_column_alias(&pool, crate::common::SingleColumnAliasChange {
+        profile_name: profile.clone(), table_name: "Price_list".into(),
+        old_column_name: "Unit price".into(), new_column_name: "Current price".into(),
+    }).await.unwrap();
+    let table_source = |table: &str, column: &str| ValueSourceDefinition {
+        source: Some(Source::Table(TableValueSource { table: table.into(), column: column.into() })),
+    };
+    let manual = || ValueSourceDefinition { source: Some(Source::Manual(ManualValueSource {})) };
+    for sources in [
+        vec![], vec![manual(), manual()],
+        vec![table_source("Price_list", "Current price"), table_source("price_list", "Label")],
+        vec![table_source("missing", "Current price")],
+        vec![table_source("Price_list", "missing")],
+        vec![table_source("Price_list", "Label")],
+    ] {
+        let mut amount = column("Amount", "numeric");
+        amount.sourced_value = Some(SourcedValueDefinition { sources });
+        assert!(post_table_definition(&pool, PostTableDefinitionRequest {
+            profile_name: profile.clone(), table_name: "Bad_sourced_definition".into(),
+            columns: vec![amount], ..Default::default()
+        }).await.is_err());
+    }
+    let mut amount = column("Amount", "numeric");
+    amount.sourced_value = Some(SourcedValueDefinition {
+        sources: vec![table_source("PRICE_LIST", "CURRENT PRICE"), manual()],
+    });
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "Sourced_rows".into(), columns: vec![amount],
+        generated_aliases: vec![
+            GeneratedColumnAlias { generated_name: "Amount source".into(), alias: "Origin".into() },
+            GeneratedColumnAlias { generated_name: "Amount from PRICE_LIST".into(), alias: "Price row".into() },
+        ], ..Default::default()
+    }).await.unwrap();
+    let details = get_profile_details(&pool, crate::common::superadmin_request(GetProfileDetailsRequest {
+        profile_name: profile.clone(),
+    })).await.unwrap().into_inner();
+    let table = details.tables.iter().find(|table| table.name == "Sourced_rows").unwrap();
+    assert_eq!(table.column_behaviors["Amount"].sourced_by, "Origin");
+    let selector = &table.column_behaviors["Origin"];
+    assert!(selector.generated);
+    assert!(!selector.read_only);
+    assert_eq!(selector.value_source_options.len(), 2);
+    let option = &selector.value_source_options[0];
+    assert_eq!(option.kind, ValueSourceKind::Table as i32);
+    assert_eq!(option.value, "Price_list");
+    assert_eq!(option.column, "Current price");
+    assert_eq!(option.link_column, "Price row");
+    assert!(table.column_behaviors["Price row"].hidden_from_forms);
+    assert!(table.column_behaviors["Price row"].generated);
+    server::table_definition::set_column_option_aliases(&pool, SetColumnOptionAliasesRequest {
+        profile_name: profile.clone(), table_name: "Sourced_rows".into(), column_id: selector.column_id,
+        aliases: vec![
+            OptionValueAlias { value: "Price_list".into(), alias: "Catalog price".into() },
+            OptionValueAlias { value: "Manual entry".into(), alias: "Manual entry".into() },
+        ],
+        expected_row_version: table.row_version,
+    }).await.unwrap();
+    let source = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "Price_list".into(),
+        data: HashMap::from([("Current price".into(), Value { kind: Some(Kind::Decimal("12.3400".into())) })]),
+    }, &indexer).await.unwrap();
+    let inserted = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "Sourced_rows".into(),
+        data: HashMap::from([("Origin".into(), text("Catalog price")), ("Price row".into(), row_id(source.inserted_id))]),
+    }, &indexer).await.unwrap();
+    let load = GetTableDataRequest { profile_name: profile.clone(), table_name: "Sourced_rows".into(), id: inserted.inserted_id };
+    assert_eq!(get_table_data(&pool, load.clone()).await.unwrap().data["Amount"], "12.3400");
+    for data in [
+        HashMap::from([("Origin".into(), text("Catalog price")), ("Price row".into(), row_id(i64::MAX))]),
+        HashMap::from([("Origin".into(), text("Catalog price")), ("Amount".into(), Value { kind: Some(Kind::Decimal("1".into())) })]),
+        HashMap::from([("Price row".into(), row_id(source.inserted_id))]),
+    ] {
+        assert!(post_table_data(&pool, PostTableDataRequest {
+            profile_name: profile.clone(), table_name: "Sourced_rows".into(), data,
+        }, &indexer).await.is_err());
+    }
+    let physical_price = resolve_db_column_name(&pool, &profile, "Price_list", "Current price").await;
+    let update_price = format!("UPDATE \"{}\".\"Price_list\" SET \"{}\" = 99.50 WHERE id = $1", profile, physical_price);
+    sqlx::query(sqlx::AssertSqlSafe(update_price)).bind(source.inserted_id).execute(&pool).await.unwrap();
+    let unchanged = put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "Sourced_rows".into(), id: inserted.inserted_id,
+        expected_revision: inserted.row_revision,
+        data: HashMap::from([("Origin".into(), text("Catalog price")), ("Price row".into(), row_id(source.inserted_id))]),
+    }, &indexer).await.unwrap();
+    assert_eq!(get_table_data(&pool, load.clone()).await.unwrap().data["Amount"], "12.3400");
+    let switched = put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "Sourced_rows".into(), id: inserted.inserted_id,
+        expected_revision: unchanged.row_revision,
+        data: HashMap::from([("Origin".into(), text("Manual entry")), ("Amount".into(), Value { kind: Some(Kind::Decimal("42.50".into())) })]),
+    }, &indexer).await.unwrap();
+    let loaded = get_table_data(&pool, load.clone()).await.unwrap();
+    assert_eq!(loaded.data["Amount"], "42.50");
+    assert_eq!(loaded.data["Price row"], "");
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "Sourced_rows".into(), id: inserted.inserted_id,
+        expected_revision: switched.row_revision,
+        data: HashMap::from([("Origin".into(), text("Catalog price"))]),
+    }, &indexer).await.unwrap();
+    assert_eq!(get_table_data(&pool, load).await.unwrap().data["Amount"], "");
+    let copied_profile = crate::common::unique_profile_name();
+    server::table_definition::copy_profile(&pool, common::proto::komp_ac::table_definition::CopyProfileRequest {
+        source_profile_name: profile.clone(), target_profile_name: copied_profile.clone(),
+        table_names: vec!["Price_list".into(), "Sourced_rows".into()],
+    }).await.unwrap();
+    let exported = server::table_definition::export_profile_blueprint(&pool,
+        common::proto::komp_ac::table_definition::ExportProfileBlueprintRequest {
+            profile_name: profile.clone(), table_names: vec!["Price_list".into(), "Sourced_rows".into()],
+        },
+    ).await.unwrap();
+    let blueprint: serde_json::Value = serde_json::from_str(&exported.blueprint_json).unwrap();
+    let exported_table = blueprint["tables"].as_array().unwrap().iter().find(|table| table["name"] == "Sourced_rows").unwrap();
+    assert_eq!(exported_table["value_sources"].as_array().unwrap().len(), 2);
+    let imported_profile = crate::common::unique_profile_name();
+    let plan = server::table_definition::plan_profile_blueprint_import(&pool,
+        common::proto::komp_ac::table_definition::PlanProfileBlueprintImportRequest {
+            target_profile_name: imported_profile.clone(), blueprint_json: exported.blueprint_json.clone(),
+        },
+    ).await.unwrap();
+    assert!(plan.can_import, "{:?}", plan.actions);
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'").fetch_one(&pool).await.unwrap();
+    server::table_definition::import_profile_blueprint(&pool,
+        common::proto::komp_ac::table_definition::ImportProfileBlueprintRequest {
+            target_profile_name: imported_profile.clone(), blueprint_json: exported.blueprint_json,
+            expected_plan_sha256: plan.plan_sha256,
+        }, actor,
+    ).await.unwrap();
+    for destination in [copied_profile, imported_profile] {
+        let details = get_profile_details(&pool, crate::common::superadmin_request(GetProfileDetailsRequest {
+            profile_name: destination.clone(),
+        })).await.unwrap().into_inner();
+        let table = details.tables.iter().find(|table| table.name == "Sourced_rows").unwrap();
+        assert_eq!(table.column_behaviors["Amount"].sourced_by, "Origin");
+        let options = &table.column_behaviors["Origin"].value_source_options;
+        assert_eq!(options[0].value, "Catalog price");
+        assert_eq!(options[0].table, "Price_list");
+        assert_eq!(options[0].link_column, "Price row");
+        assert_eq!(options[1].value, "Manual entry");
+        let source = post_table_data(&pool, PostTableDataRequest {
+            profile_name: destination.clone(), table_name: "Price_list".into(),
+            data: HashMap::from([("Current price".into(), Value { kind: Some(Kind::Decimal("7.00".into())) })]),
+        }, &indexer).await.unwrap();
+        let inserted = post_table_data(&pool, PostTableDataRequest {
+            profile_name: destination.clone(), table_name: "Sourced_rows".into(),
+            data: HashMap::from([("Origin".into(), text("Catalog price")), ("Price row".into(), row_id(source.inserted_id))]),
+        }, &indexer).await.unwrap();
+        let row = get_table_data(&pool, GetTableDataRequest {
+            profile_name: destination, table_name: "Sourced_rows".into(), id: inserted.inserted_id,
+        }).await.unwrap();
+        assert_eq!(row.data["Amount"], "7.00");
+    }
+}
+
+#[tokio::test]
+async fn sourced_values_preserve_money_scale_and_native_temporal_values() {
+    use common::proto::komp_ac::table_definition::{
+        SourcedValueDefinition, TableValueSource, ValueSourceDefinition,
+        value_source_definition::Source,
+    };
+    let pool = setup_isolated_db().await;
+    let profile = test_profile_name(&pool).await;
+    let (indexer, _receiver) = mpsc::channel::<IndexCommand>(32);
+    let mut amount = column("Amount", "money");
+    amount.currency = "EUR".into();
+    let columns = vec![amount, column("Day", "date"), column("Moment", "instant(6)")];
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "typed_sources".into(),
+        columns: columns.clone(), ..Default::default()
+    }).await.unwrap();
+    let target_columns = columns.into_iter().map(|mut column| {
+        column.sourced_value = Some(SourcedValueDefinition {
+            sources: vec![ValueSourceDefinition {
+                source: Some(Source::Table(TableValueSource {
+                    table: "typed_sources".into(), column: column.name.clone(),
+                })),
+            }],
+        });
+        column
+    }).collect();
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "typed_copies".into(),
+        columns: target_columns, ..Default::default()
+    }).await.unwrap();
+    let source = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "typed_sources".into(),
+        data: HashMap::from([
+            ("Amount".into(), Value { kind: Some(Kind::Money(common::proto::komp_ac::common::Money {
+                amount: "10.5000".into(), currency: "EUR".into(),
+            })) }),
+            ("Day".into(), Value { kind: Some(Kind::Temporal("2026-11-07".into())) }),
+            ("Moment".into(), Value { kind: Some(Kind::Temporal("2026-11-07T10:23:45.123456Z".into())) }),
+        ]),
+    }, &indexer).await.unwrap();
+    let mut data = HashMap::new();
+    for name in ["Amount", "Day", "Moment"] {
+        data.insert(format!("{name} source"), text("typed_sources"));
+        data.insert(format!("{name} from typed_sources"), row_id(source.inserted_id));
+    }
+    let copied = server::tables_data::post_table_data_for_timezone(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "typed_copies".into(), data,
+    }, &indexer, "Pacific/Honolulu", None).await.unwrap();
+    let loaded = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "typed_copies".into(), id: copied.inserted_id,
+    }).await.unwrap();
+    assert_eq!(loaded.data["Amount"], "10.5000");
+    assert_eq!(loaded.data["Day"], "2026-11-07");
+    let money_column = resolve_db_column_name(&pool, &profile, "typed_copies", "Amount").await;
+    let moment_column = resolve_db_column_name(&pool, &profile, "typed_copies", "Moment").await;
+    let native = format!(
+        "SELECT scale(\"{}\"), \"{}\" FROM \"{}\".typed_copies WHERE id = $1",
+        money_column, moment_column, profile,
+    );
+    let (scale, moment): (i32, jiff_sqlx::Timestamp) = sqlx::query_as(sqlx::AssertSqlSafe(native))
+        .bind(copied.inserted_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(scale, 4);
+    assert_eq!(moment.to_jiff().to_string(), "2026-11-07T10:23:45.123456Z");
 }

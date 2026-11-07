@@ -399,6 +399,11 @@ pub async fn get_profile_details(
             .push((name, role));
     }
 
+    let mut value_sources_by_table = HashMap::new();
+    for record in &table_records {
+        value_sources_by_table.insert(record.id, super::sourced_values::details(db_pool, record.id).await?);
+    }
+
     let tables = table_records
         .into_iter()
         .map(|rec| -> Result<TableDetail, Status> {
@@ -415,6 +420,21 @@ pub async fn get_profile_details(
                     .get(&(rec.id, column.name.clone()))
                     .cloned();
             }
+            let value_sources = value_sources_by_table.remove(&rec.id).unwrap_or_default();
+            for column in &mut columns {
+                if let Some((_, options)) = value_sources.get(&column.name) {
+                    column.sourced_value = Some(options.iter().map(|option| {
+                        use common::proto::komp_ac::table_definition::ValueSourceKind;
+                        match ValueSourceKind::try_from(option.kind).map_err(crate::error::internal)? {
+                            ValueSourceKind::Table => Ok(crate::table_definition::models::ValueSource::Table {
+                                table: option.table.clone(), column: option.column.clone(),
+                            }),
+                            ValueSourceKind::Manual => Ok(crate::table_definition::models::ValueSource::Manual),
+                            ValueSourceKind::Unspecified => Err(crate::error::internal("Invalid stored value source kind")),
+                        }
+                    }).collect::<Result<_, tonic::Status>>()?);
+                }
+            }
             let generated_from = generated_from_by_table.get(&rec.id);
             let stored_behaviors = column_behaviors_by_table.get(&rec.id);
             let mut column_semantics_by_name = columns
@@ -429,6 +449,14 @@ pub async fn get_profile_details(
                     (column.name.clone(), semantics)
                 })
                 .collect::<HashMap<_, _>>();
+            for (_, options) in value_sources.values() {
+                for option in options {
+                    if let Some(semantics) = column_semantics_by_name.get_mut(&option.link_column) {
+                        semantics.generated = true;
+                        semantics.read_only = false;
+                    }
+                }
+            }
             for (name, role) in rate_companions_by_table.remove(&rec.id).unwrap_or_default() {
                 if let Some(semantics) = column_semantics_by_name.get_mut(&name) {
                     semantics.generated = true;
@@ -501,6 +529,9 @@ pub async fn get_profile_details(
                             renameable: semantics.renameable,
                             column_id,
                             hidden_from_forms,
+                            sourced_by: value_sources.get(&column_name).map(|(selector, _)| selector.clone()).unwrap_or_default(),
+                            value_source_options: value_sources.values().find(|(selector, _)| selector == &column_name)
+                                .map(|(_, options)| options.clone()).unwrap_or_default(),
                             company_source_options: if columns.iter().any(|column|
                                 column.name == column_name && column.field_type == common::field_type::FieldType::CompanySource)
                             {

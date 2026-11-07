@@ -506,6 +506,9 @@ async fn put_table_data_attempt_with_transaction(
             required_columns.insert(name.clone());
         }
     }
+    required_columns.extend(crate::table_definition::operations::sourced_values::write_columns(
+        &mut **tx, table_def.id,
+    ).await?);
     for script_record in &scripts {
         required_columns.insert(script_record.target_column.clone());
     }
@@ -672,6 +675,10 @@ async fn put_table_data_attempt_with_transaction(
         };
         current_row_data.insert(col_name.clone(), value);
     }
+    let sourced_values = crate::table_definition::operations::sourced_values::enrich(
+        &mut tx, table_def.id, &mut data, Some(&current_row_data),
+    ).await?;
+    validate_put_input(&validations, &column_types, &data)?;
     let capability_state = crate::capabilities::registry()
         .prepare_write(
             &mut tx,
@@ -968,16 +975,20 @@ async fn put_table_data_attempt_with_transaction(
                 .iter()
                 .find(|mapping| mapping.physical_name == col),
         };
-        match bind_cell(&mut params, cell, &column, user_timezone)? {
-            Some((raw_value, source_timezone)) => raw_temporal_updates.push((
-                sql_column_name.to_string(),
-                Some(raw_value),
-                source_timezone,
-            )),
-            None if matches!(storage, Storage::Temporal(_)) => {
-                raw_temporal_updates.push((sql_column_name.to_string(), None, None));
+        if sourced_values.add_to(&col, &cell, &mut params)? {
+            raw_temporal_updates.push((sql_column_name.to_string(), None, None));
+        } else {
+            match bind_cell(&mut params, cell, &column, user_timezone)? {
+                Some((raw_value, source_timezone)) => raw_temporal_updates.push((
+                    sql_column_name.to_string(),
+                    Some(raw_value),
+                    source_timezone,
+                )),
+                None if matches!(storage, Storage::Temporal(_)) => {
+                    raw_temporal_updates.push((sql_column_name.to_string(), None, None));
+                }
+                None => {}
             }
-            None => {}
         }
 
         set_clauses.push(format!(

@@ -2645,3 +2645,14 @@ server-account-number-invalid-digits = A számlaszám csak ASCII-számjegyeket (
 server-account-number-too-long = A számlaszám legfeljebb { $v0 } számjegyből állhat.
 
 server-7f934dab6021 = A számla pénzneme és kimutatási osztálya nem módosítható könyvelési tételek után.
+
+server-sourced-definition = A forrásból származó értékhez legalább egy forrás és atomi tárolt típus szükséges, vetület, értéknapló vagy generált pénznemoszlop nélkül.
+server-sourced-duplicate = Egy érték forrásai között ugyanaz a tábla vagy a kézi bevitel csak egyszer szerepelhet.
+server-sourced-column = A forrásoszlop nem létezik.
+server-sourced-type = A forrásoszlop típusának és pénznemének pontosan egyeznie kell a célértékével.
+server-sourced-option = Ismeretlen értékforrás.
+server-sourced-owned = A táblából származó értéket a szerver tölti ki; csak a forrást és a sorhivatkozást küldje el.
+server-sourced-choose = Érték vagy sorhivatkozás megadása előtt válasszon forrást.
+server-sourced-link = Csak a kiválasztott táblaforráshoz adható meg sorhivatkozás.
+server-sourced-row = A kiválasztott forrássor nem létezik.
+server-sourced-in-use = Ez az oszlop egy másik érték forrása, ezért nem törölhető.

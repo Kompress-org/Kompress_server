@@ -323,6 +323,10 @@ async fn execute_copy_profile(
     }
 
     copy_link_projections(tx, &table_id_map).await?;
+    for (source, target) in &table_id_map {
+        let sources = crate::table_definition::operations::sourced_values::export(tx, *source).await?;
+        crate::table_definition::operations::sourced_values::import(tx, *target, &sources).await?;
+    }
     for (source_table_id, target_table_id) in &table_id_map {
         crate::column_types::conversion::copy_table(tx, *source_table_id, *target_table_id).await?;
     }

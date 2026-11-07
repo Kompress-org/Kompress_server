@@ -2645,3 +2645,14 @@ server-account-number-invalid-digits = Číslo účtu smí obsahovat pouze čís
 server-account-number-too-long = Číslo účtu nesmí mít více než { $v0 } číslic.
 
 server-7f934dab6021 = Měnu a výkazovou třídu účtu nelze změnit po zaúčtování položek.
+
+server-sourced-definition = Hodnoty ze zdrojů potřebují alespoň jeden zdroj a atomický uložený typ bez projekcí, evidencí nebo generovaných měnových sloupců.
+server-sourced-duplicate = Hodnota ze zdroje nemůže opakovat tabulkový zdroj ani ruční zadání.
+server-sourced-column = Zdrojový sloupec neexistuje.
+server-sourced-type = Zdrojový sloupec musí mít přesně stejný typ a měnu jako hodnota ze zdroje.
+server-sourced-option = Neznámý zdroj hodnoty.
+server-sourced-owned = Hodnotu z tabulkového zdroje vyplňuje server; odešlete jen zdroj a odkaz na řádek.
+server-sourced-choose = Před zadáním hodnoty nebo odkazu na řádek vyberte zdroj.
+server-sourced-link = Odkaz na řádek může mít jen vybraný tabulkový zdroj.
+server-sourced-row = Vybraný zdrojový řádek neexistuje.
+server-sourced-in-use = Tento sloupec poskytuje hodnotu ze zdroje a nelze ho odstranit.

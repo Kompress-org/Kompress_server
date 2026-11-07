@@ -35,7 +35,7 @@ pub struct TableColumnMapping {
 #[derive(Debug, Default, Clone)]
 pub struct CompanionColumns {
     /// Parent physical name -> role -> companion physical name.
-    by_parent_and_role: HashMap<String, HashMap<String, String>>,
+    by_parent_and_role: HashMap<String, HashMap<String, Vec<String>>>,
     /// Companion physical name -> parent physical name.
     parent_by_companion: HashMap<String, String>,
 }
@@ -67,12 +67,14 @@ impl CompanionColumns {
             })
             .collect::<Vec<_>>();
 
-        let mut by_parent_and_role: HashMap<String, HashMap<String, String>> = HashMap::new();
+        let mut by_parent_and_role: HashMap<String, HashMap<String, Vec<String>>> = HashMap::new();
         for (parent, role, companion) in &relationships {
             by_parent_and_role
                 .entry(parent.clone())
                 .or_default()
-                .insert(role.clone(), companion.clone());
+                .entry(role.clone())
+                .or_default()
+                .push(companion.clone());
         }
         let parent_by_companion = relationships
             .into_iter()
@@ -89,7 +91,8 @@ impl CompanionColumns {
     pub fn of(&self, parent: &str, role: &str) -> Option<&str> {
         self.by_parent_and_role
             .get(parent)?
-            .get(role)
+            .get(role)?
+            .first()
             .map(String::as_str)
     }
 
@@ -104,6 +107,7 @@ impl CompanionColumns {
             .get(parent)
             .into_iter()
             .flat_map(|roles| roles.values())
+            .flatten()
             .map(String::as_str)
     }
 }
@@ -359,6 +363,21 @@ mod tests {
         let mut all = companions.all_of("1").collect::<Vec<_>>();
         all.sort_unstable();
         assert_eq!(all, ["2", "3"]);
+    }
+
+    #[test]
+    fn sourced_links_with_the_same_role_are_all_preserved() {
+        let companions = CompanionColumns::from_mappings(&[
+            mapping("1", "amount"),
+            companion("2", "origin", "1", "value_source"),
+            companion("3", "catalog row", "1", "value_link"),
+            companion("4", "alternate row", "1", "value_link"),
+        ]);
+        let mut all = companions.all_of("1").collect::<Vec<_>>();
+        all.sort_unstable();
+        assert_eq!(all, ["2", "3", "4"]);
+        assert_eq!(companions.parent_of("3"), Some("1"));
+        assert_eq!(companions.parent_of("4"), Some("1"));
     }
 
     #[test]

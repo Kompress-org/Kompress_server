@@ -821,6 +821,7 @@ mod tests {
             },
             required: false,
             boolean_ledger: 0,
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,

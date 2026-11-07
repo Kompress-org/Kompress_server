@@ -36,6 +36,7 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &s
             table_name: table_name.to_string(),
             columns: vec![
                 ColumnDefinition {
+                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -48,6 +49,7 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &s
                     currency: String::new(),
                 },
                 ColumnDefinition {
+                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -159,6 +161,7 @@ async fn accounting_companions_report_provenance_without_losing_renameability() 
             profile_name: profile_name.clone(),
             table_name: "entries".to_string(),
             columns: vec![ColumnDefinition {
+                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -354,6 +357,7 @@ async fn get_profile_details_describes_generated_phone_columns() {
             profile_name: profile_name.clone(),
             table_name: "contacts".to_string(),
             columns: vec![ColumnDefinition {
+                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -424,6 +428,7 @@ async fn get_profile_details_describes_generated_iban_columns() {
             profile_name: profile_name.clone(),
             table_name: "bank_accounts".to_string(),
             columns: vec![ColumnDefinition {
+                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,

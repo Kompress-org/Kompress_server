@@ -43,6 +43,7 @@ async fn pool_with_preexisting_table(#[future] pool: DatabaseContext) -> Databas
         profile_name: test_profile_name(&pool).await,
         table_name: "customers".into(),
         columns: vec![ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -197,6 +198,7 @@ async fn test_create_table_success(#[future] pool: DatabaseContext) {
         table_name: "invoices".into(),
         columns: vec![
             ColumnDefinition {
+                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -209,6 +211,7 @@ async fn test_create_table_success(#[future] pool: DatabaseContext) {
                 currency: String::new(),
             },
             ColumnDefinition {
+                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -285,6 +288,7 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: Data
         profile_name: test_profile_name(&pool).await,
         table_name: "orders".into(),
         columns: vec![ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -391,6 +395,7 @@ async fn test_fail_on_invalid_column_type(#[future] pool: DatabaseContext) {
         profile_name: test_profile_name(&pool).await,
         table_name: "bad_col_type".into(),
         columns: vec![ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -428,6 +433,7 @@ async fn test_fail_on_index_for_nonexistent_column(#[future] pool: DatabaseConte
         profile_name: test_profile_name(&pool).await,
         table_name: "bad_index".into(),
         columns: vec![ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -467,6 +473,7 @@ async fn test_fail_on_link_to_nonexistent_table(#[future] pool: DatabaseContext)
         profile_name: test_profile_name(&pool).await,
         table_name: "bad_link".into(),
         columns: vec![ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -532,6 +539,7 @@ async fn test_fail_on_invalid_column_names(#[future] pool: DatabaseContext) {
             profile_name: test_profile_name(&pool).await,
             table_name: "tbl_invalid_cols".into(),
             columns: vec![ColumnDefinition {
+                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -565,6 +573,7 @@ async fn test_fail_on_system_column_name(#[future] pool: DatabaseContext) {
         profile_name: test_profile_name(&pool).await,
         table_name: "valid_table".into(), // FIXED: Use valid table name
         columns: vec![ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -605,6 +614,7 @@ async fn accounting_table_rejects_user_account_column(#[future] pool: DatabaseCo
         table_name: "account_alias_collision".into(),
         columns: vec![
             ColumnDefinition {
+                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -617,6 +627,7 @@ async fn accounting_table_rejects_user_account_column(#[future] pool: DatabaseCo
                 currency: "EUR".into(),
             },
             ColumnDefinition {
+                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -655,6 +666,7 @@ async fn test_invalid_characters_are_rejected(#[future] pool: DatabaseContext) {
         profile_name: test_profile_name(&pool).await,
         table_name: "My-Table!".into(), // Invalid characters
         columns: vec![ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -695,6 +707,7 @@ async fn test_unicode_characters_are_rejected(#[future] pool: DatabaseContext) {
         profile_name: test_profile_name(&pool).await,
         table_name: "produits_😂".into(), // Invalid unicode
         columns: vec![ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -734,6 +747,7 @@ async fn test_sql_injection_attempts_are_rejected(#[future] pool: DatabaseContex
         profile_name: test_profile_name(&pool).await,
         table_name: "users; DROP TABLE users;".into(), // SQL injection attempt
         columns: vec![ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,

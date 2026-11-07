@@ -171,6 +171,7 @@ async fn test_allowed_types_in_math_operations(
     let mut columns: Vec<ColumnDefinition> = allowed_math_types
         .iter()
         .map(|(name, field_type)| ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -184,6 +185,7 @@ async fn test_allowed_types_in_math_operations(
         })
         .collect();
     columns.push(ColumnDefinition {
+        sourced_value: None,
         linked_value: None,
         row_currency: None,
         conversion: None,
@@ -246,6 +248,7 @@ async fn test_prohibited_types_in_math_operations(
     let mut columns: Vec<ColumnDefinition> = prohibited_math_types
         .iter()
         .map(|(name, field_type)| ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -259,6 +262,7 @@ async fn test_prohibited_types_in_math_operations(
         })
         .collect();
     columns.push(ColumnDefinition {
+        sourced_value: None,
         linked_value: None,
         row_currency: None,
         conversion: None,
@@ -325,6 +329,7 @@ async fn test_prohibited_target_column_types(
     let mut columns: Vec<ColumnDefinition> = prohibited_target_types
         .iter()
         .map(|(name, field_type)| ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -338,6 +343,7 @@ async fn test_prohibited_target_column_types(
         })
         .collect();
     columns.push(ColumnDefinition {
+        sourced_value: None,
         linked_value: None,
         row_currency: None,
         conversion: None,
@@ -387,6 +393,7 @@ async fn test_system_column_restrictions(#[case] target_column: &str, #[case] de
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
+        sourced_value: None,
         linked_value: None,
         row_currency: None,
         conversion: None,
@@ -430,6 +437,7 @@ async fn test_comprehensive_type_matrix() {
     let all_columns: Vec<ColumnDefinition> = vec![
         // Allowed math types
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -442,6 +450,7 @@ async fn test_comprehensive_type_matrix() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -454,6 +463,7 @@ async fn test_comprehensive_type_matrix() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -467,6 +477,7 @@ async fn test_comprehensive_type_matrix() {
         },
         // Prohibited math types
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -479,6 +490,7 @@ async fn test_comprehensive_type_matrix() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -491,6 +503,7 @@ async fn test_comprehensive_type_matrix() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -503,6 +516,7 @@ async fn test_comprehensive_type_matrix() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -515,6 +529,7 @@ async fn test_comprehensive_type_matrix() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -528,6 +543,7 @@ async fn test_comprehensive_type_matrix() {
         },
         // Result columns
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -540,6 +556,7 @@ async fn test_comprehensive_type_matrix() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -615,6 +632,7 @@ async fn test_complex_mathematical_expressions() {
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -627,6 +645,7 @@ async fn test_complex_mathematical_expressions() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -639,6 +658,7 @@ async fn test_complex_mathematical_expressions() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -651,6 +671,7 @@ async fn test_complex_mathematical_expressions() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -697,6 +718,7 @@ async fn test_nonexistent_column_reference() {
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -709,6 +731,7 @@ async fn test_nonexistent_column_reference() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -757,6 +780,7 @@ async fn test_nonexistent_table_reference() {
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -769,6 +793,7 @@ async fn test_nonexistent_table_reference() {
             currency: String::new(),
         },
         ColumnDefinition {
+            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,

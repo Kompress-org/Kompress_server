@@ -672,6 +672,7 @@ async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_ent
             profile_name: profile_name.clone(),
             table_name: "journal_rows".to_string(),
             columns: vec![ColumnDefinition {
+                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -808,6 +809,7 @@ async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
             profile_name: profile_name.clone(),
             table_name: "atomic_journal_rows".to_string(),
             columns: vec![ColumnDefinition {
+                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,

@@ -422,6 +422,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
     selected.validate_profile_blueprint(&blueprint.profile.settings)?;
     let mut identities = HashSet::new();
     for table in &blueprint.tables {
+        crate::table_definition::operations::sourced_values::validate_portable(table, &blueprint.tables)?;
         validate_table_identifier(
             &table.name,
             TableIdentifierKind::Reference {
@@ -1343,6 +1344,7 @@ async fn load_table_contract(
         columns,
         links,
         projections,
+        value_sources: crate::table_definition::operations::sourced_values::export(tx, id).await?,
         conversions,
         validations,
         scripts,
@@ -1694,6 +1696,8 @@ fn contract_difference(expected: &TableContract, actual: &TableContract) -> Stri
             "table links differ".to_string()
         } else if expected.projections != actual.projections {
             "linked projections differ".to_string()
+        } else if expected.value_sources != actual.value_sources {
+            "sourced values differ".to_string()
         } else if expected.conversions != actual.conversions {
             "money conversions differ".to_string()
         } else if expected.validations != actual.validations {
@@ -2050,6 +2054,7 @@ async fn apply_blueprint(
     for table in &actually_created {
         let id = table_id(&ids, table.global, &table.name)?;
         insert_projections(tx, id, table, &ids).await?;
+        crate::table_definition::operations::sourced_values::import(tx, id, &table.value_sources).await?;
         insert_conversions(tx, id, table).await?;
         let mappings = column_mappings(&table.columns)?;
         let indexes = parse_indexes(&table.indexes_json, &table.name)?;
@@ -2655,6 +2660,7 @@ mod tests {
             columns: Vec::new(),
             links: Vec::new(),
             projections: Vec::new(),
+            value_sources: Vec::new(),
             conversions: Vec::new(),
             validations: Vec::new(),
             scripts: Vec::new(),
@@ -3036,5 +3042,16 @@ mod tests {
             "enabled_templates": [], "invoice_bindings": [],
         }));
         assert!(validate_contract(&blueprint).is_err());
+    }
+
+    #[test]
+    fn legacy_blueprint_tables_without_value_sources_keep_their_contents() {
+        let original = table("legacy", true);
+        let mut json = serde_json::to_value(&original).unwrap();
+        json.as_object_mut().unwrap().remove("value_sources");
+        let restored: TableContract = serde_json::from_value(json.clone()).unwrap();
+        assert!(restored.value_sources.is_empty());
+        assert_eq!(restored, original);
+        assert_eq!(serde_json::to_value(restored).unwrap(), json);
     }
 }

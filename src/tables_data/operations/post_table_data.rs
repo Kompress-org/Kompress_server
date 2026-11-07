@@ -669,6 +669,9 @@ async fn post_table_data_attempt(
         }
     }
 
+    let sourced_values = crate::table_definition::operations::sourced_values::enrich(
+        &mut *tx, table_def.id, &mut data, None,
+    ).await?;
     let mut script_data = data.clone();
 
     crate::modules::company_directory::enrich_company_sources(
@@ -951,8 +954,8 @@ async fn post_table_data_attempt(
             storage,
             mapping: money_mappings.get(col.as_str()).copied(),
         };
-        if let Some((raw_value, source_timezone)) =
-            bind_cell(&mut params, cell, &column, user_timezone)?
+        if !sourced_values.add_to(&col, &cell, &mut params)?
+            && let Some((raw_value, source_timezone)) = bind_cell(&mut params, cell, &column, user_timezone)?
         {
             raw_temporal_values.push((sql_column_name.to_string(), raw_value, source_timezone));
         }

@@ -75,6 +75,7 @@ async fn table_definition(
             table_name: table_name.clone(),
             columns: vec![
                 TableColumnDefinition {
+                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -87,6 +88,7 @@ async fn table_definition(
                     currency: String::new(),
                 },
                 TableColumnDefinition {
+                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -99,6 +101,7 @@ async fn table_definition(
                     currency: String::new(),
                 },
                 TableColumnDefinition {
+                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -111,6 +114,7 @@ async fn table_definition(
                     currency: String::new(),
                 },
                 TableColumnDefinition {
+                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,

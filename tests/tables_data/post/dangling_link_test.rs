@@ -31,6 +31,7 @@ async fn linked_tables() -> LinkedTables {
     let child_table = "products";
 
     let column = |name: &str, field_type: &str| ColumnDefinition {
+        sourced_value: None,
         linked_value: None,
         row_currency: None,
         conversion: None,
