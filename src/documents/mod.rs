@@ -1,3 +1,4 @@
+pub(crate) mod autogenerate;
 pub(crate) mod blueprint;
 mod format;
 pub mod grpc;

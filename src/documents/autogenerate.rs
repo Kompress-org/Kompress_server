@@ -1,0 +1,394 @@
+use std::collections::{BTreeMap, HashSet};
+use std::future::Future;
+use std::pin::Pin;
+
+use anyhow::{Result, bail, ensure};
+use common::field_type::FieldType;
+use common::proto::komp_ac::document_data::SourceRecord;
+use serde_json::{Value, json};
+use sqlx::{Postgres, Row, Transaction, TypeInfo, ValueRef, postgres::PgRow};
+use tonic::Status;
+
+use crate::capabilities::contracts::RowContext;
+use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
+use crate::catalog::shared::table_source::{load, quote};
+use crate::column_types::column_text::column_text;
+use crate::column_types::temporal::InstantText;
+
+use super::{DocumentDataChangeKind, repo, templates};
+
+struct Binding {
+    scope: String,
+    relative: String,
+    column: i64,
+    source: Option<(i64, i64)>,
+}
+
+struct Scope {
+    table: i64,
+    parent: String,
+    key: String,
+}
+
+pub(crate) async fn row_written(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &RowContext<'_, ()>,
+) -> Result<(), Status> {
+    generate(tx, context)
+        .await
+        .map_err(|error| match error.downcast::<Status>() {
+            Ok(status) => status,
+            Err(error) => crate::error::internal(error),
+        })
+}
+
+async fn generate(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &RowContext<'_, ()>,
+) -> Result<()> {
+    let Some(record) = context.record_id else {
+        return Ok(());
+    };
+    let table = context.table.table_definition_id;
+    let enabled: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT applied_template_version_id, root_table_definition_id FROM active_templates
+         WHERE schema_id = $1 AND (root_table_definition_id = $2
+             OR EXISTS (SELECT 1 FROM table_definitions WHERE id = $2 AND root_table_definition_id = active_templates.root_table_definition_id))
+         ORDER BY root_table_definition_id, applied_template_version_id",
+    )
+    .bind(context.table.schema_id)
+    .bind(table)
+    .fetch_all(&mut **tx)
+    .await?;
+    if enabled.is_empty() {
+        return Ok(());
+    }
+    let profile = repo::profile_context(tx, context.table.profile_name).await?;
+    for (template_id, root) in enabled {
+        let rows = sqlx::query(
+            "SELECT field_path, ordinal, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2 ORDER BY ordinal",
+        )
+        .bind(profile.schema_id)
+        .bind(template_id)
+        .fetch_all(&mut **tx)
+        .await?;
+        let mut scopes = BTreeMap::new();
+        scopes.insert(
+            String::new(),
+            Scope {
+                table: root,
+                parent: String::new(),
+                key: String::new(),
+            },
+        );
+        let mut bindings = Vec::new();
+        for row in rows {
+            let path: String = row.try_get("field_path")?;
+            let parts: Vec<_> = path.split('.').collect();
+            let depth = parts.iter().take_while(|part| part.ends_with("[]")).count();
+            ensure!(depth < parts.len(), "Binding has no field path");
+            let scope = parts[..depth].join(".");
+            let scope_table = row.try_get("table_definition_id")?;
+            if let Some(previous) = scopes.get(&scope) {
+                ensure!(previous.table == scope_table, "Binding scope has conflicting tables");
+            } else {
+                scopes.insert(
+                    scope.clone(),
+                    Scope {
+                        table: scope_table,
+                        parent: parts[..depth - 1].join("."),
+                        key: parts[depth - 1].trim_end_matches("[]").to_owned(),
+                    },
+                );
+            }
+            let source_table: Option<i64> = row.try_get("source_table_definition_id")?;
+            let source_column: Option<i64> = row.try_get("source_column_definition_id")?;
+            let source = match (source_table, source_column) {
+                (Some(table), Some(column)) => Some((table, column)),
+                (None, None) => None,
+                _ => bail!("Incomplete linked document binding"),
+            };
+            bindings.push(Binding {
+                scope,
+                relative: parts[depth..].join("."),
+                column: row.try_get("column_definition_id")?,
+                source,
+            });
+        }
+        let mut links = BTreeMap::new();
+        for (path, scope) in &scopes {
+            if path.is_empty() {
+                continue;
+            }
+            let parent = scopes.get(&scope.parent)
+                .ok_or_else(|| anyhow::anyhow!("Missing parent binding scope"))?;
+            links.insert(path.clone(), parent_link(tx, scope.table, parent.table).await?);
+        }
+        let mut root_record = record;
+        if table != root {
+            let matches: Vec<_> = scopes.iter().filter(|(_, scope)| scope.table == table).collect();
+            // A family table no field reads from has nothing to change.
+            if matches.is_empty() {
+                continue;
+            }
+            ensure!(matches.len() == 1, "Written table has no unique binding scope");
+            let mut path = matches[0].0.as_str();
+            let mut missing = false;
+            while !path.is_empty() {
+                let scope = &scopes[path];
+                let qualified = load(&mut **tx, scope.table).await?.read_sql();
+                let parent: Option<Option<i64>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT {} FROM {qualified} WHERE id = $1", quote(&links[path])
+                )))
+                .bind(root_record).fetch_optional(&mut **tx).await?;
+                let Some(parent) = parent.flatten() else {
+                    missing = true;
+                    break;
+                };
+                root_record = parent;
+                path = &scope.parent;
+            }
+            if missing {
+                continue;
+            }
+        }
+        let qualified = load(&mut **tx, root).await?.read_sql();
+        // Lock the root so concurrent writes of one invoice create only one document.
+        let present: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT id FROM {qualified} WHERE id = $1 AND deleted = FALSE FOR UPDATE"
+        )))
+        .bind(root_record).fetch_optional(&mut **tx).await?;
+        if present.is_none() {
+            continue;
+        }
+        let run: Option<i64> = sqlx::query_scalar(
+            "SELECT run.id FROM doc_runs run
+             JOIN LATERAL (
+                 SELECT template_version_id, source_records FROM doc_snapshots
+                 WHERE document_run_id = run.id AND schema_id = run.schema_id
+                 ORDER BY version_number DESC LIMIT 1
+             ) snapshot ON TRUE
+             WHERE run.schema_id = $1 AND snapshot.template_version_id = $2
+               AND (snapshot.source_records->0->>'table_def_id')::bigint = $3
+               AND (snapshot.source_records->0->>'record_id')::bigint = $4
+             ORDER BY run.id LIMIT 1 FOR UPDATE OF run",
+        )
+        .bind(profile.schema_id).bind(template_id).bind(root).bind(root_record)
+        .fetch_optional(&mut **tx).await?;
+        let previous = match run {
+            Some(run) => Some(
+                repo::snapshot_on(tx, &profile, run, None).await?
+                    .ok_or_else(|| anyhow::anyhow!("Document snapshot is missing"))?,
+            ),
+            None => None,
+        };
+        if previous.as_ref().is_some_and(|snapshot| snapshot.finalized_at.is_some()) {
+            continue;
+        }
+        let mut sources = Vec::new();
+        let mut seen = HashSet::new();
+        let data = hydrate(
+            tx, "", root_record, &scopes, &links, &bindings, &mut sources, &mut seen,
+        )
+        .await?;
+        let hash = crate::digest::sha256_hex(&serde_json::to_vec(&data)?);
+        if previous.as_ref().is_some_and(|snapshot| snapshot.data_sha256 == hash) {
+            continue;
+        }
+        let template = templates::get_on(&mut **tx, template_id).await?
+            .ok_or_else(|| anyhow::anyhow!("Document template is missing"))?;
+        repo::validate_data(&template, &data)?;
+        let (run, version) = match previous {
+            Some(snapshot) => (
+                snapshot.document_run_id,
+                snapshot.version_number.checked_add(1)
+                    .ok_or_else(|| anyhow::anyhow!("Document version overflow"))?,
+            ),
+            None => {
+                let run = sqlx::query_scalar(
+                    "INSERT INTO doc_runs (created_by, schema_id) VALUES ($1, $2) RETURNING id",
+                ).bind(context.actor_id).bind(profile.schema_id).fetch_one(&mut **tx).await?;
+                (run, 1)
+            }
+        };
+        repo::insert_snapshot(
+            tx,
+            &profile,
+            run,
+            version,
+            template_id,
+            &sources,
+            &data,
+            DocumentDataChangeKind::Generated,
+            context.actor_id,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn parent_link(
+    tx: &mut Transaction<'_, Postgres>,
+    table: i64,
+    parent: i64,
+) -> Result<String> {
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT column_id FROM table_definition_links WHERE source_table_id = $1 AND linked_table_id = $2",
+    ).bind(table).bind(parent).fetch_all(&mut **tx).await?;
+    let columns = load_table_column_mappings(&mut **tx, table, &[]).await?;
+    let matches: Vec<_> = columns.iter()
+        .filter(|column| ids.contains(&column.id) && matches!(column.field_type, FieldType::Link(_)))
+        .collect();
+    if matches.len() == 1 {
+        return Ok(matches[0].physical_name.clone());
+    }
+    let rules: Vec<(String, Value)> = sqlx::query_as(
+        "SELECT data_key, config FROM table_validation_rules WHERE table_def_id = $1",
+    )
+    .bind(table)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut required = HashSet::new();
+    for (name, config) in rules {
+        let validation = crate::table_validation::config::deserialize_field_validation(name, config)?;
+        if validation.required {
+            required.insert(validation.data_key);
+        }
+    }
+    let preferred: Vec<_> = matches.iter()
+        .filter(|column| required.contains(&column.physical_name))
+        .collect();
+    ensure!(preferred.len() == 1, "Collection has no unique required parent link");
+    Ok(preferred[0].physical_name.clone())
+}
+
+async fn source_record(
+    tx: &mut Transaction<'_, Postgres>,
+    table: i64,
+    record: i64,
+    sources: &mut Vec<SourceRecord>,
+    seen: &mut HashSet<(i64, i64)>,
+) -> Result<()> {
+    if seen.insert((table, record)) {
+        let (profile_name, table_name): (String, String) = sqlx::query_as(
+            "SELECT schema.name, definition.table_name FROM table_definitions definition JOIN schemas schema ON schema.id = definition.schema_id WHERE definition.id = $1",
+        ).bind(table).fetch_one(&mut **tx).await?;
+        sources.push(SourceRecord {
+            profile_name,
+            table_name,
+            table_def_id: table,
+            record_id: record,
+        });
+    }
+    Ok(())
+}
+
+async fn read_row(
+    tx: &mut Transaction<'_, Postgres>,
+    table: i64,
+    record: i64,
+) -> Result<Option<PgRow>> {
+    let qualified = load(&mut **tx, table).await?.read_sql();
+    Ok(sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT * FROM {qualified} WHERE id = $1 AND deleted = FALSE"
+    )))
+    .bind(record)
+    .fetch_optional(&mut **tx)
+    .await?)
+}
+
+fn cell(row: &PgRow, column: &TableColumnMapping) -> Result<String> {
+    let name = column.physical_name.as_str();
+    let raw = row.try_get_raw(name)?;
+    if raw.is_null() {
+        return Ok(String::new());
+    }
+    let currency = match column.row_currency.currency_column() {
+        Some(name) => row.try_get::<Option<String>, _>(name)?,
+        None => column.currency.clone(),
+    };
+    Ok(match raw.type_info().name() {
+        "INT8" => row.try_get::<i64, _>(name)?.to_string(),
+        "INT4" => row.try_get::<i32, _>(name)?.to_string(),
+        "BOOL" => row.try_get::<bool, _>(name)?.to_string(),
+        _ => column_text(
+            row,
+            name,
+            &column.display_name,
+            Some(&column.field_type),
+            currency.as_deref(),
+            InstantText::Canonical,
+        )?,
+    })
+}
+
+fn set_path(target: &mut Value, path: &str, value: Value) -> Result<()> {
+    let mut target = target;
+    let parts: Vec<_> = path.split('.').collect();
+    for part in &parts[..parts.len() - 1] {
+        target = target.as_object_mut().ok_or_else(|| anyhow::anyhow!("Conflicting binding paths"))?
+            .entry((*part).to_owned()).or_insert_with(|| json!({}));
+    }
+    target.as_object_mut().ok_or_else(|| anyhow::anyhow!("Conflicting binding paths"))?
+        .insert(parts[parts.len() - 1].to_owned(), value);
+    Ok(())
+}
+
+fn hydrate<'a>(
+    tx: &'a mut Transaction<'_, Postgres>,
+    path: &'a str,
+    record: i64,
+    scopes: &'a BTreeMap<String, Scope>,
+    links: &'a BTreeMap<String, String>,
+    bindings: &'a [Binding],
+    sources: &'a mut Vec<SourceRecord>,
+    seen: &'a mut HashSet<(i64, i64)>,
+) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + 'a>> {
+    Box::pin(async move {
+        let scope = &scopes[path];
+        let row = read_row(tx, scope.table, record).await?
+            .ok_or_else(|| anyhow::anyhow!("Document scope row is missing"))?;
+        source_record(tx, scope.table, record, sources, seen).await?;
+        let columns = load_table_column_mappings(&mut **tx, scope.table, &[]).await?;
+        let mut data = json!({});
+        for binding in bindings.iter().filter(|binding| binding.scope == path) {
+            let column = columns.iter().find(|column| column.id == binding.column)
+                .ok_or_else(|| anyhow::anyhow!("Bound document column is missing"))?;
+            let value = if let Some((table, source_column)) = binding.source {
+                ensure!(matches!(column.field_type, FieldType::Link(_)), "Source binding must use a link");
+                let linked: Option<i64> = row.try_get(column.physical_name.as_str())?;
+                if let Some((record, linked_row)) = match linked {
+                    Some(record) => read_row(tx, table, record).await?.map(|row| (record, row)),
+                    None => None,
+                } {
+                    let linked_columns = load_table_column_mappings(&mut **tx, table, &[]).await?;
+                    let column = linked_columns.iter().find(|column| column.id == source_column)
+                        .ok_or_else(|| anyhow::anyhow!("Linked document column is missing"))?;
+                    source_record(tx, table, record, sources, seen).await?;
+                    cell(&linked_row, column)?
+                } else {
+                    String::new()
+                }
+            } else {
+                cell(&row, column)?
+            };
+            set_path(&mut data, &binding.relative, Value::String(value))?;
+        }
+        for (child_path, child) in scopes.iter().filter(|(key, child)| !key.is_empty() && child.parent == path) {
+            let qualified = load(&mut **tx, child.table).await?.read_sql();
+            let records: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT id FROM {qualified} WHERE {} = $1 AND deleted = FALSE ORDER BY id LIMIT 501",
+                quote(&links[child_path])
+            ))).bind(record).fetch_all(&mut **tx).await?;
+            ensure!(records.len() <= 500, "Document collection exceeds 500 rows per parent");
+            let mut items = Vec::new();
+            for record in records {
+                items.push(
+                    hydrate(tx, child_path, record, scopes, links, bindings, sources, seen).await?,
+                );
+            }
+            set_path(&mut data, &child.key, Value::Array(items))?;
+        }
+        Ok(data)
+    })
+}

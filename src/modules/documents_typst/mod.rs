@@ -1,7 +1,7 @@
 pub(crate) mod tables;
 
 use crate::capabilities::contracts::{
-    Capability, ModuleContext, ProfileCopyContext, ProfileCopyPhase,
+    Capability, ModuleContext, ProfileCopyContext, ProfileCopyPhase, RowContext, RowPhase,
 };
 use crate::documents::{DocumentFormat, lifecycle};
 use sqlx::{Postgres, Transaction};
@@ -72,6 +72,17 @@ impl Capability for TypstCapability {
         context: &ProfileCopyContext<'_>,
     ) -> Result<(), Status> {
         lifecycle::copy(tx, phase, context, DocumentFormat::Typst).await
+    }
+    async fn row(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        phase: RowPhase,
+        context: &RowContext<'_, ()>,
+    ) -> Result<Option<()>, Status> {
+        if phase == RowPhase::AfterWrite && context.record_id.is_some() {
+            crate::documents::autogenerate::row_written(tx, context).await?;
+        }
+        Ok(None)
     }
     fn validate_public_definition(
         &self,

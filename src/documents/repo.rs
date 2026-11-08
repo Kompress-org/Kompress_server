@@ -456,7 +456,7 @@ pub async fn list_documents(
     Ok(result)
 }
 
-async fn snapshot_on(
+pub(super) async fn snapshot_on(
     tx: &mut Transaction<'_, Postgres>,
     context: &ProfileContext,
     run: i64,
@@ -468,7 +468,7 @@ async fn snapshot_on(
     row.map(|row| decode_snapshot(row, context)).transpose()
 }
 
-async fn insert_snapshot(
+pub(super) async fn insert_snapshot(
     tx: &mut Transaction<'_, Postgres>,
     context: &ProfileContext,
     run: i64,
@@ -575,7 +575,7 @@ async fn validate_sources(
     Ok(())
 }
 
-fn validate_data(template: &DocumentTemplateVersionRow, data: &Value) -> Result<()> {
+pub(super) fn validate_data(template: &DocumentTemplateVersionRow, data: &Value) -> Result<()> {
     if !data.is_object() || serde_json::to_vec(data)?.len() > 16 * 1024 * 1024 {
         return Err(
             crate::i18n::status(tonic::Code::InvalidArgument, "server-bf86e89e03df").into(),
