@@ -830,7 +830,6 @@ server-8f7eac5cbfe8 = Vyžaduje sa výber firmy
 server-15759205f153 = Zdroj firmy nepatrí do tohto adresára
 server-986a41607fba = Neplatný identifikátor ručne zadanej firmy
 server-6b6e54318c85 = Ručne zadaná firma nie je dostupná
-server-1e4352f9a533 = Povoľte firmy v samostatnom profile
 server-123ecfbe63e4 = Polia firmy musia byť textové
 server-f6ad71b61310 = Polia firmy smú obsahovať najviac 2048 bajtov tlačiteľných znakov
 server-5006e8423f55 = Názov firmy je povinný

@@ -44,6 +44,7 @@ impl Capability for CompanyDirectoryCapability {
     fn tables(&self) -> Vec<ExposedTable> {
         vec![
             ExposedTable::shared(DIRECTORY_TABLE)
+                .in_global_scope()
                 .columns([
                     "name",
                     "registration_number",
@@ -74,20 +75,6 @@ impl Capability for CompanyDirectoryCapability {
 
     fn reserved_tables(&self) -> &'static [&'static str] {
         &[DIRECTORY_TABLE]
-    }
-
-    async fn activate(
-        &self,
-        _tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-        context: crate::capabilities::contracts::ModuleContext<'_>,
-    ) -> Result<(), Status> {
-        if context.global {
-            return Err(crate::i18n::status(
-                tonic::Code::InvalidArgument,
-                "server-1e4352f9a533",
-            ));
-        }
-        Ok(())
     }
 
     async fn row_input(&self, _pool: &PgPool, input: &mut RowInput<'_, ()>) -> Result<(), Status> {

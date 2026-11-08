@@ -404,3 +404,117 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
         Code::FailedPrecondition
     );
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn global_tables_link_to_the_global_company_directory(pool: PgPool) {
+    let (db, actor) = setup(&pool).await;
+    set_modules(&db, actor, "global", &["company_directory"])
+        .await
+        .unwrap();
+    server::table_definition::post_table_definition(
+        &db,
+        td::PostTableDefinitionRequest {
+            profile_name: "global".into(),
+            global: true,
+            table_name: "partners".into(),
+            columns: vec![
+                td::ColumnDefinition {
+                    name: "Company".into(),
+                    field_type: "link(company_directory)".into(),
+                    ..Default::default()
+                },
+                td::ColumnDefinition {
+                    name: "Company name".into(),
+                    linked_value: Some(td::LinkedValueDefinition {
+                        link_column: "Company".into(),
+                        source_column: "name".into(),
+                    }),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(16);
+    server::tables_data::post_table_data(
+        &db,
+        data::PostTableDataRequest {
+            profile_name: "global".into(),
+            table_name: "company_directory".into(),
+            data: HashMap::from([
+                ("name".into(), text("Global company")),
+                ("country_code".into(), text("SK")),
+            ]),
+        },
+        &indexer,
+    )
+    .await
+    .unwrap();
+    let service = CompaniesService::new(pool.clone()).unwrap();
+    let found = service
+        .search_companies(request(actor, SearchCompaniesRequest {
+            profile_name: "global".into(),
+            query: "Global".into(),
+            registry_lookup: RegistryLookup::SavedOnly.into(),
+            directory: CompanyDirectory::Manual.into(),
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(found.suggestions.len(), 1);
+    let suggestion = found.suggestions[0].clone();
+    let selection = service
+        .select_company(request(actor, SelectCompanyRequest {
+            profile_name: "global".into(),
+            directory: CompanyDirectory::Manual.into(),
+            key: suggestion.key,
+            preview: suggestion.details,
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    let owner: String = sqlx::query_scalar(
+        "SELECT schema.name FROM company_directory company JOIN schemas schema ON schema.id = company.schema_id WHERE company.id = $1",
+    )
+    .bind(selection.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(owner, "global");
+    let partner = server::tables_data::post_table_data(
+        &db,
+        data::PostTableDataRequest {
+            profile_name: "global".into(),
+            table_name: "partners".into(),
+            data: HashMap::from([("Company".into(), crate::test_support::link_cell(selection.id))]),
+        },
+        &indexer,
+    )
+    .await
+    .unwrap();
+    let rows = TablesDataService {
+        db_pool: db.clone(),
+        indexer_tx: indexer.clone(),
+    };
+    let partner = rows
+        .get_table_data(request(actor, data::GetTableDataRequest {
+            profile_name: "global".into(),
+            table_name: "partners".into(),
+            id: partner.inserted_id,
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(partner.data["Company name"], "Global company");
+    // A global table and a profile table never share a name.
+    assert_eq!(
+        set_modules(&db, actor, "first", &["company_directory"])
+            .await
+            .unwrap_err()
+            .code(),
+        Code::AlreadyExists
+    );
+}

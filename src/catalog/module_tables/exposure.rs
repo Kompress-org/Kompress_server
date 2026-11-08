@@ -36,6 +36,7 @@ pub struct ExposedTable {
     display_columns: Vec<String>,
     hidden_from_forms: Vec<String>,
     row_scope: RowScope,
+    in_global_scope: bool,
     row_writes: super::table_spec::RowWritePolicy,
     links: Vec<super::table_spec::LinkSpec>,
     projections: Vec<super::table_spec::ProjectionSpec>,
@@ -61,6 +62,7 @@ impl ExposedTable {
             display_columns: Vec::new(),
             hidden_from_forms: Vec::new(),
             row_scope: RowScope::All,
+            in_global_scope: false,
             row_writes: super::table_spec::RowWritePolicy::Module,
             links: Vec::new(),
             projections: Vec::new(),
@@ -96,6 +98,17 @@ impl ExposedTable {
 
     pub(crate) fn profile_scoped(&self) -> bool {
         matches!(&self.row_scope, RowScope::Profile { .. })
+    }
+
+    /// Also registers this profile-scoped table when the module is enabled
+    /// for the global scope, whose rows then belong to the global schema.
+    pub fn in_global_scope(mut self) -> Self {
+        self.in_global_scope = true;
+        self
+    }
+
+    pub(crate) fn registers_in_global_scope(&self) -> bool {
+        self.in_global_scope
     }
 
     pub fn name(&self) -> &str {

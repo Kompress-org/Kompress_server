@@ -2,7 +2,6 @@ pub mod grpc;
 
 use crate::capabilities::contracts::Capability;
 use crate::catalog::module_tables::exposure::ExposedTable;
-use tonic::Status;
 
 #[derive(Clone, Copy)]
 pub(crate) enum RegistryProvider {
@@ -79,19 +78,5 @@ impl Capability for CompaniesCapability {
             RegistryProvider::Gleif => &["registry"],
             RegistryProvider::SkCz => &["skcz_registry"],
         }
-    }
-
-    async fn activate(
-        &self,
-        _tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-        context: crate::capabilities::contracts::ModuleContext<'_>,
-    ) -> Result<(), Status> {
-        if context.global {
-            return Err(crate::i18n::status(
-                tonic::Code::InvalidArgument,
-                "server-1e4352f9a533",
-            ));
-        }
-        Ok(())
     }
 }

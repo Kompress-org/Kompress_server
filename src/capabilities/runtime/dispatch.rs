@@ -486,7 +486,7 @@ impl Module {
             }
         }
         for table in &tables {
-            if context.global && table.profile_scoped() {
+            if context.global && table.profile_scoped() && !table.registers_in_global_scope() {
                 continue;
             }
             if table

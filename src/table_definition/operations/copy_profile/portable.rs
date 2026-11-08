@@ -451,7 +451,8 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
                     ],
                 )
             })?;
-        if stored.iter().any(|column| crate::modules::company_directory::is_company_link(&column.field_type)
+        // A global table's modules are the global scope's, not this profile's.
+        if !table.global && stored.iter().any(|column| crate::modules::company_directory::is_company_link(&column.field_type)
             || column.field_type == FieldType::CompanySource)
         {
             selected.require_modules(&[common::company_registry::DIRECTORY_MODULE])?;
@@ -809,7 +810,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
                         )));
                     }
                 }
-            } else if table.global
+            } else if (table.global && !link.target_global)
                 || !is_provisioned_profile_system_table(link.target_global, &link.target_table)
             {
                 return Err(crate::i18n::status_args(
@@ -1035,9 +1036,11 @@ async fn build_blueprint(
                 ));
             };
             if target_kind.is_system()
-                && target_schema == profile_name
-                && (module_ids.contains_key(&target_id)
-                    || is_provisioned_profile_system_table(false, &target_name))
+                && ((target_schema == profile_name
+                    && (module_ids.contains_key(&target_id)
+                        || is_provisioned_profile_system_table(false, &target_name)))
+                    || (target_schema == GLOBAL_SCHEMA_NAME
+                        && is_provisioned_profile_system_table(true, &target_name)))
             {
                 continue;
             }

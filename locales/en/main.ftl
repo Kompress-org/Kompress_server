@@ -830,7 +830,6 @@ server-8f7eac5cbfe8 = A company selection is required
 server-15759205f153 = Company source does not belong to this directory
 server-986a41607fba = Invalid manual company ID
 server-6b6e54318c85 = Manual company is unavailable
-server-1e4352f9a533 = Enable companies in an individual profile
 server-123ecfbe63e4 = Company fields must be text
 server-f6ad71b61310 = Company fields must contain at most 2048 printable bytes
 server-5006e8423f55 = Company name is required

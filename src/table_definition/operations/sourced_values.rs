@@ -787,7 +787,7 @@ pub(crate) fn validate_portable(
                             .find(|candidate| candidate.physical_name == *column)
                             .ok_or_else(|| invalid("server-sourced-column"))?,
                     ),
-                    None if !table.global
+                    None if (*global || !table.global)
                         && crate::capabilities::registry()
                             .is_provisioned_blueprint_table(*global, target_name) =>
                     {
