@@ -522,3 +522,84 @@ async fn global_tables_link_to_the_global_company_directory(pool: PgPool) {
         Code::AlreadyExists
     );
 }
+
+#[sqlx::test]
+async fn blueprints_create_global_tables_linking_to_the_global_company_directory(pool: PgPool) {
+    let (db, actor) = setup(&pool).await;
+    set_modules(&db, actor, "global", &["company_directory"])
+        .await
+        .unwrap();
+    server::table_definition::post_table_definition(
+        &db,
+        td::PostTableDefinitionRequest {
+            profile_name: "global".into(),
+            global: true,
+            table_name: "partners".into(),
+            columns: vec![td::ColumnDefinition {
+                name: "Company".into(),
+                field_type: "link(company_directory)".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    server::table_definition::post_table_definition(
+        &db,
+        td::PostTableDefinitionRequest {
+            profile_name: "books".into(),
+            table_name: "orders".into(),
+            columns: vec![td::ColumnDefinition {
+                name: "Partner".into(),
+                field_type: "link(partners)".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let exported = server::table_definition::export_profile_blueprint(
+        &db,
+        td::ExportProfileBlueprintRequest {
+            profile_name: "books".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    // A global table the destination does not have yet, so the import creates it.
+    let blueprint_json = exported.blueprint_json.replace("partners", "suppliers");
+    let plan = server::table_definition::plan_profile_blueprint_import(
+        &db,
+        td::PlanProfileBlueprintImportRequest {
+            target_profile_name: "books_copy".into(),
+            blueprint_json: blueprint_json.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(plan.can_import, "{:?}", plan.actions);
+    server::table_definition::import_profile_blueprint(
+        &db,
+        td::ImportProfileBlueprintRequest {
+            target_profile_name: "books_copy".into(),
+            blueprint_json,
+            expected_plan_sha256: plan.plan_sha256,
+        },
+        actor,
+    )
+    .await
+    .unwrap();
+    let target: String = sqlx::query_scalar(
+        "SELECT target.table_name FROM table_definition_links link
+         JOIN table_definitions owner ON owner.id = link.source_table_id
+         JOIN table_definitions target ON target.id = link.linked_table_id
+         WHERE owner.table_name = 'suppliers' AND owner.is_global",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(target, "company_directory");
+}

@@ -1909,6 +1909,20 @@ async fn apply_blueprint(
             .into_iter()
             .map(|(name, id)| ((false, common::alias::canonical_table_name(&name)), id)),
     );
+    // Global tables may link to global module tables such as company_directory.
+    let global_module_tables = sqlx::query_as::<_, (String, i64)>(
+        "SELECT definition.table_name, definition.id FROM table_definitions definition
+         JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+         WHERE definition.is_global = TRUE AND definition.deleted = FALSE",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    ids.extend(
+        global_module_tables
+            .into_iter()
+            .map(|(name, id)| ((true, common::alias::canonical_table_name(&name)), id)),
+    );
 
     let local_create = blueprint
         .tables
