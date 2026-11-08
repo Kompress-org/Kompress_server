@@ -41,6 +41,15 @@ pub(crate) struct PreparedTableDefinition {
     prepared_modules: Vec<&'static str>,
     conversions: Vec<crate::column_types::conversion::DeclaredConversion>,
     sourced_values: Vec<ColumnDeclaration>,
+    table_kind: ManagedTableKind,
+}
+
+impl PreparedTableDefinition {
+    /// Creates the table as a system table whose rows stay editable.
+    pub(crate) fn system_editable(mut self) -> Self {
+        self.table_kind = ManagedTableKind::SystemEditable;
+        self
+    }
 }
 
 type SqlColumnDefinition = ManagedColumnDefinition;
@@ -616,6 +625,7 @@ fn prepare_table_definition_with_scope(
         prepared_modules: modules.ids(),
         conversions,
         sourced_values,
+        table_kind: ManagedTableKind::Dynamic,
     })
 }
 
@@ -703,6 +713,7 @@ pub(crate) async fn execute_table_definition(
         prepared_modules,
         conversions,
         sourced_values,
+        table_kind,
     } = prepared;
     crate::capabilities::runtime::configuration::lock_configuration(tx).await?;
     let selected_modules = crate::capabilities::runtime::configuration::selection_for_creation_on(
@@ -868,7 +879,7 @@ pub(crate) async fn execute_table_definition(
         indexes,
         links: resolved_links,
         row_display_columns,
-        table_kind: ManagedTableKind::Dynamic,
+        table_kind,
     };
     let created_table = create_managed_table(tx, &managed_table).await?;
     super::sourced_values::record(tx, created_table.table_definition_id, &sourced_values).await?;
