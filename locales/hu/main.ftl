@@ -778,6 +778,7 @@ server-ebb5105c864d = A célprofil már tartalmaz ACCOUNTING definíciót
 server-a09f6d7821d4 = A könyvelés nem tiltható le, amíg a profil könyvelési beállításokat vagy előzményeket tartalmaz
 server-5f91cd1f8926 = A profil nem törölhető, mert dokumentumokat, importadatokat, könyvelt rekordokat vagy könyvelési adatokat tartalmaz
 server-3f399f97392c = A könyvelési profil nem található
+server-2e58ecf1417a = A könyvelés egyetlen profilhoz tartozik
 server-b83fc67b8b24 = A könyvelési profil nem egyezik a sémájával
 server-441d755b675f = A könyvelés nincs engedélyezve ehhez a profilhoz
 server-029e1a975b09 = Válasszon rendezett időszaktartományt ebben a profilban

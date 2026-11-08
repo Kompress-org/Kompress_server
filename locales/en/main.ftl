@@ -778,6 +778,7 @@ server-ebb5105c864d = The target profile already contains an ACCOUNTING definiti
 server-a09f6d7821d4 = Accounting cannot be disabled while the profile contains accounting configuration or history
 server-5f91cd1f8926 = The profile cannot be deleted because it contains document, import, posted-record, or accounting data
 server-3f399f97392c = Accounting profile not found
+server-2e58ecf1417a = Accounting belongs to an individual profile
 server-b83fc67b8b24 = Accounting profile does not match its schema
 server-441d755b675f = Accounting is not enabled for this profile
 server-029e1a975b09 = Select an ordered period range in this profile

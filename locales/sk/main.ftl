@@ -778,6 +778,7 @@ server-ebb5105c864d = Cieľový profil už obsahuje definíciu ACCOUNTING
 server-a09f6d7821d4 = Účtovníctvo nemožno zakázať, kým profil obsahuje účtovnú konfiguráciu alebo históriu
 server-5f91cd1f8926 = Profil nemožno vymazať, pretože obsahuje dokumenty, importy, zaúčtované záznamy alebo účtovné dáta
 server-3f399f97392c = Účtovný profil sa nenašiel
+server-2e58ecf1417a = Účtovníctvo patrí jednému profilu
 server-b83fc67b8b24 = Účtovný profil nezodpovedá svojej schéme
 server-441d755b675f = Účtovníctvo nie je pre tento profil povolené
 server-029e1a975b09 = Vyberte usporiadaný rozsah období v tomto profile

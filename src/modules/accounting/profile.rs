@@ -199,7 +199,10 @@ pub(super) async fn activate(
     )
     .await?;
     if context.global {
-        return Ok(());
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-2e58ecf1417a",
+        ));
     }
     super::tables::register(tx, context.schema_id, context.profile_name).await?;
     let has_accounts: bool = sqlx::query_scalar(

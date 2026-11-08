@@ -470,3 +470,14 @@ async fn registration_rejects_disabled_owners_and_mismatched_profiles_without_si
     );
     assert_eq!(profile_snapshot(&db, "first").await, before[0]);
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn accounting_cannot_be_enabled_for_global(pool: PgPool) {
+    let (db, actor) = super::setup(&pool).await;
+    let error = super::set_modules(&db, actor, "global", &["accounting"])
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), Code::InvalidArgument);
+    assert_eq!(error.message(), "Accounting belongs to an individual profile");
+}
