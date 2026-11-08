@@ -29,6 +29,7 @@ fn to_status(error: TextTemplateError) -> Status {
         }
         TextTemplateError::ArrayInPath => status(Code::InvalidArgument, "server-ada782405d57"),
         TextTemplateError::InvalidPath(message) => Status::invalid_argument(message),
+        error @ TextTemplateError::InvalidWidth(_) => Status::invalid_argument(error.to_string()),
         TextTemplateError::NoFields => status(Code::InvalidArgument, "server-b02ebb159f22"),
         TextTemplateError::DataNotObject => status(Code::InvalidArgument, "server-c30f064b81f6"),
         TextTemplateError::MissingField(field) => status_args(
