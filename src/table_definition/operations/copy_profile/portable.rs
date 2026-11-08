@@ -401,6 +401,7 @@ fn normalize_rate_companions(table: &mut TableContract, exchange_rates: bool) ->
             }
         }
     }
+    table.links.sort();
     Ok(())
 }
 
@@ -2666,6 +2667,33 @@ mod tests {
             scripts: Vec::new(),
             settings: Default::default(),
         }
+    }
+
+    #[test]
+    fn generated_rate_links_match_stored_contract_order() {
+        let mut table = table("payments", true);
+        let account_link = LinkContract {
+            physical_column: "account_id".into(),
+            target_global: false,
+            target_table: "ledger_accounts".into(),
+        };
+        table.links.push(account_link.clone());
+        table.conversions.push(ConversionContract {
+            amount_physical_column: "amount".into(),
+            converted_physical_column: "converted".into(),
+            link_physical_column: "currency".into(),
+            date_physical_column: "date".into(),
+        });
+
+        normalize_rate_companions(&mut table, true).unwrap();
+
+        assert_eq!(table.links.iter().map(|link| link.physical_column.as_str()).collect::<Vec<_>>(), vec!["3", "4", "account_id"]);
+        assert_eq!(table.links[0].target_table, "custom_rates");
+        assert_eq!(table.links[1].target_table, "conversions");
+        assert_eq!(table.links[2], account_link);
+        let normalized = table.clone();
+        normalize_rate_companions(&mut table, true).unwrap();
+        assert_eq!(table, normalized);
     }
 
     #[test]
