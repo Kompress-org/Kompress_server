@@ -11,7 +11,7 @@ pub(crate) fn money(error: MoneyError) -> Status {
 #[error("{0}")]
 struct InternalErrorDetail(String);
 
-/// Records the full internal failure and returns a client-safe gRPC status.
+/// Records the full internal failure and returns its detail and reference to the client.
 pub fn internal(detail: impl Display) -> Status {
     let detail = detail.to_string();
     if is_retryable_transaction_detail(&detail) {
@@ -106,7 +106,7 @@ fn recorded_status(code: Code, _label: &str, detail: String) -> Status {
         Code::Unknown => "server-error-unknown-reference",
         _ => "server-error-internal-reference",
     };
-    let mut status = crate::i18n::status_args(code, key, &[("reference", error_id.to_string())]);
+    let mut status = crate::i18n::status_args(code, key, &[("reference", error_id.to_string()), ("detail", detail.clone())]);
     status.set_source(std::sync::Arc::new(InternalErrorDetail(detail)));
     status
 }
@@ -141,7 +141,7 @@ mod tests {
             std::error::Error::source(&returned).unwrap().to_string(),
             "database connection refused"
         );
-        assert!(!returned.message().contains("connection refused"));
+        assert!(returned.message().contains("database connection refused"));
     }
 
     #[test]
@@ -155,7 +155,7 @@ mod tests {
             diagnostic,
             "Loading document failed: database connection refused"
         );
-        assert!(!status.message().contains("connection refused"));
+        assert!(status.message().contains("Loading document failed: database connection refused"));
     }
 
     #[test]
@@ -168,7 +168,7 @@ mod tests {
     }
 
     #[test]
-    fn server_failure_codes_have_references_and_private_causes() {
+    fn server_failure_codes_have_references_and_causes() {
         for code in [
             tonic::Code::Internal,
             tonic::Code::Unknown,
@@ -186,7 +186,7 @@ mod tests {
                 .unwrap()
                 .trim_end_matches(')');
             uuid::Uuid::parse_str(reference).unwrap();
-            assert!(!status.message().contains("secret"));
+            assert!(status.message().contains("secret"));
             assert_eq!(
                 std::error::Error::source(&status).unwrap().to_string(),
                 "backend secret failure"
@@ -212,7 +212,7 @@ mod tests {
     }
 
     #[test]
-    fn internal_causes_survive_in_process_without_leaking_into_grpc_responses() {
+    fn internal_causes_survive_in_process_and_grpc_responses() {
         for (detail, code) in [
             (
                 "Profile cleanup failed: database relation is missing",
@@ -237,26 +237,25 @@ mod tests {
             assert_eq!(received.code(), code);
             assert_eq!(received.message(), status.message());
             assert!(std::error::Error::source(&received).is_none());
-            assert!(!format!("{received:?}").contains(detail));
+            assert!(received.message().contains(detail));
         }
     }
 
     #[test]
-    fn internal_details_are_not_returned_to_the_client() {
-        let status = super::internal("password=secret database=production");
+    fn internal_details_and_reference_are_returned_to_the_client() {
+        let status = super::internal("Blueprint reference to unresolved global table 'company_directory'");
 
         assert_eq!(status.code(), tonic::Code::Internal);
         assert!(
             status
                 .message()
-                .starts_with("Internal server error (reference: ")
+                .starts_with("Internal server error: Blueprint reference to unresolved global table 'company_directory' (reference: ")
         );
-        assert!(!status.message().contains("secret"));
-        assert!(!status.message().contains("production"));
+        assert!(status.message().contains("company_directory"));
     }
 
     #[tokio::test]
-    async fn request_context_does_not_reveal_details() {
+    async fn request_context_preserves_details_and_reference() {
         let status = crate::diagnostics::in_request(
             uuid::Uuid::new_v4(),
             "/example.Service/Call".to_string(),
@@ -264,7 +263,7 @@ mod tests {
         )
         .await;
         assert!(status.message().contains("reference: "));
-        assert!(!status.message().contains("database relation is missing"));
+        assert!(status.message().contains("database relation is missing"));
         assert_eq!(
             std::error::Error::source(&status).unwrap().to_string(),
             "database relation is missing"
