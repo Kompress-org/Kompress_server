@@ -12,6 +12,7 @@ pub struct DocumentTemplateVersionInput {
     pub format: DocumentFormat,
     pub source_code: String,
     pub renderer_version: String,
+    pub pdf_layout: Option<common::text_pdf::TextPdfLayout>,
     pub created_by: Option<Uuid>,
 }
 
@@ -26,6 +27,7 @@ pub struct DocumentTemplateVersionRow {
     pub source_code: String,
     pub source_sha256: String,
     pub renderer_version: String,
+    pub pdf_layout: Option<common::text_pdf::TextPdfLayout>,
     pub created_by: Option<Uuid>,
     pub created_at: Timestamp,
 }
@@ -88,6 +90,8 @@ pub(crate) async fn register_on(
     }
     input.format.fields(&input.source_code)?;
     input.format.validate_renderer(&input.renderer_version)?;
+    validate_pdf_layout(input.format, input.pdf_layout.as_ref())?;
+    let pdf_layout = input.pdf_layout.as_ref().map(sqlx::types::Json);
     let table = crate::table_definition::operations::post_table_definition::validate_table_identifier(
         &input.input_table_name,
         crate::table_definition::operations::post_table_definition::TableIdentifierKind::Reference { label: "Template input table" },
@@ -113,13 +117,14 @@ pub(crate) async fn register_on(
         ).bind(name).bind(&table).bind(input.format).bind(input.created_by).fetch_one(&mut *connection).await?,
     };
     let hash = crate::digest::sha256_hex(input.source_code.as_bytes());
-    let latest: Option<(i64, i32, String, String, String)> = sqlx::query_as(
-        "SELECT id, version, source_sha256, source_code, renderer_version FROM doc_versions WHERE template_id = $1 ORDER BY version DESC LIMIT 1",
+    let latest: Option<(i64, i32, String, String, String, Option<sqlx::types::Json<common::text_pdf::TextPdfLayout>>)> = sqlx::query_as(
+        "SELECT id, version, source_sha256, source_code, renderer_version, pdf_layout FROM doc_versions WHERE template_id = $1 ORDER BY version DESC LIMIT 1",
     ).bind(template_id).fetch_optional(&mut *connection).await?;
-    if let Some((id, _, stored_hash, source, renderer)) = &latest {
+    if let Some((id, _, stored_hash, source, renderer, layout)) = &latest {
         if *stored_hash == hash
             && *source == input.source_code
             && *renderer == input.renderer_version
+            && layout.as_ref().map(|value| &value.0) == input.pdf_layout.as_ref()
         {
             return get_on(connection, *id)
                 .await?
@@ -132,8 +137,8 @@ pub(crate) async fn register_on(
         .checked_add(1)
         .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-feb008e4324e"))?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO doc_versions (template_id, version, source_code, source_sha256, renderer_version, created_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
-    ).bind(template_id).bind(version).bind(input.source_code).bind(hash).bind(input.renderer_version).bind(input.created_by)
+        "INSERT INTO doc_versions (template_id, version, source_code, source_sha256, renderer_version, created_by, pdf_layout) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+    ).bind(template_id).bind(version).bind(input.source_code).bind(hash).bind(&input.renderer_version).bind(input.created_by).bind(pdf_layout)
         .fetch_one(&mut *connection).await?;
     get_on(connection, id)
         .await?
@@ -274,9 +279,33 @@ fn decode(row: sqlx::postgres::PgRow) -> Result<DocumentTemplateVersionRow> {
         source_code: row.try_get("source_code")?,
         source_sha256: row.try_get("source_sha256")?,
         renderer_version: row.try_get("renderer_version")?,
+        pdf_layout: row.try_get::<Option<sqlx::types::Json<common::text_pdf::TextPdfLayout>>, _>("pdf_layout")?.map(|value| value.0),
         created_by: row.try_get("created_by")?,
         created_at: row
             .try_get::<jiff_sqlx::Timestamp, _>("created_at")?
             .to_jiff(),
     })
+}
+
+pub(crate) fn validate_pdf_layout(
+    format: DocumentFormat,
+    layout: Option<&common::text_pdf::TextPdfLayout>,
+) -> Result<(), tonic::Status> {
+    if let Some(layout) = layout {
+        let result = if format != DocumentFormat::PlainText {
+            Err("PDF layout is only supported for text templates".to_string())
+        } else {
+            layout.validate()
+        };
+        result.map_err(pdf_layout_status)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn pdf_layout_status(detail: String) -> tonic::Status {
+    crate::i18n::status_args(
+        tonic::Code::InvalidArgument,
+        "server-text-pdf-layout-invalid",
+        &[("detail0", detail)],
+    )
 }

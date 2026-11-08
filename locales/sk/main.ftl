@@ -2657,3 +2657,5 @@ server-sourced-choose = Pred zadaním hodnoty alebo odkazu na riadok vyberte zdr
 server-sourced-link = Odkaz na riadok môže mať len vybraný tabuľkový zdroj.
 server-sourced-row = Vybraný zdrojový riadok neexistuje.
 server-sourced-in-use = Tento stĺpec poskytuje zdrojovanú hodnotu a nemožno ho odstrániť.
+
+server-text-pdf-layout-invalid = Neplatné rozloženie PDF: { $detail0 }

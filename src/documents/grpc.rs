@@ -68,6 +68,9 @@ impl DocumentDataService for DocumentDataServiceImpl {
         let format = super::DocumentFormat::try_from(request.format)?;
         format.fields(&request.template_source)?;
         format.validate_renderer(&request.renderer_version)?;
+        let pdf_layout = request.pdf_layout.map(common::text_pdf::TextPdfLayout::try_from)
+            .transpose().map_err(templates::pdf_layout_status)?;
+        templates::validate_pdf_layout(format, pdf_layout.as_ref())?;
         let version = templates::register_document_template_version(
             &self.db_pool,
             templates::DocumentTemplateVersionInput {
@@ -76,6 +79,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
                 format,
                 source_code: request.template_source,
                 renderer_version: request.renderer_version,
+                pdf_layout,
                 created_by,
             },
         )
@@ -455,6 +459,7 @@ pub(crate) fn template_version_to_proto(
         source_code: version.source_code,
         source_sha256: version.source_sha256,
         renderer_version: version.renderer_version,
+        pdf_layout: version.pdf_layout.map(Into::into),
         created_at: version.created_at.to_string(),
         input_table_name: version.input_table_name,
         field_paths,

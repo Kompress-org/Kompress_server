@@ -2657,3 +2657,5 @@ server-sourced-choose = Choose a source before supplying a value or row link.
 server-sourced-link = Only the selected table source may have a row link.
 server-sourced-row = The selected source row does not exist.
 server-sourced-in-use = This column supplies a sourced value and cannot be removed.
+
+server-text-pdf-layout-invalid = Invalid PDF layout: { $detail0 }

@@ -50,6 +50,7 @@ impl ProfileBlueprint for DocumentBlueprint {
         for template in &contract.templates {
             self.0.fields(&template.source_code)?;
             self.0.validate_renderer(&template.renderer_version)?;
+            super::templates::validate_pdf_layout(self.0, template.pdf_layout.as_ref())?;
             if sha256_hex(template.source_code.as_bytes()) != template.source_sha256 {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
@@ -351,6 +352,8 @@ pub(crate) struct TemplateContract {
     source_code: String,
     source_sha256: String,
     renderer_version: String,
+    #[serde(default)]
+    pdf_layout: Option<common::text_pdf::TextPdfLayout>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -415,6 +418,7 @@ fn validate_contract(
         }
         let fields = format.fields(&template.source_code)?;
         format.validate_renderer(&template.renderer_version)?;
+        super::templates::validate_pdf_layout(format, template.pdf_layout.as_ref())?;
         if !template_versions.insert((
             common::alias::canonical_table_name(&template.name),
             template.source_sha256.clone(),
@@ -728,7 +732,7 @@ async fn load_template_contracts(
         return Ok((Vec::new(), Vec::new(), Vec::new()));
     }
     let query = r#"SELECT template.template_name, template.input_table_name, version.source_code,
-                  version.source_sha256, version.renderer_version, root.table_name
+                  version.source_sha256, version.renderer_version, version.pdf_layout, root.table_name
            FROM active_templates enabled
            JOIN doc_templates template ON template.id = enabled.template_id
            JOIN doc_versions version ON version.id = enabled.applied_template_version_id
@@ -750,6 +754,7 @@ async fn load_template_contracts(
             source_code: row.get("source_code"),
             source_sha256: row.get("source_sha256"),
             renderer_version: row.get("renderer_version"),
+            pdf_layout: row.get::<Option<sqlx::types::Json<common::text_pdf::TextPdfLayout>>, _>("pdf_layout").map(|value| value.0),
         };
         enabled.push(EnabledTemplateContract {
             template_name: template.name.clone(),
@@ -808,8 +813,8 @@ async fn plan_templates(
         };
         let resolution = if let Some((template_id, input)) = existing {
             let version_id = sqlx::query_scalar::<_, i64>(
-                "SELECT id FROM doc_versions WHERE template_id = $1 AND source_sha256 = $2 AND source_code = $3 AND renderer_version = $4 ORDER BY version LIMIT 1",
-            ).bind(template_id).bind(&template.source_sha256).bind(&template.source_code).bind(&template.renderer_version)
+                "SELECT id FROM doc_versions WHERE template_id = $1 AND source_sha256 = $2 AND source_code = $3 AND renderer_version = $4 AND pdf_layout IS NOT DISTINCT FROM $5 ORDER BY version LIMIT 1",
+            ).bind(template_id).bind(&template.source_sha256).bind(&template.source_code).bind(&template.renderer_version).bind(template.pdf_layout.as_ref().map(sqlx::types::Json))
                 .fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect destination template version"))?;
             if let Some(version_id) = version_id.filter(|_| input == template.input_table_name) {
                 TemplateResolution::Reuse {
@@ -900,8 +905,8 @@ async fn plan_document_configuration(
     };
     for enabled in &blueprint.enabled_templates {
         let existing = if has_table {
-            sqlx::query_as::<_, (String, String, String)>(
-                "SELECT root.table_name, enabled.input_table_name, version.source_sha256 FROM active_templates enabled
+            sqlx::query_as::<_, (String, String, String, Option<sqlx::types::Json<common::text_pdf::TextPdfLayout>>)>(
+                "SELECT root.table_name, enabled.input_table_name, version.source_sha256, version.pdf_layout FROM active_templates enabled
                  JOIN table_definitions root ON root.id = enabled.root_table_definition_id
                  JOIN doc_versions version ON version.id = enabled.applied_template_version_id
                  WHERE enabled.schema_id = $2 AND lower(btrim(enabled.template_name)) = lower(btrim($1))",
@@ -913,11 +918,13 @@ async fn plan_document_configuration(
             "profile/{target}/enabled-template/{}",
             enabled.template_name
         );
-        if let Some((root, input, hash)) = existing {
+        if let Some((root, input, hash, pdf_layout)) = existing {
+            let expected = template(&enabled.template_name, &enabled.template_source_sha256)?;
             operations.push(
                 if root == enabled.root_table
                     && input == enabled.input_table_name
                     && hash == enabled.template_source_sha256
+                    && pdf_layout.as_ref().map(|value| &value.0) == expected.pdf_layout.as_ref()
                 {
                     BlueprintStep::Reuse {
                         resource,
@@ -988,8 +995,8 @@ async fn execute_template(
                 "INSERT INTO doc_templates (template_name, input_table_name, format, created_by) VALUES ($1, $2, $3, NULL) RETURNING id",
             ).bind(&template.name).bind(&template.input_table_name).bind(format).fetch_one(&mut **tx).await.map_err(internal("Failed to create imported template"))?;
             sqlx::query(
-                "INSERT INTO doc_versions (template_id, version, source_code, source_sha256, renderer_version, created_by) VALUES ($1, 1, $2, $3, $4, NULL)",
-            ).bind(template_id).bind(&template.source_code).bind(&template.source_sha256).bind(&template.renderer_version)
+                "INSERT INTO doc_versions (template_id, version, source_code, source_sha256, renderer_version, created_by, pdf_layout) VALUES ($1, 1, $2, $3, $4, NULL, $5)",
+            ).bind(template_id).bind(&template.source_code).bind(&template.source_sha256).bind(&template.renderer_version).bind(template.pdf_layout.as_ref().map(sqlx::types::Json))
                 .execute(&mut **tx).await.map_err(internal("Failed to create imported template version"))?;
             Ok(BlueprintApplyResult {
                 templates_created: 1,
@@ -1008,9 +1015,9 @@ async fn resolve_template_ids(
         "SELECT template.id, version.id FROM doc_templates template
          JOIN doc_versions version ON version.template_id = template.id
          WHERE template.canonical_template_name = lower(btrim($1)) AND template.format = $2
-           AND version.source_sha256 = $3 AND version.source_code = $4 AND version.renderer_version = $5
+           AND version.source_sha256 = $3 AND version.source_code = $4 AND version.renderer_version = $5 AND version.pdf_layout IS NOT DISTINCT FROM $6
          ORDER BY version.version LIMIT 1",
-    ).bind(&template.name).bind(format).bind(&template.source_sha256).bind(&template.source_code).bind(&template.renderer_version)
+    ).bind(&template.name).bind(format).bind(&template.source_sha256).bind(&template.source_code).bind(&template.renderer_version).bind(template.pdf_layout.as_ref().map(sqlx::types::Json))
         .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-0f8363d78bcf"))?;
     Ok(HashMap::from([(
@@ -1292,6 +1299,7 @@ mod operation_tests {
             source_code: "Invoice".into(),
             source_sha256: sha256_hex(b"Invoice"),
             renderer_version: "test".into(),
+            pdf_layout: None,
         };
         let operation = |version_id| {
             BlueprintStep::Execute(DocumentOperation::Template {

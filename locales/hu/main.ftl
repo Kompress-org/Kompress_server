@@ -2657,3 +2657,5 @@ server-sourced-choose = Érték vagy sorhivatkozás megadása előtt válasszon 
 server-sourced-link = Csak a kiválasztott táblaforráshoz adható meg sorhivatkozás.
 server-sourced-row = A kiválasztott forrássor nem létezik.
 server-sourced-in-use = Ez az oszlop egy másik érték forrása, ezért nem törölhető.
+
+server-text-pdf-layout-invalid = Érvénytelen PDF-elrendezés: { $detail0 }

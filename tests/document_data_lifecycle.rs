@@ -1284,6 +1284,7 @@ mod single_entry_scenarios {
 
             let template_name = format!("statement_{}", Uuid::new_v4().simple());
             let template = register_document_template_version(&fixture.db, DocumentTemplateVersionInput {
+                pdf_layout: None,
                 template_name: template_name.clone(), input_table_name: "statement_evidence".into(), format: DocumentFormat::PlainText,
                 source_code: "Income EUR {{statement.income}}; inventory EUR {{statement.inventory}}; assets EUR {{statement.assets}}".into(),
                 renderer_version: server::modules::documents_text::template::VERSION.into(), created_by: Some(fixture.actor),
@@ -1576,6 +1577,7 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
     .await;
     let template_name = format!("invoice_{}", uuid::Uuid::new_v4().simple());
     let input = DocumentTemplateVersionInput {
+        pdf_layout: None,
         template_name: template_name.clone(),
         input_table_name: "sales_invoice".into(),
         format: DocumentFormat::PlainText,
@@ -1920,6 +1922,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
         let template = register_document_template_version(
             &pool,
             DocumentTemplateVersionInput {
+                pdf_layout: None,
                 template_name: template_name.clone(),
                 input_table_name: "invoices".into(),
                 format,
@@ -2211,6 +2214,7 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
     let template = register_document_template_version(
         &pool,
         DocumentTemplateVersionInput {
+            pdf_layout: None,
             template_name: format!("shared_{}", uuid::Uuid::new_v4().simple()),
             input_table_name: "invoices".into(),
             format: DocumentFormat::PlainText,
@@ -2571,6 +2575,7 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
     let template = register_document_template_version(
         &pool,
         DocumentTemplateVersionInput {
+            pdf_layout: None,
             format: DocumentFormat::Typst,
             template_name: template_name.clone(),
             input_table_name: "sales_invoice".to_string(),
@@ -2915,6 +2920,7 @@ fn accounting_binding(path: &str, role: &str) -> InvoiceTemplateFieldBinding {
 
 fn template_input(source_code: &str, compiler: &str) -> DocumentTemplateVersionInput {
     DocumentTemplateVersionInput {
+        pdf_layout: None,
         format: DocumentFormat::Typst,
         template_name: "invoice.typ".to_string(),
         input_table_name: "sales_invoice".to_string(),

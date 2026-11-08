@@ -17,6 +17,7 @@ CREATE TABLE doc_versions (
     source_code TEXT NOT NULL CHECK (source_code <> ''),
     source_sha256 TEXT NOT NULL CHECK (source_sha256 ~ '^[0-9a-f]{64}$'),
     renderer_version TEXT NOT NULL CHECK (btrim(renderer_version) <> ''),
+    pdf_layout JSONB,
     created_by UUID REFERENCES users(id),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
