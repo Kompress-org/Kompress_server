@@ -615,6 +615,7 @@ server-64b0e1557af2 = Primární zdroj musí patřit do rodiny tabulek šablony 
 server-138a80aa6486 = Verze šablony nenalezena
 server-dfca77b4076d = Příliš mnoho verzí dokumentu
 server-2c06c3a6c5f8 = Dokončené dokumenty nelze měnit ani znovu dokončit
+server-document-row-frozen = Tato faktura je archivovaná; její řádky a položky už nelze měnit
 server-eaf7a715ee6a = Dokument se změnil; před pokračováním načtěte nejnovější verzi
 server-009b753047c5 = Formát šablony neodpovídá modulu dokumentů profilu
 server-f10d8f9861e6 = Tento profil nepoužívá dokumenty v prostém textu

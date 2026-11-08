@@ -615,6 +615,7 @@ server-64b0e1557af2 = Az elsődleges forrásnak a profilban alkalmazott sablon t
 server-138a80aa6486 = A sablonverzió nem található
 server-dfca77b4076d = Túl sok dokumentumverzió
 server-2c06c3a6c5f8 = A véglegesített dokumentumok nem módosíthatók és nem véglegesíthetők újra
+server-document-row-frozen = Ez a számla archiválva van; sorai és tételei már nem módosíthatók
 server-eaf7a715ee6a = A dokumentum megváltozott; folytatás előtt töltse be a legújabb verziót
 server-009b753047c5 = A sablon formátuma nem felel meg a profil dokumentummoduljának
 server-f10d8f9861e6 = Ez a profil nem használ egyszerű szöveges dokumentumokat

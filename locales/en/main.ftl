@@ -615,6 +615,7 @@ server-64b0e1557af2 = Primary source must belong to the profile's applied templa
 server-138a80aa6486 = Template version not found
 server-dfca77b4076d = Too many document versions
 server-2c06c3a6c5f8 = Finalized documents cannot be changed or finalized again
+server-document-row-frozen = This invoice is archived; its rows and lines can no longer be changed
 server-eaf7a715ee6a = The document changed; reload the latest version before continuing
 server-009b753047c5 = Template format does not match the profile's document module
 server-f10d8f9861e6 = This profile does not use plain-text documents

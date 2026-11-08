@@ -10,6 +10,7 @@ use sqlx::{Postgres, Row, Transaction, TypeInfo, ValueRef, postgres::PgRow};
 use tonic::Status;
 
 use crate::capabilities::contracts::RowContext;
+use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
 use crate::catalog::shared::table_source::{load, quote};
 use crate::column_types::column_text::column_text;
@@ -124,107 +125,161 @@ async fn generate(
                 .ok_or_else(|| anyhow::anyhow!("Missing parent binding scope"))?;
             links.insert(path.clone(), parent_link(tx, scope.table, parent.table).await?);
         }
-        let mut root_record = record;
-        if table != root {
-            let matches: Vec<_> = scopes.iter().filter(|(_, scope)| scope.table == table).collect();
+        // The invoices this write touches: the one the row belongs to now and,
+        // for a line moved to another invoice, the one it left.
+        let mut roots = Vec::new();
+        if table == root {
+            roots.push(record);
+        } else {
+            let matches: Vec<_> = scopes
+                .iter()
+                .filter(|(_, scope)| scope.table == table)
+                .collect();
             // A family table no field reads from has nothing to change.
             if matches.is_empty() {
                 continue;
             }
             ensure!(matches.len() == 1, "Written table has no unique binding scope");
-            let mut path = matches[0].0.as_str();
-            let mut missing = false;
-            while !path.is_empty() {
-                let scope = &scopes[path];
-                let qualified = load(&mut **tx, scope.table).await?.read_sql();
-                let parent: Option<Option<i64>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                    "SELECT {} FROM {qualified} WHERE id = $1", quote(&links[path])
-                )))
-                .bind(root_record).fetch_optional(&mut **tx).await?;
-                let Some(parent) = parent.flatten() else {
-                    missing = true;
-                    break;
-                };
-                root_record = parent;
-                path = &scope.parent;
+            let path = matches[0].0.as_str();
+            let scope = &scopes[path];
+            if let Some(root_record) = root_of(tx, &scopes, &links, path, record).await? {
+                roots.push(root_record);
             }
-            if missing {
-                continue;
+            let left = context
+                .previous
+                .and_then(|row| row.get(&links[path]))
+                .and_then(|cell| match cell {
+                    Cell::Link { id, .. } | Cell::Integer(id) => Some(*id),
+                    _ => None,
+                });
+            if let Some(parent) = left
+                && let Some(root_record) =
+                    root_of(tx, &scopes, &links, &scope.parent, parent).await?
+                && !roots.contains(&root_record)
+            {
+                roots.push(root_record);
             }
         }
         let qualified = load(&mut **tx, root).await?.read_sql();
-        // Lock the root so concurrent writes of one invoice create only one document.
-        let present: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT id FROM {qualified} WHERE id = $1 AND deleted = FALSE FOR UPDATE"
-        )))
-        .bind(root_record).fetch_optional(&mut **tx).await?;
-        if present.is_none() {
-            continue;
-        }
-        let run: Option<i64> = sqlx::query_scalar(
-            "SELECT run.id FROM doc_runs run
-             JOIN LATERAL (
-                 SELECT template_version_id, source_records FROM doc_snapshots
-                 WHERE document_run_id = run.id AND schema_id = run.schema_id
-                 ORDER BY version_number DESC LIMIT 1
-             ) snapshot ON TRUE
-             WHERE run.schema_id = $1 AND snapshot.template_version_id = $2
-               AND (snapshot.source_records->0->>'table_def_id')::bigint = $3
-               AND (snapshot.source_records->0->>'record_id')::bigint = $4
-             ORDER BY run.id LIMIT 1 FOR UPDATE OF run",
-        )
-        .bind(profile.schema_id).bind(template_id).bind(root).bind(root_record)
-        .fetch_optional(&mut **tx).await?;
-        let previous = match run {
-            Some(run) => Some(
-                repo::snapshot_on(tx, &profile, run, None).await?
-                    .ok_or_else(|| anyhow::anyhow!("Document snapshot is missing"))?,
-            ),
-            None => None,
-        };
-        if previous.as_ref().is_some_and(|snapshot| snapshot.finalized_at.is_some()) {
-            continue;
-        }
-        let mut sources = Vec::new();
-        let mut seen = HashSet::new();
-        let data = hydrate(
-            tx, "", root_record, &scopes, &links, &bindings, &mut sources, &mut seen,
-        )
-        .await?;
-        let hash = crate::digest::sha256_hex(&serde_json::to_vec(&data)?);
-        if previous.as_ref().is_some_and(|snapshot| snapshot.data_sha256 == hash) {
-            continue;
-        }
-        let template = templates::get_on(&mut **tx, template_id).await?
-            .ok_or_else(|| anyhow::anyhow!("Document template is missing"))?;
-        repo::validate_data(&template, &data)?;
-        let (run, version) = match previous {
-            Some(snapshot) => (
-                snapshot.document_run_id,
-                snapshot.version_number.checked_add(1)
-                    .ok_or_else(|| anyhow::anyhow!("Document version overflow"))?,
-            ),
-            None => {
-                let run = sqlx::query_scalar(
-                    "INSERT INTO doc_runs (created_by, schema_id) VALUES ($1, $2) RETURNING id",
-                ).bind(context.actor_id).bind(profile.schema_id).fetch_one(&mut **tx).await?;
-                (run, 1)
+        for root_record in roots {
+            // Lock the root so concurrent writes of one invoice create only one document.
+            let deleted: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT deleted FROM {qualified} WHERE id = $1 FOR UPDATE"
+            )))
+            .bind(root_record)
+            .fetch_optional(&mut **tx)
+            .await?;
+            let Some(deleted) = deleted else {
+                continue;
+            };
+            let run: Option<i64> = sqlx::query_scalar(
+                "SELECT run.id FROM doc_runs run
+                 JOIN LATERAL (
+                     SELECT template_version_id, source_records FROM doc_snapshots
+                     WHERE document_run_id = run.id AND schema_id = run.schema_id
+                     ORDER BY version_number DESC LIMIT 1
+                 ) snapshot ON TRUE
+                 WHERE run.schema_id = $1 AND snapshot.template_version_id = $2
+                   AND (snapshot.source_records->0->>'table_def_id')::bigint = $3
+                   AND (snapshot.source_records->0->>'record_id')::bigint = $4
+                 ORDER BY run.id LIMIT 1 FOR UPDATE OF run",
+            )
+            .bind(profile.schema_id)
+            .bind(template_id)
+            .bind(root)
+            .bind(root_record)
+            .fetch_optional(&mut **tx)
+            .await?;
+            let previous = match run {
+                Some(run) => Some(
+                    repo::snapshot_on(tx, &profile, run, None)
+                        .await?
+                        .ok_or_else(|| anyhow::anyhow!("Document snapshot is missing"))?,
+                ),
+                None => None,
+            };
+            // An archived invoice is frozen: its row and lines can no longer change.
+            if previous
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.finalized_at.is_some())
+            {
+                return Err(
+                    crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-row-frozen")
+                        .into(),
+                );
             }
-        };
-        repo::insert_snapshot(
-            tx,
-            &profile,
-            run,
-            version,
-            template_id,
-            &sources,
-            &data,
-            DocumentDataChangeKind::Generated,
-            context.actor_id,
-        )
-        .await?;
+            if deleted {
+                continue;
+            }
+            let mut sources = Vec::new();
+            let mut seen = HashSet::new();
+            let data = hydrate(
+                tx, "", root_record, &scopes, &links, &bindings, &mut sources, &mut seen,
+            )
+            .await?;
+            let hash = crate::digest::sha256_hex(&serde_json::to_vec(&data)?);
+            if previous.as_ref().is_some_and(|snapshot| snapshot.data_sha256 == hash) {
+                continue;
+            }
+            let template = templates::get_on(&mut **tx, template_id).await?
+                .ok_or_else(|| anyhow::anyhow!("Document template is missing"))?;
+            repo::validate_data(&template, &data)?;
+            let (run, version) = match previous {
+                Some(snapshot) => (
+                    snapshot.document_run_id,
+                    snapshot.version_number.checked_add(1)
+                        .ok_or_else(|| anyhow::anyhow!("Document version overflow"))?,
+                ),
+                None => {
+                    let run = sqlx::query_scalar(
+                        "INSERT INTO doc_runs (created_by, schema_id) VALUES ($1, $2) RETURNING id",
+                    ).bind(context.actor_id).bind(profile.schema_id).fetch_one(&mut **tx).await?;
+                    (run, 1)
+                }
+            };
+            repo::insert_snapshot(
+                tx,
+                &profile,
+                run,
+                version,
+                template_id,
+                &sources,
+                &data,
+                DocumentDataChangeKind::Generated,
+                context.actor_id,
+            )
+            .await?;
+        }
     }
     Ok(())
+}
+
+/// The root row a record of scope `path` belongs to, following each parent
+/// link without a `deleted` filter so a deleted line still finds its invoice.
+async fn root_of<'s>(
+    tx: &mut Transaction<'_, Postgres>,
+    scopes: &'s BTreeMap<String, Scope>,
+    links: &BTreeMap<String, String>,
+    mut path: &'s str,
+    mut record: i64,
+) -> Result<Option<i64>> {
+    while !path.is_empty() {
+        let scope = &scopes[path];
+        let qualified = load(&mut **tx, scope.table).await?.read_sql();
+        let parent: Option<Option<i64>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT {} FROM {qualified} WHERE id = $1",
+            quote(&links[path])
+        )))
+        .bind(record)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let Some(parent) = parent.flatten() else {
+            return Ok(None);
+        };
+        record = parent;
+        path = &scope.parent;
+    }
+    Ok(Some(record))
 }
 
 async fn parent_link(

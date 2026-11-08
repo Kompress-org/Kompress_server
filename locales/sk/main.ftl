@@ -615,6 +615,7 @@ server-64b0e1557af2 = Primárny zdroj musí patriť do rodiny tabuliek šablóny
 server-138a80aa6486 = Verzia šablóny sa nenašla
 server-dfca77b4076d = Príliš veľa verzií dokumentu
 server-2c06c3a6c5f8 = Dokončené dokumenty nemožno meniť ani znova dokončiť
+server-document-row-frozen = Táto faktúra je archivovaná; jej riadky a položky už nemožno meniť
 server-eaf7a715ee6a = Dokument sa zmenil; pred pokračovaním načítajte najnovšiu verziu
 server-009b753047c5 = Formát šablóny nezodpovedá modulu dokumentov profilu
 server-f10d8f9861e6 = Tento profil nepoužíva dokumenty v obyčajnom texte
