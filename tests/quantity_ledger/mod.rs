@@ -2,7 +2,7 @@ use crate::common::{setup_isolated_db, setup_isolated_db_with_max_connections, t
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::db::DatabaseContext;
-use server::quantity_ledger::{
+use server::ledgers::numeric::{
     MoneyChange, MoneyEntry, QuantityChange, QuantityEntry, QuantityKind, get_current_money,
     get_current_quantity, post_money_entry, post_quantity_entry,
 };

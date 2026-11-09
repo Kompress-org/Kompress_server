@@ -54,7 +54,7 @@ pub async fn create_profile(
         &profile_name,
     )
     .await?;
-    crate::quantity_ledger::provision_quantity_ledger_system_table(
+    crate::ledgers::numeric::provision_quantity_ledger_system_table(
         &mut tx,
         schema_id,
         &profile_name,

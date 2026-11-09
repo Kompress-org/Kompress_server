@@ -6,7 +6,7 @@ use crate::modules::accounting::AccountSide;
 use crate::modules::accounting::relations::{
     AccountingRelations, accounting_currency, journal_lines_definition_id,
 };
-use crate::quantity_ledger::{
+use crate::ledgers::numeric::{
     LedgerSource, MoneyChange, MoneyEntry, ledger::post_money_entry_in_transaction,
     resolve_quantity_ledger_relation_in_transaction,
 };

@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::capabilities::contracts::OperationContext;
 use crate::column_types::money::IsoMoney;
-use crate::quantity_ledger::{QuantityChange, QuantityEntry, QuantityKind, ledger};
+use crate::ledgers::numeric::{QuantityChange, QuantityEntry, QuantityKind, ledger};
 
 use super::calculation::{self, HistoricalRevision};
 use super::calculation_tests::{Fixture, fixture};

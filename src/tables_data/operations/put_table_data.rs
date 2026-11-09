@@ -1087,7 +1087,7 @@ async fn put_table_data_attempt_with_transaction(
     };
 
     for (script_id, effects) in ledger_effects_by_script {
-        crate::quantity_ledger::reconcile_script_effects(
+        crate::ledgers::numeric::reconcile_script_effects(
             &mut tx,
             &profile_name,
             table_def.id,
@@ -1098,7 +1098,7 @@ async fn put_table_data_attempt_with_transaction(
             &effects.quantity,
         )
         .await?;
-        crate::boolean_ledger::reconcile_script_effects(
+        crate::ledgers::boolean::reconcile_script_effects(
             &mut tx,
             &profile_name,
             table_def.id,
@@ -1108,7 +1108,7 @@ async fn put_table_data_attempt_with_transaction(
             &effects.boolean,
         )
         .await?;
-        crate::enum_ledger::reconcile_script_effects(
+        crate::ledgers::enumeration::reconcile_script_effects(
             &mut tx,
             &profile_name,
             table_def.id,

@@ -370,12 +370,12 @@ pub(super) fn validate_amount(amount: IsoMoney) -> Result<(), Status> {
 }
 
 pub(super) fn add(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
-    crate::quantity_ledger::ledger::exact_quantity_add(left, right)
+    crate::ledgers::numeric::ledger::exact_quantity_add(left, right)
         .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-d85f70af97a5"))
 }
 
 pub(super) fn subtract(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
-    crate::quantity_ledger::ledger::exact_quantity_add(left, -right)
+    crate::ledgers::numeric::ledger::exact_quantity_add(left, -right)
         .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-d85f70af97a5"))
 }
 

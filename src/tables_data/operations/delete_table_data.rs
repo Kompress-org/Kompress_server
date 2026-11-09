@@ -221,14 +221,14 @@ async fn delete_table_data_attempt_with_transaction(
         )
         .await?;
 
-    crate::boolean_ledger::reverse_row_effects(
+    crate::ledgers::boolean::reverse_row_effects(
         &mut tx,
         &request.profile_name,
         resolved.table_definition_id,
         request.record_id,
     )
     .await?;
-    crate::enum_ledger::reverse_row_effects(
+    crate::ledgers::enumeration::reverse_row_effects(
         &mut tx,
         &request.profile_name,
         resolved.table_definition_id,
@@ -279,7 +279,7 @@ async fn delete_table_data_attempt_with_transaction(
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-        crate::quantity_ledger::reverse_row_effects(
+        crate::ledgers::numeric::reverse_row_effects(
             &mut tx,
             &request.profile_name,
             resolved.table_definition_id,

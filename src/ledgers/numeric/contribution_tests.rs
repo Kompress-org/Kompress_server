@@ -1,6 +1,6 @@
 use super::*;
 use crate::column_types::money::money_from_decimal;
-use crate::quantity_ledger::legacy_oracle::{self as old, outcome};
+use crate::ledgers::numeric::legacy_oracle::{self as old, outcome};
 use rust_decimal_macros::dec;
 
 fn old_amount(amount: ScriptLedgerAmount) -> old::QuantityAmount {

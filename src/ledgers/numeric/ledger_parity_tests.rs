@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::column_types::money::money_from_decimal;
-use crate::quantity_ledger::QuantityKind;
-use crate::quantity_ledger::legacy_oracle::{self as old, QuantityAmount, outcome};
+use crate::ledgers::numeric::QuantityKind;
+use crate::ledgers::numeric::legacy_oracle::{self as old, QuantityAmount, outcome};
 use rust_decimal_macros::dec;
 
 /// The pure part of `post_in_transaction` for an already prepared posting.

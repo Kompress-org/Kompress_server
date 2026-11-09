@@ -8,8 +8,6 @@
 pub mod analytics;
 pub mod app;
 pub mod auth;
-pub(crate) mod boolean_ledger;
-pub(crate) mod enum_ledger;
 pub(crate) mod capabilities;
 pub mod catalog;
 pub mod column_types;
@@ -23,8 +21,8 @@ pub mod documents;
 pub mod dump;
 pub mod error;
 pub mod i18n;
+pub mod ledgers;
 pub mod modules;
-pub mod quantity_ledger;
 pub mod reporting;
 pub mod script_support;
 pub mod search;

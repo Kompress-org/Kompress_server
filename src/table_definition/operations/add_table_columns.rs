@@ -4,7 +4,7 @@ use crate::catalog::shared::object_naming::{
 };
 use crate::column_types::money::normalize_currency_code;
 use crate::db::DatabaseContext;
-use crate::quantity_ledger::provision_quantity_ledger_system_table;
+use crate::ledgers::numeric::provision_quantity_ledger_system_table;
 use crate::table_definition::managed_table::{ManagedTableKind, link_version_column_name};
 use crate::table_definition::models::{
     ColumnDeclaration, TableDefinitionRequest, GeneratedAliases, expand_generated_columns, field_type_sql,

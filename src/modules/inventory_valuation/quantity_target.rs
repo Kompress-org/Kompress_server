@@ -7,7 +7,7 @@ use tonic::Status;
 
 use crate::catalog::shared::table_source;
 use crate::column_types::stored_decimal;
-use crate::quantity_ledger::{QuantityLedgerEntry, QuantityKind, ledger};
+use crate::ledgers::numeric::{QuantityLedgerEntry, QuantityKind, ledger};
 
 use super::calculation::Operation;
 use super::model::{Location, OpeningMode, RecordIdentity};
@@ -122,7 +122,7 @@ impl Projection {
     }
 
     pub async fn lock(&self, tx: &mut Transaction<'_, Postgres>) -> Result<Decimal, Status> {
-        crate::quantity_ledger::read_column_quantity(
+        crate::ledgers::numeric::read_column_quantity(
             &mut **tx,
             self.identity.row.table_id,
             self.identity.row.row_id,

@@ -36,7 +36,7 @@ pub(super) async fn setup(pool: &PgPool) -> (OperationContext<'static>, wire::Cr
         .await
         .unwrap();
     let mut tx = pool.begin().await.unwrap();
-    crate::quantity_ledger::provision_quantity_ledger_system_table(
+    crate::ledgers::numeric::provision_quantity_ledger_system_table(
         &mut tx,
         schema,
         "inventory_first",
@@ -304,16 +304,16 @@ async fn public_opening_adoption_attaches_existing_quantity_without_reposting_it
         tonic::Code::InvalidArgument
     );
     let mut tx = pool.begin().await.unwrap();
-    crate::quantity_ledger::ledger::post_quantity_entry_in_transaction(
+    crate::ledgers::numeric::ledger::post_quantity_entry_in_transaction(
         &mut tx,
-        crate::quantity_ledger::QuantityEntry {
+        crate::ledgers::numeric::QuantityEntry {
             source: None,
             corrects_entry_id: None,
             profile_name: actor.profile_name.into(),
             name: creation.ledger_name.clone(),
-            kind: crate::quantity_ledger::QuantityKind::Decimal,
+            kind: crate::ledgers::numeric::QuantityKind::Decimal,
             unit: "kg".into(),
-            change: crate::quantity_ledger::QuantityChange::Add(dec!(10)),
+            change: crate::ledgers::numeric::QuantityChange::Add(dec!(10)),
         },
     )
     .await

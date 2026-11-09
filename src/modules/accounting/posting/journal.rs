@@ -1842,7 +1842,7 @@ mod tests {
         let schema_id = sqlx::query_scalar::<_, i64>("INSERT INTO schemas (name, accounting_currency) VALUES ('company', 'EUR') RETURNING id")
             .fetch_one(&pool).await.unwrap();
         let mut transaction = pool.begin().await.unwrap();
-        crate::quantity_ledger::provision_quantity_ledger_system_table(
+        crate::ledgers::numeric::provision_quantity_ledger_system_table(
             &mut transaction,
             schema_id,
             "company",

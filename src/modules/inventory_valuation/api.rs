@@ -12,7 +12,7 @@ use crate::auth::rbac::{self, action};
 use crate::capabilities::contracts::OperationContext;
 use crate::catalog::shared::{table_resolution, table_source};
 use crate::column_types::money::{format_decimal, money_text};
-use crate::quantity_ledger::QuantityKind;
+use crate::ledgers::numeric::QuantityKind;
 use crate::table_definition::managed_table::ManagedTableKind;
 
 async fn readable(
@@ -845,7 +845,7 @@ async fn erp_snapshot(
     .map_err(crate::error::internal)?;
     let mut quantities = Vec::new();
     for name in targets {
-        let entry = crate::quantity_ledger::ledger::read_current_quantity_in_transaction(
+        let entry = crate::ledgers::numeric::ledger::read_current_quantity_in_transaction(
             tx,
             context.profile_name,
             &name,
@@ -951,7 +951,7 @@ pub(super) async fn refresh(
             let result = calculation.snapshot.verify()?;
             for target in quantity_target::load(&mut attempt, schema, pool_id).await? {
                 if matches!(target.location, Location::InTransit(_)) { continue; }
-                let entry = crate::quantity_ledger::ledger::read_current_quantity_in_transaction(&mut attempt, context.profile_name, &target.ledger_name).await?;
+                let entry = crate::ledgers::numeric::ledger::read_current_quantity_in_transaction(&mut attempt, context.profile_name, &target.ledger_name).await?;
                 let actual = entry.as_ref().map(|entry| entry.balance)
                     .unwrap_or(rust_decimal::Decimal::ZERO);
                 let expected = result.physical.get(&target.location).copied().unwrap_or_default();
@@ -1062,7 +1062,7 @@ pub(super) async fn warning_targets(
             ).bind(identity.table_id).fetch_optional(&mut *read).await.map_err(crate::error::internal)?
                 .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-eded6db5bcb7"))?;
             let (deleted, revision) = if name == "quantity_ledger" {
-                if !crate::quantity_ledger::ledger::contains_record_in_transaction(&mut read, &profile_name, identity.row_id).await? {
+                if !crate::ledgers::numeric::ledger::contains_record_in_transaction(&mut read, &profile_name, identity.row_id).await? {
                     return Err(crate::i18n::status(tonic::Code::NotFound, "server-632af7ab3a4d"));
                 }
                 (false, 0)

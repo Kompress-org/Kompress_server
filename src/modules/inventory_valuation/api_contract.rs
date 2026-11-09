@@ -788,8 +788,8 @@ pub(super) fn quantity_target(
         ));
     }
     let quantity_type = match api::StockQuantityType::try_from(quantity_type) {
-        Ok(api::StockQuantityType::Integer) => crate::quantity_ledger::QuantityKind::Integer,
-        Ok(api::StockQuantityType::Decimal) => crate::quantity_ledger::QuantityKind::Decimal,
+        Ok(api::StockQuantityType::Integer) => crate::ledgers::numeric::QuantityKind::Integer,
+        Ok(api::StockQuantityType::Decimal) => crate::ledgers::numeric::QuantityKind::Decimal,
         _ => {
             return Err(Status::invalid_argument(crate::i18n::text(
                 "server-extra-4f6485c0acfb",

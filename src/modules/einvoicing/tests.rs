@@ -608,7 +608,7 @@ mod database {
             .await
             .unwrap();
         let mut tx = pool.begin().await.unwrap();
-        crate::quantity_ledger::provision_quantity_ledger_system_table(&mut tx, schema, PROFILE)
+        crate::ledgers::numeric::provision_quantity_ledger_system_table(&mut tx, schema, PROFILE)
             .await
             .unwrap();
         tx.commit().await.unwrap();

@@ -89,7 +89,7 @@ pub(super) fn decimal(value: &str, label: &str) -> Result<Decimal, Status> {
 }
 
 pub(super) fn add_quantity(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
-    crate::quantity_ledger::ledger::exact_quantity_add(left, right)
+    crate::ledgers::numeric::ledger::exact_quantity_add(left, right)
         .ok_or_else(|| Status::out_of_range("Single-entry quantity exceeds supported precision"))
 }
 

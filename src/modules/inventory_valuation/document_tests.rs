@@ -40,12 +40,12 @@ fn flag(value: bool) -> Value {
 
 #[sqlx::test(migrations = false)]
 async fn opening_documents_value_existing_erp_stock_without_writing_quantities(pool: PgPool) {
-    use crate::quantity_ledger::{QuantityChange, QuantityEntry, QuantityKind};
+    use crate::ledgers::numeric::{QuantityChange, QuantityEntry, QuantityKind};
     use rust_decimal::Decimal;
 
     let (actor, mut setup) = super::api_tests::setup(&pool).await;
     let item = setup.item.as_ref().unwrap().row_id.clone();
-    let quantity = crate::quantity_ledger::post_quantity_entry(
+    let quantity = crate::ledgers::numeric::post_quantity_entry(
         &pool,
         QuantityEntry {
             source: None,
@@ -291,7 +291,7 @@ async fn opening_documents_value_existing_erp_stock_without_writing_quantities(p
             .is_empty()
     );
     let unchanged =
-        crate::quantity_ledger::get_current_quantity(&pool, actor.profile_name, &stock.ledger_name)
+        crate::ledgers::numeric::get_current_quantity(&pool, actor.profile_name, &stock.ledger_name)
             .await
             .unwrap();
     assert_eq!(unchanged.id, quantity.id);
@@ -351,16 +351,16 @@ async fn erp_saves_survive_invalid_inventory_and_refresh_retains_warnings(pool: 
             .warnings
             .is_empty()
     );
-    crate::quantity_ledger::post_quantity_entry(
+    crate::ledgers::numeric::post_quantity_entry(
         &pool,
-        crate::quantity_ledger::QuantityEntry {
+        crate::ledgers::numeric::QuantityEntry {
             source: None,
             corrects_entry_id: None,
             profile_name: actor.profile_name.into(),
             name: failed.pools[0].ledger_name.clone(),
-            kind: crate::quantity_ledger::QuantityKind::Decimal,
+            kind: crate::ledgers::numeric::QuantityKind::Decimal,
             unit: "kg".into(),
-            change: crate::quantity_ledger::QuantityChange::Add(rust_decimal::Decimal::from(100)),
+            change: crate::ledgers::numeric::QuantityChange::Add(rust_decimal::Decimal::from(100)),
         },
     )
     .await
@@ -369,7 +369,7 @@ async fn erp_saves_survive_invalid_inventory_and_refresh_retains_warnings(pool: 
     assert_eq!(refreshed.refresh_state, wire::RefreshState::Current as i32);
     assert!(refreshed.warnings.is_empty());
     assert_eq!(count_events(&pool).await, 1);
-    let quantity = crate::quantity_ledger::get_current_quantity(
+    let quantity = crate::ledgers::numeric::get_current_quantity(
         &pool,
         actor.profile_name,
         &refreshed.pools[0].ledger_name,
@@ -379,7 +379,7 @@ async fn erp_saves_survive_invalid_inventory_and_refresh_retains_warnings(pool: 
     assert_eq!(quantity.balance, rust_decimal::Decimal::from(100));
     super::api::refresh(&pool, &actor).await.unwrap();
     assert_eq!(
-        crate::quantity_ledger::get_current_quantity(
+        crate::ledgers::numeric::get_current_quantity(
             &pool,
             actor.profile_name,
             &refreshed.pools[0].ledger_name

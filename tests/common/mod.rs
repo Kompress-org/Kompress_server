@@ -324,7 +324,7 @@ pub async fn create_test_profile(pool: &DatabaseContext) -> String {
         )))
         .await
         .expect("Failed to create isolated test profile schema");
-    server::quantity_ledger::provision_quantity_ledger_system_table(
+    server::ledgers::numeric::provision_quantity_ledger_system_table(
         &mut transaction,
         schema_id,
         &profile_name,
@@ -456,7 +456,7 @@ pub async fn enable_profile_modules(pool: &DatabaseContext, profile_name: &str, 
             .await
             .expect("existing test profile metadata must be readable"),
     };
-    server::quantity_ledger::provision_quantity_ledger_system_table(
+    server::ledgers::numeric::provision_quantity_ledger_system_table(
         &mut transaction,
         schema_id,
         profile_name,
@@ -595,7 +595,7 @@ pub async fn provision_accounting(pool: &DatabaseContext, profile_name: &str) {
             .begin()
             .await
             .expect("quantity-ledger fixture transaction must start");
-        server::quantity_ledger::provision_quantity_ledger_system_table(
+        server::ledgers::numeric::provision_quantity_ledger_system_table(
             &mut transaction,
             schema_id,
             profile_name,

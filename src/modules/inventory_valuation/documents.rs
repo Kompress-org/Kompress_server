@@ -1208,7 +1208,7 @@ pub(super) async fn refresh_sources(
             let contributes = match binding.trigger {
                 PostingTrigger::RowWrite => true,
                 PostingTrigger::BooleanTransition => flag(header.as_ref().unwrap_or(&line), binding.posting.as_ref().ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-7979a24d7802"))?)?,
-                PostingTrigger::QuantityContribution => crate::quantity_ledger::has_source_contribution(
+                PostingTrigger::QuantityContribution => crate::ledgers::numeric::has_source_contribution(
                     &mut **tx, binding.source_table_id, line_id,
                     header.as_ref().map(|row| (row.dependency.source.table_id, row.dependency.source.row_id)),
                 ).await?,

@@ -1,7 +1,7 @@
 use common::field_type::FieldType;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::db::DatabaseContext;
-use crate::quantity_ledger::provision_quantity_ledger_system_table;
+use crate::ledgers::numeric::provision_quantity_ledger_system_table;
 use crate::table_definition::models::ColumnDeclaration;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::table_definition::operations::post_table_definition::{

@@ -19,7 +19,7 @@ fn day(day: i8) -> EffectiveTime {
 async fn a_wrong_item_receipt_moves_between_pools_in_one_correction(pool: PgPool) {
     let fixture = setup(&pool).await;
     let mut tx = pool.begin().await.unwrap();
-    crate::quantity_ledger::provision_quantity_ledger_system_table(
+    crate::ledgers::numeric::provision_quantity_ledger_system_table(
         &mut tx,
         fixture.operation.schema_id,
         "inventory_first",

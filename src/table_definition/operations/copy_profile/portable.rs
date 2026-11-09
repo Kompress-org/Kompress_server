@@ -2719,7 +2719,7 @@ mod tests {
         original.module_tables.push(
             crate::catalog::module_tables::processing::ModuleTableConfiguration {
                 module: "core".into(),
-                table: crate::quantity_ledger::QUANTITY_LEDGER_TABLE_NAME.into(),
+                table: crate::ledgers::numeric::QUANTITY_LEDGER_TABLE_NAME.into(),
                 columns: Vec::new(),
                 row_display_override: None,
                 validations: Vec::new(),
