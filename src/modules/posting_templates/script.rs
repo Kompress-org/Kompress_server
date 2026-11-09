@@ -30,6 +30,7 @@ const FORBIDDEN: &[&str] = &[
     "quantity-add",
     "quantity-subtract",
     "boolean-contribute",
+    "enum-push",
 ];
 
 pub(super) type ScriptInputs = HashMap<(String, String), ScriptValue>;

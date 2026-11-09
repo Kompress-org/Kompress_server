@@ -1,0 +1,19 @@
+CREATE TABLE enum_ledger_script_contributions (
+    source_table_definition_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
+    source_row_id BIGINT NOT NULL,
+    script_id BIGINT NOT NULL REFERENCES table_scripts(id) ON DELETE CASCADE,
+    effect_index INTEGER NOT NULL,
+    target_table_definition_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
+    target_row_id BIGINT NOT NULL,
+    target_physical_column TEXT NOT NULL,
+    value TEXT NOT NULL,
+    effective_on DATE NOT NULL,
+    PRIMARY KEY (source_table_definition_id, source_row_id, script_id, effect_index)
+);
+
+CREATE INDEX enum_ledger_script_contributions_target
+ON enum_ledger_script_contributions (
+    target_table_definition_id,
+    target_row_id,
+    target_physical_column
+);

@@ -39,6 +39,7 @@ pub(super) fn format_hint(value: &FieldType) -> FormatHint {
         | FieldType::Gtin12
         | FieldType::Gtin13
         | FieldType::Gtin14
+        | FieldType::EnumLedger(_)
         | FieldType::Accounting(_)
         | FieldType::BankReconciliation(_)
         | FieldType::Eshop(_)

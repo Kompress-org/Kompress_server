@@ -3,7 +3,7 @@
 //! This module connects the column types enforced by [`crate::table_definition::models`] to the
 //! metadata returned by the `ListColumnTypes` endpoint.
 
-use common::field_type::{FieldPrecision, FieldType};
+use common::field_type::{EnumLedgerOptions, FieldPrecision, FieldType};
 use tonic::Status;
 
 /// One entry of the client-facing column-type vocabulary.
@@ -104,6 +104,12 @@ impl ColumnTypeSpec {
         matches!(self.kind, FieldType::Link(_))
     }
 
+    /// Whether a client spells this type with options:
+    /// `enum_ledger(received, shipped)`.
+    pub fn takes_options(&self) -> bool {
+        matches!(self.kind, FieldType::EnumLedger(_))
+    }
+
     /// Returns the PostgreSQL type used by the table-definition
     /// implementation, empty for a compound type.
     pub fn sql_type(&self) -> Result<String, Status> {
@@ -149,6 +155,7 @@ pub(crate) const CORE_COLUMN_TYPES: &[ColumnTypeSpec] = &[
         .with_currency()
         .quantity_ledger(),
     ColumnTypeSpec::declarable(FieldType::Link(String::new())),
+    ColumnTypeSpec::declarable(FieldType::EnumLedger(EnumLedgerOptions::NONE)),
     ColumnTypeSpec::declarable(FieldType::Date)
         .projection_atomic()
         .in_group("temporal"),

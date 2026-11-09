@@ -272,15 +272,11 @@ pub(crate) async fn create_table_storage(
     let system = managed_system_ddl(profile, table);
     let mut definitions = system.leading_columns;
     for column in columns {
-        let ledger = if column.field_type == common::field_type::FieldType::ExchangeRates(common::field_type::ExchangeRatesField::RateMode) {
-            " NOT NULL DEFAULT 'none'"
-        } else if column.quantity_ledger {
-            " NOT NULL DEFAULT 0"
-        } else if column.boolean_ledger != 0 {
-            " NOT NULL DEFAULT FALSE"
-        } else {
-            ""
-        };
+        let ledger = crate::table_definition::models::ledger_default_clause(
+            &column.field_type,
+            column.quantity_ledger,
+            column.boolean_ledger,
+        );
         definitions.push(format!(
             "{} {}{}",
             quote_identifier(&column.physical_name),

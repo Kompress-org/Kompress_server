@@ -1108,6 +1108,16 @@ async fn put_table_data_attempt_with_transaction(
             &effects.boolean,
         )
         .await?;
+        crate::enum_ledger::reconcile_script_effects(
+            &mut tx,
+            &profile_name,
+            table_def.id,
+            updated_id,
+            script_id,
+            &final_context_data,
+            &effects.enumeration,
+        )
+        .await?;
     }
 
     for (physical_column, raw_value, source_timezone) in raw_temporal_updates {

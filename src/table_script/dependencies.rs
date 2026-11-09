@@ -425,7 +425,7 @@ impl DatabaseDependencyExtractor {
                 };
                 Dependency::new(table, DependencyType::ColumnAccess { column })
             }
-            "quantity-add" | "quantity-subtract" | "boolean-contribute" => {
+            "quantity-add" | "quantity-subtract" | "boolean-contribute" | "enum-push" => {
                 let table = match Self::literal_argument(list, 1, function) {
                     Ok(value) => value,
                     Err(error) => return self.set_error(error),
@@ -440,6 +440,7 @@ impl DatabaseDependencyExtractor {
                         operation: match function {
                             "quantity-add" => LedgerEffectOperation::Add,
                             "quantity-subtract" => LedgerEffectOperation::Subtract,
+                            "enum-push" => LedgerEffectOperation::Enum,
                             _ => LedgerEffectOperation::Boolean,
                         },
                         column,

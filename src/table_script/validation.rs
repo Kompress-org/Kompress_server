@@ -901,6 +901,7 @@ fn infer_call_type(
             return infer_money_expression_type(&list.args[3], column_types);
         }
         "boolean-contribute" => return Ok(ScriptValueType::Boolean),
+        "enum-push" => return Ok(ScriptValueType::Other),
         _ => {}
     }
 
@@ -1092,13 +1093,16 @@ pub(crate) async fn validate_ledger_effect_targets(
                     ],
                 )
             })?;
-        let boolean_effect = *operation == LedgerEffectOperation::Boolean;
-        let valid_target = if boolean_effect {
-            has_boolean_ledger(column)
-                && !column.quantity_ledger
-                && column.field_type == FieldType::Boolean
-        } else {
-            column.quantity_ledger && !has_boolean_ledger(column)
+        let valid_target = match operation {
+            LedgerEffectOperation::Boolean => {
+                has_boolean_ledger(column)
+                    && !column.quantity_ledger
+                    && column.field_type == FieldType::Boolean
+            }
+            LedgerEffectOperation::Enum => column.field_type.enum_ledger_options().is_some(),
+            LedgerEffectOperation::Add | LedgerEffectOperation::Subtract => {
+                column.quantity_ledger && !has_boolean_ledger(column)
+            }
         };
         if !valid_target {
             return Err(crate::i18n::status_args(
@@ -1109,10 +1113,12 @@ pub(crate) async fn validate_ledger_effect_targets(
                         "v0",
                         format!(
                             "{}",
-                            if boolean_effect {
-                                "Boolean ledger"
-                            } else {
-                                "Quantity ledger"
+                            match operation {
+                                LedgerEffectOperation::Boolean => "Boolean ledger",
+                                LedgerEffectOperation::Enum => "Enum ledger",
+                                LedgerEffectOperation::Add | LedgerEffectOperation::Subtract => {
+                                    "Quantity ledger"
+                                }
                             }
                         ),
                     ),

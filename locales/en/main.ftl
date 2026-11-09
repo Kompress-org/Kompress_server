@@ -2659,3 +2659,16 @@ server-sourced-row = The selected source row does not exist.
 server-sourced-in-use = This column supplies a sourced value and cannot be removed.
 
 server-text-pdf-layout-invalid = Invalid PDF layout: { $detail0 }
+
+server-enum-ledger-options = Column type '{ $v0 }' needs at least two different options without commas or parentheses
+server-enum-ledger-too-many-effects = Too many enum ledger pushes
+server-enum-ledger-needs-link = Enum ledger push on '{ $v0 }' must travel a link
+server-enum-ledger-needs-foreign-key = Enum ledger push requires foreign key '{ $v0 }'
+server-enum-ledger-invalid-foreign-key = Enum ledger foreign key is invalid
+server-enum-ledger-foreign-key-no-row = Enum ledger foreign key must reference a row
+server-enum-ledger-target-gone = Enum ledger target no longer exists
+server-enum-ledger-column-gone = Enum ledger column no longer exists
+server-enum-ledger-not-backed = Column '{ $v0 }.{ $v1 }' is not an enum ledger
+server-enum-ledger-unknown-option = '{ $v0 }' is not an option of '{ $v1 }.{ $v2 }'; the options are { $v3 }
+server-enum-ledger-row-missing = Enum ledger target row does not exist
+server-enum-ledger-row-deleted = Enum ledger target row is deleted

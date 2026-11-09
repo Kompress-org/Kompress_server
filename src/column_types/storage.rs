@@ -75,7 +75,8 @@ fn core(field_type: &FieldType) -> Option<Storage> {
         | FieldType::Gtin8
         | FieldType::Gtin12
         | FieldType::Gtin13
-        | FieldType::Gtin14 => Storage::Text,
+        | FieldType::Gtin14
+        | FieldType::EnumLedger(_) => Storage::Text,
         FieldType::Boolean => Storage::Boolean,
         FieldType::PhoneCallingCode | FieldType::Int => Storage::Integer,
         FieldType::BigInt => Storage::BigInt,

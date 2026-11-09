@@ -59,6 +59,8 @@ fn column_type(spec: &ColumnTypeSpec) -> Result<ColumnType, Status> {
         compound: spec.compound,
         spelling: if spec.takes_table() {
             ColumnTypeSpelling::Link
+        } else if spec.takes_options() {
+            ColumnTypeSpelling::Options
         } else {
             ColumnTypeSpelling::Bare
         }

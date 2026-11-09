@@ -360,7 +360,11 @@ pub(crate) async fn execute_add_columns(
         && prepared
             .columns
             .iter()
-            .any(|column| column.quantity_ledger || column.boolean_ledger != 0)
+            .any(|column| {
+                column.quantity_ledger
+                    || column.boolean_ledger != 0
+                    || column.field_type.enum_ledger_options().is_some()
+            })
     {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
@@ -844,15 +848,11 @@ fn generate_alter_table_sql(
                     link_version_column_name(&column.physical_name),
                 );
             }
-            let ledger_clause = if column.field_type == FieldType::ExchangeRates(common::field_type::ExchangeRatesField::RateMode) {
-                " NOT NULL DEFAULT 'none'"
-            } else if column.quantity_ledger {
-                " NOT NULL DEFAULT 0"
-            } else if column.boolean_ledger != 0 {
-                " NOT NULL DEFAULT FALSE"
-            } else {
-                ""
-            };
+            let ledger_clause = crate::table_definition::models::ledger_default_clause(
+                &column.field_type,
+                column.quantity_ledger,
+                column.boolean_ledger,
+            );
             format!(
                 r#"ADD COLUMN "{}" {}{}"#,
                 column.physical_name, column.sql_type, ledger_clause

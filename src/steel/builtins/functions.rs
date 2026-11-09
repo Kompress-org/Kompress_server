@@ -137,6 +137,13 @@ pub(crate) fn register(engine: &mut Engine) {
             Ok(SteelVal::BoolV(value))
         },
     );
+    engine.register_fn(
+        "enum-push",
+        |table: String, column: String, option: String, date: String| -> Result<SteelVal, String> {
+            current_context()?.record_enum_effect(table, column, option.clone(), &date)?;
+            Ok(SteelVal::StringV(option.into()))
+        },
+    );
 
     engine.register_fn("has-var?", |name: String| -> bool {
         current_context()
@@ -203,15 +210,25 @@ pub struct BooleanLedgerEffect {
     pub value: bool,
 }
 
+/// One option pushed to an enum ledger column, dated by the pushing row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnumLedgerEffect {
+    pub target_table: String,
+    pub target_column: String,
+    pub option: String,
+    pub date: jiff::civil::Date,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScriptLedgerEffects {
     pub quantity: Vec<QuantityLedgerEffect>,
     pub boolean: Vec<BooleanLedgerEffect>,
+    pub enumeration: Vec<EnumLedgerEffect>,
 }
 
 impl ScriptLedgerEffects {
     pub fn is_empty(&self) -> bool {
-        self.quantity.is_empty() && self.boolean.is_empty()
+        self.quantity.is_empty() && self.boolean.is_empty() && self.enumeration.is_empty()
     }
 }
 
@@ -290,6 +307,32 @@ impl SteelContext {
                 target_table,
                 target_column,
                 value,
+            });
+        Ok(())
+    }
+
+    /// Whether the option belongs to the column is checked when the effect is
+    /// applied, where the column's options are known.
+    pub fn record_enum_effect(
+        &self,
+        target_table: String,
+        target_column: String,
+        option: String,
+        date: &str,
+    ) -> Result<(), String> {
+        let date = date
+            .trim()
+            .parse::<jiff::civil::Date>()
+            .map_err(|_| format!("Enum ledger date must be a date such as 2026-11-08, not '{date}'"))?;
+        self.ledger_effects
+            .lock()
+            .map_err(|_| "Script ledger effect state is unavailable".to_string())?
+            .enumeration
+            .push(EnumLedgerEffect {
+                target_table,
+                target_column,
+                option,
+                date,
             });
         Ok(())
     }

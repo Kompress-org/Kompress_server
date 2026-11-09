@@ -67,6 +67,15 @@ pub fn roles_of(function: &str) -> Option<DatabaseCall> {
                 (2, ArgumentRole::ColumnOfAnchor { anchor: 1 }),
             ],
         },
+        // (enum-push <link> <column of what the link reaches> <option> <date>)
+        // The option and the date are expressions.
+        "enum-push" => DatabaseCall {
+            argument_count: 5,
+            named_columns: vec![
+                (1, ArgumentRole::LinkAnchor),
+                (2, ArgumentRole::ColumnOfAnchor { anchor: 1 }),
+            ],
+        },
         // (steel_related_aggregate <operation> <table> <column of it> <anchor>)
         // Only argument 3 names a column; the rest are an operation and two
         // table names.
@@ -90,7 +99,7 @@ pub fn roles_of(function: &str) -> Option<DatabaseCall> {
 pub fn nested_expressions_start_at(function: &str) -> Option<usize> {
     matches!(
         function,
-        "quantity-add" | "quantity-subtract" | "boolean-contribute"
+        "quantity-add" | "quantity-subtract" | "boolean-contribute" | "enum-push"
     )
     .then_some(3)
 }

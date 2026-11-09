@@ -2659,3 +2659,16 @@ server-sourced-row = Vybraný zdrojový riadok neexistuje.
 server-sourced-in-use = Tento stĺpec poskytuje zdrojovanú hodnotu a nemožno ho odstrániť.
 
 server-text-pdf-layout-invalid = Neplatné rozloženie PDF: { $detail0 }
+
+server-enum-ledger-options = Typ stĺpca '{ $v0 }' potrebuje aspoň dve rôzne možnosti bez čiarok a zátvoriek
+server-enum-ledger-too-many-effects = Príliš veľa zápisov do enum ledgera
+server-enum-ledger-needs-link = Zápis do enum ledgera na '{ $v0 }' musí ísť cez prepojenie
+server-enum-ledger-needs-foreign-key = Zápis do enum ledgera vyžaduje cudzí kľúč '{ $v0 }'
+server-enum-ledger-invalid-foreign-key = Cudzí kľúč enum ledgera je neplatný
+server-enum-ledger-foreign-key-no-row = Cudzí kľúč enum ledgera musí odkazovať na riadok
+server-enum-ledger-target-gone = Cieľ enum ledgera už neexistuje
+server-enum-ledger-column-gone = Stĺpec enum ledgera už neexistuje
+server-enum-ledger-not-backed = Stĺpec '{ $v0 }.{ $v1 }' nie je enum ledger
+server-enum-ledger-unknown-option = '{ $v0 }' nie je možnosť stĺpca '{ $v1 }.{ $v2 }'; možnosti sú { $v3 }
+server-enum-ledger-row-missing = Cieľový riadok enum ledgera neexistuje
+server-enum-ledger-row-deleted = Cieľový riadok enum ledgera je zmazaný

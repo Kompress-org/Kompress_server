@@ -228,6 +228,13 @@ async fn delete_table_data_attempt_with_transaction(
         request.record_id,
     )
     .await?;
+    crate::enum_ledger::reverse_row_effects(
+        &mut tx,
+        &request.profile_name,
+        resolved.table_definition_id,
+        request.record_id,
+    )
+    .await?;
 
     // Perform soft delete using qualified table name
     let query = format!(

@@ -50,6 +50,7 @@ fn field_type_error(error: &ParseFieldTypeError) -> Status {
             return crate::i18n::status(tonic::Code::InvalidArgument, "server-final-9838648ba36d");
         }
         ParseFieldTypeErrorKind::InvalidPrecision => ("server-template-b6239c17f11a", input),
+        ParseFieldTypeErrorKind::InvalidEnumOptions => ("server-enum-ledger-options", input),
         ParseFieldTypeErrorKind::PrecisionOutOfRange => ("server-template-4f9501dd38d0", argument),
         ParseFieldTypeErrorKind::UnexpectedArgument
             if head.eq_ignore_ascii_case("date") || head.eq_ignore_ascii_case("period") =>
@@ -256,7 +257,32 @@ pub fn has_boolean_ledger(column: &ColumnDeclaration) -> bool {
 }
 
 pub fn is_ledger_backed(column: &ColumnDeclaration) -> bool {
-    column.quantity_ledger || has_boolean_ledger(column)
+    column.quantity_ledger
+        || has_boolean_ledger(column)
+        || column.field_type.enum_ledger_options().is_some()
+}
+
+/// What a ledger-backed column holds before anything is pushed to it, as
+/// the clause that follows its type when it is created.
+pub(crate) fn ledger_default_clause(
+    field_type: &FieldType,
+    quantity_ledger: bool,
+    boolean_ledger: i32,
+) -> String {
+    if *field_type == FieldType::ExchangeRates(common::field_type::ExchangeRatesField::RateMode) {
+        " NOT NULL DEFAULT 'none'".to_string()
+    } else if quantity_ledger {
+        " NOT NULL DEFAULT 0".to_string()
+    } else if boolean_ledger != 0 {
+        " NOT NULL DEFAULT FALSE".to_string()
+    } else if let Some(option) = field_type
+        .enum_ledger_options()
+        .and_then(|options| options.default_option())
+    {
+        format!(" NOT NULL DEFAULT '{}'", option.replace('\'', "''"))
+    } else {
+        String::new()
+    }
 }
 
 /// How a client should treat one column, independent of its stored identity.

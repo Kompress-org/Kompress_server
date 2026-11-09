@@ -1085,6 +1085,16 @@ async fn post_table_data_attempt(
             &effects.boolean,
         )
         .await?;
+        crate::enum_ledger::reconcile_script_effects(
+            &mut *tx,
+            &profile_name,
+            table_def.id,
+            inserted_id,
+            script_id,
+            &script_data,
+            &effects.enumeration,
+        )
+        .await?;
     }
     let quantity_reconciliation_ms = quantity_reconciliation_started.elapsed().as_millis();
 
